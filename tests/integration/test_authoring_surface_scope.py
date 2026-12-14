@@ -18,6 +18,7 @@ from framework.context.tool_context import (
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills.defaults import skill_id_for
 from tests.fixtures.agent_assignments import update_agent_configuration
@@ -76,11 +77,11 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
             )
             is None
         )
-    await db.assign_skill(main.id, chosen)
-    await db.assign_skill(main.id, skill_id_for("artifact-authoring"))
+    await AgentCatalogStore(db).assign_skill(main.id, chosen)
+    await AgentCatalogStore(db).assign_skill(main.id, skill_id_for("artifact-authoring"))
     bulk_chosen = skill_id_for("tool-authoring")
     async with db.async_session_factory() as session, session.begin():
-        await db.assign_skill_to_agents([main.id], bulk_chosen, session=session)
+        await AgentCatalogStore(db).assign_skill_to_agents([main.id], bulk_chosen, session=session)
     await bootstrap_tenant(db)
     async with db.async_session_factory() as session:
         assert (
@@ -95,7 +96,7 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
     current_skills = await AgentAssignmentStore(db).get_skills(main.id)
     current_artifacts = await AgentAssignmentStore(db).get_artifacts(main.id)
     async with db.async_session_factory() as session, session.begin():
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, main.id, skill_ids=current_skills, artifact_ids=current_artifacts
         )
     await update_agent_configuration(db, main.id, {}, skill_ids=current_skills, artifact_ids=current_artifacts)

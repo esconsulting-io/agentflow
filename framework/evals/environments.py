@@ -13,9 +13,9 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError
-from framework.integrations.shared_provider import SharedIntegrationSubject
-from framework.utils.validation import is_exact_str
+from framework.exceptions import ExtensionContributionError
+from framework.integration_subject import SharedIntegrationSubject
+from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
 
 class EvalEnvironmentError(ExtensionContributionError):
@@ -37,7 +37,7 @@ class EvalEnvironmentDataset:
     question_set_name: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.id):
+        if not isinstance(self.id, str) or not KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.id):
             raise EvalEnvironmentError(
                 "eval environment dataset id must be a lowercase identifier using underscores or dashes"
             )
@@ -105,7 +105,7 @@ class EvalEnvironmentAttemptRequest:
         for name in self.__dataclass_fields__:
             if not is_exact_str(getattr(self, name), max_length=256):
                 raise EvalEnvironmentError(f"eval attempt {name} must be an exact non-empty identifier")
-        if not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.eval_environment):
+        if not KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.eval_environment):
             raise EvalEnvironmentError("eval attempt environment must be a lowercase identifier")
 
 
@@ -230,7 +230,7 @@ class EvalEnvironmentContribution:
     interaction_handler: EvalEnvironmentInteractionHandler | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.name):
+        if not isinstance(self.name, str) or not KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.name):
             raise EvalEnvironmentError("eval environment name must be a lowercase identifier")
         if not isinstance(self.environment_root, Path):
             raise EvalEnvironmentError("eval environment path must be a pathlib.Path")

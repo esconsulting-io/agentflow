@@ -9,6 +9,7 @@ import pytest
 from app.endpoints.conversations import list_all_conversations
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.teams.conversations import resolve_teams_conversation
 from framework.teams.events import TeamsChannelMessage
 from tests.fixtures.admin_only_agent import declare_admin_only
@@ -22,7 +23,9 @@ async def test_unmentioned_reply_uses_the_same_owned_conversation(processing_ten
     owner = canonical_test_user_id("teams-linked-owner")
     other_owner = canonical_test_user_id("teams-other-owner")
     agent_id = "teams-test-agent"
-    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(await get_database()).create_agent(
+        AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+    )
     opening = TeamsChannelMessage(
         tenant_id=uuid4(),
         bot_account_id="28:teams-test-bot",
@@ -238,7 +241,9 @@ async def test_authenticated_callback_queues_once_and_ignores_unrelated_messages
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()
     agent_id = "teams-auth-test-agent"
-    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(await get_database()).create_agent(
+        AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+    )
     tenant_id, app_id = uuid4(), uuid4()
     bot_id = await save_bot(
         TeamsBotSettings(
@@ -324,7 +329,9 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
     declare_admin_only(monkeypatch, EvalImproverAgent)
     db = await get_database()
     agent_id = "teams-restricted-agent"
-    await db.create_agent(AgentConfig(id=agent_id, name=EvalImproverAgent.__name__, is_system_agent=False))
+    await AgentCatalogStore(db).create_agent(
+        AgentConfig(id=agent_id, name=EvalImproverAgent.__name__, is_system_agent=False)
+    )
     bot_id = await save_bot(
         TeamsBotSettings(
             agent_id=agent_id,
@@ -389,7 +396,7 @@ async def test_teams_settings_domain_refusals_keep_http_status_and_saved_identit
         with pytest.raises(HTTPException) as missing:
             await save_bot(settings)
         assert (missing.value.status_code, missing.value.detail) == (404, "Agent not found")
-        await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+        await AgentCatalogStore(db).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
         with pytest.raises(HTTPException) as absent_secret:
             await save_bot(settings)
         assert (absent_secret.value.status_code, absent_secret.value.detail) == (

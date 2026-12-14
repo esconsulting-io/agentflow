@@ -48,6 +48,8 @@ from framework.batch.provider_batch_recovery import (
 )
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.services.agent_catalog_store import AgentCatalogStore
+from framework.services.conversation_part_store import ConversationPartStore
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _TEST_USER_ID = RealTestDataFactory.create_unique_id("claim-owner")
@@ -1060,7 +1062,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     status="completed",
                     extra_metadata={"message_kind": "child_agent_message", "message_mode": "send_and_wait"},
                 )
-                await db.create_conversation_part(child_message)
+                await ConversationPartStore(db).create_conversation_part(child_message)
                 await ConversationService.finalize_run(run.id, status="completed")
 
         await _expire(child_job_id)
@@ -1266,7 +1268,9 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
     from framework.tools.runtime_context import ToolRuntimeSnapshot
 
     agent_id = f"recovery-{batch_job_id}"
-    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(await get_database()).create_agent(
+        AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+    )
     conversation = await ConversationService.create_conversation(
         owner_user_id=_TEST_USER_ID, agent_id=agent_id, title="Finite recovery"
     )

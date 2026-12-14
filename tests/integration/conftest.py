@@ -26,6 +26,7 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm.counter_redis import close_llm_counter_redis
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
@@ -517,7 +518,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
         enabled_models=sorted(policy.enabled_models | {"openai/gpt-5.4"}),
         updated_by="completion-runtime-test",
     )
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_id,
@@ -527,7 +528,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     )
     child_id = f"completion_child_agent_{uuid.uuid4().hex}"
     child_name = f"ResearchChild_{uuid.uuid4().hex[:12]}"
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=child_id,
             name=child_name,
@@ -605,8 +606,8 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
             await session.commit()
         with bound_scope_partition(partition):
             await ConversationService.delete_conversation(state.cid)
-        await db.delete_agent(agent_id)
-        await db.delete_agent(child_id)
+        await AgentCatalogStore(db).delete_agent(agent_id)
+        await AgentCatalogStore(db).delete_agent(child_id)
         clear_context()
         await close_funder_runtime()
         await redis_pool.close_shared_redis()
@@ -636,7 +637,7 @@ async def assign_calculator(agent_id: str) -> None:
         tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='calculator'"))
     if tool_id is None:
         raise RuntimeError("The calculator tool must be in the tenant catalog")
-    assert await db.assign_tool_to_agent(agent_id, str(tool_id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool_id))
 
 
 def provider_user_text(call: dict) -> str:
@@ -665,7 +666,9 @@ async def owned_agent_runtime(processing_tenant, monkeypatch):
     agent_id = f"result_agent_{uuid.uuid4().hex}"
     monkeypatch.setenv("TENANT", processing_tenant)
     set_full_context_fixture(None, processing_tenant, user_id, agent_id=agent_id)
-    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(await get_database()).create_agent(
+        AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+    )
     yield build_tool_runtime_context(
         call_id=f"result_fixture_{uuid.uuid4().hex}",
         parent_call_id="root_1",

@@ -25,6 +25,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -87,7 +88,7 @@ async def prompt_preview_client(app_dependency_overrides, provider_boundary: Non
 @pytest.fixture
 async def agent_conversation(prompt_preview_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
     agent_id = str(uuid4())
-    await (await get_database()).create_agent(
+    await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(
             id=agent_id,
             name=f"PreviewImage{uuid4().hex}",

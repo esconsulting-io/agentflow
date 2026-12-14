@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.content_sources.registry import extension_registry
 from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_effective_resources_to_request,
@@ -20,7 +21,6 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
-from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions

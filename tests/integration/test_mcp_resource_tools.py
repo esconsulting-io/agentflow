@@ -35,6 +35,7 @@ from framework.mcp import client as mcp_client_module
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from framework.models.executable import Event, EventType
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -209,7 +210,7 @@ async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> Asyn
             )
             # Imports start disabled; an administrator enables the tools an agent may use.
             await ToolService.set_tool_available(imported.id, True)
-            await db.assign_tool_to_agent(agent_id, imported.id)
+            await AgentCatalogStore(db).assign_tool_to_agent(agent_id, imported.id)
             tool_names[name] = imported.name
         yield tool_names
     finally:
@@ -426,7 +427,7 @@ async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkey
         set_tools({visible_tool, hidden_tool} if signed_denial else {visible_tool})
         if not signed_denial:
             hidden = await ToolService.get_tool_by_name(hidden_tool)
-            await (await get_database()).unassign_tool_from_agent(_fixture_agent.get(), hidden.id)
+            await AgentCatalogStore(await get_database()).unassign_tool_from_agent(_fixture_agent.get(), hidden.id)
         if signed_denial:
             records = await McpService.list_servers()
             server_id = next(record.id for record in records if record.name == hidden_server)
@@ -572,7 +573,7 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
             cleanup.push_async_callback(close_mcp_sessions)
             [(server, name)] = tools.items()
             imported = (await ToolService.list_tools_by_names([name]))[0]
-            await db.assign_tool_to_agent(agent_id, imported.id)
+            await AgentCatalogStore(db).assign_tool_to_agent(agent_id, imported.id)
             agent = await AgentFactory.create_from_db(agent_id)
             names = agent.resolve_selected_tool_names(None)
             assert {name, "list_mcp_resources", "read_mcp_resource"} <= names
@@ -594,12 +595,12 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
             )
             assert result["contents"][0]["text"] == MEMORY_DOC
             assert network.sent_methods().count("server/discover") == 1
-            await db.unassign_tool_from_agent(agent_id, imported.id)
+            await AgentCatalogStore(db).unassign_tool_from_agent(agent_id, imported.id)
             agent = await AgentFactory.create_from_db(agent_id)
             assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
             # A manually pinned reader and stale resolved catalog cannot retain a removed server grant.
             reader = (await ToolService.list_tools_by_names(["read_mcp_resource"]))[0]
-            await db.assign_tool_to_agent(agent_id, reader.id)
+            await AgentCatalogStore(db).assign_tool_to_agent(agent_id, reader.id)
             set_tools(names)
             request_count = len(network.requests)
             denied = await _run(

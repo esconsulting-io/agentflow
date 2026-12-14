@@ -9,11 +9,11 @@ from typing import Any, Iterator, Literal
 
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.evals import dispatcher
-from framework.exceptions import ToolError
-from framework.extensions.eval_environments import (
+from framework.evals.environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
 )
+from framework.exceptions import ToolError
 from framework.models.proposed_setup import ProposedSetup
 from framework.utils.json_types import JsonObject
 

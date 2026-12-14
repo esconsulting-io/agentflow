@@ -25,6 +25,7 @@ import pytest_asyncio
 
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live, pytest.mark.asyncio(loop_scope="module")]
@@ -349,7 +350,7 @@ async def _store_pre_split_conversation(file_id: str) -> str:
         for seq, (part_type, call_id, tool_name, payload, content) in enumerate(parts, 1):
             is_request = part_type == "tool_request"
             is_response = part_type == "tool_response"
-            await db.create_conversation_part(
+            await ConversationPartStore(db).create_conversation_part(
                 ConversationPartData(
                     id=f"pre_split_{uuid.uuid4().hex[:12]}",
                     conversation_id=conversation_id,

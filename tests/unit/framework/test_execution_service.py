@@ -126,6 +126,7 @@ def mock_db():
     db.notify_conversation_stream_changed = notify
     with (
         patch("framework.execution.recording.ExecutionMetricStore", side_effect=lambda owner: owner),
+        patch("framework.execution.recording.ConversationPartStore", return_value=db),
         patch("framework.execution.recording.ConversationPartReadStore", return_value=db),
         patch("framework.execution.recording.get_database", new=AsyncMock(return_value=db)),
         patch(

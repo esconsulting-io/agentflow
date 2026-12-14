@@ -91,6 +91,7 @@ from framework.models.approval_models import (
 )
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
 from framework.services.approval_statistics import ApprovalStatisticsUnavailable
@@ -1497,7 +1498,7 @@ async def _create_tool(
                 created = await ToolService.replace_archived_user_tool(existing.id, session=session, **create_kwargs)
             else:
                 created = await ToolService.create_tool(session=session, **create_kwargs)
-            await db.assign_tool_to_agents(request.agent_ids, created.id, session=session)
+            await AgentCatalogStore(db).assign_tool_to_agents(request.agent_ids, created.id, session=session)
             if draft is not None:
                 await mark_catalog_draft_created(session, draft, "tool", created.id, assigned=bool(request.agent_ids))
             await record_catalog_mutation(
@@ -1943,7 +1944,7 @@ async def _assign_tool(
                 await require_approval_overrides_within_policy(
                     session, current_user, {tool.id: overrides.get("require_approval")}
                 )
-            await db.assign_tool_to_agent(agent.id, tool.id, overrides, session=session)
+            await AgentCatalogStore(db).assign_tool_to_agent(agent.id, tool.id, overrides, session=session)
             await record_catalog_mutation(
                 session,
                 current_user,
@@ -1968,7 +1969,7 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
     db = await get_database()
     try:
         async with write_scope(db, None) as session:
-            await db.unassign_tool_from_agent(agent.id, tool.id, session=session)
+            await AgentCatalogStore(db).unassign_tool_from_agent(agent.id, tool.id, session=session)
             await record_catalog_mutation(
                 session,
                 current_user,

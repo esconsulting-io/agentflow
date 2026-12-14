@@ -20,6 +20,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
 from framework.prompts.user_templates import render_runtime_prompt_block_bodies
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -87,7 +88,9 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
             assert row.body == "Guidance for {{ agent_name }}."
 
             for agent_id in agent_ids:
-                await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+                await AgentCatalogStore(database).create_agent(
+                    AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+                )
             async with database.async_session_factory() as session:
                 session.add_all(
                     [PromptConfig(agent_id=agent_id, user_id=None, block_ids=[name]) for agent_id in agent_ids]

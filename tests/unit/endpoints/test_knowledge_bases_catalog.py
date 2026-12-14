@@ -161,6 +161,7 @@ async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(mon
         yield session
 
     db = SimpleNamespace(async_session_factory=session_factory)
+    monkeypatch.setattr(catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     authorize = AsyncMock(return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Knowledge", description=None))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
@@ -230,6 +231,7 @@ async def test_agent_kb_unassignment_allows_an_unavailable_assigned_kb(monkeypat
     authorize = AsyncMock(
         return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Unavailable", description=None, available=False)
     )
+    monkeypatch.setattr(catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
     runtime_cache = AsyncMock()
@@ -245,6 +247,7 @@ async def test_agent_kb_unassignment_allows_an_unavailable_assigned_kb(monkeypat
 
 async def test_unassigning_a_kb_that_is_not_assigned_is_a_no_op(monkeypatch) -> None:
     db = SimpleNamespace(unassign_knowledge_base=AsyncMock(return_value=False))
+    monkeypatch.setattr(catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", AsyncMock())
     runtime_cache = AsyncMock()
@@ -259,6 +262,7 @@ async def test_unassigning_a_kb_another_selection_requires_is_a_conflict(monkeyp
     db = SimpleNamespace(
         unassign_knowledge_base=AsyncMock(side_effect=RequiredResourceError("Required by tool 'retrieval'"))
     )
+    monkeypatch.setattr(catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", AsyncMock())
     runtime_cache = AsyncMock()
@@ -317,6 +321,7 @@ def catalog_client(monkeypatch) -> TestClient:
 def test_routes_hand_the_request_to_the_kb_callables_and_unassign_is_idempotent(monkeypatch, catalog_client) -> None:
     authorize = AsyncMock()
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
+    monkeypatch.setattr(catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(
         catalog,
         "get_database",

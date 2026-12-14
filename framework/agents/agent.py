@@ -51,6 +51,7 @@ from framework.agents.conversation_memory import (
     SummaryRequest,
 )
 from framework.agents.durable_text_outcome import early_exit_terminal_state
+from framework.agents.foreground_catalog import foreground_catalog_is_resumable
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     build_sub_agent_scoped_history,
@@ -236,7 +237,7 @@ from framework.security.redaction import redact_text
 from framework.services import (
     agent_chat_runtime,
     foreground_approvals,
-    foreground_continuations,
+    foreground_continuations as continuations,
     response_write_fences,
     runtime_resource_catalog as services_runtime_resource_catalog,
 )
@@ -265,7 +266,6 @@ from framework.services.foreground_approvals import (
     resumed_foreground_agent_continuation,
     resumed_foreground_turn_budget,
 )
-from framework.services.foreground_continuations import foreground_catalog_is_resumable, foreground_join_is_eligible
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
@@ -4527,8 +4527,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             # A turn that lost its root-turn authority must not start another model call.
             check_current_root_turn()
-            if foreground_join_is_eligible(context, run_state.request_context):
-                await foreground_continuations.begin_foreground_model_dispatch(context)
+            if continuations.foreground_join_is_eligible(context, run_state.request_context):
+                await continuations.begin_foreground_model_dispatch(context)
             await yield_to_foreground(call_id=context.call_id)
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
@@ -4602,8 +4602,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
             check_current_root_turn()
-            if foreground_join_is_eligible(context, run_state.request_context):
-                await foreground_continuations.begin_foreground_model_dispatch(context)
+            if continuations.foreground_join_is_eligible(context, run_state.request_context):
+                await continuations.begin_foreground_model_dispatch(context)
             async with contextlib.aclosing(
                 self._run_forced_final_turn(context=context, run_state=run_state)
             ) as forced_stream:
@@ -5458,7 +5458,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             if (
                 (
                     (foreground_approval_context_is_eligible(run_state.request_context) and tool_call_count == 1)
-                    or foreground_join_is_eligible(context, run_state.request_context)
+                    or continuations.foreground_join_is_eligible(context, run_state.request_context)
                 )
                 and context.saved_agent_definition is not None
                 and context.initial_seq is not None
@@ -5543,8 +5543,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 yield tool_event
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
-            if cursor is not None and foreground_join_is_eligible(context, run_state.request_context):
-                await foreground_continuations.save_foreground_join(
+            if cursor is not None and continuations.foreground_join_is_eligible(context, run_state.request_context):
+                await continuations.save_foreground_join(
                     context,
                     cursor.model_copy(update={"turn_budget": run_state.capture_turn_budget_checkpoint()}),
                     batch_tool_call_ids,

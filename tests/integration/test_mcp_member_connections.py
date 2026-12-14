@@ -11,6 +11,7 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
 from framework.mcp.user_connections import list_user_connections
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -57,7 +58,7 @@ async def test_member_list_is_secret_free_user_scoped_and_constant_query(monkeyp
                 },
             )
             await ToolService.set_tool_available(tool.id, True)
-            await db.assign_tool_to_agent(agent_id, tool.id)
+            await AgentCatalogStore(db).assign_tool_to_agent(agent_id, tool.id)
             await McpService.upsert_credential(
                 server_id=server.id,
                 credential_scope="user",

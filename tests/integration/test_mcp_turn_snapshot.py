@@ -13,6 +13,7 @@ from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.runtime_tool import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpToolConfiguration
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
@@ -179,7 +180,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
             )
             db = await get_database()
             await ToolService.set_tool_available(imported.id, True)
-            await db.assign_tool_to_agent(identity.agent_id, imported.id)
+            await AgentCatalogStore(db).assign_tool_to_agent(identity.agent_id, imported.id)
             tool = tool_runtime_from_data(imported)
             credential = await McpService.upsert_credential(
                 server_id=server.id,

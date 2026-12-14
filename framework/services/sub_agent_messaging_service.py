@@ -74,6 +74,7 @@ from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, K
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, WriterIntentTarget
 from framework.security.redaction import redact_text
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import capture_current_writer_in_session
@@ -531,7 +532,7 @@ async def persist_parent_agent_message(
     )
     if issuer.actor_id != scope.user_id or issuer.tenant_name != scope.tenant_id:
         raise PermissionError("Parent input does not belong to the actual current writer")
-    seq = await db.reserve_conversation_part_seq_block(conversation_id, 1, session=session)
+    seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conversation_id, 1, session=session)
     part = ConversationPartData(
         id=part_id,
         conversation_id=conversation_id,
@@ -563,7 +564,7 @@ async def deliver_to_sub_agent(
     """Save ordinary conversation input in the addressed running scope."""
     db = await get_database()
     if input_part is not None:
-        return await db.create_conversation_part(
+        return await ConversationPartStore(db).create_conversation_part(
             input_part.model_copy(update={"parent_call_id": job.tool_call_id, "root_call_id": job.root_call_id}),
             session=session,
         )

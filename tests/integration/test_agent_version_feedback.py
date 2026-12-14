@@ -15,6 +15,7 @@ from app.endpoints import conversation_views, conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.services import llm_parameter_receipts as receipts, llm_request_snapshot_service as snapshots
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.services.outbox_service import drain_outbox
@@ -39,7 +40,7 @@ async def test_feedback_uses_exact_root_version_without_current_or_later_call_fa
     answers = []
     for revision in (before.revision, before.revision + 1):
         if revision != before.revision:
-            updated = await db.update_agent(agent_id, {"description": "Reviewed next definition"})
+            updated = await AgentCatalogStore(db).update_agent(agent_id, {"description": "Reviewed next definition"})
             assert updated is not None and updated.revision == revision
         response = await client.post(
             f"/api/v1/agents/{agent_id}/chat",

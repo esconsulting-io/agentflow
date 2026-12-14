@@ -54,6 +54,7 @@ from framework.llm.providers import litellm_transport
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tool_service import ToolService
@@ -239,7 +240,7 @@ async def _assigned_skill(lab: _Lab) -> str:
         name=_SKILL["name"],
     )
     db = await get_database()
-    await db.assign_skill(lab.agent_id, skill_id)
+    await AgentCatalogStore(db).assign_skill(lab.agent_id, skill_id)
     return skill_id
 
 
@@ -503,7 +504,7 @@ async def test_a_setup_cannot_put_another_creators_private_tool_on_the_agent(lab
 async def test_a_setup_takes_the_permission_saving_it_takes(lab, policy_kb) -> None:
     """Whoever may save a change to the agent may test it, and whoever may not gets the save route's refusal."""
     calculator, loader = await _tool_ids("calculator", "load_skill")
-    await (await get_database()).assign_knowledge_base(lab.agent_id, policy_kb.id)
+    await AgentCatalogStore(await get_database()).assign_knowledge_base(lab.agent_id, policy_kb.id)
     block = (await _unassigned_prompt_block(lab)).id
     for router in (tools_endpoint.router, knowledge_bases_catalog.router, prompts_endpoint.router):
         lab.app.include_router(router, prefix="/api/v1")

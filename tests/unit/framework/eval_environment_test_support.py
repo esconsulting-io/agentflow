@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from framework.evals import dispatcher
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import EvalEnvironmentContribution
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import EvalEnvironmentContribution
 
 
 def register_test_eval_environment(request: pytest.FixtureRequest, environment_root: Path) -> None:

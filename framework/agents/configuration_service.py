@@ -17,6 +17,7 @@ from framework.agent_configuration_errors import (
     AgentNotAssignableError,
 )
 from framework.agents.agent_factory import AgentFactory
+from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
@@ -67,6 +68,7 @@ from framework.services.agent_catalog_access import (
     require_agent_resource_visibility,
     require_configurable_agents,
 )
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
@@ -760,7 +762,7 @@ class AgentConfigurationService:
                 artifact_ids=validated_artifact_ids,
                 tool_ids=[*selected_tool_ids, *prior_disabled],
             )
-            await db.lock_agent_model_policy_in_session(session)
+            await lock_agent_model_policy_in_session(session)
             if audit_principal is not None:
                 await require_agent_catalog_read_access(
                     session, audit_principal, skill_ids=validated_skill_ids, artifact_type_ids=validated_artifact_ids
@@ -798,7 +800,7 @@ class AgentConfigurationService:
                 lock_for_assignment=True,
                 authorize_assignment=authorize_kb_assignment,
             )
-            await db.create_agent_in_session(session, agent_config)
+            await AgentCatalogStore(db).create_agent_in_session(session, agent_config)
             try:
                 await session.flush()
             except IntegrityError as exc:
@@ -824,7 +826,7 @@ class AgentConfigurationService:
                 if set(seeded) != set(prior_disabled):
                     raise AgentConfigurationTargetMissing("A prior tool choice references an unavailable tool")
             await AgentConfigurationService._set_parent_agent_ids_in_session(session, agent_id, parent_ids)
-            await db.replace_agent_assignments_in_session(
+            await AgentCatalogStore(db).replace_agent_assignments_in_session(
                 session,
                 agent_id,
                 tool_ids=selected_tool_ids,
@@ -839,8 +841,12 @@ class AgentConfigurationService:
                 agent_config.sub_agent_count = len(sub_agent_ids)
             # The selected guardrail instances commit with the agent row (the flush above satisfies the
             # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.
-            await db.validate_guardrail_assignments_in_session(session, agent_id, validated_guardrail_ids)
-            await db.assign_guardrails_in_session(session, agent_id, validated_guardrail_ids, assigned_by=user_id)
+            await AgentCatalogStore(db).validate_guardrail_assignments_in_session(
+                session, agent_id, validated_guardrail_ids
+            )
+            await AgentCatalogStore(db).assign_guardrails_in_session(
+                session, agent_id, validated_guardrail_ids, assigned_by=user_id
+            )
             if prompt_snapshot is not None:
                 await PromptStore(db).seed_agent_prompt_snapshot_in_session(
                     session,
@@ -1024,7 +1030,7 @@ class AgentConfigurationService:
         # Boundary (QRY-1): caches are invalidated only after this transaction commits.
         async with session_scope(db, None) as session:
             if "llm_config" in updates:
-                await db.lock_agent_model_policy_in_session(session)
+                await lock_agent_model_policy_in_session(session)
             await acquire_locks(session, [agent_lock_key(agent_id)])
             locked = await db.get_agent(agent_id, session=session, for_update=True)
             if locked is None or not locked.is_active:
@@ -1035,7 +1041,7 @@ class AgentConfigurationService:
             if expected_revision is not None and agent.revision != expected_revision:
                 raise AgentDefinitionRevisionConflict(agent.revision)
             if updates or metadata:
-                updated = await db.update_agent_configuration_in_session(
+                updated = await AgentCatalogStore(db).update_agent_configuration_in_session(
                     session,
                     agent_id,
                     updates,

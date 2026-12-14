@@ -10,9 +10,9 @@ import copy
 from typing import Any, NoReturn
 
 from framework.evals.actor import eval_actor_name, eval_actor_subject
+from framework.evals.environments import EvalEnvironmentInteractionOutcome, EvalEnvironmentInteractionRequest
 from framework.evals.errors import EvalEnvironmentDispatchError
 from framework.evals.eval_accounts import resolve_eval_record_key
-from framework.extensions.eval_environments import EvalEnvironmentInteractionOutcome, EvalEnvironmentInteractionRequest
 
 _ENTITY_LOOKUP_KEYS = frozenset(
     {

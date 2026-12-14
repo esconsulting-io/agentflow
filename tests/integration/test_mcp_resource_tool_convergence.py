@@ -19,6 +19,7 @@ from sqlalchemy import text
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tool_service import ToolService
@@ -101,12 +102,12 @@ async def _resource_tool_ids() -> set[str]:
 async def test_enabling_one_mcp_tool_converges_the_resource_tools(fixture: _Fixture) -> None:
     database = await get_database()
 
-    await database.assign_tool_to_agent(fixture.agent_id, fixture.plain_tool_id)
+    await AgentCatalogStore(database).assign_tool_to_agent(fixture.agent_id, fixture.plain_tool_id)
     await sync_agent_tool_requirements(database, agent_ids=[fixture.agent_id])
     assert not set(MCP_RESOURCE_TOOL_NAMES) & await _assigned_names(fixture.agent_id)
 
     # Assigning an MCP-server tool converges its resource readers in the same write.
-    await database.assign_tool_to_agent(fixture.agent_id, fixture.mcp_tool_id)
+    await AgentCatalogStore(database).assign_tool_to_agent(fixture.agent_id, fixture.mcp_tool_id)
     converged = await _assigned_names(fixture.agent_id)
     assert {fixture.mcp_tool_name, *MCP_RESOURCE_TOOL_NAMES} <= converged
 
@@ -120,12 +121,14 @@ async def test_tool_snapshots_add_resource_tools_only_with_an_mcp_tool(fixture: 
     resource_tool_ids = await _resource_tool_ids()
 
     async with database.async_session_factory() as session:
-        await database.replace_agent_assignments_in_session(session, fixture.agent_id, tool_ids=[fixture.plain_tool_id])
+        await AgentCatalogStore(database).replace_agent_assignments_in_session(
+            session, fixture.agent_id, tool_ids=[fixture.plain_tool_id]
+        )
         await session.commit()
     assert not set(MCP_RESOURCE_TOOL_NAMES) & await _assigned_names(fixture.agent_id)
 
     async with database.async_session_factory() as session:
-        await database.replace_agent_assignments_in_session(
+        await AgentCatalogStore(database).replace_agent_assignments_in_session(
             session, fixture.agent_id, tool_ids=[fixture.plain_tool_id, fixture.mcp_tool_id]
         )
         await session.commit()

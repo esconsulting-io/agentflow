@@ -11,13 +11,13 @@ import copy
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 
+from framework.content_sources.registry import extension_registry
 from framework.context import tool_context
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     combine_runtime_model_policy_overlays,
 )
 from framework.extensions import contributions
-from framework.extensions.registry import extension_registry
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy

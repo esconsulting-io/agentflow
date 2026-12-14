@@ -28,6 +28,7 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
@@ -174,7 +175,7 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
     db = await get_database()
     leaf_id = f"manager_leaf_agent_{uuid.uuid4().hex}"
     leaf_name = f"Leaf_{uuid.uuid4().hex[:12]}"
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=leaf_id,
             name=leaf_name,
@@ -244,7 +245,7 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
                 {"leaf": leaf_id},
             )
             await session.commit()
-        await db.delete_agent(leaf_id)
+        await AgentCatalogStore(db).delete_agent(leaf_id)
 
 
 async def drive(tree: ManagerTree, until: Callable[[], Awaitable[bool]], *, worker: BatchJobWorker | None = None):
@@ -593,7 +594,9 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
         use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", anthropic_model}))
         use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
         if committed_final:
-            await (await get_database()).update_agent(child_id, {"llm_config": {"model": anthropic_model}})
+            await AgentCatalogStore(await get_database()).update_agent(
+                child_id, {"llm_config": {"model": anthropic_model}}
+            )
 
         async def finished() -> bool:
             return await job_status(manager_job) == "completed"
@@ -630,7 +633,7 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
     db = await get_database()
     child = await db.get_agent_by_name(state.child_name)
     assert child is not None
-    await db.update_agent(child.id, {"max_turns": 2})
+    await AgentCatalogStore(db).update_agent(child.id, {"max_turns": 2})
     await assign_calculator(child.id)
     child_call, child_job = await _create_manager_job(state)
     model_rounds, forced_rounds = [], []

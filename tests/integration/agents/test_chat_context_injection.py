@@ -22,6 +22,7 @@ from framework.knowledge.knowledge_base import (
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -1121,8 +1122,8 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
         )
     )
     async with contextlib.AsyncExitStack() as cleanup:
-        await db.create_agent(agent.config)
-        cleanup.push_async_callback(db.delete_agent, agent_id)
+        await AgentCatalogStore(db).create_agent(agent.config)
+        cleanup.push_async_callback(AgentCatalogStore(db).delete_agent, agent_id)
         conversation = await ConversationService.create_conversation(owner_user_id=TEST_USER.user_id, agent_id=agent_id)
         cleanup.push_async_callback(ConversationStore(db).delete_conversation, conversation.id)
         attachment_id = str(uuid4())

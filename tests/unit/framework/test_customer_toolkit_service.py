@@ -196,6 +196,7 @@ async def test_import_customer_toolkit_persists_sandbox_tools(
     async def fake_get_database():
         return _AssignmentRecordingDb()
 
+    monkeypatch.setattr(module, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
     result = await module.import_customer_toolkit(
@@ -310,6 +311,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     async def fake_get_database():
         return _ArchivedToolDb()
 
+    monkeypatch.setattr(module, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
     result = await module.import_customer_toolkit(
@@ -391,6 +393,7 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
     async def fake_get_database():
         return _RecordingDb()
 
+    monkeypatch.setattr(module, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
     result = await module.uninstall_customer_toolkit(

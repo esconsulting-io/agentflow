@@ -24,6 +24,7 @@ from framework.guardrails.catalog import create_guardrail
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.guardrail_chat import GuardrailModel, block_verdict, root_answers
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -224,7 +225,7 @@ async def test_a_draft_lane_calls_its_added_tool_and_a_fork_saves_its_setup(lab,
 
     # A source that changed after the lane ran is not saved over.
     (other,) = await _tool_ids("create_artifact")
-    await (await get_database()).assign_tool_to_agent(lab.agent_id, other)
+    await AgentCatalogStore(await get_database()).assign_tool_to_agent(lab.agent_id, other)
     stale = await lab.client.post(promote, json={"destination": "fork", "name": "Stale" + uuid4().hex})
     assert stale.status_code == 409, stale.text
     assert stale.json()["code"] == "agent_lab_promotion_config_conflict"

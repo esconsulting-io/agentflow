@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 
 from framework import content_paths
+from framework.content_sources.registry import LoadedExtension, extension_registry
 from framework.extensions import AgentFlowExtension
-from framework.extensions.registry import LoadedExtension, extension_registry
 
 
 @pytest.fixture(autouse=True)

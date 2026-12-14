@@ -57,9 +57,9 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
         encoding="utf-8",
     )
 
+    from framework.content_sources.registry import LoadedExtension, extension_registry
     from framework.context.discovery import import_context_modules
     from framework.extensions import AgentFlowExtension
-    from framework.extensions.registry import LoadedExtension, extension_registry
 
     snapshot = extension_registry.snapshot()
     extension_registry.register(

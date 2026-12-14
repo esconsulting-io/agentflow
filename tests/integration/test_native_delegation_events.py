@@ -47,6 +47,7 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import plugin_registry
 from framework.security.redaction import redact_value
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
 from framework.tools.registry import tool_registry
@@ -308,12 +309,12 @@ async def native_scenario(
                 row = await ToolService.get_tool_by_name(tool.name)
                 assert row is not None
                 db = await get_database()
-                await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], row.id)
+                await AgentCatalogStore(db).assign_tool_to_agent(harness.agent_ids["ResearchAgent"], row.id)
                 if scenario.mode == "wait":
                     calculator = await ToolService.get_tool_by_name("calculator")
                     assert calculator is not None
-                    await db.assign_tool_to_agent(harness.agent_ids["ResearchAgent"], calculator.id)
-                await db.update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4})
+                    await AgentCatalogStore(db).assign_tool_to_agent(harness.agent_ids["ResearchAgent"], calculator.id)
+                await AgentCatalogStore(db).update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4})
                 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 
                 await invalidate_agent_resource_runtime_cache(
@@ -383,7 +384,7 @@ async def native_scenario(
 
 
 async def create_independent_root(harness: BackgroundChildren, principal):
-    agent = await (await get_database()).create_agent(
+    agent = await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(
             id=str(uuid4()),
             name=f"IndependentRoot{uuid4().hex[:10]}",

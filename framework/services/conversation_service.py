@@ -32,6 +32,7 @@ from framework.database.migration_models import Conversation, ConversationPart, 
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_root_turn_service import conversation_run_store, memory_checkpoint_store
 from framework.services.conversation_title_store import (
     DEFAULT_TITLE,
@@ -1040,7 +1041,9 @@ class ConversationService:
         """Reserve a contiguous seq block; a supplied transaction remains caller-owned."""
         db = await get_database()
         size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
-        return await db.reserve_conversation_part_seq_block(conversation_id, size, session=session)
+        return await ConversationPartStore(db).reserve_conversation_part_seq_block(
+            conversation_id, size, session=session
+        )
 
     # ── conversation_runs lifecycle methods ──
 
@@ -1089,9 +1092,7 @@ class ConversationService:
 
     @staticmethod
     async def has_active_foreground_run(conversation_id: str) -> bool:
-        return await conversation_run_store(await get_database()).has_active_foreground_conversation_run(
-            conversation_id
-        )
+        return await ConversationReadStore(await get_database()).has_active_foreground_conversation_run(conversation_id)
 
     @staticmethod
     async def get_run_by_root_call_id(root_call_id: str) -> ConversationRunData | None:
@@ -1604,7 +1605,9 @@ class ConversationService:
                 or part.replaced_at is not None
             ):
                 raise ValueError("Admitted user message no longer matches its preparation")
-            await db.update_conversation_part(message_id, {"enrichment_data": metadata}, session=write_session)
+            await ConversationPartStore(db).update_conversation_part(
+                message_id, {"enrichment_data": metadata}, session=write_session
+            )
         if session is None:
             await notify_conversation_stream_changed(conversation_id)
 
@@ -1651,8 +1654,8 @@ class ConversationService:
             started_at=started_at if started_at is not None else utc_now_aware(),
         )
         if attachment_ids:
-            return await db.create_conversation_part_with_attachments(part, attachment_ids)
-        return await db.create_conversation_part(part)
+            return await ConversationPartStore(db).create_conversation_part_with_attachments(part, attachment_ids)
+        return await ConversationPartStore(db).create_conversation_part(part)
 
     @staticmethod
     async def add_system_event_part(
@@ -1687,7 +1690,7 @@ class ConversationService:
         session_kwargs: dict[str, Any] = {"session": session} if session is not None else {}
         db = await get_database()
         metadata = json_object_arg(extra_metadata, "extra_metadata")
-        existing = await db.update_conversation_part(
+        existing = await ConversationPartStore(db).update_conversation_part(
             part_id,
             {
                 "content": content,
@@ -1703,7 +1706,7 @@ class ConversationService:
             conversation_id, block_size=1, **session_kwargs
         )
         try:
-            return await db.create_conversation_part(
+            return await ConversationPartStore(db).create_conversation_part(
                 ConversationService._system_event_part_data(
                     conversation_id=conversation_id,
                     content=content,
@@ -1718,7 +1721,7 @@ class ConversationService:
         except IntegrityError as exc:
             if session is not None:
                 raise  # The caller owns rollback; never retry inside an aborted transaction.
-            replayed = await db.update_conversation_part(
+            replayed = await ConversationPartStore(db).update_conversation_part(
                 part_id,
                 {
                     "content": content,
@@ -1730,12 +1733,12 @@ class ConversationService:
             if replayed is not None:
                 return replayed
             if is_conversation_part_seq_collision(exc) and hasattr(db, "repair_conversation_part_seq_counter"):
-                await db.repair_conversation_part_seq_counter(conversation_id)
+                await ConversationPartStore(db).repair_conversation_part_seq_counter(conversation_id)
                 retry_seq = await ConversationService.reserve_conversation_part_seq_block(
                     conversation_id,
                     block_size=1,
                 )
-                return await db.create_conversation_part(
+                return await ConversationPartStore(db).create_conversation_part(
                     ConversationService._system_event_part_data(
                         conversation_id=conversation_id,
                         content=content,
@@ -1770,10 +1773,6 @@ class ConversationService:
             root_call_id=root_call_id,
             started_at=utc_now_aware(),
         )
-
-    @staticmethod
-    async def is_visible_feedback_assistant_part(conversation_id: str, part_id: str) -> bool:
-        return await (await get_database()).is_visible_feedback_assistant_part(conversation_id, part_id)
 
     @staticmethod
     async def get_conversation_parts(
@@ -2116,7 +2115,7 @@ class ConversationService:
         replaced.
         """
         db = await get_database()
-        replaced_parts = await db.mark_conversation_parts_replaced(
+        replaced_parts = await ConversationPartStore(db).mark_conversation_parts_replaced(
             conversation_id,
             from_seq,
             preserve_part_id=preserve_part_id,
@@ -2133,7 +2132,7 @@ class ConversationService:
     @staticmethod
     async def mark_conversation_part_replaced(conversation_id: str, part_id: str) -> bool:
         db = await get_database()
-        return await db.mark_conversation_part_replaced(conversation_id, part_id)
+        return await ConversationPartStore(db).mark_conversation_part_replaced(conversation_id, part_id)
 
     @staticmethod
     async def select_compare_variant(
@@ -2141,7 +2140,7 @@ class ConversationService:
     ) -> tuple[list[str], int, "SelectedResponseWriter | None"]:
         """Commit exact scope revocation and replacement before delivering cancellation."""
         db = await get_database()
-        roots, replaced_parts, writer = await db.select_conversation_compare_variant(
+        roots, replaced_parts, writer = await ConversationPartStore(db).select_conversation_compare_variant(
             conversation_id, kept_root_call_id, selector_user_id=selector_user_id
         )
         if replaced_parts:

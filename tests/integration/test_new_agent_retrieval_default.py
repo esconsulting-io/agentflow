@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.integration.test_agent_definition_history import create, history_api  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -38,7 +39,7 @@ async def test_new_api_service_defaults_and_saved_modes_survive_updates_and_boot
     assert direct.retrieval_mode == "tool_calls"
     db = await get_database()
     main = await db.get_agent_by_name("MainAgent")
-    await db.update_agent(main.id, {"retrieval_mode": "both"})
+    await AgentCatalogStore(db).update_agent(main.id, {"retrieval_mode": "both"})
     await bootstrap_tenant(db)
     assert (await db.get_agent(main.id)).retrieval_mode == "both"
     assert (await db.get_agent(configured["id"])).retrieval_mode == "automatic"

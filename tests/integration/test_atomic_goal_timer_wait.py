@@ -16,6 +16,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goals.models import GoalContinuationCreate, GoalCreate
 from framework.services import goal_workflow_primitives
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.goal_service import GoalService
 from framework.services.goal_timer_jobs import goal_timer_job_id
 
@@ -400,7 +401,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
     from framework.models.agent_models import AgentConfig
 
     agent_id = "clock_goal_" + uuid4().hex
-    await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(db).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
             sa.text("UPDATE conversations SET agent_id=:agent WHERE id=:id"),

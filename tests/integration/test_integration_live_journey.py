@@ -27,6 +27,7 @@ from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_tenant_llm_service
@@ -109,7 +110,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     register_runtime_catalog_modules()
     db = await get_database()
     agent_id = f"live_integration_{suffix}"
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_id,
@@ -125,7 +126,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     async with db.async_session_factory() as session:
         suggest_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='suggest_integrations'"))
     assert suggest_id is not None
-    await db.assign_tool_to_agent(agent_id, str(suggest_id))
+    await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(suggest_id))
     server = await McpService.create_server(
         name=f"workspace_documents_{suffix}",
         display_name="Workspace Planning Documents",

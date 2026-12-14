@@ -11,10 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn, QuestionTurnMetadata
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.evals.run_records import EvaluationQuestionSetRecord
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.evaluation_dataset_sources import DatasetQuestionSource
 from framework.utils.validation import is_exact_str
 

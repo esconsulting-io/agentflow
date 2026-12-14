@@ -224,6 +224,7 @@ from framework.services import (
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
@@ -2679,8 +2680,7 @@ async def _approved_sub_agent_runner(
     # The request is the replay source for explicit continuations. Save the
     # approved handoff before running so a successor cannot restore rejected input.
     if conversation_id is not None:
-        db = await get_database()
-        updated = await db.update_conversation_part(
+        updated = await ConversationPartStore(await get_database()).update_conversation_part(
             build_execution_part_id(conversation_id, tool_call_id), {"input_data": tool_args}
         )
         if updated is None:

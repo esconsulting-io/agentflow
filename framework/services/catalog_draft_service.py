@@ -19,6 +19,7 @@ from framework.database.migration_models import (
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_access import require_configurable_agents
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
@@ -130,10 +131,10 @@ async def assign_saved_catalog_draft(
             raise CatalogDraftError("The saved draft's catalog resource no longer exists.")
         if kind == "tool":
             await lock_active_agents_in_session(write_session, agent_ids)
-            await db.assign_tool_to_agents(agent_ids, resource_id, session=write_session)
+            await AgentCatalogStore(db).assign_tool_to_agents(agent_ids, resource_id, session=write_session)
         else:
             ToolGrantChanges.track(write_session)
-            await db.assign_skill_to_agents(agent_ids, resource_id, session=write_session)
+            await AgentCatalogStore(db).assign_skill_to_agents(agent_ids, resource_id, session=write_session)
         if agent_ids:
             await record_catalog_mutation(
                 write_session,

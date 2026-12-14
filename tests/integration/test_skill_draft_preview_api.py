@@ -22,6 +22,7 @@ from framework.database.migration_models import BatchJob, ConversationGrant, Eva
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm.providers import litellm_transport
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
@@ -63,7 +64,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
     await TenantToolState().sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         loader_id = await session.scalar(select(ToolModel.id).where(ToolModel.name == "load_skill"))
-    await db.assign_tool_to_agent(state.agent_id, str(loader_id))
+    await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, str(loader_id))
     source_owner = canonical_test_user_id("private-skill-source-owner")
     authoring = await ConversationService.create_conversation(
         owner_user_id=source_owner,

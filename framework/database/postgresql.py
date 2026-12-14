@@ -81,7 +81,8 @@ class PostgreSQLDatabase(
             raise RuntimeError("Database not initialized — call initialize() first")
         return self._async_session_factory
 
-    def install_session_factory(self, factory: Callable[[], AbstractAsyncContextManager[AsyncSession]]) -> None:
+    @async_session_factory.setter
+    def async_session_factory(self, factory: Callable[[], AbstractAsyncContextManager[AsyncSession]]) -> None:
         """Install a call-compatible managed session factory owned by the tenant registry."""
         self._async_session_factory = factory
 
@@ -151,16 +152,6 @@ class PostgreSQLDatabase(
             self.engine = None
             self._async_session_factory = None
             logger.info("PostgreSQL database connection closed")
-
-    async def health_check(self) -> bool:
-        """Check if the database is healthy and reachable."""
-        try:
-            async with session_scope(self, None) as session:
-                result = await session.execute(text("SELECT 1"))
-                return result.scalar() == 1
-        except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
-            logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
-            return False
 
     # SQLAlchemy reserves ``metadata``: ORM models store it as ``extra_metadata``, and this map translates.
     _FIELD_TO_COLUMN: dict[str, str] = {"metadata": "extra_metadata"}
@@ -233,60 +224,6 @@ class PostgreSQLDatabase(
             return self._conversation_to_data(db_conversation, has_active_generation=has_busy)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation {conversation_id}")
-            raise
-
-    async def reserve_conversation_part_seq_block(
-        self,
-        conversation_id: str,
-        block_size: int,
-        *,
-        session: AsyncSession | None = None,
-    ) -> int:
-        """Atomically reserve a contiguous seq block for a conversation."""
-        self._validate_conversation_part_seq_block_size(block_size)
-
-        try:
-            if session is not None:  # joined: the caller's transaction need not be open yet
-                return await self._reserve_conversation_part_seq_block_in_session(
-                    session, conversation_id=conversation_id, block_size=block_size
-                )
-            async with write_scope(self, None) as owned:
-                return await self._reserve_conversation_part_seq_block_in_session(
-                    owned, conversation_id=conversation_id, block_size=block_size
-                )
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to reserve seq block for conversation {conversation_id}")
-            raise
-
-    async def repair_conversation_part_seq_counter(
-        self, conversation_id: str, *, session: AsyncSession | None = None
-    ) -> int:
-        """Advance a conversation's seq counter past the persisted high-water mark."""
-        stmt = text(
-            """
-            UPDATE conversations
-            SET next_conversation_part_seq = GREATEST(
-                next_conversation_part_seq,
-                (
-                    SELECT COALESCE(MAX(seq), -1) + 1
-                    FROM conversation_parts
-                    WHERE conversation_id = :conversation_id
-                )
-            )
-            WHERE id = :conversation_id
-            RETURNING next_conversation_part_seq
-            """
-        )
-
-        try:
-            async with write_scope(self, session) as session:
-                result = await session.execute(stmt, {"conversation_id": conversation_id})
-                row = result.first()
-                if row is None:
-                    raise ValueError(f"Conversation not found: {conversation_id}")
-                return int(row.next_conversation_part_seq)
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to repair seq counter for conversation {conversation_id}")
             raise
 
     async def _upsert_system_event_parts(
@@ -499,3 +436,14 @@ class PostgreSQLDatabase(
 
     def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
         return agent_model_to_config(db_agent)
+
+
+async def probe_database(database: PostgreSQLDatabase) -> bool:
+    """Check if the database is healthy and reachable."""
+    try:
+        async with session_scope(database, None) as session:
+            result = await session.execute(text("SELECT 1"))
+            return result.scalar() == 1
+    except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
+        logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
+        return False

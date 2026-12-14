@@ -23,7 +23,7 @@ from framework.database.child_notice_receipts import consume_receipts_in_session
 from framework.database.conversation_pages import ConversationPagePosition
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import ConversationPart, ConversationRun, foreground_run_filter
+from framework.database.migration_models import ConversationPart, ConversationRun
 from framework.database.queue_claim import skip_locked_claim
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 from framework.utils.datetime_utils import utc_now_aware
@@ -202,17 +202,6 @@ class ConversationRunStore:
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation run {run_id}")
             raise
-
-    async def has_active_foreground_conversation_run(
-        self, conversation_id: str, *, session: AsyncSession | None = None
-    ) -> bool:
-        """Whether a human-requested root run is admitted for this conversation."""
-        async with session_scope(self.db, session) as scoped:
-            return bool(
-                await scoped.scalar(
-                    select(exists().where(ConversationRun.conversation_id == conversation_id, foreground_run_filter()))
-                )
-            )
 
     async def refresh_conversation_run_activity(
         self, run_id: str, *, session: AsyncSession | None = None

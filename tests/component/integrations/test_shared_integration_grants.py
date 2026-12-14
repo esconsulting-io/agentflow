@@ -8,6 +8,7 @@ from collections.abc import Iterator
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_auth_principal
+from framework.integration_subject import SharedIntegrationSubject
 from framework.integrations.shared_grants import (
     declared_shared_integration_requirements,
     register_shared_integration_requirement,
@@ -23,7 +24,6 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantRequirement,
     SharedIntegrationGrantResult,
-    SharedIntegrationSubject,
     parse_shared_integration_grant_result,
     shared_integration_provider_registry,
 )

@@ -138,6 +138,10 @@ class _AuthorityProbe:
 
 
 class TestExplicitAgentCacheInvalidation:
+    @pytest.fixture(autouse=True)
+    def agent_store(self, monkeypatch):
+        monkeypatch.setattr("framework.agents.database_registry.AgentCatalogStore", lambda db: db)
+
     @pytest.fixture
     def registry(self):
         from framework.agents.database_registry import DatabaseBackedRegistry
@@ -592,6 +596,7 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
     tool_state = SimpleNamespace(active_tool_assignment_count=lambda: 0, list_user_tools=lambda: [])
     bootstrap = AsyncMock(side_effect=AssertionError("startup cannot write the managed catalog"))
     monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+    monkeypatch.setattr("framework.bootstrap.startup.probe_database", lambda database: database.health_check())
     monkeypatch.setattr("framework.bootstrap.startup.get_database", AsyncMock(return_value=db))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
     monkeypatch.setattr(tool_registry, "get_tenant_state", AsyncMock(return_value=tool_state))
@@ -640,6 +645,7 @@ async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(mon
 
     application = Application()
     application.registry = DatabaseBackedRegistry()
+    monkeypatch.setattr("framework.bootstrap.startup.probe_database", lambda database: database.health_check())
     monkeypatch.setattr("framework.bootstrap.startup.get_database", fake_get_database)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", fake_bootstrap)
 

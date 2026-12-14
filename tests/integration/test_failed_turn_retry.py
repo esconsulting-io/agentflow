@@ -32,6 +32,7 @@ from framework.database.prompt_store import PromptStore
 from framework.database.user_settings_store import UserSettingsStore
 from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
@@ -77,7 +78,7 @@ def agent_registry():
 async def chat(bootstrapped_tenant, agent_registry):
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=bootstrapped_tenant)
     db = await get_database()
-    agent = await db.create_agent(
+    agent = await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=f"retry_agent_{uuid.uuid4().hex}",
             name=f"Retry{uuid.uuid4().hex}",
@@ -94,7 +95,7 @@ async def chat(bootstrapped_tenant, agent_registry):
             yield client, agent.id, conversation.id
     finally:
         await ConversationStore(db).delete_conversation(conversation.id)
-        await db.delete_agent(agent.id)
+        await AgentCatalogStore(db).delete_agent(agent.id)
 
 
 def _fail_after_admission(monkeypatch) -> None:
@@ -161,7 +162,7 @@ async def test_refusals_write_nothing(chat, monkeypatch):
     assert unknown.status_code == 409 and unknown.json()["detail"]["reason"] == "accepted_turn_missing"
 
     db = await get_database()
-    other = await db.create_agent(
+    other = await AgentCatalogStore(db).create_agent(
         AgentConfig(id=f"retry_other_{uuid.uuid4().hex}", name=f"RetryOther{uuid.uuid4().hex}", is_system_agent=False)
     )
     try:
@@ -172,7 +173,7 @@ async def test_refusals_write_nothing(chat, monkeypatch):
         assert retargeted.json()["detail"]["error_code"] == "accepted_input_changed"
         assert retargeted.json()["detail"]["fields"] == ["agent_id"]
     finally:
-        await db.delete_agent(other.id)
+        await AgentCatalogStore(db).delete_agent(other.id)
 
     async with get_async_session() as session, session.begin():
         await session.execute(
@@ -410,7 +411,9 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         calls_before = len(harness.provider.calls)
         attempt["retry"] = True
         try:
-            assert await db.assign_tool_to_agent(agent_id, str(policy.tool_id), {"require_approval": True})
+            assert await AgentCatalogStore(db).assign_tool_to_agent(
+                agent_id, str(policy.tool_id), {"require_approval": True}
+            )
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=True, operation="retry_policy_change"
             )
@@ -774,7 +777,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
         assert "agent_id" not in original_receipt
         assert failed.extra_metadata["agent_id"] == agent_id
         if changed_owner == "agent":
-            await db.update_agent(agent_id, {"max_turns": 7})
+            await AgentCatalogStore(db).update_agent(agent_id, {"max_turns": 7})
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=False, operation="retry_agent_configuration_changed"
             )

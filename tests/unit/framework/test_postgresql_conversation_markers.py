@@ -62,7 +62,7 @@ async def test_list_conversation_markers_for_conversations_executes_one_partitio
         resolved_at=None,
     )
     session = _CapturingSession([marker])
-    db.install_session_factory(lambda: _SessionContext(session))  # type: ignore[arg-type]
+    db.async_session_factory = lambda: _SessionContext(session)  # type: ignore[arg-type]
 
     markers = await ConversationMarkerStore(db).list_conversation_markers_for_conversations(
         ["conv-two", "conv-one"],
@@ -89,6 +89,6 @@ async def test_list_conversation_markers_for_conversations_skips_query_for_empty
         def __call__(self) -> None:
             raise AssertionError("empty conversation scope must not acquire a database session")
 
-    db.install_session_factory(_SessionFactoryShouldNotBeCalled())  # type: ignore[arg-type]
+    db.async_session_factory = _SessionFactoryShouldNotBeCalled()  # type: ignore[arg-type]
 
     assert await ConversationMarkerStore(db).list_conversation_markers_for_conversations([], state="active") == []

@@ -35,6 +35,7 @@ from framework.models.approval_models import (
 )
 from framework.models.executable import ExecutionContext
 from framework.services import approval_dispatch_waits, approval_manager
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
@@ -137,7 +138,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
     agent.register_tool(tool)
     agent_id = f"approval_agent_{uuid4().hex}"
     database = await get_database()
-    await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(database).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
     async with database.async_session_factory() as session:
         session.add(
             ToolModel(
@@ -150,7 +151,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
             )
         )
         await session.commit()
-    await database.assign_tool_to_agent(agent_id, str(tool.id))
+    await AgentCatalogStore(database).assign_tool_to_agent(agent_id, str(tool.id))
     conversation = await ConversationService.create_conversation(
         title="durable approval", owner_user_id=principal.user_id, agent_id=agent_id
     )

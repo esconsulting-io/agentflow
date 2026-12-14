@@ -82,7 +82,7 @@ async def test_pending_approvals_page_in_sql_with_exact_order_filters_and_totals
             await conn.execute(sa.insert(ArtifactInstance), rows)
 
         database = object.__new__(PostgreSQLDatabase)
-        database.install_session_factory(async_sessionmaker(engine))
+        database.async_session_factory = async_sessionmaker(engine)
 
         async def get_database():
             return database

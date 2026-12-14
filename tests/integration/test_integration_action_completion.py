@@ -26,6 +26,7 @@ from framework.integrations.action_completion import (
 from framework.integrations.action_requests import offer_integrations, parse_action_request_id
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.integration_connected_follow_up import (
     _completion_prompt,
@@ -45,7 +46,7 @@ async def card(processing_tenant):
     user_id = canonical_test_user_id(f"integration-card-{suffix}")
     agent_id = f"integration_card_{suffix}"
     now = utc_now_naive()
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_id,
@@ -115,7 +116,7 @@ async def card(processing_tenant):
             async with db.async_session_factory() as session, session.begin():
                 await session.execute(sa.text("DELETE FROM conversations WHERE id = :id"), {"id": conversation.id})
             await McpService.delete_server(server.id)
-            await db.delete_agent(agent_id)
+            await AgentCatalogStore(db).delete_agent(agent_id)
 
 
 async def _complete(card):
@@ -236,7 +237,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
         },
     )
     await ToolService.set_tool_available(tool.id, True)
-    await card.db.assign_tool_to_agent(card.agent_id, tool.id)
+    await AgentCatalogStore(card.db).assign_tool_to_agent(card.agent_id, tool.id)
     active_run = await start_conversation_run(
         conversation_id=card.conversation_id,
         message_id=f"msg_active_{uuid4().hex}",

@@ -8,6 +8,7 @@ import pytest
 
 from framework.database.connection import get_database
 from framework.llm.providers import litellm_transport
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
@@ -49,7 +50,7 @@ async def test_sse_input_counts_and_done_keep_interleaved_write_calls_behind_res
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
-    assert await db.assign_tool_to_agent(agent_id, str(tool.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     identities = [(3, "provider_item_a", "call_input_a"), (7, "provider_item_b", "call_input_b")]
     secret_inputs = ["café sk-proj-secret-never-in-progress", "second private input"]
     arguments = [json.dumps({"message": value}, ensure_ascii=False, separators=(",", ":")) for value in secret_inputs]

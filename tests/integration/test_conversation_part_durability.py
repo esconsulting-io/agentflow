@@ -30,11 +30,13 @@ from framework.execution_contract import build_execution_part_id, build_executio
 from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.agent_chat_runtime import settle_conversation_run
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
+from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 
 pytestmark = [
     pytest.mark.integration,
@@ -103,8 +105,8 @@ async def test_compare_selection_preserves_shared_prompt(processing_tenant, kept
         await session.commit()
 
     discarded_variant = 1 - kept_variant
-    replaced = await database.mark_conversation_parts_replaced_by_root_call_ids(
-        conversation_id, [root_ids[discarded_variant]]
+    replaced = await mark_conversation_parts_replaced_by_root_call_ids(
+        ConversationPartStore(database), conversation_id, [root_ids[discarded_variant]]
     )
     async with database.async_session_factory() as session:
         active_ids = (
@@ -179,7 +181,9 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits(o
         started_at = request.started_at
         # Intervening commits advance the sequence before delayed completion.
         for offset in range(1, 4):
-            reserved = await database.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+            reserved = await ConversationPartStore(database).reserve_conversation_part_seq_block(
+                conversation_id, block_size=1
+            )
             await ExecutionService.record_agent_text_segment(
                 conversation_id=conversation_id,
                 call_id=root_call_id,
@@ -415,7 +419,7 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
     )
 
     async with _actual_writer(conversation_id, root_call_id):
-        await database.create_conversation_part(
+        await ConversationPartStore(database).create_conversation_part(
             ConversationPartData(
                 id=request_part_id,
                 conversation_id=conversation_id,

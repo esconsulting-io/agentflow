@@ -35,6 +35,7 @@ from framework.database.migration_models import (
     SkillModel,
 )
 from framework.services.agent_catalog_service import agent_metadata_read_session
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.query_budget import measure_queries
@@ -143,7 +144,9 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
     definition = load_guardrail_definitions()[0]
     async with db.async_session_factory() as session:
-        await db.assign_guardrails_in_session(session, ids[0], [definition.id], assigned_by="settings-read-test")
+        await AgentCatalogStore(db).assign_guardrails_in_session(
+            session, ids[0], [definition.id], assigned_by="settings-read-test"
+        )
         await session.commit()
 
     async def forbidden(*args, **kwargs):
@@ -297,7 +300,7 @@ async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_rest
     assert await readers() == [[]] * 10
     assert await stored() == [("artifact", False, False), ("skill", False, False)]
 
-    assert await db.assign_skill(agent_id, resource)
-    assert await db.assign_artifact(agent_id, resource)
+    assert await AgentCatalogStore(db).assign_skill(agent_id, resource)
+    assert await AgentCatalogStore(db).assign_artifact(agent_id, resource)
     assert await readers() == live
     assert await stored() == [("artifact", True, True), ("skill", True, True)]

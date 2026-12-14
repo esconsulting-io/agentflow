@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
+from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -36,7 +37,7 @@ async def _archived_at(agent_id: str):
 
 async def _listed_ids() -> set[str]:
     db = await get_database()
-    return {str(agent.id) for agent in await db.list_agents(limit=None)}
+    return {str(agent.id) for agent in await AgentCatalogStore(db).list_agents(limit=None)}
 
 
 async def _seed_agent() -> tuple[str, str]:
@@ -57,17 +58,17 @@ async def test_retired_agent_is_hidden_and_restorable(_legacy_lifecycle_database
     assert agent_id in await _listed_ids()
     assert await db.get_agent_by_name(name) is not None
 
-    retired = await db.update_agent(agent_id, {"is_active": False})
+    retired = await AgentCatalogStore(db).update_agent(agent_id, {"is_active": False})
     assert retired is not None and retired.is_active is False
     assert await _flags(agent_id) == (False, False)
     assert agent_id not in await _listed_ids()
     assert await db.get_agent_by_name(name) is None
 
     first_retirement = await _archived_at(agent_id)
-    await db.update_agent(agent_id, {"is_active": False})
+    await AgentCatalogStore(db).update_agent(agent_id, {"is_active": False})
     assert await _archived_at(agent_id) == first_retirement
 
-    restored = await db.update_agent(agent_id, {"is_active": True})
+    restored = await AgentCatalogStore(db).update_agent(agent_id, {"is_active": True})
     assert restored is not None and restored.is_active is True
     assert await _flags(agent_id) == (True, True)
     assert agent_id in await _listed_ids()

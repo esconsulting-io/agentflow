@@ -12,6 +12,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -102,13 +103,13 @@ async def test_ordinary_root_recovers_only_its_certified_join(
                 configuration={"auth": tool.auth, "supports_async": tool.supports_async},
             )
         )
-    assert await db.assign_tool_to_agent(agent_id, str(tool.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     if scenario == "service-sync":
         from framework.services.tool_service import ToolService
 
         bundled = await ToolService.get_tool_by_name("get_cached_result")
         assert bundled is not None
-        assert await db.assign_tool_to_agent(agent_id, str(bundled.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(bundled.id))
     approved = None
     if scenario == "approval-after-recovery":
         monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", True)
@@ -146,9 +147,9 @@ async def test_ordinary_root_recovers_only_its_certified_join(
                     },
                 )
             )
-        assert await db.assign_tool_to_agent(agent_id, str(approved.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(approved.id))
     turns = 3 if approved is not None else 2
-    await db.update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": turns})
+    await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": turns})
     requests = []
     branches = 2 if scenario == "parallel" else 1
 
@@ -335,9 +336,9 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             )
             assert pending is not None and pending.content == "The certified tool join is complete."
         if scenario == "definition":
-            await db.update_agent(agent_id, {"max_turns": 3})
+            await AgentCatalogStore(db).update_agent(agent_id, {"max_turns": 3})
         elif scenario == "availability":
-            await db.update_agent(agent_id, {"available": False})
+            await AgentCatalogStore(db).update_agent(agent_id, {"available": False})
         elif scenario == "stop":
             from app.endpoints.cancellation import cancel_conversation_run
 

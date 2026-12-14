@@ -26,6 +26,7 @@ from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -126,7 +127,7 @@ async def guardrail_agent(guardrail_contract_client: AsyncClient) -> AsyncIterat
     """A user agent with a UUID id, as the API creates them; yields ``(id, name)``."""
     agent_id, name = str(uuid4()), f"GuardrailContract{uuid4().hex}"
     db = await get_database()
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(id=agent_id, name=name, description="Guardrail contract agent", is_system_agent=False)
     )
     try:

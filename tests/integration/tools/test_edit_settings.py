@@ -32,6 +32,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import get_settings_service
@@ -407,12 +408,12 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
                 ]
             )
             await session.commit()
-        await db.assign_skill(edit_settings_tenant.main_agent_id, skill_a)
+        await AgentCatalogStore(db).assign_skill(edit_settings_tenant.main_agent_id, skill_a)
         initial = await AgentAssignmentStore(db).get_skills(edit_settings_tenant.main_agent_id)
 
     async def concurrent_change():
         db = await get_database()
-        await db.assign_skill(edit_settings_tenant.main_agent_id, skill_c)
+        await AgentCatalogStore(db).assign_skill(edit_settings_tenant.main_agent_id, skill_c)
 
     conversation_id = await edit_settings_tenant.create_conversation()
     requested = [ident for ident in initial if ident != skill_a] + [skill_b]
@@ -472,7 +473,7 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
                 ]
             )
             await session.commit()
-        await db.assign_skill(tenant.main_agent_id, saved_skill)
+        await AgentCatalogStore(db).assign_skill(tenant.main_agent_id, saved_skill)
         skills, tools = (
             await AgentAssignmentStore(db).get_skills(tenant.main_agent_id),
             await _saved_tool_rows(tenant.main_agent_id),

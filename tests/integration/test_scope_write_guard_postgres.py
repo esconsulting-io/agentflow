@@ -115,7 +115,7 @@ class _Store:
 
     def prompt_database(self) -> PostgreSQLDatabase:
         database = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
-        database.install_session_factory(self.sessions)
+        database.async_session_factory = self.sessions
         return database
 
     async def prepare_catalog(self) -> None:

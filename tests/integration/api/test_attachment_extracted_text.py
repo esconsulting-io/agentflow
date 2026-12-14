@@ -38,6 +38,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.exceptions import ToolError
 from framework.execution.attachments import gather_attachment_contents
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.vision.analyzer import VisionAnalyzer
@@ -127,7 +128,7 @@ async def extracted_text_world(app_dependency_overrides, vision: Vision) -> Asyn
             previous_registry = None
         shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
         agent_id = str(uuid4())
-        await (await get_database()).create_agent(
+        await AgentCatalogStore(await get_database()).create_agent(
             AgentConfig(
                 id=agent_id, name=f"ExtractOnce{uuid4().hex}", description="Extract once", is_system_agent=False
             )

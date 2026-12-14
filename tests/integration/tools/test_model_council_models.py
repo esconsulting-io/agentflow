@@ -32,6 +32,7 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -535,7 +536,7 @@ async def _dispatch(
 
     db = await get_database()
     message_id = RealTestDataFactory.create_unique_id("msg")
-    await db.create_conversation_part(
+    await ConversationPartStore(db).create_conversation_part(
         ConversationPartData(
             id=RealTestDataFactory.create_unique_id("user"),
             conversation_id=council.conversation_id,

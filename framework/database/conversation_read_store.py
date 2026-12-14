@@ -56,6 +56,7 @@ from framework.database.migration_models import (
     ConversationRun,
     ConversationTopicAssignment,
     ConversationUserState,
+    foreground_run_filter,
     visible_message_flag_sql,
     visible_root_message_part_filter,
     visible_root_message_sql,
@@ -181,6 +182,17 @@ def conversation_summary_columns() -> tuple[sa.ColumnElement, sa.ColumnElement, 
 @dataclass
 class ConversationReadStore:
     db: PostgreSQLDatabase
+
+    async def has_active_foreground_conversation_run(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
+        """Whether a human-requested root run is admitted for this conversation."""
+        async with session_scope(self.db, session) as scoped:
+            return bool(
+                await scoped.scalar(
+                    select(exists().where(ConversationRun.conversation_id == conversation_id, foreground_run_filter()))
+                )
+            )
 
     async def get_conversation_history_cursor(
         self,

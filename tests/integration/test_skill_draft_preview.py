@@ -27,6 +27,7 @@ from framework.models.proposed_setup import unsaved_skill_id
 from framework.models.skill_preview import SkillPreviewDefinition, skill_definition_sha256
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.runtime_resource_catalog import ResourceCompositionError, runtime_resource_catalog
 from framework.skills.draft import SkillDraftContent
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -183,7 +184,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
     await TenantToolState().sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         loader_id = await session.scalar(select(ToolModel.id).where(ToolModel.name == "load_skill"))
-    await db.assign_tool_to_agent(agent_id, str(loader_id))
+    await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(loader_id))
     principal = authenticated_principal_fixture(user_id=state.owner, tenant_name=get_current_tenant())
     calls = []
     skill_name = "preview-" + uuid4().hex[:12]

@@ -30,6 +30,7 @@ _ARTIFACT_ID = "55555555-5555-4555-8555-555555555555"
 
 @pytest.fixture(autouse=True)
 def _assignment_store(monkeypatch):
+    monkeypatch.setattr(edit_settings_module, "AgentCatalogStore", lambda db: db)
     monkeypatch.setattr(edit_settings_module, "AgentAssignmentStore", lambda db: db)
 
 

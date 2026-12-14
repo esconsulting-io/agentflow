@@ -9,6 +9,7 @@ from types import ModuleType
 import pytest
 
 from config import settings as config_settings
+from framework.content_sources.registry import ExtensionRegistry, extension_registry
 from framework.extensions import AgentFlowExtension
 from framework.extensions.contributions import (
     extension_contribution_registry,
@@ -16,7 +17,6 @@ from framework.extensions.contributions import (
     register_readiness_check,
 )
 from framework.extensions.loader import ExtensionLoadError, load_configured_extensions, load_extensions
-from framework.extensions.registry import ExtensionRegistry, extension_registry
 from framework.plugins.registry import plugin_registry
 
 

@@ -19,6 +19,7 @@ from framework.database.connection import get_database
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.store import MentionTypeStore
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -78,7 +79,7 @@ def _member():
 
 async def _create_agent(metadata: dict | None = None) -> tuple[str, str]:
     agent_id, name = str(uuid4()), f"MentionTypeContract{uuid4().hex}"
-    await (await get_database()).create_agent(
+    await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(
             id=agent_id,
             name=name,

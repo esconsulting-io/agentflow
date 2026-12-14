@@ -1479,7 +1479,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
     try:
         from framework.memory.store import ARCHIVAL_SCOPE_CANDIDATES_SQL
 
-        database.install_session_factory(scoped_factory)
+        database.async_session_factory = scoped_factory
         params = {
             "user_id": user_id,
             "agent_id": None,
@@ -1528,7 +1528,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
             )
             assert [row.id for row in candidates] == [expected.id]
     finally:
-        database.install_session_factory(original_factory)
+        database.async_session_factory = original_factory
         async with original_factory() as session:
             await session.execute(text("DELETE FROM memories WHERE owner_user_id = :owner"), {"owner": foreign_owner})
             await session.commit()

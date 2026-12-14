@@ -40,6 +40,7 @@ from framework.execution_contract import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import TracePhasePayloadWrite
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
@@ -147,9 +148,9 @@ async def _create_conversation_part(
     db = await get_database()
     try:
         if session is None:
-            return await db.create_conversation_part(part)
+            return await ConversationPartStore(db).create_conversation_part(part)
         async with session.begin_nested():
-            return await db.create_conversation_part(part, session=session)
+            return await ConversationPartStore(db).create_conversation_part(part, session=session)
     except IntegrityError as exc:
         if not is_conversation_part_seq_collision(exc):
             raise
@@ -250,7 +251,7 @@ async def _upsert_trace_phase_response(
     metadata: dict[str, Any],
 ) -> ConversationPartData:
     """Update the trace phase's response row in ``session``, creating it when absent."""
-    existing_response = await db.update_conversation_part(
+    existing_response = await ConversationPartStore(db).update_conversation_part(
         response_part_id,
         {
             "seq": response_seq,
@@ -438,7 +439,7 @@ class ExecutionService:
             return None
         if part.started_at is None:
             raise ValueError(f"Queued execution part {part_id!r} has no started_at to measure the wait from")
-        return await db.update_conversation_part(
+        return await ConversationPartStore(db).update_conversation_part(
             part_id,
             {
                 "status": "running",
@@ -464,7 +465,7 @@ class ExecutionService:
         field for UI progress while the response row does not exist yet.
         """
         db = await get_database()
-        return await db.update_conversation_part(
+        return await ConversationPartStore(db).update_conversation_part(
             part_id,
             {"output_data": output_data},
             bump_conversation_activity=True,
@@ -516,7 +517,7 @@ class ExecutionService:
                 event="execution.approval_stamp.not_pending",
             )
             return None
-        return await db.update_conversation_part(
+        return await ConversationPartStore(db).update_conversation_part(
             part_id,
             {
                 "started_at": run_started_at,
@@ -544,7 +545,7 @@ class ExecutionService:
         """Finalize an execution request row and persist a terminal response row.
 
         The request UPDATE and response UPSERT commit in a single
-        transaction via ``db.complete_execution_part_atomic`` so a
+        transaction via ``ConversationPartStore.complete_execution_part_atomic`` so a
         connection drop mid-completion can never leave a request marked
         ``completed`` without a matching response row.
 
@@ -592,7 +593,7 @@ class ExecutionService:
         if session is not None:
             complete_kwargs["session"] = session
         try:
-            return await db.complete_execution_part_atomic(**complete_kwargs)
+            return await ConversationPartStore(db).complete_execution_part_atomic(**complete_kwargs)
         except IntegrityError as exc:
             if response_seq is not None and is_conversation_part_seq_collision(exc):
                 logger.error(
@@ -756,7 +757,7 @@ class ExecutionService:
             metadata.update(classification_from_error_info(error_info))
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
             updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_aware()
-        return await db.update_conversation_part(
+        return await ConversationPartStore(db).update_conversation_part(
             part_id,
             updates,
             bump_conversation_activity=True,
@@ -836,7 +837,7 @@ class ExecutionService:
         # These transactions serialize on the conversation row in PostgreSQL. Queue this
         # process's writers before they consume admission permits and physical connections.
         async with _trace_write_lock(conversation_id), write_scope(db, session) as write_session:
-            existing_request = await db.update_conversation_part(
+            existing_request = await ConversationPartStore(db).update_conversation_part(
                 request_part_id,
                 request_updates,
                 bump_conversation_activity=False,
@@ -885,7 +886,7 @@ class ExecutionService:
                 duration_ms=duration_ms,
                 metadata=metadata,
             )
-            await db.upsert_trace_phase_payloads(trace_payloads, session=write_session)
+            await ConversationPartStore(db).upsert_trace_phase_payloads(trace_payloads, session=write_session)
         if session is None:
             await notify_conversation_stream_changed(conversation_id)
         return response_result
@@ -899,7 +900,7 @@ class ExecutionService:
         through, so the rejected text never reaches the timeline join, cursor, or recovery.
         """
         db = await get_database()
-        return await db.update_conversation_part(
+        return await ConversationPartStore(db).update_conversation_part(
             part_id, {"replaced_at": utc_now_aware()}, bump_conversation_activity=True
         )
 

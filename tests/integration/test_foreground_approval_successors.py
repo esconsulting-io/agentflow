@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -205,8 +206,8 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 configuration={"require_approval": True, "approval_timeout": None},
             )
         )
-    assert await db.assign_tool_to_agent(agent_id, str(tool.id))
-    await db.update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": 3})
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
+    await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": 3})
     await shared.get_agent_registry().invalidate_cache(agent_id)
 
     async def provider(request):

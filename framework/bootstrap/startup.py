@@ -30,6 +30,7 @@ from framework.content_validation import log_content_summary
 from framework.context.discovery import import_context_modules
 from framework.context.entity_resolvers import register_entity_resolver
 from framework.database.connection import close_database, get_database, tenant_context
+from framework.database.postgresql import probe_database
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
@@ -287,7 +288,7 @@ class Application:
             async with tenant_context(tenant_name):
                 tenant_db = await get_database()
 
-                if not await tenant_db.health_check():
+                if not await probe_database(tenant_db):
                     self._record_tenant_failed(tenant_name, "database health check failed")
                     logger.error(
                         "Database health check failed during pre-warming",

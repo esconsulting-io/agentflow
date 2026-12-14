@@ -11,6 +11,7 @@ from framework.database.migration_models import Agent, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -43,7 +44,7 @@ async def test_prompt_config_defaults_and_user_overrides_use_one_select() -> Non
 
     try:
         for index, agent_id in enumerate(agent_ids):
-            await database.create_agent(
+            await AgentCatalogStore(database).create_agent(
                 AgentConfig(
                     id=agent_id,
                     name=f"Prompt Config Query {index} {suffix}",

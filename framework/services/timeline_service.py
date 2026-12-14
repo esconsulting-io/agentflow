@@ -32,6 +32,8 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.child_notice_receipts import is_root_receipt
+from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.sub_agent_model_choice import recorded_requested_arguments
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
@@ -1813,3 +1815,8 @@ class TimelineBuilder:
             "url": url,
             "label": label if isinstance(label, str) and label else "Open source",
         }
+
+
+async def is_visible_feedback_assistant_part(conversation_id: str, part_id: str) -> bool:
+    parts = await ConversationPartReadStore(await get_database()).get_feedback_turn_parts(conversation_id, part_id)
+    return part_id in TimelineBuilder(parts, []).visible_assistant_part_ids()

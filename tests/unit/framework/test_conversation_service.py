@@ -312,6 +312,7 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
 
 @pytest.fixture(autouse=True)
 def conversation_store(monkeypatch):
+    monkeypatch.setattr("framework.services.conversation_service.ConversationPartStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.conversation_service.ConversationStore", lambda owner: owner)
 
 

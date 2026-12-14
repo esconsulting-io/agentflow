@@ -64,7 +64,7 @@ from framework.error_codes import ErrorCode
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import (
     RequiredResourceError,
     ToolGrantChanges,
@@ -1049,7 +1049,7 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
     try:
         async with write_scope(db, None) as session:
             ToolGrantChanges.track(session)
-            removed = await db.unassign_skill(agent.id, skill.id, session=session)
+            removed = await AgentCatalogStore(db).unassign_skill(agent.id, skill.id, session=session)
             if removed:
                 await record_catalog_mutation(
                     session,

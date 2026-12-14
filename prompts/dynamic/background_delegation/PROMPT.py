@@ -12,8 +12,8 @@ per tool so cached content never leaks across availability states.
 
 from __future__ import annotations
 
+from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.extensions.registry import extension_registry
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 

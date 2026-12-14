@@ -26,15 +26,15 @@ from framework.evals.demo_simulation import (
     lookup_fallback,
     simulate_interaction,
 )
-from framework.evals.errors import EvalEnvironmentDispatchError
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import (
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import (
     EvalEnvironmentArgumentPhase,
     EvalEnvironmentArgumentRequest,
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
     EvalEnvironmentInteractionRequest,
 )
+from framework.evals.errors import EvalEnvironmentDispatchError
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.validation import is_exact_str

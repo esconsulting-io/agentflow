@@ -24,6 +24,7 @@ from framework.database.migration_models import Conversation
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.llm.reasoning import ReasoningConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
@@ -75,7 +76,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
     judge_agent = await db.get_agent_by_name("EvaluationJudgeAgent")
     assert judge_agent is not None
     original_judge_config = dict(judge_agent.llm_config)
-    await db.update_agent(
+    await AgentCatalogStore(db).update_agent(
         judge_agent.id,
         {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
     )
@@ -330,4 +331,4 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
-        await db.update_agent(judge_agent.id, {"llm_config": original_judge_config})
+        await AgentCatalogStore(db).update_agent(judge_agent.id, {"llm_config": original_judge_config})

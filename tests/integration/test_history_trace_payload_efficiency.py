@@ -312,7 +312,7 @@ async def test_trace_burst_queues_before_leases_and_drains_after_cancellation(tr
             await blocker.execute(
                 text("SELECT id FROM conversations WHERE id = :id FOR UPDATE"), {"id": conversation_id}
             )
-            db.install_session_factory(observed_factory)
+            db.async_session_factory = observed_factory
             tasks = [asyncio.create_task(write_phase(index)) for index in range(8)]
             await asyncio.wait_for(entered.wait(), 5)
             await asyncio.sleep(0)
@@ -348,4 +348,4 @@ async def test_trace_burst_queues_before_leases_and_drains_after_cancellation(tr
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        db.install_session_factory(original_factory)
+        db.async_session_factory = original_factory

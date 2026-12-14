@@ -8,13 +8,14 @@ from typing import Any
 
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.db_session import write_scope
 
 
 async def replace_agent_tools(db: PostgreSQLDatabase, agent_id: str, tool_ids: list[str]) -> None:
     """Replace the agent's user-selected tools with exactly ``tool_ids``."""
     async with write_scope(db, None) as session:
-        await db.replace_agent_assignments_in_session(session, agent_id, tool_ids=tool_ids)
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent_id, tool_ids=tool_ids)
 
 
 async def update_agent_configuration(
@@ -30,7 +31,7 @@ async def update_agent_configuration(
 ) -> AgentConfig | None:
     """Persist one agent configuration snapshot in a single transaction."""
     async with write_scope(db, None) as session:
-        return await db.update_agent_configuration_in_session(
+        return await AgentCatalogStore(db).update_agent_configuration_in_session(
             session,
             agent_id,
             updates,

@@ -52,6 +52,7 @@ from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import rollback_source_change
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.conversation_service import ConversationService
@@ -834,7 +835,7 @@ async def _assigned_knowledge_base(conversation: _Conversation, name: str) -> st
     )
     await kb.save_to_database(published=True, processing_status="ready")
     db = await get_database()
-    assert await db.assign_knowledge_base(conversation.agent_id, kb.id)
+    assert await AgentCatalogStore(db).assign_knowledge_base(conversation.agent_id, kb.id)
     return kb.id
 
 

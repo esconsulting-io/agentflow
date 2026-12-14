@@ -25,6 +25,8 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.models.executable import Event, EventType
 from framework.services import image_generation_service as images
+from framework.services.agent_catalog_store import AgentCatalogStore
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
@@ -111,7 +113,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
     assert agent is not None
     image_row = await ToolService.get_tool_by_name("generate_image")
     assert image_row is not None
-    assert await db.assign_tool_to_agent(agent.id, image_row.id)
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent.id, image_row.id)
     conversation = await ConversationService.create_conversation(
         title="model argument", owner_user_id=_OWNER, agent_id=agent.id
     )
@@ -145,7 +147,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
     db = await get_database()
     message_id = RealTestDataFactory.create_unique_id("msg")
     # A reloaded timeline groups an assistant turn under the user message that opened it.
-    await db.create_conversation_part(
+    await ConversationPartStore(db).create_conversation_part(
         ConversationPartData(
             id=RealTestDataFactory.create_unique_id("user"),
             conversation_id=workspace.conversation_id,
@@ -182,7 +184,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
         async for event in executor.execute(tool_calls=[call], context=context):
             if event.call_id == call_id:
                 events.append(event)
-        await db.create_conversation_part(
+        await ConversationPartStore(db).create_conversation_part(
             ConversationPartData(
                 id=RealTestDataFactory.create_unique_id("answer"),
                 conversation_id=workspace.conversation_id,

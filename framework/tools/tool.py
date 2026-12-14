@@ -44,6 +44,7 @@ from framework.database.connection import get_current_tenant
 from framework.evals import dispatcher as eval_dispatcher
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import live_tool_scope
+from framework.evals.environments import EvalEnvironmentAttemptPhase
 from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from framework.exceptions import (
     MalformedSchemaError,
@@ -59,7 +60,6 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
 )
-from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency

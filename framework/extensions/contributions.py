@@ -19,7 +19,7 @@ from fastapi import APIRouter
 
 from framework import base_client
 from framework.base_client import BaseClientSingleton
-from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError
+from framework.exceptions import ExtensionContributionError
 from framework.extensions.scoped_config import builtin_scoped_config_sections
 from framework.llm.model_pricing import (
     ExtensionModelPricingProvenance,
@@ -38,7 +38,7 @@ from framework.llm.model_registry import (
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
 from framework.security.redaction import redact_text
 from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
-from framework.utils.validation import is_exact_str
+from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -279,7 +279,7 @@ class ExtensionContributionRegistry:
     ) -> None:
         if resource_type not in {"skill", "artifact_type"}:
             raise ExtensionContributionError("resource_type must be skill or artifact_type")
-        if not isinstance(resource_name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(resource_name):
+        if not isinstance(resource_name, str) or not KEBAB_OR_SNAKE_NAME_RE.fullmatch(resource_name):
             raise ExtensionContributionError("resource_name must be an exact resource identifier")
         if type(admin_only) is not bool:
             raise ExtensionContributionError("admin_only must be boolean")
@@ -700,7 +700,7 @@ class ExtensionContributionRegistry:
             self._state.readiness_checks[check_id] = check
 
     def register_client(self, client_name: str, singleton: BaseClientSingleton) -> None:
-        if not isinstance(client_name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(client_name):
+        if not isinstance(client_name, str) or not KEBAB_OR_SNAKE_NAME_RE.fullmatch(client_name):
             raise ExtensionContributionError("client_name must be a lowercase identifier")
         if not isinstance(singleton, BaseClientSingleton):
             raise ExtensionContributionError("singleton must be a BaseClientSingleton")

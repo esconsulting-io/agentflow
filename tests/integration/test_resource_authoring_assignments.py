@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.artifacts.defaults import artifact_id_for
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.skills.defaults import skill_id_for
 
 AUTHORING_SKILL_NAMES = ("artifact-authoring", "skill-authoring", "tool-authoring")
@@ -98,7 +99,7 @@ async def test_exclusions_and_restoration_are_targeted_and_idempotent(monkeypatc
             catalog = _AgentCatalogMixin()
             catalog.async_session_factory = async_sessionmaker(connection, expire_on_commit=False)
             for _ in range(2):
-                await catalog.apply_resource_assignment_exclusions(
+                await AgentCatalogStore(catalog).apply_resource_assignment_exclusions(
                     skill_assignments=[("MainAgent", skill_id_for(name)) for name in AUTHORING_SKILL_NAMES],
                     artifact_assignments=[("MainAgent", artifact_id_for(name)) for name in AUTHORING_ARTIFACT_TYPES],
                 )

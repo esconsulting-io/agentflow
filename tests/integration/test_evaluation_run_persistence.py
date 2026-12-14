@@ -87,12 +87,12 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals import run_job
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
+from framework.evals.environment_registry import EvalEnvironmentRegistry
 from framework.evals.improvement import auto_launch_spend, launch_idempotency_key
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
-from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport

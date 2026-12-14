@@ -35,6 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
 from framework.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.services.agent_chat_runtime import start_conversation_run
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.question_manager import validate_question_answers
@@ -264,7 +265,7 @@ async def answer_nonblocking_question(
             user_id=record.user_id,
             request_id=request_id,
         )
-        await db.create_conversation_part(
+        await ConversationPartStore(db).create_conversation_part(
             ConversationPartData(
                 id=part_id,
                 conversation_id=record.conversation_id,

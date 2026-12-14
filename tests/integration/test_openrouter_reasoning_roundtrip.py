@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from framework.database.connection import get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
@@ -51,7 +52,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     monkeypatch.setattr(agent_runtime, "reasoning_replay_scope", capture_scope)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-openrouter-wire-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-anthropic-wire-key")
-    await db.update_agent(agent_id, {"llm_config": {"model": model_name}})
+    await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": model_name}})
 
     async def lookup(query: str) -> dict:
         effects.append(query)
@@ -68,7 +69,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
-    assert await db.assign_tool_to_agent(agent_id, str(tool.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     expected = [
         {
             "type": "reasoning.text",

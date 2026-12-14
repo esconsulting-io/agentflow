@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from framework.extensions.eval_environments import (
+from framework.evals.environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentReferenceGuidance,

@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.extensions import registry
+from framework.content_sources import registry
 
 
 class PromptComponentProvenance(BaseModel):

@@ -59,6 +59,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.identity.principal import PrincipalRef
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
@@ -189,7 +190,7 @@ async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPa
     for name in (*sales_fixture.SALES_FIXTURE_TOOL_NAMES, "forecast_timeseries"):
         tool = await ToolService.get_tool_by_name(name)
         assert tool is not None, name
-        assert await db.assign_tool_to_agent(agent.id, tool.id)
+        assert await AgentCatalogStore(db).assign_tool_to_agent(agent.id, tool.id)
     llm = ScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
     try:

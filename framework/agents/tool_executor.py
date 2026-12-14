@@ -40,6 +40,7 @@ from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_client_capabilities_from_request_context,
@@ -90,7 +91,6 @@ from framework.execution_contract import (
     response_part_type_for_kind,
     terminal_outcome_from_metadata,
 )
-from framework.extensions.registry import extension_registry
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq

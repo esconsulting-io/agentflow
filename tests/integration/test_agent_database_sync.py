@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = pytest.mark.usefixtures("platform_credentials")
 
@@ -79,7 +80,7 @@ class TestAgentDatabaseSync:
         register_agent_implementations()
         await _upsert_system_agents(db)
 
-        agents = await db.list_agents(limit=None)
+        agents = await AgentCatalogStore(db).list_agents(limit=None)
         system_agent_ids = {agent.name: agent.id for agent in agents if agent.is_system_agent}
         assert system_agent_ids == EXPECTED_CORE_AGENTS
 
@@ -228,7 +229,7 @@ class TestAgentDatabaseSync:
                         {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"], "id": ident},
                     )
                 ).scalar_one() is False
-        agents = await db.list_agents(limit=None, active_only=False)
+        agents = await AgentCatalogStore(db).list_agents(limit=None, active_only=False)
 
         seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
         assert seeded_extension_agents == set()

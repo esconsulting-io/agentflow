@@ -16,6 +16,7 @@ from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from tests.fixtures.principals import canonical_test_user_id
@@ -79,7 +80,9 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         nonlocal polls
         polls += 1
         if polls == 1:
-            assert await db.update_conversation_part(part_ids[0], {"content": "Corrected old turn"})
+            assert await ConversationPartStore(db).update_conversation_part(
+                part_ids[0], {"content": "Corrected old turn"}
+            )
         elif polls > 2:
             pytest.fail("Committed old-turn edit was not emitted")
 
@@ -224,7 +227,9 @@ async def test_recovery_index_does_not_invert_parent_part_writer_locks(processin
     try:
         async with db.async_session_factory() as direct:
             await direct.execute(select(ConversationPart.id).where(ConversationPart.id == part_id).with_for_update())
-            writer = asyncio.create_task(db.update_conversation_part(part_id, {"content": "canonical writer"}))
+            writer = asyncio.create_task(
+                ConversationPartStore(db).update_conversation_part(part_id, {"content": "canonical writer"})
+            )
             async with asyncio.timeout(5):
                 await canonical_update_started.wait()
                 # The canonical writer now holds the parent while waiting for our part.
@@ -420,7 +425,7 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
                 await session.execute(
                     update(ExecutionMetric).where(ExecutionMetric.id == metric_id).values(duration_ms=20)
                 )
-            await db.upsert_trace_phase_payloads(
+            await ConversationPartStore(db).upsert_trace_phase_payloads(
                 [TracePhasePayloadWrite(part_id=phase_id, payload={"output_data": {"trace": "current"}})]
             )
         elif polls > 2:
@@ -546,7 +551,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     )
     async with db.async_session_factory() as session, session.begin():
         session.add_all(rows)
-    await db.upsert_trace_phase_payloads(sidecars)
+    await ConversationPartStore(db).upsert_trace_phase_payloads(sidecars)
     projections, sidecar_reads, signatures, reference_reads = [], [], [], []
     execute = AsyncSession.execute
     reference_scan_rows = []
@@ -823,7 +828,9 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
             ]
         )
     payload = {"output_data": {"trace": "original trace value"}}
-    await db.upsert_trace_phase_payloads([TracePhasePayloadWrite(part_id=phase_response, payload=payload)])
+    await ConversationPartStore(db).upsert_trace_phase_payloads(
+        [TracePhasePayloadWrite(part_id=phase_response, payload=payload)]
+    )
     migration = importlib.import_module("migrations.versions.0417_recovery_trace_changes")
 
     def migrate(connection, operation):
@@ -838,7 +845,9 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     assert "original trace value" in json.dumps(initial["messages"])
     source = initial["_recovery_source"]
     before = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
-    await db.upsert_trace_phase_payloads([TracePhasePayloadWrite(part_id=phase_response, payload=payload)])
+    await ConversationPartStore(db).upsert_trace_phase_payloads(
+        [TracePhasePayloadWrite(part_id=phase_response, payload=payload)]
+    )
     assert (
         await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
     ).redis_generation == before.redis_generation
@@ -864,7 +873,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         pending = asyncio.create_task(anext(stream))
         async with asyncio.timeout(10):
             await waiting.wait()
-            await db.upsert_trace_phase_payloads(
+            await ConversationPartStore(db).upsert_trace_phase_payloads(
                 [TracePhasePayloadWrite(part_id=phase_response, payload={"output_data": {"trace": "new trace value"}})]
             )
             update = await pending
@@ -885,7 +894,9 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         )["recovery_changed"] is True
         removed = await get_conversation_recovery_source(db, conversation.id, updated)
         assert next(part for part in removed.hydrated_parts if part.id == phase_response).output_data is None
-        await db.upsert_trace_phase_payloads([TracePhasePayloadWrite(part_id=phase_response, payload=payload)])
+        await ConversationPartStore(db).upsert_trace_phase_payloads(
+            [TracePhasePayloadWrite(part_id=phase_response, payload=payload)]
+        )
         restored = await get_conversation_recovery_source(db, conversation.id, removed)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(delete(ConversationPart).where(ConversationPart.id == phase_response))
@@ -898,7 +909,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         cascaded = await get_conversation_recovery_source(db, conversation.id, restored)
         assert phase_response not in cascaded.parts and phase_response not in cascaded.trace_references
         primary_before = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
-        assert await db.update_conversation_part(user, {"content": "Edited question"})
+        assert await ConversationPartStore(db).update_conversation_part(user, {"content": "Edited question"})
         primary_after = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
         assert primary_after.redis_generation == primary_before.redis_generation + 1
     finally:

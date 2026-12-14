@@ -62,6 +62,7 @@ from framework.services import agent_chat_runtime
 from framework.services.access_control_service import (
     verify_conversation_access,
 )
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root
@@ -89,7 +90,7 @@ async def _seeded_agent(fresh_database_instance):
     db = await get_database()
     if await db.get_agent(_AGENT_ID) is None:
         now = utc_now_naive()
-        await db.create_agent(
+        await AgentCatalogStore(db).create_agent(
             AgentConfig(
                 id=_AGENT_ID,
                 name=_AGENT_ID,
@@ -103,7 +104,7 @@ async def _seeded_agent(fresh_database_instance):
             )
         )
     yield
-    await db.delete_agent(_AGENT_ID)
+    await AgentCatalogStore(db).delete_agent(_AGENT_ID)
 
 
 async def _create_in_flight_workflow_conversation(

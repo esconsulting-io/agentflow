@@ -43,6 +43,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import executable_approval
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
@@ -197,7 +198,7 @@ async def test_delegation_uses_child_configuration_despite_parent_model_and_reti
     saved_metadata = research.metadata
     effort = "high"
     try:
-        await db.update_agent(
+        await AgentCatalogStore(db).update_agent(
             research.id,
             {
                 "llm_config": {"model": _CHOSEN_MODEL, "reasoning": {"mode": "effort", "effort": effort}},
@@ -224,7 +225,7 @@ async def test_delegation_uses_child_configuration_despite_parent_model_and_reti
         assert "requested_model" not in response.extra_metadata
         assert "requested_reasoning_effort" not in response.extra_metadata
     finally:
-        await db.update_agent(research.id, {"llm_config": saved_config, "metadata": saved_metadata})
+        await AgentCatalogStore(db).update_agent(research.id, {"llm_config": saved_config, "metadata": saved_metadata})
 
 
 @pytest.mark.parametrize(

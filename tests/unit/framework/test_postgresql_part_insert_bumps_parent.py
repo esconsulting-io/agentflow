@@ -29,6 +29,7 @@ from sqlalchemy.dialects import postgresql
 
 from framework.database.base import ConversationPartData
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.services.conversation_part_store import ConversationPartStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -333,7 +334,7 @@ async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pyt
         content="hello",
         status="completed",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1, f"Expected exactly one parent bump, captured: {captured}"
@@ -371,7 +372,7 @@ async def test_create_user_message_part_bumps_last_message_at():
         content="hi there",
         started_at=datetime(2026, 5, 14, 9, 0, tzinfo=timezone.utc),
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -393,7 +394,7 @@ async def test_create_history_compaction_part_bumps_structural_version():
         extra_metadata={"trigger_type": "history_compaction"},
     )
 
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     assert len(_append_seq_executes(captured)) == 1
     assert len(_structural_version_executes(captured)) == 1
@@ -414,7 +415,7 @@ async def test_create_conversation_part_with_attachments_flushes_part_before_lin
         started_at=datetime(2026, 6, 9, 13, 30, tzinfo=timezone.utc),
     )
 
-    await db.create_conversation_part_with_attachments(part, ["file_1"])
+    await ConversationPartStore(db).create_conversation_part_with_attachments(part, ["file_1"])
 
     ops = [entry["op"] for entry in captured]
     assert ops.index("add") < ops.index("flush")
@@ -439,7 +440,7 @@ async def test_create_agent_text_part_bumps_last_message_at():
         call_id="call_x",
         root_call_id="call_x",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -459,7 +460,7 @@ async def test_create_agent_reasoning_part_does_not_bump_last_message_at():
         seq=2,
         content="thinking about it...",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -479,7 +480,7 @@ async def test_create_system_event_part_does_not_bump_last_message_at():
         seq=3,
         content="<event>artifact refreshed</event>",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -501,7 +502,7 @@ async def test_create_agent_text_in_sub_agent_scope_does_not_bump_last_message_a
         parent_call_id="parent_call_xyz",
         root_call_id="root_call_xyz",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -522,7 +523,7 @@ async def test_create_hidden_user_part_does_not_bump_last_message_at():
         content="parent-agent injected query",
         extra_metadata={"injected": True, "source": "parent_agent"},
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -537,7 +538,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
-    await db.complete_execution_part_atomic(
+    await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id="call_1",
         response_part_id="call_1__response",
         request_updates={"status": "completed"},
@@ -583,7 +584,7 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
-    await db.complete_execution_part_atomic(
+    await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id="call_replaced",
         response_part_id="call_replaced__response",
         request_updates={"status": "completed"},
@@ -616,7 +617,7 @@ async def test_complete_execution_part_atomic_preserves_existing_response_seq_on
         },
     )
 
-    await db.complete_execution_part_atomic(
+    await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id=request_row.id,
         response_part_id=response_row.id,
         request_updates={"status": "completed"},
@@ -656,7 +657,7 @@ async def test_complete_execution_part_atomic_bumps_structure_for_changed_replay
         },
     )
 
-    await db.complete_execution_part_atomic(
+    await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id=request_row.id,
         response_part_id=response_row.id,
         request_updates={"status": "completed"},
@@ -685,7 +686,7 @@ async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_re
         },
     )
 
-    result = await db.complete_execution_part_atomic(
+    result = await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id=request_row.id,
         response_part_id=response_row.id,
         request_updates={"status": "completed"},
@@ -726,7 +727,7 @@ async def test_complete_execution_part_atomic_rejects_bad_response_seq_on_retry(
     )
 
     with pytest.raises(ValueError, match="seq must be an int"):
-        await db.complete_execution_part_atomic(
+        await ConversationPartStore(db).complete_execution_part_atomic(
             request_part_id=request_row.id,
             response_part_id=response_row.id,
             request_updates={"status": "completed"},
@@ -743,7 +744,7 @@ async def test_complete_execution_part_atomic_rejects_string_completed_at():
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
     with pytest.raises(ValueError, match="completed_at must be a datetime"):
-        await db.complete_execution_part_atomic(
+        await ConversationPartStore(db).complete_execution_part_atomic(
             request_part_id=request_row.id,
             response_part_id="call_bad_timestamp__response",
             request_updates={"status": "completed", "completed_at": "2026-04-26T12:30:00"},
@@ -755,7 +756,7 @@ async def test_reserve_conversation_part_seq_block_rejects_non_integer_block_siz
     db = make_postgresql_db()
 
     with pytest.raises(ValueError, match="block_size must be an integer"):
-        await db.reserve_conversation_part_seq_block("conv_atomic", block_size=True)
+        await ConversationPartStore(db).reserve_conversation_part_seq_block("conv_atomic", block_size=True)
 
 
 async def test_update_conversation_part_can_bump_parent_updated_at():
@@ -766,7 +767,7 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_1",
         {"content": "new checkpoint", "status": "completed"},
         bump_conversation_activity=True,
@@ -795,7 +796,7 @@ async def test_update_conversation_part_rejects_unknown_update_key():
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
     with pytest.raises(ValueError, match="Unknown conversation part update field 'statuz'"):
-        await db.update_conversation_part("part_1", {"statuz": "completed"})
+        await ConversationPartStore(db).update_conversation_part("part_1", {"statuz": "completed"})
 
 
 def test_apply_updates_rejects_unknown_update_key():
@@ -837,7 +838,7 @@ async def test_update_conversation_part_visible_part_bumps_last_message_at():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "seg_visible",
         {"content": "final reply", "status": "completed"},
         bump_conversation_activity=True,
@@ -856,7 +857,7 @@ async def test_update_tool_request_part_does_not_bump_last_message_at():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "call_tool",
         {"output_data": {"progress": 0.5}},
         bump_conversation_activity=True,
@@ -873,7 +874,7 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_1",
         {"content": "stream checkpoint", "status": "streaming"},
         bump_conversation_activity=False,
@@ -895,7 +896,7 @@ async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_stream",
         {
             "content": "partial",
@@ -925,7 +926,7 @@ async def test_terminal_stream_checkpoint_keeps_structural_version_when_content_
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_terminal",
         {
             "content": "final reply",
@@ -956,7 +957,7 @@ async def test_unknown_extra_metadata_key_bumps_structural_version():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_unknown_meta",
         {
             "content": "final reply",
@@ -979,7 +980,7 @@ async def test_operational_extra_metadata_keys_keep_the_structural_snapshot():
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_ops_meta",
         {
             "content": "final reply",
@@ -1007,7 +1008,7 @@ async def test_terminal_stream_checkpoint_replacement_still_bumps_structural_ver
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_terminal_replace",
         {"content": "final reply", "status": "completed"},
         bump_conversation_activity=True,
@@ -1026,14 +1027,14 @@ async def test_stream_checkpoint_then_worker_restart_completion_does_not_rebump_
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_restart",
         {"content": "partial", "status": "streaming"},
         bump_conversation_activity=True,
         bump_replay_version=False,
         bump_structural_version=False,
     )
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "part_restart",
         {"content": "partial", "status": "completed"},
         bump_conversation_activity=True,
@@ -1085,7 +1086,7 @@ async def test_create_conversation_part_uses_greatest_monotonic_clamp():
         seq=1,
         content="hi",
     )
-    await db.create_conversation_part(part)
+    await ConversationPartStore(db).create_conversation_part(part)
 
     bumps = _bump_executes(captured)
     assert len(bumps) == 1
@@ -1122,7 +1123,7 @@ async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_me
     # Moderation flips ui_hidden=True after the original visible bump
     # already landed. ``setattr`` mutates the ORM row, and the
     # post-setattr visibility check resolves False.
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "seg_moderated",
         {"extra_metadata": {"ui_hidden": True}},
         bump_conversation_activity=True,
@@ -1167,7 +1168,7 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
-    await db.update_conversation_part(
+    await ConversationPartStore(db).update_conversation_part(
         "seg_unhidden",
         unhide_update,
         bump_conversation_activity=True,
@@ -1193,7 +1194,7 @@ async def test_update_conversation_part_rejects_none_extra_metadata():
     db._async_session_factory = _SessionFactory(captured, part_row=part_row)
 
     with pytest.raises(ValueError, match="extra_metadata must be a JSON object"):
-        await db.update_conversation_part(
+        await ConversationPartStore(db).update_conversation_part(
             "seg_none_meta",
             {"extra_metadata": None},
             bump_conversation_activity=True,
@@ -1228,7 +1229,7 @@ async def test_part_write_wakes_streams_after_releasing_the_db_session(monkeypat
         content="hello",
         status="completed",
     )
-    created = await db.create_conversation_part(part)
+    created = await ConversationPartStore(db).create_conversation_part(part)
 
     assert created.id == "part_order_1"
     assert order == ["notify:conv_order"]
@@ -1248,7 +1249,7 @@ async def test_part_update_wakes_streams_after_releasing_the_db_session(monkeypa
 
     _observe_stream_wakes(monkeypatch, _notify)
 
-    await db.update_conversation_part("part_update_1", {"status": "completed"})
+    await ConversationPartStore(db).update_conversation_part("part_update_1", {"status": "completed"})
 
     ops = [entry["op"] for entry in captured if entry["op"] in {"commit", "session_exit", "notify"}]
     assert ops == ["commit", "session_exit", "notify"]
@@ -1276,7 +1277,7 @@ async def test_execution_completion_wakes_streams_after_releasing_the_db_session
 
     _observe_stream_wakes(monkeypatch, _notify)
 
-    await db.complete_execution_part_atomic(
+    await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id="call_wake",
         response_part_id="call_wake__response",
         request_updates={"status": "completed"},
@@ -1307,7 +1308,7 @@ async def test_execution_completion_does_not_wake_streams_when_nothing_was_updat
 
     _observe_stream_wakes(monkeypatch, _notify)
 
-    result = await db.complete_execution_part_atomic(
+    result = await ConversationPartStore(db).complete_execution_part_atomic(
         request_part_id="call_missing",
         response_part_id="call_missing__response",
         request_updates={"status": "completed"},

@@ -21,6 +21,7 @@ from framework.observability.usage_context import (
     RESERVED_USAGE_AGENT_NAMES,
     SYSTEM_USAGE_AGENT_NAME,
 )
+from framework.services.agent_catalog_store import AgentCatalogStore
 
 
 class _RecordingSession:
@@ -107,7 +108,7 @@ async def test_create_agent_rejects_reserved_usage_name(reserved):
     row is staged or committed when the name is rejected."""
     catalog = _Catalog()
     with pytest.raises(ValueError, match="reserved"):
-        await catalog.create_agent(_config(reserved))
+        await AgentCatalogStore(catalog).create_agent(_config(reserved))
     assert catalog.session.added == []
     assert catalog.session.lock_keys == []
     assert catalog.session.committed is False
@@ -130,7 +131,7 @@ async def test_update_agent_rejects_renaming_to_reserved_usage_name(reserved):
     catalog = _Catalog(existing)
 
     with pytest.raises(ValueError, match="reserved"):
-        await catalog.update_agent(existing.id, {"name": reserved})
+        await AgentCatalogStore(catalog).update_agent(existing.id, {"name": reserved})
 
     assert catalog.session.committed is False
 

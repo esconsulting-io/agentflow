@@ -7,7 +7,7 @@ source agent or on its fork in the caller's transaction.
 
 from collections.abc import Awaitable, Callable, Mapping
 import json
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 import uuid
 from uuid import UUID, uuid4
 
@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
+from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
@@ -63,10 +64,10 @@ from framework.models.evaluation_lab import (
 )
 from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     PrivateToolAssignmentError,
-    attach_agent_resource_with_required_tools,
     lock_catalog_resource_assignments,
 )
 from framework.services.catalog_audit_service import record_catalog_mutation
@@ -196,7 +197,7 @@ async def _state(
 
 async def _locked_agent(db, session: AsyncSession, agent_id: str, principal: AuthenticatedPrincipal):
     """The source agent, locked; ``principal`` must be allowed to change it under the owner rule."""
-    await db.lock_agent_model_policy_in_session(session)
+    await lock_agent_model_policy_in_session(session)
     await acquire_locks(session, [agent_lock_key(agent_id)])
     agent = await db.get_agent(agent_id, session=session, for_update=True)
     if agent is None or not agent.is_active:
@@ -212,7 +213,7 @@ async def _write_settings(db, session, agent, settings: RetainedSourceSettings, 
     current = RetainedSourceSettings(**{key: getattr(agent, key) for key in RetainedSourceSettings.model_fields})
     old_settings = current.model_dump(mode="python")
     changes = {key: value for key, value in settings.model_dump(mode="python").items() if value != old_settings[key]}
-    await db._update_agent_in_session(
+    await AgentCatalogStore(db)._update_agent_in_session(
         session,
         agent.id,
         changes,
@@ -419,10 +420,19 @@ def _assignment_changes(
     return {kind: sorted(ids) for kind, ids in selected.items() if ids is not None and set(ids) != set(current[kind])}
 
 
+class _AssignmentSelections(TypedDict, total=False):
+    tool_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
+    kb_ids: list[str]
+
+
 async def _replace_assignments(db, session: AsyncSession, agent_id: str, changes: dict[str, list[str]]) -> None:
     selections = {"kb_ids" if kind == "knowledge_base_ids" else kind: ids for kind, ids in changes.items()}
     try:
-        await db.replace_agent_assignments_in_session(session, agent_id, **selections)
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent_id, **cast(_AssignmentSelections, selections)
+        )
     except (InvalidToolAssignmentsError, PrivateToolAssignmentError) as exc:
         raise SourceChangeConflict(str(exc)) from exc
 
@@ -513,13 +523,13 @@ async def _restore_guardrails(
         if instance == applied.get(slug):
             continue
         if instance is None:
-            await db.unassign_guardrail(agent_id, slug, session=session)
+            await AgentCatalogStore(db).unassign_guardrail(agent_id, slug, session=session)
             continue
-        if not await db.assign_guardrail_in_session(
+        if not await AgentCatalogStore(db).assign_guardrail_in_session(
             session, agent_id, instance.guardrail_id, assigned_by=actor_user_id
         ):
             raise SourceChangeConflict(f"Guardrail '{slug}' can no longer be restored")
-        await db.update_agent_guardrail_instance_in_session(
+        await AgentCatalogStore(db).update_agent_guardrail_instance_in_session(
             session,
             agent_id,
             slug,
@@ -1009,17 +1019,18 @@ async def _save(
     ):
         if assigned := sorted(before[table].keys() & set(change.add)):
             raise ValueError(f"Cannot add {label} the agent already has: {assigned}")
-    await detach("skills", "agent_skills", requested.skills, db.unassign_skill)
+    catalog = AgentCatalogStore(db)
+    await detach("skills", "agent_skills", requested.skills, catalog.unassign_skill)
     for skill in requested.skills.unsaved:
         await _save_skill(session, agent_id, skill)
     await attach("skill", [*requested.skills.add, *(unsaved_skill_id(agent_id, s) for s in requested.skills.unsaved)])
-    await detach("artifact types", "agent_artifacts", requested.artifact_types, db.unassign_artifact)
+    await detach("artifact types", "agent_artifacts", requested.artifact_types, catalog.unassign_artifact)
     await attach("artifact", requested.artifact_types.add)
-    await detach("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases, db.unassign_knowledge_base)
+    await detach("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases, catalog.unassign_knowledge_base)
     await attach("knowledge_base", requested.knowledge_bases.add)
     for tool_id in requested.tools.add:
-        await db.assign_tool_to_agent(agent_id, tool_id, session=session)
-    await detach("tools", "agent_tools", requested.tools, db.unassign_tool_from_agent)
+        await catalog.assign_tool_to_agent(agent_id, tool_id, session=session)
+    await detach("tools", "agent_tools", requested.tools, catalog.unassign_tool_from_agent)
     await _save_guardrails(db, session, agent_id, requested, guardrails, updated_by=updated_by)
 
 
@@ -1062,7 +1073,7 @@ async def _save_guardrails(
     updated_by: str,
 ) -> None:
     for slug in requested.guardrails.remove:
-        if not await db.unassign_guardrail(agent_id, slug, session=session):
+        if not await AgentCatalogStore(db).unassign_guardrail(agent_id, slug, session=session):
             raise ValueError(f"Cannot remove guardrails the agent does not have: ['{slug}']")
     for prepared in guardrails:
         try:

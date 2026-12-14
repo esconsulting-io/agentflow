@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.extensions.registry import extension_registry
+from framework.content_sources.registry import extension_registry
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 
 # Router for settings endpoints

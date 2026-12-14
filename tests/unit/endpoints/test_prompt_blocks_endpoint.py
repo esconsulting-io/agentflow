@@ -184,6 +184,7 @@ def fake_db(monkeypatch):
     async def _get_database():
         return db
 
+    monkeypatch.setattr(prompt_blocks_endpoint, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
     monkeypatch.setattr(prompt_blocks_endpoint, "PromptStore", lambda db: db)
     monkeypatch.setattr(prompt_blocks_endpoint, "record_catalog_mutation", AsyncMock())

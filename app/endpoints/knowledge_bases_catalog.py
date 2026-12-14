@@ -36,7 +36,7 @@ from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
@@ -145,7 +145,7 @@ async def _unassign_knowledge_base(
     kb_id = str(knowledge_base_id)
     await get_authorized_kb_from_database(kb_id, current_user, request=request, management=True)
     try:
-        removed = await (await get_database()).unassign_knowledge_base(agent.id, kb_id)
+        removed = await AgentCatalogStore(await get_database()).unassign_knowledge_base(agent.id, kb_id)
     except RequiredResourceError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.KNOWLEDGE_BASE_ASSIGNMENT_CONFLICT, str(exc)) from exc
     if removed:

@@ -42,6 +42,7 @@ async def main():
         from framework.context.tool_context import get_auth_principal
         from framework.database.connection import get_database, health_check_database
         from framework.database.conversation_store import ConversationStore
+        from framework.services.agent_catalog_store import AgentCatalogStore
 
         db_healthy = await health_check_database()
         if db_healthy:
@@ -108,14 +109,14 @@ async def main():
                 updated_at=utc_now_naive(),
             )
 
-            await db.create_agent(test_agent)
+            await AgentCatalogStore(db).create_agent(test_agent)
             retrieved_agent = await db.get_agent("test-validation-agent")
 
             if retrieved_agent and retrieved_agent.id == "test-validation-agent":
                 print("    ✅ Agent CRUD operations work")
 
                 # Clean up test data
-                await db.delete_agent("test-validation-agent")
+                await AgentCatalogStore(db).delete_agent("test-validation-agent")
             else:
                 print("    ❌ Agent retrieval failed")
                 return 1
@@ -139,7 +140,7 @@ async def main():
     print("Testing agent loading from database...")
     try:
         # Test loading agents directly from database
-        agents = await db.list_agents(active_only=True, limit=10)
+        agents = await AgentCatalogStore(db).list_agents(active_only=True, limit=10)
         print(f"  ✅ Loaded {len(agents)} agents from database")
 
         if agents:

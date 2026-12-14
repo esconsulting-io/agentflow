@@ -31,6 +31,27 @@ if TYPE_CHECKING:
         register_scoped_budget_definition_validator,
         register_scoped_budget_funding_resolver,
     )
+    from framework.evals.environments import (
+        EvalEnvironmentArgumentPhase,
+        EvalEnvironmentArgumentRequest,
+        EvalEnvironmentAttemptPhase,
+        EvalEnvironmentAttemptPreparer,
+        EvalEnvironmentAttemptRequest,
+        EvalEnvironmentAttemptResources,
+        EvalEnvironmentAttemptVerifier,
+        EvalEnvironmentContribution,
+        EvalEnvironmentDataset,
+        EvalEnvironmentError,
+        EvalEnvironmentInteractionHandler,
+        EvalEnvironmentInteractionOutcome,
+        EvalEnvironmentInteractionRequest,
+        EvalEnvironmentJudgeAttemptPreparer,
+        EvalEnvironmentJudgeAttemptRequest,
+        EvalEnvironmentKeyResolver,
+        EvalEnvironmentMetadataSubjectResolver,
+        EvalEnvironmentReferenceGuidance,
+        EvalEnvironmentReferenceGuidanceProvider,
+    )
     from framework.execution.delegation_event_contract import DelegatedExecutionTarget, DelegationEventConflict
     from framework.execution.runtime_session_tokens import RuntimeSessionError
     from framework.extensions.contracts import (
@@ -62,27 +83,6 @@ if TYPE_CHECKING:
         register_tool_runtime_policy,
     )
     from framework.extensions.eval_environment_registry import register_eval_environment
-    from framework.extensions.eval_environments import (
-        EvalEnvironmentArgumentPhase,
-        EvalEnvironmentArgumentRequest,
-        EvalEnvironmentAttemptPhase,
-        EvalEnvironmentAttemptPreparer,
-        EvalEnvironmentAttemptRequest,
-        EvalEnvironmentAttemptResources,
-        EvalEnvironmentAttemptVerifier,
-        EvalEnvironmentContribution,
-        EvalEnvironmentDataset,
-        EvalEnvironmentError,
-        EvalEnvironmentInteractionHandler,
-        EvalEnvironmentInteractionOutcome,
-        EvalEnvironmentInteractionRequest,
-        EvalEnvironmentJudgeAttemptPreparer,
-        EvalEnvironmentJudgeAttemptRequest,
-        EvalEnvironmentKeyResolver,
-        EvalEnvironmentMetadataSubjectResolver,
-        EvalEnvironmentReferenceGuidance,
-        EvalEnvironmentReferenceGuidanceProvider,
-    )
     from framework.extensions.request_profiles import (
         RequestUserProfile,
         RequestUserProfileProvider,
@@ -102,6 +102,7 @@ if TYPE_CHECKING:
         register_workflow_event_provider,
     )
     from framework.identity.principal import PrincipalRef
+    from framework.integration_subject import SharedIntegrationSubject
     from framework.integrations.manifests import (
         IntegrationAgentBinding,
         IntegrationField,
@@ -138,7 +139,6 @@ if TYPE_CHECKING:
         SharedIntegrationGrantResult,
         SharedIntegrationProvider,
         SharedIntegrationProviderUnavailableError,
-        SharedIntegrationSubject,
         parse_shared_integration_grant_result,
         register_shared_integration_provider,
     )
@@ -367,8 +367,9 @@ _EXPORT_MODULES: dict[str, str] = {
             "EvalEnvironmentReferenceGuidance",
             "EvalEnvironmentReferenceGuidanceProvider",
         ],
-        "framework.extensions.eval_environments",
+        "framework.evals.environments",
     ),
+    "SharedIntegrationSubject": "framework.integration_subject",
     **dict.fromkeys(["register_eval_environment"], "framework.extensions.eval_environment_registry"),
     **dict.fromkeys(
         ["RequestUserProfile", "RequestUserProfileProvider", "register_request_user_profile_provider"],
@@ -434,7 +435,6 @@ _EXPORT_MODULES: dict[str, str] = {
             "SharedIntegrationGrantResult",
             "SharedIntegrationProvider",
             "SharedIntegrationProviderUnavailableError",
-            "SharedIntegrationSubject",
             "parse_shared_integration_grant_result",
             "register_shared_integration_provider",
         ],

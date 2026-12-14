@@ -25,6 +25,7 @@ from framework.services import (
     outbox_handlers,  # noqa: F401 - registers HANDLER_CLEANUP_DELETED_CONVERSATIONS
     outbox_service,
 )
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id
@@ -211,13 +212,13 @@ async def test_tool_assignment_bulk_cost_and_override_semantics(processing_tenan
         for selected in [ids[:1], ids]:
             async with db.async_session_factory() as session, session.begin():
                 before = len(counts)
-                await db.assign_tool_to_agents(
+                await AgentCatalogStore(db).assign_tool_to_agents(
                     selected, str(tool_id), session=session, overrides={"execution_timeout": 60}
                 )
                 budgets.append(len(counts) - before)
         assert budgets[0] == budgets[1]
         async with db.async_session_factory() as session, session.begin():
-            await db.assign_tool_to_agents(ids, str(tool_id), session=session)
+            await AgentCatalogStore(db).assign_tool_to_agents(ids, str(tool_id), session=session)
         async with db.async_session_factory() as session:
             rows = (await session.execute(sa.select(AgentTools).where(AgentTools.tool_id == tool_id))).scalars().all()
             assert {row.agent_id for row in rows} == set(ids)
@@ -228,7 +229,9 @@ async def test_tool_assignment_bulk_cost_and_override_semantics(processing_tenan
         # A missing target must roll back all updates in the caller's transaction.
         with pytest.raises(ValueError, match="agent not found"):
             async with db.async_session_factory() as session, session.begin():
-                await db.assign_tool_to_agents([*ids, str(uuid4())], str(tool_id), session=session, overrides={})
+                await AgentCatalogStore(db).assign_tool_to_agents(
+                    [*ids, str(uuid4())], str(tool_id), session=session, overrides={}
+                )
         async with db.async_session_factory() as session:
             assert (await session.scalars(sa.select(AgentTools.config).where(AgentTools.tool_id == tool_id))).all() == [
                 {"execution_timeout": 60}

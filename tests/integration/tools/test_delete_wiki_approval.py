@@ -34,6 +34,7 @@ from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
@@ -141,7 +142,7 @@ async def _opt_out_of_approval(delete_wiki_tenant: Tenant) -> None:
         async with db.async_session_factory() as session:
             tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name = 'delete_wiki'"))
         assert tool_id is not None
-        assert await db.assign_tool_to_agent(
+        assert await AgentCatalogStore(db).assign_tool_to_agent(
             delete_wiki_tenant.main_agent_id, str(tool_id), {"require_approval": False}
         )
 

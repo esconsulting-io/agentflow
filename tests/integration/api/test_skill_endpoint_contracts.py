@@ -20,6 +20,7 @@ from sqlalchemy import text
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 from framework.skills.defaults import scan_skill_root, skill_id_for
@@ -78,7 +79,7 @@ def _member():
 async def _create_agent() -> tuple[str, str]:
     """A user agent with a UUID id, as the API creates them; returns ``(id, name)``."""
     agent_id, name = str(uuid4()), f"SkillContract{uuid4().hex}"
-    await (await get_database()).create_agent(
+    await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(id=agent_id, name=name, description="Skill contract agent", is_system_agent=False)
     )
     return agent_id, name

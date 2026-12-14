@@ -23,6 +23,8 @@ from agents import register_agent_implementations
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.conversation_store import ConversationStore
+from framework.services.agent_catalog_store import AgentCatalogStore
+from framework.services.conversation_part_store import ConversationPartStore
 
 register_agent_implementations()
 
@@ -64,7 +66,7 @@ async def seed_database():
         print("Verifying default agents from migration 002...")
 
         # Load existing agents from database (created by migration)
-        existing_agents = await db.list_agents()
+        existing_agents = await AgentCatalogStore(db).list_agents()
         {agent.name: agent for agent in existing_agents}
 
         print(f"  Found {len(existing_agents)} agents in database:")
@@ -149,7 +151,7 @@ async def seed_database():
 
             for p in parts:
                 try:
-                    await db.create_conversation_part(p)
+                    await ConversationPartStore(db).create_conversation_part(p)
                     print(f"  ✓ Created part (seq={p.seq}, type={p.part_type}) in {conv.title}")
                 except (ValueError, RuntimeError, OSError) as e:
                     print(f"  ⚠ Part may already exist: {e}")

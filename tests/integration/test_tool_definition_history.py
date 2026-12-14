@@ -23,6 +23,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import AdminAuditEvent, ToolDefinitionVersion
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tool_service import ToolService
 from framework.tools.history import tool_definition_document
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
@@ -82,7 +83,9 @@ async def test_tool_history_restores_source_without_rewinding_policy_credentials
     db = await get_database()
     monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
     agent_id = str(uuid4())
-    await db.create_agent(AgentConfig(id=agent_id, name="HistoryAgent" + uuid4().hex, is_system_agent=False))
+    await AgentCatalogStore(db).create_agent(
+        AgentConfig(id=agent_id, name="HistoryAgent" + uuid4().hex, is_system_agent=False)
+    )
     get_key_provider.cache_clear()
     async with tenant_context(owner.tenant_name), db.async_session_factory() as session:
         await save_workspace_api_key(

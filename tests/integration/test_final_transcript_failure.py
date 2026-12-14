@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from framework.database.connection import get_async_session
 from framework.execution.recording import ExecutionService
 from framework.llm.providers import litellm_transport
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import (
@@ -117,7 +118,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
             )
         )
     database = await get_database()
-    await database.assign_tool_to_agent(agent_id, str(tool.id))
+    await AgentCatalogStore(database).assign_tool_to_agent(agent_id, str(tool.id))
     await shared.get_agent_registry().invalidate_cache(agent_id)
 
     plain_provider = litellm_transport.litellm.aresponses

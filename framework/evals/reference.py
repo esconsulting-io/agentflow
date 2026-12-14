@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import EvalEnvironmentError, EvalEnvironmentReferenceGuidance
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import EvalEnvironmentError, EvalEnvironmentReferenceGuidance
 from framework.utils.datetime_utils import utc_now_aware
 
 CORE_EVAL_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)

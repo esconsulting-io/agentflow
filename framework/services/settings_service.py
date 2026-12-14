@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as app_settings
+from framework.chat_background_css import validate_chat_background_css
+from framework.content_sources.registry import extension_registry
 from framework.database.connection import get_database, require_current_tenant
 from framework.database.user_settings_store import UserSettingsStore
-from framework.extensions.registry import extension_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
     DEFAULT_PERSONALIZATION,
@@ -23,7 +24,6 @@ from framework.personalization import (
 )
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
 from framework.security.redaction import exception_log_data
-from framework.services.chat_background_css import validate_chat_background_css
 from framework.services.tenant_config_service import get_tenant_chat_settings, update_tenant_chat_settings
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.json_types import JsonObject

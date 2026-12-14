@@ -65,6 +65,7 @@ from framework.prompts.catalog import build_agent_prompt_block_catalog, default_
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.security.redaction import exception_log_data
 from framework.services import brand_profile_service
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.brand_profile_service import validate_brand_rendering
 from framework.services.execution_locks import acquire_locks, agent_lock_key
@@ -677,13 +678,13 @@ async def _grant_default_resources(
             {"names": sorted(agent_names)},
         )
         agent_ids = _system_agent_ids_by_name(rows)
-    await db.assign_default_resources_if_absent(
+    await AgentCatalogStore(db).assign_default_resources_if_absent(
         skill_assignments=_resolve_default_grants("skill", skill_grants, agent_ids),
         artifact_assignments=_resolve_default_grants("artifact", artifact_grants, agent_ids),
     )
 
     policies = extension_contribution_registry.resource_policies()
-    await db.apply_resource_assignment_exclusions(
+    await AgentCatalogStore(db).apply_resource_assignment_exclusions(
         skill_assignments=[
             (agent_name, skill_id_for(name))
             for (kind, name), policy in policies.items()

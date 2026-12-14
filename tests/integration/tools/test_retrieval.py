@@ -74,6 +74,7 @@ from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.models.kb_retrieval_options import KBRetrievalOptions
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -409,7 +410,7 @@ async def seeded(
                 (agent_ledger, (kb_ledger.id,)),
             ):
                 for kb_id in kbs:
-                    assert await db.assign_knowledge_base(agent_id, kb_id)
+                    assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb_id)
             document_id = await _document_id(kb_a.id)
             clear_context()
         yield Seeded(
@@ -1326,7 +1327,7 @@ async def test_omitted_limit_and_search_type_come_from_the_agents_retrieval_sett
     async with tenant_context(seeded.tenant):
         agent_id = await _create_agent("retrieval-settings")
         db = await get_database()
-        assert await db.assign_knowledge_base(agent_id, seeded.kb_ledger.id)
+        assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, seeded.kb_ledger.id)
         async with get_async_session() as session:
             await session.execute(
                 sa.update(Agent)
@@ -1393,7 +1394,7 @@ async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
             session.add(broken)
             await session.commit()
         db = await get_database()
-        assert await db.assign_knowledge_base(seeded.agent_x, str(broken.id))
+        assert await AgentCatalogStore(db).assign_knowledge_base(seeded.agent_x, str(broken.id))
         set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
         try:
             for timeout_seconds in (10.0, 0.0):

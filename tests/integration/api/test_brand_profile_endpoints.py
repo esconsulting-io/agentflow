@@ -471,7 +471,7 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
     from config import settings
     from framework import content_paths
     from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
-    from framework.extensions import registry as registries
+    from framework.content_sources import registry as registries
     from framework.first_party import BRAND_MODULE, default_content_roots
     from framework.skills.defaults import skill_id_for
     from framework.skills.skill import list_skills
@@ -579,7 +579,7 @@ async def test_independent_static_brand_survives_disabled_pack_and_template_refu
     from config import settings
     from framework import content_paths
     from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
-    from framework.extensions import registry
+    from framework.content_sources import registry
     from framework.first_party import default_content_roots
     from framework.first_party.brand import BrandUnavailableError
     from framework.services.brand_profile_service import is_managed_brand_skill

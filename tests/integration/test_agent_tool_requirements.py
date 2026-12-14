@@ -12,7 +12,7 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
 from framework.services.agent_tool_requirements import (
     REQUIREMENT_CONFIG_KEY,
@@ -133,7 +133,7 @@ async def tool_id(db, name):
 async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed(state):
     db, root, _ = state
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, root, tool_ids=[], kb_ids=[], skill_ids=[], artifact_ids=[]
         )
         await session.commit()
@@ -150,13 +150,13 @@ async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed
     await replace_agent_tools(db, root, [await tool_id(db, "get_cached_result")])
     assert (await assignments(db, root))["get_cached_result"].config == recovery.config
     with pytest.raises(RequiredToolError, match="required for Conversation history"):
-        await db.unassign_tool_from_agent(root, await tool_id(db, "get_cached_result"))
+        await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "get_cached_result"))
 
 
 async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt_outs(state):
     db, root, child = state
-    await db.assign_tool_to_agent(root, await tool_id(db, "stop_agent"))
-    await db.unassign_tool_from_agent(root, await tool_id(db, "message_agent"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "stop_agent"))
+    await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "message_agent"))
     await AgentConfigurationService.assign_sub_agent(root, child)
     rows = await assignments(db, root)
     assert rows["message_agent"].is_active is True
@@ -193,13 +193,13 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
             {"id": kb_id, "name": root},
         )
         await session.commit()
-    await db.assign_tool_to_agent(root, await tool_id(db, "search_web"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "search_web"))
     await attach_agent_resource_with_required_tools(db, root, resource_type="knowledge_base", resource_id=str(kb_id))
     await attach_agent_resource_with_required_tools(db, root, resource_type="skill", resource_id=str(skill_id))
     rows = await assignments(db, root)
     assert rows["retrieval"].config["_required_by"] == ["Knowledge bases", f"Skill: {root}"]
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, root, kb_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, root, kb_ids=[])
         await session.commit()
     rows = await assignments(db, root)
     assert rows["retrieval"].is_active is True
@@ -208,7 +208,7 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
     assert rows["read_kb_document"].config["_required_by"] == ["Tool: retrieval"]
     # Echoing the old effective catalog on the same save must not pin implicit tools.
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, root, skill_ids=[], tool_ids=[await tool_id(db, name) for name in rows]
         )
         await session.commit()
@@ -234,7 +234,7 @@ async def test_artifact_authoring_tools_are_managed_and_removed_with_the_last_ar
         ("system_default", ["Artifacts"])
     ] * 3
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, root, artifact_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, root, artifact_ids=[])
         await session.commit()
     assert set(authoring).isdisjoint(await assignments(db, root))
 
@@ -245,14 +245,14 @@ async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_
     await sync_agent_tool_requirements(db, agent_ids=[root])
     assert "create_artifact" not in await assignments(db, root)
 
-    await db.assign_tool_to_agent(root, await tool_id(db, "save_as_file"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "save_as_file"))
     creator = (await assignments(db, root))["create_artifact"]
     assert (creator.is_active, creator.assignment_source, creator.config["_required_by"]) == (
         True,
         "system_default",
         ["Tool: save_as_file"],
     )
-    await db.unassign_tool_from_agent(root, await tool_id(db, "save_as_file"))
+    await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "save_as_file"))
     assert "create_artifact" not in await assignments(db, root)
 
     template_id = uuid4()
@@ -272,7 +272,7 @@ async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_
     await attach_agent_resource_with_required_tools(db, root, resource_type="artifact", resource_id=str(template_id))
     assert (await assignments(db, root))["create_artifact"].config["_required_by"] == ["Artifact templates"]
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, root, artifact_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, root, artifact_ids=[])
         await session.commit()
     assert "create_artifact" not in await assignments(db, root)
 
@@ -341,18 +341,18 @@ async def test_planning_is_optional_and_its_updater_follows_assignment_lifecycle
     await sync_agent_tool_requirements(db, agent_ids=[root])
     assert "planning" not in await assignments(db, root)
     assert "update_artifact" not in await assignments(db, root)
-    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"))
     updater = (await assignments(db, root))["update_artifact"]
     assert updater.is_active is True
     assert updater.config["_required_by"] == ["Artifacts", "Skill: planning"]
     with pytest.raises(RequiredToolError, match="Artifacts, Skill: planning"):
-        await db.unassign_tool_from_agent(root, await tool_id(db, "update_artifact"))
-    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+        await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "update_artifact"))
+    await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "planning"))
     assert "update_artifact" not in await assignments(db, root)
-    await db.assign_tool_to_agent(root, await tool_id(db, "update_artifact"))
-    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "update_artifact"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"))
     # The generic editor has no plan-specific producer dependency.
-    await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+    await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "planning"))
     rows = await assignments(db, root)
     assert rows["update_artifact"].assignment_source == "user"
 
@@ -367,12 +367,12 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
             {"id": skill_id, "name": root},
         )
         await session.commit()
-    await db.assign_skill(root, skill_id)
+    await AgentCatalogStore(db).assign_skill(root, skill_id)
     rows = await assignments(db, root)
     assert rows["planning"].is_active is True
     assert rows["update_artifact"].is_active is True
     assert rows["update_artifact"].config["_required_by"] == ["Artifacts", "Skill: planning"]
-    await db.unassign_skill(root, skill_id)
+    await AgentCatalogStore(db).unassign_skill(root, skill_id)
     rows = await assignments(db, root)
     assert {"planning", "update_artifact", "load_skill"}.isdisjoint(rows)
 
@@ -396,11 +396,11 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, 
                 )
                 await session.commit()
             search_id = await tool_id(db, "search_web")
-            await db.unassign_tool_from_agent(managed[0], search_id)
-            await db.assign_tool_to_agent(explicit, search_id)
+            await AgentCatalogStore(db).unassign_tool_from_agent(managed[0], search_id)
+            await AgentCatalogStore(db).assign_tool_to_agent(explicit, search_id)
             for agent_id in agent_ids:
-                await db.assign_skill(agent_id, str(skill_id))
-            await db.assign_skill(shared, str(shared_id))
+                await AgentCatalogStore(db).assign_skill(agent_id, str(skill_id))
+            await AgentCatalogStore(db).assign_skill(shared, str(shared_id))
             if inactive:
                 async with db.async_session_factory() as session:
                     await session.execute(
@@ -445,7 +445,7 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, 
             with pytest.raises(AgentToolAuthorityError, match="search_web"):
                 await require_active_agent_tools(db, managed[0], ["search_web"])
             with pytest.raises(ValueError, match="Skill ids not found or inactive"):
-                await db.assign_skill(managed[0], str(skill_id))
+                await AgentCatalogStore(db).assign_skill(managed[0], str(skill_id))
         finally:
             async with db.async_session_factory() as session:
                 await session.execute(text("DELETE FROM agents WHERE id = ANY(:ids)"), {"ids": agent_ids})
@@ -483,27 +483,27 @@ async def test_artifact_archive_converges_shared_owners(state, inactive):
             )
             await session.commit()
         for agent_id in (root, explicit):
-            await db.assign_artifact(agent_id, str(artifact_id))
-        await db.assign_artifact(root, str(other_id))
-        await db.assign_tool_to_agent(explicit, loader_id)
+            await AgentCatalogStore(db).assign_artifact(agent_id, str(artifact_id))
+        await AgentCatalogStore(db).assign_artifact(root, str(other_id))
+        await AgentCatalogStore(db).assign_tool_to_agent(explicit, loader_id)
         if inactive:
-            await db.update_agent(root, {"is_active": False})
-            await db.update_agent(explicit, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(root, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(explicit, {"is_active": False})
         assert await CatalogWrites(db).archive_db_artifact(str(artifact_id), artifact_name) is True
         assert (await assignments(db, root))["load_artifact_spec"].is_active is True
         assert await CatalogWrites(db).archive_db_artifact(str(artifact_id), artifact_name) is False
         assert await CatalogWrites(db).archive_db_artifact(str(other_id), other_name) is True
         assert "load_artifact_spec" not in await assignments(db, root)
         if inactive:
-            await db.update_agent(root, {"is_active": True})
-            await db.update_agent(explicit, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(root, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(explicit, {"is_active": True})
         await require_active_agent_tools(db, root, ["get_cached_result"])
         assert (await assignments(db, explicit))["load_artifact_spec"].assignment_source == "user"
         assert set(await AgentAssignmentStore(db).get_artifacts(root)) == {str(artifact_id), str(other_id)}
         with pytest.raises(AgentToolAuthorityError, match="load_artifact_spec"):
             await require_active_agent_tools(db, root, ["load_artifact_spec"])
         with pytest.raises(ValueError, match="Artifact ids not found or inactive"):
-            await db.assign_artifact(root, str(artifact_id))
+            await AgentCatalogStore(db).assign_artifact(root, str(artifact_id))
     finally:
         async with db.async_session_factory() as session:
             await session.execute(
@@ -542,10 +542,12 @@ async def test_catalog_removal_waits_for_inflight_new_assignment_before_releasin
         async with db.async_session_factory() as writer:
             await writer.begin()
             if kind == "skill":
-                await db.assign_skill(root, str(resource_id), session=writer)
+                await AgentCatalogStore(db).assign_skill(root, str(resource_id), session=writer)
                 remove = ContentCatalogStore(db).delete_db_skill(str(resource_id))
             else:
-                await db.replace_agent_assignments_in_session(writer, root, artifact_ids=[str(resource_id)])
+                await AgentCatalogStore(db).replace_agent_assignments_in_session(
+                    writer, root, artifact_ids=[str(resource_id)]
+                )
                 remove = CatalogWrites(db).archive_db_artifact(str(resource_id), root)
             task = asyncio.create_task(remove)
             await asyncio.wait_for(requested.wait(), timeout=5)
@@ -606,11 +608,11 @@ async def test_bulk_default_resources_preserve_opt_outs_and_seed_with_flat_query
                 "artifact_assignments": [(key, str(artifact_id)) for key in all_agents],
             }
             try:
-                assert await db.assign_default_resources_if_absent(**bindings) == (count, count)
+                assert await AgentCatalogStore(db).assign_default_resources_if_absent(**bindings) == (count, count)
             finally:
                 event.remove(db.engine.sync_engine, "before_cursor_execute", record)
             counts.append(len(statements))
-            assert await db.assign_default_resources_if_absent(**bindings) == (0, 0)
+            assert await AgentCatalogStore(db).assign_default_resources_if_absent(**bindings) == (0, 0)
             assert await AgentAssignmentStore(db).get_skills_by_agent_ids(all_agents) == {
                 key: [str(skill_id)] if key != opted_out else [] for key in all_agents
             }
@@ -649,7 +651,8 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
             )
         )
     )
-    assign = db.assign_skill if kind == "skill" else db.assign_artifact
+    store = AgentCatalogStore(db)
+    assign = store.assign_skill if kind == "skill" else store.assign_artifact
     assignment_store = AgentAssignmentStore(db)
     get = assignment_store.get_skills if kind == "skill" else assignment_store.get_artifacts
     try:
@@ -666,10 +669,10 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
         for resource_id in ids:
             await assign(root, str(resource_id))
         await assign(explicit, str(ids[0]))
-        await db.assign_tool_to_agent(explicit, await tool_id(db, tool))
+        await AgentCatalogStore(db).assign_tool_to_agent(explicit, await tool_id(db, tool))
         if inactive:
-            await db.update_agent(root, {"is_active": False})
-            await db.update_agent(explicit, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(root, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(explicit, {"is_active": False})
             async with db.async_session_factory() as session:
                 assert root not in await get_agent_tool_requirements(session)
                 requested = await get_agent_tool_requirements(session, [root])
@@ -679,8 +682,8 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
         await toggle(str(ids[1]), False)
         assert tool not in await assignments(db, root)
         if inactive:
-            await db.update_agent(root, {"is_active": True})
-            await db.update_agent(explicit, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(root, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(explicit, {"is_active": True})
         await require_active_agent_tools(db, root, ["get_cached_result"])
         assert set(await get(root)) == {str(key) for key in ids}
         assert (await assignments(db, explicit))[tool].assignment_source == "user"
@@ -720,7 +723,7 @@ async def test_skill_requirement_edits_reconcile_all_consumers_atomically_with_f
             event.listen(db.engine.sync_engine, "before_cursor_execute", record)
             try:
                 async with db.async_session_factory() as session, session.begin():
-                    await db.assign_skill_to_agents(agents, skill_id, session=session)
+                    await AgentCatalogStore(db).assign_skill_to_agents(agents, skill_id, session=session)
                 assignment_counts.append(len(statements))
                 statements.clear()
                 if writer == "update":
@@ -772,7 +775,7 @@ async def test_requirement_edit_waits_for_new_creator_and_reconciles_its_committ
     try:
         async with db.async_session_factory() as writer:
             await writer.begin()
-            await db.assign_tool_to_agent(root, await tool_id(db, "planning"), session=writer)
+            await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"), session=writer)
             task = asyncio.create_task(
                 ContentCatalogStore(db).update_db_skill(row.id, required_tools=[*row.required_tools, "search_web"])
             )
@@ -804,7 +807,7 @@ async def test_requirement_edits_serialize_new_indirect_consumer_before_dependen
     custom = await ContentCatalogStore(db).create_db_skill(
         name=root, description="edit race", body="", created_by_user_id=None
     )
-    await db.assign_skill(root, custom["id"])
+    await AgentCatalogStore(db).assign_skill(root, custom["id"])
     async with db.async_session_factory() as session:
         planning = (
             await session.execute(text("SELECT id::text, required_tools FROM skills WHERE name='planning'"))
@@ -863,7 +866,7 @@ async def test_deleted_indirect_playbook_releases_tools_and_seed_restoration_con
         await ContentCatalogStore(db).update_db_skill(
             planning["id"], required_tools=[*planning["required_tools"], "search_web"]
         )
-        await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+        await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"))
         assert "search_web" in await assignments(db, root)
         assert await ContentCatalogStore(db).delete_db_skill(planning["id"])
         rows = await assignments(db, root)
@@ -896,7 +899,7 @@ async def test_artifact_seed_restoration_converges_existing_direct_owners(state)
     fields = {"description": "restore", "body": "", "label": "Restore", "icon": "description"}
     try:
         await ContentCatalogStore(db).upsert_db_artifact(id=artifact_id, name=name, **fields)
-        await db.assign_artifact(root, artifact_id)
+        await AgentCatalogStore(db).assign_artifact(root, artifact_id)
         assert "load_artifact_spec" in await assignments(db, root)
         assert await CatalogWrites(db).archive_db_artifact(artifact_id, name)
         assert "load_artifact_spec" not in await assignments(db, root)
@@ -918,11 +921,11 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
     skill = await ContentCatalogStore(db).create_db_skill(
         name=root, description="partial edit", body="", created_by_user_id=None
     )
-    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"))
     planning = await ContentCatalogStore(db).get_db_skill(name="planning", include_unavailable=True)
     locked, partial_ready = asyncio.Event(), asyncio.Event()
     real_locker = catalog.lock_catalog_resource_assignments
-    real_update = db.update_agent_configuration_in_session
+    real_update = AgentCatalogStore.update_agent_configuration_in_session
 
     async def pause_metadata(session, **kwargs):
         if kwargs.get("tool_names") == ["search_web"]:
@@ -935,7 +938,7 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
         return await real_update(*args, **kwargs)
 
     monkeypatch.setattr(catalog, "lock_catalog_resource_assignments", pause_metadata)
-    monkeypatch.setattr(db, "update_agent_configuration_in_session", release_metadata)
+    monkeypatch.setattr(AgentCatalogStore, "update_agent_configuration_in_session", release_metadata)
     writer = asyncio.create_task(ContentCatalogStore(db).update_db_skill(planning["id"], required_tools=["search_web"]))
     partial = None
     try:
@@ -979,9 +982,9 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         await session.commit()
     search = await tool_id(db, "search_web")
     planner = await tool_id(db, "planning")
-    await db.assign_tool_to_agent(root, planner, {"require_approval": True})
-    await db.assign_tool_to_agent(root, search)
-    await db.unassign_tool_from_agent(root, search)
+    await AgentCatalogStore(db).assign_tool_to_agent(root, planner, {"require_approval": True})
+    await AgentCatalogStore(db).assign_tool_to_agent(root, search)
+    await AgentCatalogStore(db).unassign_tool_from_agent(root, search)
 
     async def edit(skill_ids=None, *, description=None, tool_ids=None):
         changes = []
@@ -1069,11 +1072,11 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, root, _ = state
-    await db.update_agent(root, {"is_system_agent": False})
+    await AgentCatalogStore(db).update_agent(root, {"is_system_agent": False})
     skill = await ContentCatalogStore(db).create_db_skill(
         name=root, description="paused registration", body="", required_tools=["search_web"], created_by_user_id=None
     )
-    await db.assign_skill(root, skill["id"])
+    await AgentCatalogStore(db).assign_skill(root, skill["id"])
     await ContentCatalogStore(db).update_db_skill(skill["id"], available=False)
     admin = authenticated_principal_fixture(
         user_id="auth0|tenant-admin", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
@@ -1099,7 +1102,7 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
         app.dependency_overrides[get_current_user] = lambda: ordinary
         assert (await client.get(path, params={"include_unavailable": "true"})).status_code == 403
         app.dependency_overrides[get_current_user] = lambda: admin
-        await db.unassign_skill(root, skill["id"])
+        await AgentCatalogStore(db).unassign_skill(root, skill["id"])
         for available in (False, True):
             await ContentCatalogStore(db).update_db_skill(skill["id"], available=available)
             assert (await client.get(path)).json() == []
@@ -1112,19 +1115,19 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_explicit_sav
     db, root, _ = state
     async with db.async_session_factory() as session:
         planning_skill_id = await session.scalar(text("SELECT id::text FROM skills WHERE name = 'planning'"))
-    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    await db.assign_skill(root, planning_skill_id)
+    await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "planning"))
+    await AgentCatalogStore(db).assign_skill(root, planning_skill_id)
 
     # The planning tool still includes its playbook, so removing only the explicit skill is refused atomically.
     with pytest.raises(RequiredResourceError, match="tool 'planning'"):
-        await db.unassign_skill(root, planning_skill_id)
+        await AgentCatalogStore(db).unassign_skill(root, planning_skill_id)
     assert planning_skill_id in await AgentAssignmentStore(db).get_skills(root)
 
     # The explicit playbook requires the planning tool as well, so the pair is removed by one full save.
     with pytest.raises(RequiredToolError, match="Skill: planning"):
-        await db.unassign_tool_from_agent(root, await tool_id(db, "planning"))
+        await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "planning"))
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, root, tool_ids=[], skill_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, root, tool_ids=[], skill_ids=[])
         await session.commit()
     assert planning_skill_id not in await AgentAssignmentStore(db).get_skills(root)
     assert "planning" not in {name for name, row in (await assignments(db, root)).items() if row.is_active}
@@ -1148,7 +1151,9 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_explicit_sav
         await session.commit()
     try:
         async with db.async_session_factory() as session:
-            await db.replace_agent_assignments_in_session(session, root, artifact_ids=[str(retained_id), str(added_id)])
+            await AgentCatalogStore(db).replace_agent_assignments_in_session(
+                session, root, artifact_ids=[str(retained_id), str(added_id)]
+            )
             await session.commit()
         async with db.async_session_factory() as session:
             sources = dict(

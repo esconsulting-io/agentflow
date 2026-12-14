@@ -96,6 +96,7 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_C
         return {}
 
     monkeypatch.setattr(registry_module, "get_database", get_database)
+    monkeypatch.setattr(registry_module, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
     monkeypatch.setattr(catalog, "get_database", get_database)
     monkeypatch.setattr(agent_catalog_service, "get_database", get_database)

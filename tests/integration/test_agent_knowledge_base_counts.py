@@ -13,6 +13,7 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -270,18 +271,18 @@ async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_t
 
     live = [[kb_id], [kb_id], [agent_id], [kb_id], [kb_id]]
     # Assign through the catalog first so its tool-requirement convergence is in the baseline fingerprint.
-    assert await db.assign_knowledge_base(agent_id, kb_id)
+    assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb_id)
     assert await readers() == live
     live_flag, legacy, created_at = await stored()
     assert (live_flag, legacy) == (True, True)
     fingerprint = await configuration_fingerprint(agent_id, "kb-link-reader")
 
-    assert await db.unassign_knowledge_base(agent_id, kb_id)
+    assert await AgentCatalogStore(db).unassign_knowledge_base(agent_id, kb_id)
     assert await readers() == [[]] * 5
     assert await stored() == (False, False, created_at)
     assert await configuration_fingerprint(agent_id, "kb-link-reader") != fingerprint
 
-    assert await db.assign_knowledge_base(agent_id, kb_id)
+    assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb_id)
     assert await readers() == live
     assert await stored() == (True, True, created_at)
     assert await configuration_fingerprint(agent_id, "kb-link-reader") == fingerprint

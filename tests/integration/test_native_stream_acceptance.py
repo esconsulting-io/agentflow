@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session, get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import _events, _run_row, chat  # noqa: F401
@@ -24,7 +25,9 @@ async def test_accepted_native_error_never_reopens_generation(chat, fake_lab_pro
     monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001)
     monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 2)
     monkeypatch.setattr("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02)
-    await (await get_database()).update_agent(agent_id, {"llm_config": {"model": "anthropic/claude-sonnet-4-6"}})
+    await AgentCatalogStore(await get_database()).update_agent(
+        agent_id, {"llm_config": {"model": "anthropic/claude-sonnet-4-6"}}
+    )
     requests = []
     stalled_bodies = []
 

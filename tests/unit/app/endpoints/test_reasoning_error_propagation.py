@@ -45,7 +45,9 @@ async def test_agent_update_preserves_typed_reasoning_error_from_database_write(
     db = SimpleNamespace(
         get_agent=AsyncMock(return_value=_custom_agent()),
         async_session_factory=lambda: _SessionContext(_Session()),
-        update_agent_configuration_in_session=raise_from_update,
+    )
+    monkeypatch.setattr(
+        agent_configuration_service.AgentCatalogStore, "update_agent_configuration_in_session", raise_from_update
     )
     monkeypatch.setattr(agent_configuration_service, "get_database", AsyncMock(return_value=db))
 

@@ -49,6 +49,7 @@ from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
@@ -765,7 +766,7 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
     finally:
         if tool_id:
             db = await get_database()
-            await db.unassign_tool_from_agent(test_agent, tool_id)
+            await AgentCatalogStore(db).unassign_tool_from_agent(test_agent, tool_id)
             assert await ToolService.archive_tool(tool_id)
 
 

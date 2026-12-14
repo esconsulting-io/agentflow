@@ -14,6 +14,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -37,7 +38,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
 
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     try:
-        await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+        await AgentCatalogStore(database).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
         row = await PromptStore(database).create_prompt_block(
             name=block_name,
             description="HQ guidance",

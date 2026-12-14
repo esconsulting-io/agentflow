@@ -20,6 +20,7 @@ from framework.database.connection import get_current_tenant, get_database, tena
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -60,7 +61,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
-    agent = await db.create_agent(
+    agent = await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=str(uuid4()),
             name="CopiedEffects" + uuid4().hex[:10],
@@ -68,7 +69,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
             llm_config={"model": "openai/gpt-5.4-mini"},
         )
     )
-    assert await db.assign_tool_to_agent(agent.id, str(tool.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent.id, str(tool.id))
     mocks = (
         [
             {

@@ -41,6 +41,7 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
@@ -461,7 +462,9 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             await validate_artifact_ids(db, [str(artifact_id)])
         pii = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
-            await db.assign_guardrails_in_session(session, parent_id, [pii["id"]], assigned_by="clone-test")
+            await AgentCatalogStore(db).assign_guardrails_in_session(
+                session, parent_id, [pii["id"]], assigned_by="clone-test"
+            )
             await session.execute(
                 text(
                     "UPDATE agent_guardrails a SET config = jsonb_build_object('clone-policy', true) "

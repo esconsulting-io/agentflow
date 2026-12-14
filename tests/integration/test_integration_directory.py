@@ -29,6 +29,7 @@ from framework.integrations.states import resolve_integration_states
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import TenantToolState, tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -65,7 +66,7 @@ async def directory_world(processing_tenant, monkeypatch):
     )
     agent_id = RealTestDataFactory.create_unique_id("directory-agent")
     db = await get_database()
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_id,

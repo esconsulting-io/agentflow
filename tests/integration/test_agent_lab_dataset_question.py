@@ -12,6 +12,7 @@ from app.endpoints import agent_lab_datasets as rows, evals
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun, ToolModel
 from framework.evals.tool_behavior import tool_contract_hash
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
@@ -173,7 +174,7 @@ async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dis
         assert additional.status_code == 200, additional.text
         assert len(additional.json()["questions"]) == 3
         current = additional.json()
-        await db.update_conversation_part(message_id, {"content": "A changed source prompt"})
+        await ConversationPartStore(db).update_conversation_part(message_id, {"content": "A changed source prompt"})
         changed = {
             **body,
             "expected_updated_at": current["updated_at"],

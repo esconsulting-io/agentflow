@@ -47,6 +47,7 @@ from framework.models.executable import Event, EventType
 from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
@@ -147,7 +148,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
                 runtime_scope_snapshot=None,
             ),
         )
-        seq = await db.reserve_conversation_part_seq_block(conv.id, 4)
+        seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 4)
         for scope, text, offset in [(call_id, "Reached 5 of 6", 0), ("unrelated", "OTHER CHILD SECRET", 1)]:
             await insert_historical_conversation_parts(
                 ConversationPartData(
@@ -286,7 +287,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert [part.content for part in pending] == ["Finish round 6"]
             assert delegated.extra_metadata["message_kind"] == "parent_agent_message"
             assert resumed["initial_seq"] > delegated.seq > part.seq
-            next_reserved = await db.reserve_conversation_part_seq_block(conv.id, 1)
+            next_reserved = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1)
             assert next_reserved >= part.seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
             # Business terminal fixture for another continuation; this asserts no worker execution.
             await ExecutionService.complete_execution_part(
@@ -392,7 +393,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
                 runtime_scope_snapshot=None,
             ),
         )
-        seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
+        seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1)
         async with _parent_turn(conv.id, "parent"):
             await ExecutionService.start_execution_part(
                 call_id=call_id,
@@ -510,7 +511,7 @@ async def test_continuation_without_approval_briefs_the_child_with_only_its_stor
                 runtime_scope_snapshot=None,
             ),
         )
-        seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
+        seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1)
         async with _parent_turn(conv.id, "parent"):
             await ExecutionService.start_execution_part(
                 call_id=call_id,
@@ -593,12 +594,12 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         conversation=ToolConversationContext(conversation_id=conv.id),
         identity=ToolPrincipalContext(tenant_id=get_current_tenant(), user_id=user_id, agent_id=parent_agent_id),
     )
-    create_part = db.create_conversation_part
+    create_part = ConversationPartStore.create_conversation_part
 
-    async def fail_query_write(part, **kwargs):
+    async def fail_query_write(store, part, **kwargs):
         if part.part_type == "user":
             raise RuntimeError("query write failed")
-        return await create_part(part, **kwargs)
+        return await create_part(store, part, **kwargs)
 
     await insert_historical_conversation_parts(
         ConversationPartData(
@@ -611,7 +612,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
             parent_call_id="parent",
             root_call_id="parent",
             status="completed",
-            seq=await db.reserve_conversation_part_seq_block(conv.id, 1),
+            seq=await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1),
         )
     )
     await create_job(
@@ -630,7 +631,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
     assert await mark_completed(ownership)
     predecessor = await get_status(job_id)
     assert predecessor is not None and predecessor["status"] == "completed"
-    monkeypatch.setattr(db, "create_conversation_part", fail_query_write)
+    monkeypatch.setattr(ConversationPartStore, "create_conversation_part", fail_query_write)
     try:
         async with _parent_turn(conv.id, "parent_next"):
             with pytest.raises(RuntimeError, match="query write failed"):
@@ -694,7 +695,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                     runtime_scope_snapshot=None,
                 ),
             )
-            seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
+            seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1)
             request_id = build_execution_part_id(conv.id, call_id)
             await insert_historical_conversation_parts(
                 ConversationPartData(

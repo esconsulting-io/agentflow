@@ -19,6 +19,7 @@ from framework.observability.trace_payloads import (
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
+from framework.services.conversation_part_store import ConversationPartStore
 
 
 class _FakeMappings:
@@ -287,7 +288,7 @@ async def test_trace_phase_payload_upsert_commits_owned_session():
     mixin = _ConversationPartsMixin()
     mixin.async_session_factory = lambda: session  # type: ignore[attr-defined]
 
-    await mixin.upsert_trace_phase_payloads(
+    await ConversationPartStore(mixin).upsert_trace_phase_payloads(
         [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"scope": "root"}})]
     )
 
@@ -306,7 +307,7 @@ async def test_trace_phase_payload_upsert_with_supplied_session_propagates_sqlal
     session = _FailingUpsertSession()
 
     with pytest.raises(SQLAlchemyError, match="sidecar write unavailable"):
-        await _ConversationPartsMixin().upsert_trace_phase_payloads(
+        await ConversationPartStore(_ConversationPartsMixin()).upsert_trace_phase_payloads(
             [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"scope": "root"}})],
             session=session,
         )

@@ -17,6 +17,7 @@ from framework.database.migration_models import AgentSubagents
 from framework.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
 from framework.llm.providers import litellm_transport
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -62,7 +63,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     agent_id = parent_id
     child = None
     if kind in {"sub_agent", "queued_child"}:
-        child = await db.create_agent(
+        child = await AgentCatalogStore(db).create_agent(
             AgentConfig(
                 id=f"lab_effect_child_{uuid4().hex}",
                 name=f"LabEffectChild{uuid4().hex}",
@@ -97,7 +98,9 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
-    assert await db.assign_tool_to_agent(child.id if kind == "queued_child" else agent_id, str(tool.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(
+        child.id if kind == "queued_child" else agent_id, str(tool.id)
+    )
     if kind == "agent" and behavior == "fixture":
         catalog = await agent_lab.get_agent_lab_mock_tool_catalog(
             Request({"type": "http", "headers": [], "query_string": b""}),

@@ -15,6 +15,7 @@ from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -66,7 +67,9 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             for count, new_ids in [(1, agent_ids[:1]), (20, agent_ids[1:])]:
                 for agent_id in new_ids:
-                    await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+                    await AgentCatalogStore(database).create_agent(
+                        AgentConfig(id=agent_id, name=agent_id, is_system_agent=False)
+                    )
                 async with database.async_session_factory() as session:
                     session.add_all(
                         [PromptConfig(agent_id=agent_id, user_id=None, block_ids=[name]) for agent_id in new_ids]

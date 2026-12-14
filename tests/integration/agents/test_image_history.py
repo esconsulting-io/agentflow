@@ -68,6 +68,7 @@ from framework.models.executable import ExecutionContext
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.services import llm_request_snapshot_service
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
 from framework.services.s3_service import get_s3_service
@@ -155,7 +156,7 @@ async def image_history_client(app_dependency_overrides, provider_boundary: None
 @pytest.fixture
 async def image_chat(image_history_client: AsyncClient) -> AsyncIterator[dict[str, str]]:
     agent_id = str(uuid4())
-    await (await get_database()).create_agent(
+    await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(
             id=agent_id, name=f"ImageHistory{uuid4().hex}", description="Image history agent", is_system_agent=False
         )

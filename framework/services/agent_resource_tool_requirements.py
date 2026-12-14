@@ -1,7 +1,7 @@
 """Derive tool requirements from an agent's assigned resources."""
 
 from collections.abc import Collection, Sequence
-from typing import Any, Literal
+from typing import Literal
 import uuid
 
 from sqlalchemy import RowMapping, text
@@ -9,18 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.domain_errors import DomainOperationError
-from framework.knowledge.knowledge_base_assignments import (
-    KnowledgeBaseAssignmentAuthorizer,
-    validate_knowledge_base_ids,
-)
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
 from framework.skills.validation import (
     validate_skill_required_artifacts,
     validate_skill_required_skills,
     validate_skill_required_tools,
 )
-from framework.utils.db_session import session_scope
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
@@ -196,49 +190,3 @@ async def lock_catalog_resource_assignments(
             result = await session.execute(text(statement), {"names": names})
             include(kind, result.mappings().all())
             examined.update((kind, name) for name in names)
-
-
-async def attach_agent_resource_with_required_tools(
-    db: Any,
-    agent_id: str,
-    *,
-    resource_type: AgentResourceType,
-    resource_id: str,
-    authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
-    session: AsyncSession | None = None,
-) -> None:
-    """Atomically attach one resource root and converge the tools its graph requires.
-
-    Derived skills and artifacts are composed at runtime, never persisted here.
-    """
-    owns_session = session is None
-    async with session_scope(db, session) as session:
-        await lock_catalog_resource_assignments(
-            session,
-            knowledge_base_ids=[resource_id] if resource_type == "knowledge_base" else None,
-            skill_ids=[resource_id] if resource_type == "skill" else None,
-            artifact_ids=[resource_id] if resource_type == "artifact" else None,
-        )
-        await acquire_locks(session, [agent_lock_key(agent_id)])
-        if resource_type == "skill":
-            await db.assign_skill(agent_id, resource_id, session=session)
-        elif resource_type == "artifact":
-            await db.assign_artifact(agent_id, resource_id, session=session)
-        else:
-            try:
-                await validate_knowledge_base_ids(
-                    db,
-                    [resource_id],
-                    agent_id=agent_id,
-                    session=session,
-                    lock_for_assignment=True,
-                    authorize_assignment=authorize_kb_assignment,
-                )
-            except ValueError as exc:
-                # The validator also inspects retained assignments that were not
-                # submitted by this caller. Never echo those identifiers through
-                # the catalog attach endpoint.
-                raise ValueError("Knowledge base assignment could not be updated.") from exc
-            await db.assign_knowledge_base(agent_id, resource_id, session=session)
-        if owns_session:
-            await session.commit()

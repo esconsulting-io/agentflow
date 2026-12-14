@@ -44,7 +44,8 @@ class TenantDatabase(Protocol):
 
     async def close(self) -> None: ...
 
-    def install_session_factory(self, factory: SessionFactory) -> None: ...
+    @async_session_factory.setter
+    def async_session_factory(self, factory: SessionFactory) -> None: ...
 
 
 def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
@@ -332,7 +333,7 @@ class TenantDatabaseRegistry:
             reserved_until=time.monotonic() + self.settings.admission_timeout_seconds,
             report_checked_out=self.settings.enabled,
         )
-        database.install_session_factory(_ManagedSessionFactory(self, entry))
+        database.async_session_factory = _ManagedSessionFactory(self, entry)
         engine = database.engine
         if engine is not None and hasattr(engine, "sync_engine"):
             event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)

@@ -43,6 +43,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.line_pages import READ_PAGE_CHARS
 from framework.llm import http_client as provider_http
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import (
     tool_result_storage_metadata,
@@ -237,7 +238,7 @@ async def kb_document_world(
                     kb_registry.clear(global_clear=True)
                     agent_x = await create_agent("kb-reader-x")
                     for kb in (kb_a, kb_c, kb_w, kb_s):
-                        assert await db.assign_knowledge_base(agent_x, kb.id)
+                        assert await AgentCatalogStore(db).assign_knowledge_base(agent_x, kb.id)
                     clear_context()
                 yield World(
                     tenant=tenant,

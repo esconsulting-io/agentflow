@@ -24,6 +24,7 @@ from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -102,7 +103,7 @@ class TestPostgreSQLIntegration:
         test_agent = _build_test_agent_config()
 
         # Test create
-        saved_agent = await db.create_agent(test_agent)
+        saved_agent = await AgentCatalogStore(db).create_agent(test_agent)
         assert saved_agent is not None
         assert saved_agent.id == test_agent.id
 
@@ -119,17 +120,17 @@ class TestPostgreSQLIntegration:
 
         # Test update
         updates = {"description": "Updated description"}
-        updated_agent = await db.update_agent(test_agent.id, updates)
+        updated_agent = await AgentCatalogStore(db).update_agent(test_agent.id, updates)
         assert updated_agent is not None
         assert updated_agent.description == "Updated description"
 
         # Cleanup
-        await db.delete_agent(test_agent.id)
+        await AgentCatalogStore(db).delete_agent(test_agent.id)
 
     async def test_conversation_flow(self, writer_principal: AuthenticatedPrincipal):
         """Test complete conversation creation and message flow."""
         db = await get_database()
-        test_agent = await db.create_agent(_build_test_agent_config("ConversationFlowAgent"))
+        test_agent = await AgentCatalogStore(db).create_agent(_build_test_agent_config("ConversationFlowAgent"))
         conversation_id = None
         try:
             # Create conversation
@@ -196,7 +197,7 @@ class TestPostgreSQLIntegration:
         finally:
             if conversation_id is not None:
                 await ConversationService.delete_conversation(conversation_id)
-            await db.delete_agent(test_agent.id)
+            await AgentCatalogStore(db).delete_agent(test_agent.id)
 
     async def test_tool_execution_tracking(self, writer_principal: AuthenticatedPrincipal):
         """Test tool execution tracking and metrics."""
@@ -349,7 +350,7 @@ class TestPostgreSQLIntegration:
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
         db = await get_database()
-        test_agent = await db.create_agent(_build_test_agent_config("ConversationSearchAgent"))
+        test_agent = await AgentCatalogStore(db).create_agent(_build_test_agent_config("ConversationSearchAgent"))
         # Create multiple test conversations
         conv_ids = []
         try:
@@ -388,7 +389,7 @@ class TestPostgreSQLIntegration:
         finally:
             for conv_id in conv_ids:
                 await ConversationService.delete_conversation(conv_id)
-            await db.delete_agent(test_agent.id)
+            await AgentCatalogStore(db).delete_agent(test_agent.id)
 
     async def test_database_url_is_required_when_database_is_unconfigured(self, monkeypatch):
         """An entirely unconfigured endpoint must fail before opening a connection."""

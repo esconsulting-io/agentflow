@@ -26,6 +26,7 @@ from framework.artifacts.defaults import artifact_id_for
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from framework.guardrails.constants import PII_GUARDRAIL_ID
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -112,7 +113,7 @@ async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failur
     monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
     failure = "stored guardrail metadata is corrupt"
     database = await get_database()
-    monkeypatch.setattr(type(database), "assign_guardrails_in_session", AsyncMock(side_effect=ValueError(failure)))
+    monkeypatch.setattr(AgentCatalogStore, "assign_guardrails_in_session", AsyncMock(side_effect=ValueError(failure)))
     async with AsyncClient(
         transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
     ) as transport:

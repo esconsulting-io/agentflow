@@ -35,7 +35,7 @@ from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.context import EvalChatContext, eval_environment_scope
-from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.evals.environment_registry import eval_environment_registry
 from framework.goals.wake_types import WakeReason
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id

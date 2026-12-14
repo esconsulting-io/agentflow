@@ -322,7 +322,8 @@ class _FakeTenantDatabase(_FakeMetricDb):
     def async_session_factory(self):  # type: ignore[override]
         return self._factory
 
-    def install_session_factory(self, factory) -> None:
+    @async_session_factory.setter
+    def async_session_factory(self, factory) -> None:
         self._factory = factory
 
     def _raw_session(self) -> _FakeMetricSession:

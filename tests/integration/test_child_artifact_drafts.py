@@ -39,6 +39,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import (
     ArtifactDraftConflictError,
     ArtifactPresentationContractError,
@@ -825,7 +826,9 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
     calls: Calls, bootstrapped_tenant: str, delegated: bool
 ) -> None:
     db = await get_database()
-    main_agent = next(agent for agent in await db.list_agents(limit=None) if agent.name == "MainAgent")
+    main_agent = next(
+        agent for agent in await AgentCatalogStore(db).list_agents(limit=None) if agent.name == "MainAgent"
+    )
     runtime = build_tool_runtime_context(
         call_id=f"call_tool_{uuid.uuid4().hex[:12]}",
         parent_call_id=(calls.child if delegated else calls.root).agent_call_id,
@@ -890,7 +893,7 @@ async def test_private_child_snapshot_pages_keep_their_source_but_published_arti
     from tests.fixtures.principals import set_full_context_fixture
 
     db = await get_database()
-    main = next(agent for agent in await db.list_agents(limit=None) if agent.name == "MainAgent")
+    main = next(agent for agent in await AgentCatalogStore(db).list_agents(limit=None) if agent.name == "MainAgent")
     await ConversationService.update_conversation(calls.conversation_id, agent_id=main.id)
     set_full_context_fixture(bearer_token=None, tenant_id=bootstrapped_tenant, user_id=_OWNER, agent_id=main.id)
     artifact = await _create_report(calls.child)

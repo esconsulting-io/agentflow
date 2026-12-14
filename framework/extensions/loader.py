@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
 import importlib
 from pathlib import Path
 import re
 
 from config.settings import settings as config_settings
+from framework.content_sources.registry import (
+    ExtensionLoadError,
+    ExtensionLoadResult,
+    ExtensionRegistry,
+    LoadedExtension,
+    extension_registry,
+)
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
@@ -16,29 +22,12 @@ from framework.extensions.contracts import (
     AgentFlowExtension,
 )
 from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.registry import (
-    DuplicateExtensionError,
-    ExtensionLoadError,
-    ExtensionRegistry,
-    LoadedExtension,
-    extension_registry,
-)
+from framework.extensions.registry import register_descriptors
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
-
-
-@dataclass(frozen=True, slots=True)
-class ExtensionLoadResult:
-    """Extensions loaded from explicitly configured modules."""
-
-    loaded_extensions: tuple[LoadedExtension, ...]
-
-    @property
-    def loaded_count(self) -> int:
-        return len(self.loaded_extensions)
 
 
 def _normalize_module_names(module_names: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -141,17 +130,7 @@ def load_extensions(
 
 
 def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: ExtensionRegistry) -> ExtensionLoadResult:
-    # Every descriptor is registered before any callback runs, so callbacks and
-    # reentrant loads observe the complete set of content roots.
-    pending: list[LoadedExtension] = []
-    for loaded in candidates:
-        if registry.get(loaded.descriptor.id) is None:
-            pending.append(loaded)
-        try:
-            registry.register(loaded)
-        except DuplicateExtensionError as exc:
-            raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {redact_text(str(exc))}") from exc
-
+    pending = register_descriptors(candidates, registry)
     for loaded in pending:
         if loaded.descriptor.register is None:
             continue

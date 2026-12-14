@@ -27,6 +27,7 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
@@ -332,7 +333,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
         default = settings[PII_GUARDRAIL_ID]
         guardrail = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert guardrail is not None
-        agent_a = (await db.list_agents(limit=1))[0].id
+        agent_a = (await AgentCatalogStore(db).list_agents(limit=1))[0].id
         agent_b = await AgentConfigurationService.create_agent(
             user_id="guardrail-disposable-test",
             name=f"Guardrail Isolation {uuid.uuid4().hex}",
@@ -417,7 +418,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             ),
             updated_by="agent-b-test",
         )
-        await db.unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
+        await AgentCatalogStore(db).unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
         assert PII_GUARDRAIL_ID not in {
             row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent_b.id)
         }
@@ -437,7 +438,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             "every_turn",
         )
 
-        assert await db.unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
+        assert await AgentCatalogStore(db).unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
         await assign_agent_guardrail(agent_a, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         reassigned = await runtime(agent_a)
         assert (reassigned.policy, reassigned.replacement_message, reassigned.cadence) == (
@@ -519,11 +520,11 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
         assert await readers() == live
         fingerprint = await configuration_fingerprint(agent_id, "guardrail-link-reader")
 
-        assert await db.unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is True
+        assert await AgentCatalogStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is True
         assert await readers() == [[], [], None, [], False]
         assert await stored() == (False, False, instance_id, created_at)
         assert await configuration_fingerprint(agent_id, "guardrail-link-reader") != fingerprint
-        assert await db.unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is False
+        assert await AgentCatalogStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is False
 
         await assign_agent_guardrail(agent_id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         assert await readers() == live

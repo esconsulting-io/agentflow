@@ -15,8 +15,9 @@ import threading
 from framework.context.tool_context import get_effective_user_subject, get_tenant_id
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import active_eval_attempt
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
+from framework.integration_subject import SharedIntegrationSubject
 from framework.integrations.availability import resolve_request_cached_integration_availability
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
@@ -25,7 +26,6 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantReason,
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantRequirement,
-    SharedIntegrationSubject,
     require_shared_integration_provider,
     validate_shared_integration_grant_result,
 )

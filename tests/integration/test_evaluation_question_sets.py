@@ -16,15 +16,15 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints.eval_question_set_routes import list_evaluation_question_sets
 from app.endpoints.evals import router
 from app.middleware.auth0_middleware import get_current_principal
+from framework.content_sources.registry import LoadedExtension, extension_registry
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import QuestionTurn
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import EvalEnvironmentError
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import find_packaged_question_set
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import EvalEnvironmentError
-from framework.extensions.registry import LoadedExtension, extension_registry
 from framework.llm.reasoning import ReasoningConfig
 from framework.services.evaluation_run_service import (
     EvaluationModelConfig,

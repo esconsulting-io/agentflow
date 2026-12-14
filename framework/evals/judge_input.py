@@ -19,9 +19,9 @@ from framework.database.base import ArtifactData
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_mocked_tools, get_eval_environment_initial_state_value
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.eval_accounts import EVAL_RECORD_COLLECTIONS, eval_record_uuids
 from framework.evals.reference import eval_environment_reference_datetime
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES
 from framework.utils.decimal_format import canonical_decimal
 

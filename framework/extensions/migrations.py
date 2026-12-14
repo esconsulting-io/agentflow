@@ -16,7 +16,7 @@ from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
 from config.settings import settings as config_settings
-from framework.extensions.contracts import _KEBAB_NAME_RE
+from framework.content_sources.descriptors import _KEBAB_NAME_RE
 from framework.extensions.loader import ExtensionLoadError, discover_extensions
 
 _CORE_TARGET_ID = "core"

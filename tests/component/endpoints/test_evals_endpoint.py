@@ -24,11 +24,11 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals import run_requests
 from framework.evals.context import active_eval_attempt
 from framework.evals.datasets import QuestionTurn
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import (
     get_default_enabled_model_ids,

@@ -17,6 +17,7 @@ from framework.execution.runtime_context import RuntimeContext, ToolRuntimeConte
 from framework.execution_contract import (
     build_execution_part_id,
 )
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
@@ -87,7 +88,7 @@ async def continue_sub_agent(
         "skip_initial_pending_injection_check": False,
         "user_turn_started_at": started_at.isoformat(),
     }
-    seq = await db.reserve_conversation_part_seq_block(
+    seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(
         conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=session
     )
     # The request and the delegated message take the block's first two seqs; the run owns the rest.
@@ -154,4 +155,4 @@ async def continue_sub_agent(
         ),
         commit=False,
     )
-    return await db.create_conversation_part(next_input, session=session)
+    return await ConversationPartStore(db).create_conversation_part(next_input, session=session)

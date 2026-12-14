@@ -35,6 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
@@ -312,7 +313,7 @@ class DatabaseBackedRegistry:
                     ) from exc
 
             try:
-                identities = await db.list_agent_identities()
+                identities = await AgentCatalogStore(db).list_agent_identities()
                 names: dict[str, str] = {}
                 for agent_id, name in identities:
                     if not is_exact_str(name) or not is_exact_str(agent_id):
@@ -778,7 +779,7 @@ class DatabaseBackedRegistry:
             message="Agent registry could not list active agents.",
         )
         try:
-            all_agents = await db.list_agents(limit=None, active_only=True)
+            all_agents = await AgentCatalogStore(db).list_agents(limit=None, active_only=True)
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             raise AgentRegistryUnavailable(
                 "Agent registry could not list active agents.",
@@ -848,7 +849,7 @@ class DatabaseBackedRegistry:
             message="Agent registry could not count agents.",
         )
         try:
-            return await db.count_agents()
+            return await AgentCatalogStore(db).count_agents()
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
             logger.error(
                 "Error getting agent count",

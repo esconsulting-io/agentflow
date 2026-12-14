@@ -27,6 +27,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.services.artifact_service import ArtifactService
@@ -49,7 +50,7 @@ async def handoff_conversation(processing_tenant):
     set_full_context_fixture(None, processing_tenant, OWNER)
     database = await get_database()
     agent_id = f"approval-handoff-agent-{uuid4().hex}"
-    await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(database).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
     created = await ConversationService.create_conversation(owner_user_id=OWNER, agent_id=agent_id)
     try:
         yield created
@@ -57,7 +58,7 @@ async def handoff_conversation(processing_tenant):
         async with get_async_session() as session, session.begin():
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE created_by_user_id=:id"), {"id": OWNER})
         await ConversationStore(database).delete_conversation(created.id)
-        await database.delete_agent(agent_id)
+        await AgentCatalogStore(database).delete_agent(agent_id)
 
 
 async def _start_run(handoff_conversation):

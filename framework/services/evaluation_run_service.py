@@ -55,6 +55,7 @@ from framework.database.migration_models import (
 )
 from framework.evals.candidate_verdicts import latest_slot_attempts, scoring_verdict
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.execution_metrics import execution_metrics_select
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
@@ -81,7 +82,6 @@ from framework.evals.run_builder import (
 from framework.evals.run_status import EvaluationRunStatus, stored_run_status
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference

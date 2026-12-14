@@ -29,6 +29,7 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.message_seq import message_seq
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 
@@ -148,7 +149,7 @@ async def _upgrade_pre_receipt_completion_seed(
             )
         )
     )
-    upgraded = await db.update_conversation_part(
+    upgraded = await ConversationPartStore(db).update_conversation_part(
         part_id, {"content": content, "extra_metadata": metadata}, session=session
     )
     if upgraded is None:
@@ -212,8 +213,8 @@ async def persist_child_notice_in_session(
         ):
             raise ValueError("Child notice conflicts with its durable receipt identity")
         return existing
-    seq = await db.reserve_conversation_part_seq_block(conversation_id, 1, session=session)
-    return await db.create_conversation_part(
+    seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(conversation_id, 1, session=session)
+    return await ConversationPartStore(db).create_conversation_part(
         ConversationPartData(
             id=part_id,
             conversation_id=conversation_id,

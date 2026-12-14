@@ -30,6 +30,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.services import nonblocking_questions
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 from framework.services.question_answer_follow_up import (
@@ -88,7 +89,7 @@ async def question_chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch)
     agent_id = f"agent_nbq_{suffix}"
     db = await get_database()
     now = utc_now_naive()
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_id,
@@ -115,7 +116,7 @@ async def question_chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch)
         clear_context()
         async with tenant_context(processing_tenant):
             await _sql("DELETE FROM conversations WHERE id = :id", id=conversation_id)
-            await db.delete_agent(agent_id)
+            await AgentCatalogStore(db).delete_agent(agent_id)
 
 
 def _respond_client(user_id: str) -> httpx.AsyncClient:

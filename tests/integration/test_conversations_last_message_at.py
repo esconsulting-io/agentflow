@@ -26,6 +26,7 @@ from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.services.agent_chat_runtime import settle_conversation_run
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
@@ -50,7 +51,7 @@ async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(
 
     try:
         # 1. User message (visible) — first write to ``last_message_at``.
-        await db.create_conversation_part(
+        await ConversationPartStore(db).create_conversation_part(
             ConversationPartData(
                 id="p_user_1",
                 conversation_id=conversation_id,
@@ -74,7 +75,7 @@ async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(
             agent_id=get_agent_id(),
         ) as run:
             # 2. Tool request (NOT visible) — must not change ``last_message_at``.
-            await db.create_conversation_part(
+            await ConversationPartStore(db).create_conversation_part(
                 ConversationPartData(
                     id="p_tool_req",
                     conversation_id=conversation_id,
@@ -93,7 +94,7 @@ async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(
             assert after_tool.updated_at >= after_user.updated_at
 
             # 3. Agent-text reply (visible) — must advance ``last_message_at`` past the prior value.
-            await db.create_conversation_part(
+            await ConversationPartStore(db).create_conversation_part(
                 ConversationPartData(
                     id="p_agent_1",
                     conversation_id=conversation_id,

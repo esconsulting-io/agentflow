@@ -43,7 +43,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.database import connection
 from framework.database.connection import get_async_session
 from framework.evals.attempt import verify_eval_attempt
-from framework.extensions.eval_environments import EvalEnvironmentAttemptPhase
+from framework.evals.environments import EvalEnvironmentAttemptPhase
 from framework.llm.model_registry import get_canonical_model_id, get_model_context_window
 from framework.llm.provider_request import provider_request_digest
 from framework.llm.usage_helpers import count_local_tokens

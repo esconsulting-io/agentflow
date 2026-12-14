@@ -233,8 +233,8 @@ def test_cli_loads_extension_kb_declarations_before_inventory(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from framework.content_sources.registry import LoadedExtension, extension_registry
     from framework.extensions import AgentFlowExtension
-    from framework.extensions.registry import LoadedExtension, extension_registry
 
     extension_kb_id = "10000000-0000-4000-8000-000000000088"
     content_root = tmp_path / "extension_content"

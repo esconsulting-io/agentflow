@@ -11,10 +11,10 @@ from typing import Any
 
 from framework.context.tool_context import get_effective_user_subject, get_tenant_id
 from framework.exceptions import ToolError
+from framework.integration_subject import SharedIntegrationSubject
 from framework.integrations.shared_provider import (
     SharedIntegrationActionRequest,
     SharedIntegrationConsumer,
-    SharedIntegrationSubject,
     require_shared_integration_provider,
 )
 from framework.security.redaction import redact_text

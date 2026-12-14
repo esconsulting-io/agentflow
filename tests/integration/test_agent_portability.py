@@ -28,6 +28,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.tool_service import ToolService
 from framework.skills.defaults import skill_id_for
@@ -205,13 +206,13 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
 
     exported = await counted_export()
     assert exported.status_code == 200, exported.text
-    await db.assign_tool_to_agent(source["id"], tools[2])
+    await AgentCatalogStore(db).assign_tool_to_agent(source["id"], tools[2])
     try:
         larger = await counted_export()
         assert larger.status_code == 200, larger.text
         assert len(larger.json()["configuration"]["tool_ids"]) == len(exported.json()["configuration"]["tool_ids"]) + 1
     finally:
-        await db.unassign_tool_from_agent(source["id"], tools[2])
+        await AgentCatalogStore(db).unassign_tool_from_agent(source["id"], tools[2])
     assert query_counts[0] == query_counts[1]
     assert exported.status_code == 200, exported.text
     document = exported.json()

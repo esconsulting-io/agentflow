@@ -31,6 +31,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.mentions.store import MentionTypeStore
 from framework.models.executable import Event, EventType
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.builtins.mention_context import get_mention_context
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
@@ -126,7 +127,7 @@ async def seeded() -> AsyncIterator[Seeded]:
                 session.add_all([kb_a, kb_b, kb_c, file_u1, file_u2])
                 session.add(Agent(id=agent_x, name=f"mention-x-{agent_x[-6:]}", description="mention test agent X"))
                 await session.commit()
-            assert await db.assign_knowledge_base(agent_x, str(kb_a.id))
+            assert await AgentCatalogStore(db).assign_knowledge_base(agent_x, str(kb_a.id))
             await MentionTypeStore(db).create_db_mention_type(
                 key="ticket",
                 label="Support ticket",
@@ -357,7 +358,7 @@ async def test_assigned_knowledge_base_that_fails_to_load_is_a_retryable_provide
         async with db.async_session_factory() as session:
             session.add(broken)
             await session.commit()
-        assert await db.assign_knowledge_base(seeded.agent_x, str(broken.id))
+        assert await AgentCatalogStore(db).assign_knowledge_base(seeded.agent_x, str(broken.id))
     try:
         error = _error(await _run(seeded, "knowledge_base", str(broken.id)))
     finally:

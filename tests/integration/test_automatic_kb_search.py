@@ -14,6 +14,7 @@ from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.models.agent_models import AgentConfig
 from framework.models.kb_retrieval_options import KBRetrievalOptions
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -49,7 +50,9 @@ def test_preferences_migration_preserves_existing_modes_and_defaults(requires_da
 async def test_agent_update_round_trips_without_replacing_kb_assignments(processing_tool_catalog, monkeypatch):
     db = await get_database()
     agent_id = str(uuid4())
-    created = await db.create_agent(AgentConfig(id=agent_id, name=f"AutoKb{uuid4().hex[:8]}", is_system_agent=False))
+    created = await AgentCatalogStore(db).create_agent(
+        AgentConfig(id=agent_id, name=f"AutoKb{uuid4().hex[:8]}", is_system_agent=False)
+    )
     assert created.retrieval_mode == "tool_calls"
     kb_id = uuid4()
     async with db.async_session_factory() as session:
@@ -59,13 +62,13 @@ async def test_agent_update_round_trips_without_replacing_kb_assignments(process
         await session.commit()
 
     # Deliberately forbid assignment replacement: a settings-only PATCH must never touch tool/KB resources.
-    original_replace = db.replace_agent_assignments_in_session
+    original_replace = AgentCatalogStore.replace_agent_assignments_in_session
 
-    async def forbid_resource_changes(session, target_agent_id, **resources):
+    async def forbid_resource_changes(store, session, target_agent_id, **resources):
         assert all(value is None for key, value in resources.items() if key.endswith("_ids"))
-        return await original_replace(session, target_agent_id, **resources)
+        return await original_replace(store, session, target_agent_id, **resources)
 
-    monkeypatch.setattr(db, "replace_agent_assignments_in_session", forbid_resource_changes)
+    monkeypatch.setattr(AgentCatalogStore, "replace_agent_assignments_in_session", forbid_resource_changes)
     try:
         for mode in ("automatic", "tool_calls", "both"):
             await AgentConfigurationService.update_agent(agent_id, {"retrieval_mode": mode})
@@ -126,7 +129,7 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
             ]
         )
         await session.commit()
-    await db.assign_knowledge_base(child_id, str(child_kb_id))
+    await AgentCatalogStore(db).assign_knowledge_base(child_id, str(child_kb_id))
     async with db.async_session_factory() as session:
         session.add(AgentKnowledgeBases(agent_id=parent_id, knowledge_base_id=private_kb.id))
         await session.commit()

@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from framework.content_sources.registry import LoadedExtension, extension_registry
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.question_sets import find_packaged_question_set, packaged_question_set_count
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.registry import LoadedExtension, extension_registry
 
 
 def test_extension_question_set_is_shared_and_keeps_its_environment(tmp_path: Path) -> None:

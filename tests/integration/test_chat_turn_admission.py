@@ -30,6 +30,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -65,7 +66,7 @@ async def chat(processing_tenant, monkeypatch):
         enabled_models=sorted(policy.enabled_models | {"openai/gpt-5.4", "openrouter/anthropic/claude-sonnet-4.6"}),
         updated_by="chat-admission-test",
     )
-    agent = await db.create_agent(
+    agent = await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=f"admission_agent_{uuid.uuid4().hex}",
             name=f"Admission{uuid.uuid4().hex}",
@@ -83,7 +84,7 @@ async def chat(processing_tenant, monkeypatch):
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
         await ConversationStore(db).delete_conversation(conversation.id)
-        await db.delete_agent(agent.id)
+        await AgentCatalogStore(db).delete_agent(agent.id)
 
 
 @pytest.fixture

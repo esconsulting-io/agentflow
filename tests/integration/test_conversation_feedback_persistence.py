@@ -13,8 +13,10 @@ from framework.database.migration_models import Conversation, ConversationPart
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
 from framework.services.agent_chat_runtime import settle_conversation_run
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
+from framework.services.timeline_service import is_visible_feedback_assistant_part
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -90,7 +92,7 @@ async def test_feedback_save_reload_and_clear_do_not_grant_generated_write_autho
 
     for updates in [{"content": "forged"}, {"content": "forged", "feedback": "thumbs_down"}, {}]:
         with pytest.raises(RootTurnAuthorityLost, match="Generated conversation persistence has no actual writer"):
-            await db.update_conversation_part(part.id, updates)
+            await ConversationPartStore(db).update_conversation_part(part.id, updates)
     async with db.async_session_factory() as session:
         saved = await session.get(ConversationPart, part.id)
         assert saved is not None
@@ -177,9 +179,7 @@ async def test_feedback_visibility_reads_only_turn_metadata_and_preserves_timeli
     event.listen(db.engine.sync_engine, "after_cursor_execute", counted)
     try:
         for ident in ("intermediate", "final", "background", "later", "interaction", "compare-first", "compare-second"):
-            assert await ConversationService.is_visible_feedback_assistant_part(conversation.id, ident) == (
-                ident in expected
-            )
+            assert await is_visible_feedback_assistant_part(conversation.id, ident) == (ident in expected)
         assert len(statements) == 7
     finally:
         event.remove(db.engine.sync_engine, "after_cursor_execute", counted)

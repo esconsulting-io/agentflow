@@ -33,7 +33,7 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.llm.response_formats import strict_json_schema
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant

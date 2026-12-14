@@ -57,7 +57,7 @@ class _SessionContext:
 async def test_reconcile_managed_conversation_grants_uses_two_set_based_statements_in_one_transaction() -> None:
     database = make_postgresql_db()
     session = _RecordingSession()
-    database.install_session_factory(lambda: _SessionContext(session))
+    database.async_session_factory = lambda: _SessionContext(session)
 
     await ConversationGrantStore(database).reconcile_managed_conversation_grants(
         "conv_query_shape",

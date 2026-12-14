@@ -10,8 +10,8 @@ from types import ModuleType
 from framework import content_paths
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts import defaults as artifacts
+from framework.content_sources.registry import extension_registry
 from framework.extensions.loader import load_extensions
-from framework.extensions.registry import extension_registry
 from framework.skills import defaults as skills
 
 

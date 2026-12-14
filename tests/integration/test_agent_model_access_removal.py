@@ -19,6 +19,7 @@ from framework.database.migration_models import Agent, LLMConfigurationModel, Te
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
 from framework.services import tenant_llm_service
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import TenantToolState
@@ -39,7 +40,7 @@ async def model_access_database(owned_database_url, monkeypatch):
     try:
         factory = async_sessionmaker(engine, expire_on_commit=False)
         db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
-        db.install_session_factory(factory)
+        db.async_session_factory = factory
         import_tool_modules()
         await TenantToolState().sync_system_tools_to_db(db)
         service = TenantLLMService()
@@ -151,7 +152,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
         blocker_pid = (await selection.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one()
         if writer == "create":
             agent_id = str(uuid.uuid4())
-            await db.create_agent_in_session(
+            await AgentCatalogStore(db).create_agent_in_session(
                 selection,
                 AgentConfig(
                     id=agent_id,
@@ -161,7 +162,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
                 ),
             )
         else:
-            await db.update_agent_configuration_in_session(
+            await AgentCatalogStore(db).update_agent_configuration_in_session(
                 selection,
                 agent_id,
                 {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}},
@@ -218,7 +219,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
 
     async def write_selection():
         if writer == "create":
-            return await db.create_agent(
+            return await AgentCatalogStore(db).create_agent(
                 AgentConfig(
                     id=str(uuid.uuid4()),
                     name=f"Created {uuid.uuid4()}",
@@ -230,7 +231,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
             return await agent_configuration_service.AgentConfigurationService.update_agent(
                 agent_id, {"llm_config": {"model": SELECTED}}
             )
-        return await db.update_agent(
+        return await AgentCatalogStore(db).update_agent(
             agent_id, {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}}
         )
 
@@ -302,4 +303,4 @@ async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_da
     # An admin's explicit edit on that same system agent still cannot select a
     # different unavailable model; this is a bootstrap-only default contract.
     with pytest.raises(ValueError, match="not available"):
-        await db.update_agent(agent_id, {"llm_config": {"model": "openai/gpt-5.4-nano"}})
+        await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": "openai/gpt-5.4-nano"}})

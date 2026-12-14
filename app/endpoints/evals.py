@@ -97,6 +97,11 @@ from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
+from framework.evals.environments import (
+    EvalEnvironmentAttemptPhase,
+    EvalEnvironmentAttemptRequest,
+    EvalEnvironmentError,
+)
 from framework.evals.fair_turns import FairTurns
 from framework.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
@@ -142,11 +147,6 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.extensions.eval_environments import (
-    EvalEnvironmentAttemptPhase,
-    EvalEnvironmentAttemptRequest,
-    EvalEnvironmentError,
-)
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.model_registry import (
     is_supported_model,

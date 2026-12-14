@@ -15,6 +15,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
 from framework.database.prompt_store import PromptStore
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -196,7 +197,9 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
     counts = {}
     for size in (1, 8):
         agent_id = str(uuid4())
-        await db.create_agent(AgentConfig(id=agent_id, name="HistoryAgent" + uuid4().hex, is_system_agent=False))
+        await AgentCatalogStore(db).create_agent(
+            AgentConfig(id=agent_id, name="HistoryAgent" + uuid4().hex, is_system_agent=False)
+        )
         snapshots = [
             {
                 "block_id": "owned_" + uuid4().hex[:12],

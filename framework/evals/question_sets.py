@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from framework.content_sources.registry import extension_registry
 from framework.evals.datasets import EvaluationQuestionInput, load_answered_questions
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.registry import extension_registry
+from framework.evals.environment_registry import eval_environment_registry
 
 
 @dataclass(frozen=True)

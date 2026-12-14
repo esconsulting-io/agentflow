@@ -27,6 +27,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_llm_service import (
     TenantLLMService,
@@ -142,7 +143,7 @@ async def tool_contract_client(act_as) -> AsyncIterator[AsyncClient]:
 async def tool_contract_agent(tool_contract_client: AsyncClient) -> AsyncIterator[str]:
     agent_id = str(uuid4())
     db = await get_database()
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(id=agent_id, name=f"ToolContract{uuid4().hex}", description="Tool contract", is_system_agent=False)
     )
     try:

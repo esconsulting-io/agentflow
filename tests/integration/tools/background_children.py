@@ -52,6 +52,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import EventType
 from framework.security.redaction import redact_value
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -618,9 +619,11 @@ async def _background_children_tenant(
             monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
             # Complete the real first-request convergence before pinning the scripted provider's model.
             await registry.ensure_tenant_ready()
-            agents = {agent.name: agent for agent in await db.list_agents(limit=None)}
+            agents = {agent.name: agent for agent in await AgentCatalogStore(db).list_agents(limit=None)}
             for name in SCRIPTED_AGENTS:
-                await db.update_agent(agents[name].id, {"llm_config": {"model": MODEL, "temperature": 0.0}})
+                await AgentCatalogStore(db).update_agent(
+                    agents[name].id, {"llm_config": {"model": MODEL, "temperature": 0.0}}
+                )
             llm_service = get_tenant_llm_service()
             policy = await llm_service.get_model_policy(tenant)
             await llm_service.set_model_availability(

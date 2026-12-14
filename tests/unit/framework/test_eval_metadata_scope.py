@@ -14,21 +14,21 @@ from framework.evals.context import (
     eval_environment_scope,
     guard_business_egress,
 )
-from framework.exceptions import ToolError
-from framework.extensions.eval_environment_registry import eval_environment_registry
-from framework.extensions.eval_environments import (
+from framework.evals.environment_registry import eval_environment_registry
+from framework.evals.environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
     EvalEnvironmentContribution,
     EvalEnvironmentError,
 )
+from framework.exceptions import ToolError
+from framework.integration_subject import SharedIntegrationSubject
 from framework.integrations import availability, shared_grants
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
     SharedIntegrationGrantRequirement,
     SharedIntegrationGrantResult,
-    SharedIntegrationSubject,
 )
 
 

@@ -17,6 +17,7 @@ from framework.integrations.action_completion import complete_integration_action
 from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_integration_action_completion import card as card
 
@@ -108,7 +109,7 @@ async def test_request_reload_hides_foreign_conversation_and_revoked_access(card
         assert foreign.json() == {"entries": [], "requests": []}
         app.dependency_overrides[get_current_user] = lambda: card.principal
         other_agent = f"other_status_agent_{uuid4().hex[:10]}"
-        await card.db.create_agent(
+        await AgentCatalogStore(card.db).create_agent(
             AgentConfig(
                 id=other_agent,
                 name=other_agent,
@@ -119,7 +120,7 @@ async def test_request_reload_hides_foreign_conversation_and_revoked_access(card
         )
         mismatch = await client.post(f"/api/v1/agents/{other_agent}/integration-actions/states", json=params)
         assert mismatch.status_code == 200 and mismatch.json() == {"entries": [], "requests": []}
-        await card.db.delete_agent(other_agent)
+        await AgentCatalogStore(card.db).delete_agent(other_agent)
         wrong = await client.post(
             path, json={"request_ids": [card.request_id], "conversation_id": "another-conversation"}
         )

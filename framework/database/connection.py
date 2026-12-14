@@ -23,7 +23,7 @@ from config.settings import settings
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLDatabase, probe_database
 from framework.database.schema_readiness import (
     database_migrations_current,
     fleet_migrations_current,
@@ -443,7 +443,7 @@ async def close_database() -> None:
 async def _health_check_unscoped_database() -> bool:
     """Check database reachability before a request/worker has selected a tenant."""
     db = await _healthcheck_database()
-    return await db.health_check()
+    return await probe_database(db)
 
 
 async def health_check_database() -> bool:
@@ -487,7 +487,7 @@ async def health_check_database() -> bool:
         return False
 
     try:
-        return await db.health_check()
+        return await probe_database(db)
     except DATABASE_CONNECTIVITY_ERRORS as e:
         logger.warning(
             "Database health check failed",

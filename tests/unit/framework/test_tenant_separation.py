@@ -46,6 +46,10 @@ def _make_mock_tool(name: str) -> Mock:
 class TestDatabaseBackedRegistryTenantIsolation:
     """Verify DatabaseBackedRegistry caches are tenant-scoped."""
 
+    @pytest.fixture(autouse=True)
+    def agent_store(self, monkeypatch):
+        monkeypatch.setattr("framework.agents.database_registry.AgentCatalogStore", lambda db: db)
+
     @pytest.fixture
     def registry(self):
         from framework.agents.database_registry import DatabaseBackedRegistry

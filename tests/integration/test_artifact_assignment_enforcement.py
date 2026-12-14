@@ -29,7 +29,7 @@ from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockEmpty
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.defaults import skill_id_for
 from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
@@ -54,7 +54,7 @@ async def tenant_db(requires_database: str):  # noqa: ARG001 - prerequisite gate
 
 async def _create_agent(db) -> str:
     agent_id = f"artifact-enforcement-{uuid.uuid4().hex}"
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=f"Artifact Enforcement {uuid.uuid4().hex}",
@@ -155,7 +155,7 @@ async def test_artifact_producing_tool_includes_its_output_and_playbook(tenant_d
     agent_id = await _create_agent(db)
     async with db.async_session_factory() as session:
         tool_id = (await session.execute(text("SELECT id::text FROM tools WHERE name = 'planning'"))).scalar_one()
-        await db.replace_agent_assignments_in_session(session, agent_id, tool_ids=[tool_id])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent_id, tool_ids=[tool_id])
         await session.commit()
     try:
         agent, _allowed = await _bind_runtime(agent_id)
@@ -172,7 +172,9 @@ async def test_unassigned_artifact_tags_never_reach_the_user(tenant_db) -> None:
     db = tenant_db
     agent_id = await _create_agent(db)
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent_id, artifact_ids=[_HTML_CANVAS_ID])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent_id, artifact_ids=[_HTML_CANVAS_ID]
+        )
         await session.commit()
     try:
         _agent, allowed = await _bind_runtime(agent_id)

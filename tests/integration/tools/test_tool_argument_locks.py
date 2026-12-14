@@ -21,6 +21,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild as rebuild_history
 from framework.database.connection import get_database
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from framework.services.tool_service import ToolService
@@ -93,8 +94,8 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     calculator = await ToolService.get_tool_by_name("calculator")
     council = await ToolService.get_tool_by_name("model_council")
     assert calculator is not None and council is not None
-    await db.assign_tool_to_agent(state.agent_id, calculator.id)
-    await db.assign_tool_to_agent(state.agent_id, council.id)
+    await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, calculator.id)
+    await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, council.id)
     requests: list[dict] = []
     script: list[dict] = []
     monkeypatch.setattr(

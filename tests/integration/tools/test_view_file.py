@@ -47,6 +47,7 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, Knowle
 from framework.knowledge.sources import slide_deck
 from framework.llm.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
@@ -191,7 +192,7 @@ async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str,
         )
         documents = {Path(row.source_file).name: row.document_id for row in rows}
     kb_registry.clear(global_clear=True)
-    assert await db.assign_knowledge_base(agent_id, kb.id)
+    assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb.id)
     return (
         kb.id,
         build_kb_document_locator(kb.id, documents["kb_deck.pptx"]),

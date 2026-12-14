@@ -259,6 +259,7 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
     )
     monkeypatch.setattr(guardrail_catalog, "GuardrailCatalogStore", lambda owner: owner)
     monkeypatch.setattr(guardrail_catalog, "AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr(guardrail_catalog, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(guardrail_catalog, "get_database", AsyncMock(return_value=db))
     platform_policy = TenantModelPolicy(
         mode="platform",

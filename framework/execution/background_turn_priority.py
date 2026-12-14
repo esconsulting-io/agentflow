@@ -7,6 +7,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from framework.database.connection import get_database
+from framework.database.conversation_read_store import ConversationReadStore
+
 
 class BackgroundTurnDeferred(Exception):
     """A background turn yielded; its durable job is deferred, not failed."""
@@ -39,11 +42,7 @@ async def yield_to_foreground(*, call_id: str) -> None:
     turn = _background_turn.get()
     if turn is None or turn.root_call_id != call_id:
         return
-    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
-        ConversationService,
-    )
-
-    if await ConversationService.has_active_foreground_run(turn.conversation_id):
+    if await ConversationReadStore(await get_database()).has_active_foreground_conversation_run(turn.conversation_id):
         raise BackgroundTurnDeferred("Background turn deferred for an admitted foreground run")
 
 

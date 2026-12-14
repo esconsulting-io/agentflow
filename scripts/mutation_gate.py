@@ -943,7 +943,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M21-structural-bump-suppression",
-        "framework/database/_conversation_parts_mixin.py",
+        "framework/services/conversation_part_store.py",
         "            structural_bump = bump_structural_version or canonical_replay_change",
         "            structural_bump = True",
         "Every terminal stream checkpoint invalidates the structural history snapshot, so a lifecycle-only "

@@ -17,6 +17,7 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
@@ -44,7 +45,7 @@ async def _create_lifecycle_agent(db):
 
     agent_id = f"kb-capability-test-{uuid.uuid4().hex}"
     agent_name = f"KB Capability Test {uuid.uuid4().hex}"
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=agent_name,
@@ -176,15 +177,15 @@ async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(
 ):
     db, state = lifecycle_state
     if independent_search:
-        await db.assign_tool_to_agent(state.agent_id, state.retrieval_id)
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+        await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, state.retrieval_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     for available in (False, False, True):
         if inactive:
-            await db.update_agent(state.agent_id, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": False})
         result = await ContentCatalogStore(db).set_db_knowledge_base_available(state.kb_id, available)
         assert result["available"] is available
         if inactive:
-            await db.update_agent(state.agent_id, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": True})
         await require_active_agent_tools(db, state.agent_id, ["get_cached_result"])
         assert await AgentAssignmentStore(db).get_knowledge_bases(state.agent_id) == [state.kb_id]
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
@@ -205,7 +206,7 @@ async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecyc
     from framework.services.agent_tool_requirements import RequiredToolError
 
     db, state = lifecycle_state
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     await ContentCatalogStore(db).set_db_knowledge_base_available(state.kb_id, False)
     async with db.async_session_factory() as session:
         await session.execute(text("UPDATE tools SET available = false WHERE name = 'read_kb_document'"))
@@ -241,8 +242,8 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
 
     db, state = lifecycle_state
     if independent_search:
-        await db.assign_tool_to_agent(state.agent_id, state.retrieval_id)
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+        await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, state.retrieval_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     principal_key = uuid.uuid4().hex
     snapshots = []
     scopes = [uuid.uuid4().hex, uuid.uuid4().hex]
@@ -299,13 +300,13 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
         )
         monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
         if inactive:
-            await db.update_agent(state.agent_id, {"is_active": False})
+            await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": False})
         result = await delete_kb_resources_by_identity(
             kb_id=state.kb_id, kb_name=other_id, include_legacy_uploads=False
         )
         assert result.verified is True
         if inactive:
-            await db.update_agent(state.agent_id, {"is_active": True})
+            await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": True})
         await require_active_agent_tools(db, state.agent_id, ["get_cached_result"])
         assert await AgentAssignmentStore(db).get_knowledge_bases(state.agent_id) == []
         rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
@@ -361,7 +362,7 @@ async def test_kb_removal_waits_for_new_assignment_before_revoking_tools(lifecyc
     try:
         async with db.async_session_factory() as writer:
             await writer.begin()
-            await db.assign_knowledge_base(state.agent_id, state.kb_id, session=writer)
+            await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id, session=writer)
             removal = (
                 ContentCatalogStore(db).set_db_knowledge_base_available(state.kb_id, False)
                 if operation == "pause"
@@ -395,11 +396,11 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
 
     from sqlalchemy import event
 
-    import framework.database._agent_catalog_mixin as assignments
     from framework.knowledge.kb_lifecycle import _delete_kb_database_state
+    import framework.services.agent_catalog_store as assignments
 
     db, state = lifecycle_state
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     locked, release, deletion_waits = asyncio.Event(), asyncio.Event(), asyncio.Event()
     real_acquire = assignments.acquire_locks
     pids = []
@@ -422,7 +423,9 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
             deletion_waits.set()
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", observe)
-    unassign = asyncio.create_task(db.unassign_knowledge_base(state.agent_id, state.kb_id), name="kb-unassign")
+    unassign = asyncio.create_task(
+        AgentCatalogStore(db).unassign_knowledge_base(state.agent_id, state.kb_id), name="kb-unassign"
+    )
     deletion = None
     try:
         await asyncio.wait_for(locked.wait(), timeout=5)
@@ -451,7 +454,7 @@ async def test_kb_runtime_tools_follow_explicit_scope_with_or_without_prefetch(l
     from framework.execution.runtime_context import RuntimeContext
 
     db, state = lifecycle_state
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     registry = DatabaseBackedRegistry(cache_enabled=False)
     agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
     agent.config.retrieval_mode = ("both" if mode == "automatic" else "automatic") if use_override else mode
@@ -475,7 +478,7 @@ async def test_kb_runtime_tools_follow_explicit_scope_with_or_without_prefetch(l
 async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lifecycle_state):
     db, state = lifecycle_state
 
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
     assert all(row.is_active for row in rows.values())
@@ -496,7 +499,7 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     await require_active_agent_tools(db, state.agent_id, KB_CAPABILITY_TOOL_NAMES)
 
     # Removing the last active KB deletes the marker-owned bundle.
-    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).unassign_knowledge_base(state.agent_id, state.kb_id)
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows == {}
 
@@ -504,8 +507,8 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     # deliberately present before the next convergence so last-KB removal
     # proves ownership transfer does not erase it.
     await _insert_decorator_default(db, state)
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
-    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).unassign_knowledge_base(state.agent_id, state.kb_id)
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].is_active is True
     assert rows["retrieval"].assignment_source == "system_default"
@@ -517,7 +520,7 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
 
     # A legacy explicit opt-out is overridden while the KB needs retrieval,
     # then restored when its final requirement disappears.
-    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
     async with db.async_session_factory() as session:
         await session.execute(
             text("""
@@ -539,7 +542,7 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert rows["retrieval"].config[USER_DISABLED_CONFIG_KEY] is True
     await require_active_agent_tools(db, state.agent_id, {"retrieval"})
 
-    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    await AgentCatalogStore(db).unassign_knowledge_base(state.agent_id, state.kb_id)
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
     assert rows["retrieval"].assignment_source == "user"
     assert rows["retrieval"].is_active is False
@@ -558,7 +561,7 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
     db, state = lifecycle_state
 
     async with db.async_session_factory() as session:
-        await db.update_agent_configuration_in_session(
+        await AgentCatalogStore(db).update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
@@ -584,7 +587,7 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
                 )
             ).all()
         ]
-        await db.update_agent_configuration_in_session(
+        await AgentCatalogStore(db).update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},
@@ -596,7 +599,7 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
     assert all(row.assignment_source == "system_default" for row in rows.values())
 
     async with db.async_session_factory() as session:
-        await db.update_agent_configuration_in_session(
+        await AgentCatalogStore(db).update_agent_configuration_in_session(
             session,
             state.agent_id,
             {},

@@ -14,6 +14,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401
@@ -136,15 +137,15 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
         child = await db.get_agent_by_name("DefaultSubAgent")
         assert child is not None
         async with get_async_session() as session, session.begin():
-            await db.update_agent_configuration_in_session(
+            await AgentCatalogStore(db).update_agent_configuration_in_session(
                 session,
                 child.id,
                 {"llm_config": {"model": model}, "max_turns": 2},
                 admin_settings_update=True,
             )
-        assert await db.assign_tool_to_agent(agent_id, str(tool.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     else:
-        child = await db.create_agent(
+        child = await AgentCatalogStore(db).create_agent(
             AgentConfig(
                 id="nested-child-" + uuid4().hex,
                 name="NestedChild" + uuid4().hex[:8],
@@ -153,13 +154,13 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 max_turns=3 if scenario == "successor" else 2,
             )
         )
-        assert await db.assign_tool_to_agent(child.id, str(tool.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(child.id, str(tool.id))
     await AgentConfigurationService.assign_sub_agent(agent_id, child.id)
     if scenario in {"parallel-tools", "user-selected"}:
-        assert await db.assign_tool_to_agent(agent_id, str(tool.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     delegates = [(child, "nested-child-call")]
     if scenario == "deep":
-        grandchild = await db.create_agent(
+        grandchild = await AgentCatalogStore(db).create_agent(
             AgentConfig(
                 id="nested-grandchild-" + uuid4().hex,
                 name="NestedGrandchild" + uuid4().hex[:8],
@@ -168,7 +169,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
                 max_turns=2,
             )
         )
-        assert await db.assign_tool_to_agent(grandchild.id, str(tool.id))
+        assert await AgentCatalogStore(db).assign_tool_to_agent(grandchild.id, str(tool.id))
         await AgentConfigurationService.assign_sub_agent(child.id, grandchild.id)
         delegates.append((grandchild, "nested-grandchild-call"))
     dispatches = [
@@ -184,7 +185,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     elif scenario == "user-selected":
         expected_requests = 0
     expected_charge = Decimal("0.0001") * expected_requests
-    await db.update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": 2})
+    await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": model}, "max_turns": 2})
     await shared.get_agent_registry().invalidate_cache(agent_id)
 
     async def provider(request):
@@ -366,7 +367,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
             assert decision.status_code == 200, decision.text
             if scenario in {"definition", "relationship"}:
                 if scenario == "definition":
-                    await db.update_agent(agent_id, {"max_turns": 3})
+                    await AgentCatalogStore(db).update_agent(agent_id, {"max_turns": 3})
                 else:
                     await AgentConfigurationService.unassign_sub_agent(agent_id, child.id)
                 register_app_job_runtimes()

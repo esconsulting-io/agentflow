@@ -21,8 +21,8 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.artifacts.json_contract import sorted_json_sha256
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.evals.environments import EvalEnvironmentError
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
-from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import (

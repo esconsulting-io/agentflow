@@ -7,6 +7,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import _lease_owner, _run_row, chat  # noqa: F401
@@ -26,7 +27,7 @@ async def test_chat_and_hidden_follow_up_refuse_unavailable_root_before_input_or
 
     client, agent_id, conversation_id = chat
     db = await get_database()
-    await db.update_agent(agent_id, {"available": False})
+    await AgentCatalogStore(db).update_agent(agent_id, {"available": False})
     response = await client.post(
         f"/api/v1/agents/{agent_id}/chat",
         json={

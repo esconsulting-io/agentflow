@@ -24,8 +24,8 @@ from framework.database.migration_models import (
     EvaluationRun,
 )
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.evaluation_config_integrity import fingerprinted_configuration_fields
 
 if TYPE_CHECKING:

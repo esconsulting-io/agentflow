@@ -10,8 +10,8 @@ import pytest
 
 from config import settings as config_settings
 from framework.bootstrap.startup import Application
+from framework.content_sources.registry import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.registry import extension_registry
 from framework.llm import http_client
 from framework.plugins.registry import plugin_registry
 from framework.prompts.block_registry import prompt_block_registry

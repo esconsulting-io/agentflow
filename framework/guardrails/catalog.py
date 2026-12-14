@@ -42,6 +42,7 @@ from framework.guardrails.validation import (
     validate_guardrail_replacement_message,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
     chat_model_waterfall,
@@ -602,11 +603,13 @@ async def write_agent_guardrail(
     instance; later catalog edits never rewrite it.
     """
     db = await get_database()
-    if not await db.assign_guardrail_in_session(session, agent_id, prepared.catalog_id, assigned_by=updated_by):
+    if not await AgentCatalogStore(db).assign_guardrail_in_session(
+        session, agent_id, prepared.catalog_id, assigned_by=updated_by
+    ):
         raise GuardrailUnavailableError(f"Guardrail '{prepared.slug}' is unavailable and cannot be assigned.")
     cleaned = prepared.settings
     if cleaned is not None:
-        updated = await db.update_agent_guardrail_instance_in_session(
+        updated = await AgentCatalogStore(db).update_agent_guardrail_instance_in_session(
             session,
             agent_id,
             prepared.slug,

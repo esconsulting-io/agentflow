@@ -67,6 +67,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.db_session import write_scope
 from framework.utils.validation import is_unpadded_str
@@ -121,7 +122,7 @@ async def _validate_tenant_agent_targets(names: list[str] | None, *, session: Db
     if not names:
         return
     db = await get_database()
-    identities = await db.list_agent_identities(session=session)
+    identities = await AgentCatalogStore(db).list_agent_identities(session=session)
     try:
         validate_prompt_block_agents(names, known_agent_names={name for _, name in identities})
     except PromptBlockContractError as exc:

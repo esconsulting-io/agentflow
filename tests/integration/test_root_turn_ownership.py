@@ -28,7 +28,9 @@ from framework.execution.run_callback_registry import read_run_callback_for_test
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
 from framework.services import conversation_title_generation, root_agent_follow_up_service
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
@@ -48,11 +50,11 @@ async def conversation(processing_tenant):
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=OWNER)
     db = await get_database()
     agent_id = RealTestDataFactory.create_unique_id("root-turn-agent")
-    await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    await AgentCatalogStore(db).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
     created = await ConversationService.create_conversation(owner_user_id=OWNER, title="original", agent_id=agent_id)
     yield created
     await ConversationStore(db).delete_conversation(created.id)
-    await db.delete_agent(agent_id)
+    await AgentCatalogStore(db).delete_agent(agent_id)
 
 
 @pytest.fixture
@@ -361,7 +363,7 @@ async def test_async_job_admission_requires_its_live_root_in_the_insertion_trans
     try:
         assert await enqueue(job_ids[0]) is None
         with bind_root_turn(lease):
-            await (await get_database()).create_conversation_part(
+            await ConversationPartStore(await get_database()).create_conversation_part(
                 ConversationPartData(
                     id=build_execution_part_id(conversation.id, job_ids[1]),
                     conversation_id=conversation.id,

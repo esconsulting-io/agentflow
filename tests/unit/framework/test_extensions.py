@@ -13,6 +13,7 @@ import pytest
 from framework import base_client as base_client_module, content_paths
 from framework.agents.agent_factory import AgentFactory
 from framework.base_client import BaseClientSingleton, get_client
+from framework.content_sources.registry import ExtensionRegistry
 from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
@@ -55,7 +56,6 @@ from framework.extensions.loader import (
     load_configured_extensions,
     load_extensions,
 )
-from framework.extensions.registry import ExtensionRegistry
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
@@ -457,7 +457,7 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
         result = load_extensions(["full_surface_extension"], registry=registry)
         assert result.loaded_extensions[0].descriptor == descriptor
 
-        from framework.extensions.registry import extension_registry
+        from framework.content_sources.registry import extension_registry
 
         registry_snapshot = extension_registry.snapshot()
         extension_registry.restore(registry.snapshot())

@@ -139,9 +139,11 @@ from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
+from framework.services.timeline_service import is_visible_feedback_assistant_part
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     withhold_drafts_from_parts,
@@ -1181,7 +1183,7 @@ async def update_conversation_part_feedback(
         raise ApiError(
             400, ErrorCode.CONVERSATION_FEEDBACK_TARGET_INVALID, "Feedback can only be set on assistant messages"
         )
-    if not await ConversationService.is_visible_feedback_assistant_part(conversation_id, part_id):
+    if not await is_visible_feedback_assistant_part(conversation_id, part_id):
         raise ApiError(
             400,
             ErrorCode.CONVERSATION_FEEDBACK_TARGET_INVALID,
@@ -1197,7 +1199,7 @@ async def update_conversation_part_feedback(
     # conversation as unread. ``replay_version`` still ticks under the
     # ``else`` branch in ``update_conversation_part`` so SSE clients pick
     # up the new feedback value.
-    updated = await db.update_conversation_part(
+    updated = await ConversationPartStore(db).update_conversation_part(
         part_id,
         {
             "feedback": payload.feedback,

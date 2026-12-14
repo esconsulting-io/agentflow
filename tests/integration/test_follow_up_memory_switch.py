@@ -18,6 +18,7 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services import background_follow_up_jobs
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.registry import tool_registry
@@ -37,7 +38,7 @@ async def _assign_recall_memory(agent_id: str) -> None:
         tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='recall_memory'"))
     if tool_id is None:
         raise RuntimeError("The recall_memory tool must be in the tenant catalog")
-    assert await db.assign_tool_to_agent(agent_id, str(tool_id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool_id))
 
 
 async def _mark_evaluation_conversation(conversation_id: str) -> None:

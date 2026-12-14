@@ -58,6 +58,7 @@ from framework.guardrails.validation import (
     GuardrailPolicy,
     GuardrailReplacementMessage,
 )
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.resource_drafts import ResourceDraftCreation
 
 router = APIRouter(tags=["guardrails"])
@@ -516,7 +517,7 @@ async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
-    await (await get_database()).unassign_guardrail(agent.id, guardrail_id)
+    await AgentCatalogStore(await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
 
 router.include_router(

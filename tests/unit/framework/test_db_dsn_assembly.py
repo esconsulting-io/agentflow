@@ -281,9 +281,6 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
         engine = None
         async_session_factory = staticmethod(lambda: None)
 
-        def install_session_factory(self, factory):
-            self.async_session_factory = factory
-
         def __init__(self, config):
             self.config = config
             self.initialized = False
@@ -319,9 +316,6 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     class FakeDatabase:
         engine = None
         async_session_factory = staticmethod(lambda: None)
-
-        def install_session_factory(self, factory):
-            self.async_session_factory = factory
 
         def __init__(self, config):
             self.config = config
@@ -441,6 +435,7 @@ async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bou
         return instance
 
     monkeypatch.setattr(connection_module, "create_database_instance", fake_create_database_instance)
+    monkeypatch.setattr(connection_module, "probe_database", FakeDatabase.health_check)
 
     try:
         assert await connection_module.health_check_database() is True

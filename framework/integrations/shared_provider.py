@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
+from framework.integration_subject import SharedIntegrationSubject
 from framework.utils.single_provider import SingleProviderRegistry
 
 
@@ -34,12 +35,6 @@ class SharedIntegrationProviderUnavailableError(SharedIntegrationProviderError):
 class SharedIntegrationConsumer:
     platform: str
     surface: str
-
-
-@dataclass(frozen=True, slots=True)
-class SharedIntegrationSubject:
-    tenant_id: str | None
-    user_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +261,6 @@ __all__ = [
     "SharedIntegrationProviderError",
     "SharedIntegrationProviderRegistry",
     "SharedIntegrationProviderUnavailableError",
-    "SharedIntegrationSubject",
     "parse_shared_integration_grant_result",
     "register_shared_integration_provider",
     "require_shared_integration_provider",

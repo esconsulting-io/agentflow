@@ -22,6 +22,7 @@ from framework.artifacts.history import (
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.migration_models import ArtifactInstance, ConversationMarker
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.json_types import JsonObject
 
@@ -375,7 +376,7 @@ class ContentCatalogStore:
                     )
 
                 if agent_ids:
-                    await self.db.assign_skill_to_agents(list(agent_ids), id, session=session)
+                    await AgentCatalogStore(self.db).assign_skill_to_agents(list(agent_ids), id, session=session)
                 await sync_agents_for_tool_skill(self.db, name, session=session)
                 return await self.get_db_skill(id=id, include_unavailable=True, session=session) or {}
         except SQLAlchemyError as e:
@@ -705,7 +706,7 @@ class ContentCatalogStore:
                 if agent_ids:
                     await lock_active_agents_in_session(session, agent_ids)
                     for agent_id in agent_ids:
-                        await self.db.assign_artifact(agent_id, id, session=session)
+                        await AgentCatalogStore(self.db).assign_artifact(agent_id, id, session=session)
                 artifact = await self.get_db_artifact(id=id, include_unavailable=True, session=session)
             if artifact is None:
                 raise RuntimeError(f"Upserted artifact {id!r} not found")

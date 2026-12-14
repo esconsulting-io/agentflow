@@ -14,6 +14,7 @@ import sqlite3
 from typing import Any
 
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
+from framework.services.conversation_part_store import ConversationPartStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 _BASE_HANDLE = "agent_397500f5"
@@ -62,7 +63,7 @@ async def test_variant_lookup_pattern_matches_only_real_group_members() -> None:
     session = _CapturingSession()
     database._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await database.list_conversation_root_call_ids_with_prefix(
+    await ConversationPartStore(database).list_conversation_root_call_ids_with_prefix(
         conversation_id="conv_compare",
         base_root_call_id=_BASE_HANDLE,
         variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,

@@ -19,6 +19,7 @@ from sqlalchemy import text
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -96,7 +97,7 @@ def _member():
 async def _create_agent() -> tuple[str, str]:
     """A user agent with a UUID id, as the API creates them; returns ``(id, name)``."""
     agent_id, name = str(uuid4()), f"ArtifactTypeContract{uuid4().hex}"
-    await (await get_database()).create_agent(
+    await AgentCatalogStore(await get_database()).create_agent(
         AgentConfig(id=agent_id, name=name, description="Artifact type contract agent", is_system_agent=False)
     )
     return agent_id, name

@@ -26,6 +26,7 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.catalog import default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.prompt_config_service import get_prompt_config_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -56,10 +57,10 @@ async def _create_parent_agent(db) -> str:
     IDs, no dependence on pre-existing tenant data), matching the sibling
     integration suites (tests/integration/test_kb_capability_lifecycle.py,
     tests/integration/test_postgres_integration.py) that persist agents via
-    ``db.create_agent`` so ``AgentConfigurationService`` can resolve the parent by id.
+    ``AgentCatalogStore.create_agent`` so ``AgentConfigurationService`` can resolve the parent by id.
     """
     agent_id = RealTestDataFactory.create_unique_id("prompt-composition-parent")
-    await db.create_agent(
+    await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=agent_id,
             name=f"Prompt Composition Parent {uuid.uuid4().hex}",

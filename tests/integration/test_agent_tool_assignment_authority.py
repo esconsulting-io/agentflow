@@ -16,6 +16,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions.contributions import extension_contribution_registry
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     get_active_agent_tool_counts,
@@ -326,12 +327,12 @@ async def test_user_choices_override_extension_default_through_later_convergence
         await state.sync_system_tools_to_db(database)
         assert await _tool_id(database, tool_name) == tool_id
 
-        await database.unassign_tool_from_agent(agent_id, tool_id)
+        await AgentCatalogStore(database).unassign_tool_from_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
         await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
 
-        await database.assign_tool_to_agent(agent_id, tool_id)
+        await AgentCatalogStore(database).assign_tool_to_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
@@ -393,8 +394,8 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
                 SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
             )
 
-        await database.assign_tool_to_agent(agent_ids["user_active"], tool_id)
-        await database.unassign_tool_from_agent(agent_ids["user_inactive"], tool_id)
+        await AgentCatalogStore(database).assign_tool_to_agent(agent_ids["user_active"], tool_id)
+        await AgentCatalogStore(database).unassign_tool_from_agent(agent_ids["user_inactive"], tool_id)
 
         _set_composed_tool_defaults({agent_name: frozenset() for agent_name in agent_names.values()})
         await state.sync_system_tools_to_db(database)
@@ -673,7 +674,7 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             assert await _assignment(database, agent_id, invalid_name) is None
 
             with pytest.raises(ValueError, match="available tool or agent not found"):
-                await database.assign_tool_to_agent(agent_id, str(invalid_id))
+                await AgentCatalogStore(database).assign_tool_to_agent(agent_id, str(invalid_id))
             assert await _assignment(database, agent_id, invalid_name) is None
 
         async with database.async_session_factory() as session:
@@ -1012,18 +1013,20 @@ async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row(
         return row.live, row.is_active, row.created_at, row.config
 
     try:
-        assert await database.assign_tool_to_agent(agent_id, tool, overrides={"require_approval": True})
+        assert await AgentCatalogStore(database).assign_tool_to_agent(
+            agent_id, tool, overrides={"require_approval": True}
+        )
         assert await readers() == [True, True, True]
         live, legacy, created_at, config = await stored()
         assert (live, legacy, config) == (True, True, {"require_approval": True})
 
-        assert await database.unassign_tool_from_agent(agent_id, tool)
+        assert await AgentCatalogStore(database).unassign_tool_from_agent(agent_id, tool)
         assert await readers() == [False, False, False]
         # Removal converges requirement grants; the count is taken after it so only this link differs below.
         archived_count = (await get_active_agent_tool_counts(database, [agent_id]))[agent_id]
         assert (await stored())[:2] == (False, False)
 
-        assert await database.assign_tool_to_agent(agent_id, tool)
+        assert await AgentCatalogStore(database).assign_tool_to_agent(agent_id, tool)
         assert await readers() == [True, True, True]
         assert (await get_active_agent_tool_counts(database, [agent_id]))[agent_id] == archived_count + 1
         assert await stored() == (True, True, created_at, {"require_approval": True})

@@ -23,6 +23,7 @@ from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELD
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
 from framework.database.prompt_store import PromptStore
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -242,14 +243,14 @@ async def test_programmatic_agent_edits_and_idempotent_upserts_retain_exact_prio
     client, _owner, _actor = history_api
     created = await create(client)
     db = await get_database()
-    updated = await db.update_agent(created["id"], {"description": "Programmatic"})
+    updated = await AgentCatalogStore(db).update_agent(created["id"], {"description": "Programmatic"})
     assert updated.revision == 2
     same = await db.upsert_agent({"agent_id": created["id"], "description": "Programmatic"})
     assert same.revision == 2
     changed = await db.upsert_agent({"agent_id": created["id"], "description": "Replacement"})
     assert changed.revision == 3
     with pytest.raises(ValueError, match="revision is server-managed"):
-        await db.update_agent(created["id"], {"revision": 99})
+        await AgentCatalogStore(db).update_agent(created["id"], {"revision": 99})
     with pytest.raises(ValueError, match="revision is server-managed"):
         await db.upsert_agent({"agent_id": created["id"], "revision": 99})
     assert (await db.get_agent(created["id"])).revision == 3

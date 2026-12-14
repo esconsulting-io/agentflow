@@ -27,6 +27,7 @@ from framework.batch.job_store import get_status
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -157,7 +158,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 configuration={"auth": "service", "supports_async": True},
             )
         )
-    await database.assign_tool_to_agent(agent_id, str(tool.id))
+    await AgentCatalogStore(database).assign_tool_to_agent(agent_id, str(tool.id))
     await shared.get_agent_registry().invalidate_cache(agent_id)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)

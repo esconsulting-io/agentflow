@@ -146,6 +146,7 @@ from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError, DatabaseError
 from framework.database.session import DbSession
 from framework.database.tenant_registry import sessions_are_admission_leases
+from framework.database.usage_reporting import agent_usage_select
 from framework.error_codes import ErrorCode
 from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
 from framework.identity.channel_reporting import load_channel_principal_displays
@@ -154,7 +155,6 @@ from framework.listing_cursor import listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.prompt_composition_service import prompt_composition_query
-from framework.services.usage_reporting import agent_usage_select
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
 from framework.utils.db_session import session_scope

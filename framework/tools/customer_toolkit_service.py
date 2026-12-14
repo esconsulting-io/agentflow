@@ -15,6 +15,7 @@ from framework.database.connection import get_database, require_resolved_tenant_
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
 from framework.services.tool_service import ToolData, ToolService, validate_stored_argument_settings
@@ -234,7 +235,7 @@ async def import_customer_toolkit(
                 status = "created"
             try:
                 if assign_to_agent:
-                    await db.assign_tool_to_agent(agent_id, tool_data.id, session=session)
+                    await AgentCatalogStore(db).assign_tool_to_agent(agent_id, tool_data.id, session=session)
             except ValueError as exc:
                 raise CustomerToolkitError(str(exc)) from exc
             imported.append(

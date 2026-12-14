@@ -489,3 +489,47 @@ class ConversationPartReadStore:
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation part {part_id}")
             raise
+
+    async def get_feedback_turn_parts(
+        self, conversation_id: str, part_id: str, *, session: AsyncSession | None = None
+    ) -> list[ConversationPartData]:
+        """Project only the target turn's root metadata, then reuse canonical timeline grouping."""
+
+        # Content and tool payloads never cross this query boundary. User/background roots
+        # delimit the same turns as TimelineBuilder, including compare-variant siblings.
+        statement = text("""
+            WITH roots AS NOT MATERIALIZED (
+                SELECT id, seq, part_type, root_call_id,
+                       jsonb_strip_nulls(jsonb_build_object(
+                           'background', extra_metadata->'background',
+                           'interaction_event_type', extra_metadata->'interaction_event_type',
+                           'approval_event_type', extra_metadata->'approval_event_type'
+                       )) AS extra_metadata
+                FROM conversation_parts
+                WHERE conversation_id=:conversation_id AND parent_call_id IS NULL
+                  AND replaced_at IS NULL AND (status IS NULL OR status <> 'pending_reflection')
+            ), boundaries AS NOT MATERIALIZED (
+                SELECT *, part_type='user' OR (
+                    part_type='agent_text'
+                    AND COALESCE(extra_metadata->>'interaction_event_type',
+                                 extra_metadata->>'approval_event_type', '') = ''
+                    AND extra_metadata->'background' IS NOT NULL
+                    AND extra_metadata->'background' NOT IN ('false'::jsonb, 'null'::jsonb, '0'::jsonb, '""'::jsonb)
+                ) AS starts_turn FROM roots
+            ), target AS (SELECT * FROM boundaries WHERE id=:part_id), bounds AS (
+                SELECT COALESCE((SELECT seq FROM boundaries WHERE starts_turn AND seq<=target.seq
+                                 ORDER BY seq DESC LIMIT 1), 0) AS first_seq,
+                       COALESCE((SELECT seq FROM boundaries WHERE starts_turn AND seq>target.seq
+                                 ORDER BY seq LIMIT 1),
+                                9223372036854775807) AS end_seq
+                FROM target
+            )
+            SELECT roots.* FROM roots, bounds WHERE roots.seq>=bounds.first_seq AND roots.seq<bounds.end_seq
+            ORDER BY roots.seq, roots.id
+        """)
+        async with session_scope(self.db, session) as scoped:
+            rows = (
+                await scoped.execute(statement, {"conversation_id": conversation_id, "part_id": part_id})
+            ).mappings()
+            parts = [ConversationPartData(conversation_id=conversation_id, **dict(row)) for row in rows]
+        return parts

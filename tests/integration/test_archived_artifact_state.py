@@ -83,7 +83,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
                 {"id": artifact_id, "conversation_id": conversation_id, "type": spec.name, "content": '{"count":58}'},
             )
             await connection.commit()
-            db.install_session_factory(async_sessionmaker(connection, expire_on_commit=False))
+            db.async_session_factory = async_sessionmaker(connection, expire_on_commit=False)
             updated = await ArtifactStore(db).update_artifact_state(
                 artifact_id, {"viewed": True}, review_marker_projection=projection
             )
@@ -116,7 +116,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
             persisted = await ArtifactReadStore(db).get_artifact(artifact_id)
             assert persisted is not None and persisted.state == {"viewed": True}
         finally:
-            db.install_session_factory(previous_session_factory)
+            db.async_session_factory = previous_session_factory
             await connection.rollback()
             await connection.execute(
                 text("DROP TABLE IF EXISTS pg_temp.artifact_instances, pg_temp.artifacts, pg_temp.conversations")

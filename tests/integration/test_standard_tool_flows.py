@@ -22,6 +22,7 @@ from framework.database.migration_models import Agent, ArtifactModel, Attachment
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
 from framework.services.content_catalog_store import ContentCatalogStore
@@ -186,7 +187,7 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
     db, agent, conversation_id, user_id = custom_agent
     tools = await ToolService.list_tools_by_names(sorted(NEW_AGENT_DEFAULT_TOOL_NAMES))
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session,
             agent._db_agent_id,
             tool_ids=[tool.id for tool in tools],
@@ -388,7 +389,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     from framework.skills.defaults import skill_id_for
 
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, agent._db_agent_id, skill_ids=[skill_id_for("goal-management")]
         )
         await session.commit()
@@ -511,7 +512,9 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     motion = skill_id_for("motion-html-canvas")
     template = skill_id_for("html-template-registry")
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[canvas])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[canvas]
+        )
         await session.commit()
     assert {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
         "html-canvas",
@@ -552,7 +555,9 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
         bearer_token=None, tenant_id=get_current_tenant(), user_id=user_id, agent_id=agent._db_agent_id
     )
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[canvas, motion])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[canvas, motion]
+        )
         await session.commit()
     assigned_agent = await AgentFactory.create_from_db(agent._db_agent_id)
     skills = await list_runtime_skills(db=db, agent_id=agent._db_agent_id)
@@ -567,7 +572,9 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     assert template_skill is not None
     assert json.loads(content) == await skill_body_with_files(db, template_skill)
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[motion])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[motion]
+        )
         await session.commit()
     # HEAD's html-template-registry declares required_artifacts: html_canvas, whose playbook joins with it.
     assert {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
@@ -576,11 +583,13 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
         "html-canvas",
     }
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
         await session.commit()
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[template])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[template]
+        )
         await session.commit()
     assert [skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)] == [
         "html-canvas",
@@ -642,18 +651,20 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     # Selecting the playbook in the opposite direction supplies its tool and
     # removing an explicit tool root cannot remove the explicitly chosen skill.
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)], tool_ids=[tool.id]
         )
         await session.commit()
     # Both roots selected in one save remain independent in either removal direction.
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[])
         await session.commit()
     assert tool_name in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, skill_ids=[skill_id_for(playbook)]
+        )
         await session.commit()
     await replace_agent_tools(db, agent._db_agent_id, [])
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
@@ -676,7 +687,7 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
         )
         await session.commit()
     try:
-        await db.assign_skill(agent._db_agent_id, skill_id)
+        await AgentCatalogStore(db).assign_skill(agent._db_agent_id, skill_id)
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
             f"workflow-{skill_id}",
             "planning",
@@ -690,7 +701,7 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
         assert json.loads(
             await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": "planning"})
         ) == await skill_body_with_files(db, planning)
-        await db.unassign_skill(agent._db_agent_id, skill_id)
+        await AgentCatalogStore(db).unassign_skill(agent._db_agent_id, skill_id)
         assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
         assert "planning" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     finally:
@@ -721,7 +732,9 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(
         output = await get_artifact(db, owner)
         assert output is not None
         async with db.async_session_factory() as session:
-            await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[output.id])
+            await AgentCatalogStore(db).replace_agent_assignments_in_session(
+                session, agent._db_agent_id, artifact_ids=[output.id]
+            )
             await session.commit()
     skill = await get_skill_by_id(db, UUID(skill_id_for(playbook)), include_unavailable=False)
     assert skill is not None
@@ -769,7 +782,9 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     artifact = await get_artifact(db, artifact_name)
     assert artifact is not None
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[artifact.id])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
+            session, agent._db_agent_id, artifact_ids=[artifact.id]
+        )
         await session.commit()
     if artifact_name == "draft_skill":
         # Core has no built-in admin gate on authoring resources (an extension resource policy may add one,
@@ -804,19 +819,19 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
             )
             == 0
         )
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
         await session.commit()
     assert await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id) == []
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     assert tool_name not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
     # An independently selected playbook retains its output when the artifact root is removed.
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(
             session, agent._db_agent_id, skill_ids=[skill_id_for(skill_name)], artifact_ids=[artifact.id]
         )
         await session.commit()
     async with db.async_session_factory() as session:
-        await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
         await session.commit()
     assert artifact_name in {output.name for output in await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)}
 
@@ -911,7 +926,7 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
     from app.endpoints import agent_lab
     from framework.artifacts.defaults import artifact_id_for
     from framework.models.candidate_config_overrides import CandidateConfigOverrides
-    from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+    from framework.services.agent_catalog_store import attach_agent_resource_with_required_tools
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.skills.defaults import skill_id_for
 
@@ -977,7 +992,7 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
         )
         await session.commit()
     try:
-        await db.assign_skill(agent._db_agent_id, str(skill_id))
+        await AgentCatalogStore(db).assign_skill(agent._db_agent_id, str(skill_id))
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         context = RuntimeContext(
             memory_enabled=True,
@@ -1053,14 +1068,14 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     assert planning is not None
     planning_tool = (await ToolService.list_tools_by_names(["planning"]))[0]
     updater_tool = (await ToolService.list_tools_by_names(["update_artifact"]))[0]
-    await db.assign_tool_to_agent(agent._db_agent_id, planning_tool.id)
+    await AgentCatalogStore(db).assign_tool_to_agent(agent._db_agent_id, planning_tool.id)
     shared_skills = {"report-preparation"} if mutation == "pause" else set()
     shared_artifacts = {"report"} if mutation == "pause" else set()
     if shared_artifacts:
-        await db.assign_artifact(agent._db_agent_id, artifact_id_for("report"))
+        await AgentCatalogStore(db).assign_artifact(agent._db_agent_id, artifact_id_for("report"))
     # An independently selected companion is not removed by hiding its producer.
     if independent_updater:
-        await db.assign_tool_to_agent(agent._db_agent_id, updater_tool.id)
+        await AgentCatalogStore(db).assign_tool_to_agent(agent._db_agent_id, updater_tool.id)
     captured = []
 
     async def capture_model_boundary(model_tools):

@@ -95,7 +95,7 @@ from framework.icons.contracts import IconSelection
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
@@ -1080,7 +1080,7 @@ async def _unassign_artifact_type(
     spec = await _require_assignable_artifact_type(db, artifact_type_id, current_user)
     try:
         async with write_scope(db, None) as session:
-            removed = await db.unassign_artifact(agent.id, spec.id, session=session)
+            removed = await AgentCatalogStore(db).unassign_artifact(agent.id, spec.id, session=session)
             if removed:
                 await record_catalog_mutation(
                     session,

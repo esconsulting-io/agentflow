@@ -21,6 +21,7 @@ from framework.mcp.server_assignment import (
     load_assigned_mcp_server,
 )
 from framework.mcp.service import McpService
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tool_service import ToolService
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import TenantToolState
@@ -441,7 +442,7 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
     tool = await McpService.import_tool(server_id=server.id, remote_tool_name="read", created_by_user_id=owner)
     await ToolService.set_tool_available(tool.id, True)
     db = await get_database()
-    await db.assign_tool_to_agent(agent, tool.id)
+    await AgentCatalogStore(db).assign_tool_to_agent(agent, tool.id)
     [snapshot] = (await get_active_agent_tool_assignments(db, [agent])).values()
     expected = dict(snapshot.tool_fingerprints)
     agent_locked = asyncio.Event()

@@ -42,7 +42,7 @@ from config.settings import (
     AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
 from framework import first_party
-from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS, ContentKind, ContentLayer, ContentSource
+from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS, ContentKind, ContentLayer, ContentSource, registry
 
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 
@@ -136,12 +136,8 @@ def bundled_content_pack_dirs() -> tuple[Path, ...]:
 
 def _extension_content_dirs() -> tuple[Path, ...]:
     """Return the content roots owned by loaded extension descriptors."""
-    from framework.extensions.registry import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.registry
-        extension_registry,
-    )
-
     selected_roots = set(first_party.default_content_roots())
-    return tuple(root for root in extension_registry.content_roots() if root not in selected_roots)
+    return tuple(root for root in registry.extension_registry.content_roots() if root not in selected_roots)
 
 
 def _roots(dirs: Iterable[Path], kind: ContentKind) -> tuple[Path, ...]:

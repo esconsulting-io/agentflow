@@ -10,13 +10,13 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals import dispatcher
 from framework.evals.actor import eval_actor_subject
+from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.judge_input import judge_context
 from framework.extensions import (
     EvalEnvironmentContribution,
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
 )
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 

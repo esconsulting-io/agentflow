@@ -35,6 +35,7 @@ from framework.cancellation import (
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils import redis_pool
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable
@@ -135,7 +136,7 @@ async def test_queued_stop_outlives_deletion_of_its_agent(completion_intent):
             parent_call_id=manager_call,
         )
 
-    await (await get_database()).delete_agent(state.agent_id)
+    await AgentCatalogStore(await get_database()).delete_agent(state.agent_id)
     await run_job(state, job_id)
 
     assert (await job_row(job_id)).status == "completed"

@@ -11,6 +11,8 @@ from pydantic import Field, ValidationError
 
 from framework.exceptions import ToolError
 
+KEBAB_OR_SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
+
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 EMAIL_RE = re.compile(EMAIL_PATTERN)
 EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]

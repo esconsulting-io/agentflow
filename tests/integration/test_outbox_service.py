@@ -34,6 +34,7 @@ from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.outbox_service import (
     TerminalOutboxError,
     _handlers,
@@ -44,6 +45,7 @@ from framework.services.outbox_service import (
 )
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
+from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 
 pytestmark = [
     pytest.mark.integration,
@@ -960,7 +962,9 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
         row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
         await ConversationService.finalize_run(writer.run_id, status="completed")
     db = await get_database()
-    await db.mark_conversation_parts_replaced_by_root_call_ids(writer.conversation_id, [writer.call_id])
+    await mark_conversation_parts_replaced_by_root_call_ids(
+        ConversationPartStore(db), writer.conversation_id, [writer.call_id]
+    )
     assert await drain_outbox(limit=1) == 0
     row = await _get_row(row_id)
     assert row is not None and row["last_error"]

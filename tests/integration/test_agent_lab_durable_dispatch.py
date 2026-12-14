@@ -15,6 +15,7 @@ from framework.batch.job_store import get_status
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.workers import agent_lab_dispatch_jobs
 from framework.workers.batch_worker import BatchJobWorker
@@ -84,7 +85,7 @@ async def test_prompt_retry_and_cold_worker_recovery_use_recorded_configuration_
     agent_id = parent_id
     db = await get_database()
     if kind == "sub_agent":
-        child = await db.create_agent(
+        child = await AgentCatalogStore(db).create_agent(
             AgentConfig(
                 id=f"lab_child_{uuid4().hex}",
                 name=f"LabChild{uuid4().hex}",
@@ -268,7 +269,7 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     from framework.models.agent_models import AgentConfig
     from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 
-    other = await db.create_agent(
+    other = await AgentCatalogStore(db).create_agent(
         AgentConfig(id=f"capacity_{uuid4().hex}", name=f"Capacity{uuid4().hex}", is_system_agent=False)
     )
     comparison = await agent_lab.create_agent_lab_session(
@@ -771,7 +772,7 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
     await bootstrap_tenant(db)
     council = tool_registry.get_tool("model_council")
     assert council is not None
-    assert await db.assign_tool_to_agent(agent_id, str(council.id))
+    assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(council.id))
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
     saved = await agent_lab.create_agent_lab_session(
         agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Queued selected Council"),

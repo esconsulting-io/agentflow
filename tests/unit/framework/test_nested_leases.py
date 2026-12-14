@@ -19,7 +19,8 @@ class _FakeDatabase:
     def async_session_factory(self):
         return self._factory
 
-    def install_session_factory(self, factory) -> None:
+    @async_session_factory.setter
+    def async_session_factory(self, factory) -> None:
         self._factory = factory
 
     async def initialize(self) -> None:

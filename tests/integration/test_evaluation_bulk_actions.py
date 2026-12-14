@@ -23,6 +23,7 @@ from framework.batch.job_store import get_status
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils import redis_pool
 from framework.utils.service_registry import ServiceRegistry
@@ -177,7 +178,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     judge = await database.get_agent_by_name("EvaluationJudgeAgent")
     assert judge is not None
     original_judge_config = dict(judge.llm_config)
-    await database.update_agent(
+    await AgentCatalogStore(database).update_agent(
         judge.id,
         {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
     )
@@ -202,7 +203,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
             await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
-        await database.update_agent(judge.id, {"llm_config": original_judge_config})
+        await AgentCatalogStore(database).update_agent(judge.id, {"llm_config": original_judge_config})
 
 
 @pytest.fixture

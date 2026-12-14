@@ -66,6 +66,7 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.services import executable_approval
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
@@ -1158,7 +1159,7 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     assert await agent_now(launched["run_id"]) == {"model_id": other, "reasoning": LOW, "is_baseline": False}
     assert (await db.get_agent(agent_id)).revision == revision
 
-    await db.delete_agent(agent_id)
+    await AgentCatalogStore(db).delete_agent(agent_id)
     path = f"{API_PREFIX}/evals/runs/{launched['run_id']}/report"
     (read, waited), _ = await chat(
         improver, [("agentflow_get", {"path": path}), ("wait_for_eval_run", {"run_id": launched["run_id"]})]

@@ -11,12 +11,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from framework.content_sources.registry import ExtensionRegistry, LoadedExtension
 from framework.database.connection import get_current_tenant, parse_database_url, tenant_context
 from framework.database.migration_models import UserSettings
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
-from framework.extensions.registry import ExtensionRegistry, LoadedExtension
 from framework.services import settings_service, tenant_config_service
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
 
@@ -86,8 +86,8 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
 
                 await connection.run_sync(upgrade)
             database = PostgreSQLDatabase(config)
-            database.install_session_factory(
-                async_sessionmaker(tenant_engine, class_=CoordinatedSession, expire_on_commit=False)
+            database.async_session_factory = async_sessionmaker(
+                tenant_engine, class_=CoordinatedSession, expire_on_commit=False
             )
             databases[schema] = database
 

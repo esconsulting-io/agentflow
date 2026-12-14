@@ -35,6 +35,7 @@ from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
@@ -481,7 +482,7 @@ async def finalize_custom_artifact_draft(
             db = await get_database()
             await lock_active_agents_in_session(write_session, agent_ids)
             for agent_id in agent_ids:
-                await db.assign_artifact(agent_id, str(catalog_id), session=write_session)
+                await AgentCatalogStore(db).assign_artifact(agent_id, str(catalog_id), session=write_session)
 
         now = utc_now_aware()
         draft.state = {

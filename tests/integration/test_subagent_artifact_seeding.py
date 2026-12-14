@@ -13,6 +13,7 @@ from framework.agents.new_agent_template import default_artifact_ids_for_new_age
 from framework.artifacts.defaults import artifact_id_for
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = [
     pytest.mark.integration,
@@ -80,5 +81,5 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
     finally:
         if db is not None:
             for agent_id in created_ids:
-                await db.delete_agent(agent_id)
+                await AgentCatalogStore(db).delete_agent(agent_id)
         await close_database()

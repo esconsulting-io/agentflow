@@ -15,6 +15,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, ArtifactDefinitionVersion
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -60,7 +61,9 @@ async def test_artifact_restore_retains_assignments_availability_and_physical_co
     client, owner, actor = artifact_history_api
     db = await get_database()
     agent_id = str(uuid4())
-    await db.create_agent(AgentConfig(id=agent_id, name="ArtifactHistory" + uuid4().hex, is_system_agent=False))
+    await AgentCatalogStore(db).create_agent(
+        AgentConfig(id=agent_id, name="ArtifactHistory" + uuid4().hex, is_system_agent=False)
+    )
     created = await create(client, agent_ids=[agent_id])
     path = f"/api/v1/artifact-types/{created['id']}"
     changed = await client.patch(

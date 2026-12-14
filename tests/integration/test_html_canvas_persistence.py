@@ -37,6 +37,7 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
@@ -189,7 +190,7 @@ async def _canvas_writer(canvas_tenant: str, canvas_conversation: tuple[str, str
             ) as run:
                 assert run is not None
                 with bind_response_root(root_call_id):
-                    await (await get_database()).create_conversation_part(
+                    await ConversationPartStore(await get_database()).create_conversation_part(
                         ConversationPartData(
                             id=message_id,
                             conversation_id=conversation_id,

@@ -3397,9 +3397,7 @@ async def test_conversation_stream_events_detects_feedback_only_updates(
 
     with (
         patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
@@ -3614,9 +3612,7 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
     mock_db = AsyncMock()
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3624,6 +3620,7 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
             new=AsyncMock(side_effect=[candidate_conversation, session_conversation]),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
         patch(
             "app.agent_lab_sessions.available_agent_lab_agent_ids",
             new=AsyncMock(return_value=set()),
@@ -3662,9 +3659,7 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
     visible_guard = AsyncMock(side_effect=AssertionError("tenant writes must not use user grants"))
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(conversations, "is_tenant_admin_principal", new=tenant_guard),
         patch.object(conversation_views, "require_conversation_access", new=visible_guard),
         patch.object(
@@ -3678,6 +3673,7 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
             new=AsyncMock(return_value=agent_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_agent/feedback",
@@ -3708,9 +3704,7 @@ def test_update_conversation_part_feedback_rejects_user_part():
     mock_db = AsyncMock()
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3723,6 +3717,7 @@ def test_update_conversation_part_feedback_rejects_user_part():
             new=AsyncMock(return_value=user_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_user/feedback",
@@ -3742,9 +3737,7 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
     mock_db = AsyncMock()
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=False)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=False)),
         patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3757,6 +3750,7 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
             new=AsyncMock(return_value=first_agent_part),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_agent_first/feedback",
@@ -3775,9 +3769,7 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
     mock_db = AsyncMock()
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
@@ -3790,6 +3782,7 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
             new=AsyncMock(return_value=None),
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_missing/feedback",
@@ -3809,9 +3802,7 @@ def test_update_conversation_part_feedback_requires_conversation_access():
     mock_db = AsyncMock()
 
     with (
-        patch.object(
-            conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
-        ),
+        patch.object(conversations, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)),
         patch.object(
             conversation_views,
             "require_conversation_access",
@@ -3823,6 +3814,7 @@ def test_update_conversation_part_feedback_requires_conversation_access():
             new=get_parts_mock,
         ),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations, "ConversationPartStore", return_value=mock_db),
     ):
         response = client.patch(
             "/conversations/conv_feedback/parts/p_agent/feedback",
