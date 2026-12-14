@@ -4,8 +4,8 @@ from typing import Any
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
-from framework.services.agent_message_service import send_parent_message
-from framework.services.sub_agent_messaging_service import (
+from framework.conversations.agent_message_service import send_parent_message
+from framework.conversations.sub_agent_messaging_service import (
     AgentMessage,
 )
 

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework import conversation_part_store
 from framework.agents import message_queue
+from framework.conversations import retained_run_cancellation
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.job_control import job_identity
@@ -23,7 +24,7 @@ from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.execution.run_writes import conversation_run_store
 from framework.job_admission import JobMetadata
 from framework.models.executable import Event, EventType
-from framework.services import agent_chat_runtime, retained_run_cancellation
+from framework.services import agent_chat_runtime
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
@@ -293,13 +294,13 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
         from framework.cancellation import cancel_call, deregister_call, is_call_active
         from framework.context.call_registration import register_call
+        from framework.conversations.retained_run_cancellation import stop_retained_run
         from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
         from framework.execution.recording import ExecutionService
         from framework.execution.root_turn import hold_root_turn
         from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
         from framework.services.agent_chat_runtime import consume_agent_chat_stream
         from framework.services.response_write_fences import bind_response_root
-        from framework.services.retained_run_cancellation import stop_retained_run
 
         previous_principal = get_auth_principal()
         selector = authenticated_principal_fixture(

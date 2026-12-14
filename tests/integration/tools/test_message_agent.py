@@ -765,7 +765,7 @@ async def test_an_update_a_stopped_child_commits_after_the_fence_is_not_delivere
     with its job row still processing. In that window the child sends an update: no fence written by the stop
     can have seen it, so only the delivery's own check of the stop can keep it from waking the parent.
     """
-    from framework.services import sub_agent_messaging_service
+    from framework.conversations import sub_agent_messaging_service
 
     gate = asyncio.Event()
     harness = None

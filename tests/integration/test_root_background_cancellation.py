@@ -32,6 +32,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call
 from framework.context.call_registration import register_call
 from framework.context.tool_context import get_auth_principal
+from framework.conversations import retained_run_cancellation
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context
 from framework.database.conversation_call_store import ConversationCallStore
@@ -43,7 +44,6 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, RootTurnAuthorityLost, build_execution_part_id
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.job_admission import JobMetadata
-from framework.services import retained_run_cancellation
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware

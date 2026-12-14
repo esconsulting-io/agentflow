@@ -340,7 +340,7 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     for finding in FINDINGS.values():
         assert notice_count(tree, finding) == 1
     assert "MANAGER_FINAL total=33" in await manager_output(tree)
-    from framework.services.sub_agent_messaging_service import load_owned_sub_agent_job
+    from framework.conversations.sub_agent_messaging_service import load_owned_sub_agent_job
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.internal.background_sub_agents import get_agent_progress
 

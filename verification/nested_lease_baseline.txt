@@ -7,5 +7,5 @@
 * <- held by app/endpoints/catalog_origins.py in get_catalog_origin
 * <- held by framework/agents/agent.py in _has_pending_continuation_parts
 * <- held by framework/catalog/agent_catalog_service.py in agent_metadata_read_session
-* <- held by framework/services/agent_message_service.py in send_task_message
+* <- held by framework/conversations/agent_message_service.py in send_task_message
 * <- held by framework/services/skill_draft_preview_service.py in publish_preview

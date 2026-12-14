@@ -32,6 +32,7 @@ from framework.citations.source_result import CitationSourceResult
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.context.tool_context import get_tenant_id
 from framework.conversations.eviction_stubs import is_active_eviction_stub
+from framework.conversations.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -55,7 +56,6 @@ from framework.observability.metrics import safe_increment
 from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
 from framework.stored_tool_results import (
     complete_cached_result_value,
     historical_artifact_result_is_private,

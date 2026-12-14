@@ -7,7 +7,7 @@ Parent-side tools for background sub-agents a calling agent dispatched (``blocki
 
 New agent messages use ``message_agent`` with an explicit recipient. Job
 resolution, the error vocabulary and the messaging and stop logic live in
-``framework/services/sub_agent_messaging_service.py``; the digest in
+``framework/conversations/sub_agent_messaging_service.py``; the digest in
 ``framework/agents/sub_agent_progress_service.py``. Background task
 completion is delivered by a pushed root-agent follow-up turn, so there is no
 terminal-result poll tool.
@@ -19,8 +19,8 @@ from framework import ToolRuntimeContext, tool
 from framework.agents.sub_agent_progress_service import build_progress_snapshot
 from framework.artifacts import ProgressPhrase
 from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
-from framework.services.agent_message_service import send_task_message
-from framework.services.sub_agent_messaging_service import (
+from framework.conversations.agent_message_service import send_task_message
+from framework.conversations.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
     load_owned_sub_agent_job,

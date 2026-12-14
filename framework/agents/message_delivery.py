@@ -17,6 +17,9 @@ from framework.batch.wake_throttle import (
 )
 from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.conversation_access import verify_conversation_access
+from framework.conversations.sub_agent_messaging_service import (
+    AgentMessage,
+)
 from framework.database.connection import tenant_write_scope
 from framework.database.job_control.job_claim import (
     BatchJobClaimLost,
@@ -27,9 +30,6 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.sub_agent_messaging_service import (
-    AgentMessage,
-)
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 if TYPE_CHECKING:
