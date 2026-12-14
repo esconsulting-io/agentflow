@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from app import agent_lab_sessions
 from app.endpoints import agent_lab_datasets as rows, evals
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun, ToolModel
 from framework.evals.tool_behavior import tool_contract_hash
@@ -61,7 +62,7 @@ async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dis
         grant_source="user",
     )
     message_id = "row_" + uuid4().hex
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=experiment.id,
         part_id=message_id,
         content="How many open tickets?",
@@ -196,7 +197,7 @@ async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dis
             grant_source="user",
         )
         legacy_id = "row_" + uuid4().hex
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id=experiment.id,
             part_id=legacy_id,
             content="A historical prompt",

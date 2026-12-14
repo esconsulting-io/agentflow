@@ -14,6 +14,7 @@ from app.endpoints import (
 from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.context.tool_context import set_auth_principal
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import ExecutionType, build_execution_part_id
@@ -110,7 +111,7 @@ def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
     monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_noop_add_event_part))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_noop_add_event_part))
     return store
 
 

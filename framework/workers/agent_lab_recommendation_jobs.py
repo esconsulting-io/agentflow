@@ -19,6 +19,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.context.tool_context import service_principal_context
+from framework.conversations.system_events import SystemEventStore
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     require_runtime_model_policy_overlay,
@@ -196,7 +197,7 @@ async def process_agent_lab_recommendation_job(
             }
         )
         result = result.model_copy(update={"provenance": provenance})
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id=session_id,
             part_id=f"labrec_result_{uuid.uuid4().hex}",
             content=result.model_dump_json(),

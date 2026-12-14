@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from framework.conversations.system_events import SystemEventStore
 from framework.evals.evaluation_lab import AgentLabPromotionEvidence
 from framework.services.conversation_service import ConversationService
 
@@ -31,7 +32,7 @@ class AgentLabPromotionOrigin(TypedDict):
 async def retain_promotion_evidence(evidence: AgentLabPromotionEvidence) -> AgentLabPromotionOrigin:
     content = evidence.model_dump_json()
     part_id = f"lab_promotion_{uuid4().hex}"
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=evidence.session_id,
         part_id=part_id,
         content=content,

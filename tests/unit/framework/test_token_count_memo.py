@@ -201,7 +201,7 @@ def tokenizer_calls(monkeypatch):
         return original(model=model, messages=messages, text=text, tools=tools)
 
     monkeypatch.setattr(conv_memory, "count_local_tokens", counting)
-    monkeypatch.setattr("framework.conversations.message_tokens.count_local_tokens", counting)
+    monkeypatch.setattr("framework.message_tokens.count_local_tokens", counting)
     return log
 
 

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.conversations.system_events import SystemEventStore
 from framework.models.agent_lab_recommendations import AgentLabAutoState, AgentLabRecommendationAttempt
 from framework.workers import agent_lab_recommendation_jobs as jobs
 
@@ -144,7 +145,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     failed = AsyncMock()
     monkeypatch.setattr(jobs, "mark_failed", failed)
     monkeypatch.setattr(jobs, "mark_completed", AsyncMock())
-    monkeypatch.setattr(jobs.ConversationService, "add_system_event_part", AsyncMock())
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", AsyncMock())
     monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", AsyncMock())
 
     async def lease(coro, ownership):
@@ -191,7 +192,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
         provider.assert_awaited_once()
         assert updated.await_args.args[1].attempt.status == "completed"
         assert updated.await_args.args[1].attempt.provenance.evidence_part_id == "evidence-1"
-        saved = jobs.ConversationService.add_system_event_part.await_args.kwargs
+        saved = SystemEventStore.add_system_event_part.await_args.kwargs
         assert saved["conversation_id"] == "lab-session" and saved["extra_metadata"]["attempt_id"] == "attempt-1"
         failed.assert_not_awaited()
     else:

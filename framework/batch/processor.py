@@ -70,6 +70,10 @@ from framework.batch.background_follow_up import (
     build_background_completion_follow_up_payload,
     is_cancelled_background_result,
 )
+from framework.batch.background_follow_up_jobs import (
+    BackgroundCompletion,
+    persist_background_completion_receipt_in_session,
+)
 from framework.batch.background_job_steps import (
     _background_display_label,
     _close_runner_quietly,
@@ -233,10 +237,6 @@ from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, 
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import goal_background_run_guard, goal_wake
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
-from framework.services.background_follow_up_jobs import (
-    BackgroundCompletion,
-    persist_background_completion_receipt_in_session,
-)
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,

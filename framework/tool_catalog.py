@@ -4,9 +4,9 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol, cast
 
 from framework.goals import GOAL_STATE_TOOL_NAMES
-from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.utils.startup_slot import StartupSlot
 
+KB_CAPABILITY_TOOL_NAMES = ("retrieval", "read_kb_document", "view_file")
 LOCKED_ARGUMENTS_KEY = "locked_arguments"
 BOUND_ARGUMENTS_KEY = "bound_arguments"
 

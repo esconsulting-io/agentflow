@@ -10,8 +10,8 @@ from sqlalchemy import event, text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from framework.database.catalog_locks import acquire_locks
 from framework.services.execution_guard import execution_guard
-from framework.services.execution_locks import acquire_locks
 
 pytestmark = [
     pytest.mark.integration,

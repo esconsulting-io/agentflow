@@ -24,6 +24,7 @@ import uuid
 from sqlalchemy import CursorResult, Row, text
 
 from config.agent_identity import is_main_agent_name
+from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
@@ -36,6 +37,7 @@ from framework.budget.policy_initialization import initialize_budget_policies_in
 from framework.connections.workspace_keys import converge_platform_api_keys
 from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
+from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_current_tenant
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
@@ -67,8 +69,6 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,

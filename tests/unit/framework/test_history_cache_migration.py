@@ -26,10 +26,11 @@ from config import settings as config_settings
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.context.message_roles import MessageRole
 from framework.context.system_context import system_event_block
-from framework.conversations import history_rebuilder, result_serialization
+from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData, ConversationPartStatus, ConversationPartType
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.tool_results import response_content, result_serialization
 from framework.tools.registry import tool_registry
 from framework.utils import shared_cache
 from framework.utils.async_tasks import drain_background_tasks
@@ -152,7 +153,7 @@ def _sub_agent_part(
 def test_retrieval_source_maps_pending_request_to_future_response_source(part_type, expected_source):
     part = SimpleNamespace(part_type=part_type, id="part_1", call_id="call_1")
 
-    assert history_rebuilder._retrieval_source_for_response_or_pending_request_part_or_none(part) == expected_source
+    assert response_content._retrieval_source_for_response_or_pending_request_part_or_none(part) == expected_source
 
 
 def test_system_event_inner_block_name_parses_only_exact_envelopes():

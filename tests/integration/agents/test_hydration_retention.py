@@ -41,7 +41,6 @@ from framework.budget.funder_delivery import fence_from_row
 from framework.context.message_roles import MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.conversations import history_rebuilder
-from framework.conversations.result_bounding import tool_result_budget_tokens
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service as llm
@@ -50,6 +49,7 @@ from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
+from framework.tool_results.result_bounding import tool_result_budget_tokens
 
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.

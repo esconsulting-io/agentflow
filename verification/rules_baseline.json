@@ -5,7 +5,7 @@
       "framework.artifacts -> framework.tools": 1,
       "framework.batch -> framework.agents": 1,
       "framework.batch -> framework.integrations": 1,
-      "framework.batch -> framework.services": 2,
+      "framework.batch -> framework.services": 1,
       "framework.database -> framework.bootstrap": 1,
       "framework.database -> framework.extensions": 1,
       "framework.database -> framework.llm": 1,
@@ -14,10 +14,9 @@
       "framework.database -> framework.tenant_discovery": 1,
       "framework.execution -> framework.agents": 1,
       "framework.guardrails -> framework.services": 1,
-      "framework.knowledge -> framework.services": 3,
+      "framework.knowledge -> framework.services": 1,
       "framework.llm -> framework.services": 1,
-      "framework.prompts -> framework.agents": 3,
-      "framework.wiki -> framework.services": 1
+      "framework.prompts -> framework.agents": 3
     },
     "LAYER-1/framework-mutual-pairs": {
       "framework.agents <-> framework.batch": 1,
@@ -124,7 +123,7 @@
       "framework/tools/tool.py": 2511
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 69
+      "framework/services/__init__.py": 65
     }
   }
 }

@@ -12,6 +12,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import conversation_summary_event
+from framework.conversations.system_events import SystemEventStore
 from framework.execution.trace_phases import TracePhaseRecorder
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
@@ -147,7 +148,7 @@ async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     async def _add_system_event_part(**kwargs):
         captured.update(kwargs)
 
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add_system_event_part))
 
     await ConversationMemoryManager._write_compaction_context("conv_hidden_summary", 42, 7)
 
@@ -263,7 +264,7 @@ async def test_compact_history_traces_compaction_subphases(monkeypatch):
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add_system_event_part))
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=2),
@@ -913,9 +914,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         ),
     )
 
-    monkeypatch.setattr(
-        "framework.conversations.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens
-    )
+    monkeypatch.setattr("framework.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens)
 
     messages: list[dict[str, object]] = []
     for index in range(6):
@@ -976,7 +975,7 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_event))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add_event))
 
     captured: dict[str, object] = {}
 
@@ -1053,7 +1052,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_event))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add_event))
 
     captured: dict[str, object] = {}
 

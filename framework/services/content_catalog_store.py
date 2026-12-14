@@ -29,9 +29,15 @@ from framework.utils.json_types import JsonObject
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
 
+from framework.agent_tool_requirements import (
+    resource_consumer_agent_ids,
+    sync_agent_tool_requirements,
+    sync_agents_for_tool_skill,
+)
 from framework.artifacts.artifact_store import ArtifactStore
 from framework.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.catalog_ownership import guard_owned_catalog_write
+from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.knowledge_errors import KnowledgeBaseQuarantinedError
 from framework.logging.enhanced_logger import get_logger
@@ -39,12 +45,6 @@ from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.plugins.knowledge_scope import owner_scope_from_columns
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.services.agent_tool_requirements import (
-    resource_consumer_agent_ids,
-    sync_agent_tool_requirements,
-    sync_agents_for_tool_skill,
-)
-from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter
 from framework.utils.datetime_utils import utc_now_aware

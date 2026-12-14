@@ -12,6 +12,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.agent_tool_requirements import (
+    RequiredToolError,
+    get_agent_tool_requirements,
+    require_resource_not_included,
+    sync_agent_tool_requirements,
+)
 from framework.catalog.agent_resource_tool_requirements import (
     AgentResourceType,
     InvalidToolAssignmentsError,
@@ -38,6 +44,7 @@ from framework.database.agent_definition_history import (
     retain_agent_definition_change,
 )
 from framework.database.agent_mapping import agent_model_to_config
+from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.database.migration_models import Agent
 from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
@@ -53,13 +60,6 @@ from framework.models.agent_models import (
     AgentConfig,
 )
 from framework.runtime_resources.dependencies import tool_companions
-from framework.services.agent_tool_requirements import (
-    RequiredToolError,
-    get_agent_tool_requirements,
-    require_resource_not_included,
-    sync_agent_tool_requirements,
-)
-from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

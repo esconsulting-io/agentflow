@@ -25,6 +25,7 @@ from framework.catalog.agent_resource_tool_requirements import (
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database.agent_definition_history import agent_definition_document
+from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
     Agent,
@@ -77,7 +78,6 @@ from framework.services.evaluation_config_integrity import (
     require_configuration_fingerprint,
     require_person_editable_configuration,
 )
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware

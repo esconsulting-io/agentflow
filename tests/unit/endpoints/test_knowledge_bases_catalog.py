@@ -14,12 +14,12 @@ from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as ca
 from app.endpoints.knowledge_bases import authorization
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agent_tool_requirements import RequiredResourceError
 from framework.database.base import AgentRef
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.models.agent_models import AgentConfig
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.agent_tool_requirements import RequiredResourceError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = UUID("00000000-0000-4000-8000-0000000000a1")

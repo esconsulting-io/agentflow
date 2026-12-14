@@ -18,7 +18,7 @@ from sqlalchemy.orm import aliased
 
 from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
 from framework.conversation_part_store import ConversationPartStore
-from framework.database import connection
+from framework.database import connection, response_write_fences
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import (
     CHILD_NOTICE_RECEIPT_KEY,
@@ -34,7 +34,6 @@ from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.message_seq import message_seq
-from framework.services import conversation_root_turn_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 
@@ -257,7 +256,7 @@ async def pending_root_child_notices(
         ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
     )
     async with tenant_write_scope(session) as write_session:
-        await conversation_root_turn_service.fence_current_root_turn(write_session, conversation_id)
+        await response_write_fences.fence_current_root_turn(write_session, conversation_id)
         metadata = await write_session.scalar(
             sa.select(Conversation.extra_metadata).where(
                 Conversation.id == conversation_id,
@@ -388,7 +387,7 @@ async def consume_turn_receipts(*, session: AsyncSession | None = None) -> None:
         return
     conversation_id = lease.authority.conversation_id
     async with tenant_write_scope(session) as write_session:
-        await conversation_root_turn_service.fence_current_root_turn(write_session, conversation_id)
+        await response_write_fences.fence_current_root_turn(write_session, conversation_id)
         await consume_receipts_in_session(write_session, conversation_id=conversation_id, seqs=seqs)
     if session is None:
         note_turn_receipts_consumed(seqs)

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from framework.conversations.result_bounding import dumps_tool_message
+from framework.tool_results.result_bounding import dumps_tool_message
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"])
@@ -14,7 +14,7 @@ from framework.conversations.result_bounding import dumps_tool_message
     ids=["multilingual", "escaped", "code"],
 )
 def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model, text, monkeypatch):
-    from framework.conversations import result_bounding
+    from framework.tool_results import result_bounding
 
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 4_000)
     original = {"role": "tool", "tool_call_id": "call_full", "name": "source", "content": dumps_tool_message(text)}
@@ -55,7 +55,7 @@ def test_token_fitting_measures_complete_messages_and_preserves_retrieval(model,
 
 
 def test_low_token_density_result_is_not_cut_just_because_it_has_many_characters(monkeypatch):
-    from framework.conversations import result_bounding
+    from framework.tool_results import result_bounding
 
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 20_000)
     message = {"role": "tool", "tool_call_id": "call_full", "content": "a" * 12_000}
@@ -64,7 +64,7 @@ def test_low_token_density_result_is_not_cut_just_because_it_has_many_characters
 
 
 def test_missing_token_count_is_an_error_instead_of_a_zero_size_result():
-    from framework.conversations.result_bounding import fit_tool_messages_to_model
+    from framework.tool_results.result_bounding import fit_tool_messages_to_model
 
     with pytest.raises(ValueError, match="positive count"):
         fit_tool_messages_to_model(
@@ -76,8 +76,8 @@ def test_missing_token_count_is_an_error_instead_of_a_zero_size_result():
 
 def test_client_shaped_result_sidecar_cannot_become_provider_evidence():
     from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
-    from framework.conversations.result_bounding import fit_tool_messages_to_model
     from framework.llm.litellm_service import _strip_internal_message_keys
+    from framework.tool_results.result_bounding import fit_tool_messages_to_model
 
     message = {
         "role": "user",
@@ -96,7 +96,7 @@ def test_client_shaped_result_sidecar_cannot_become_provider_evidence():
 
 def test_receipt_result_refits_from_immutable_source_when_the_model_budget_changes(monkeypatch):
     from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult, render_child_notice_message
-    from framework.conversations import result_bounding
+    from framework.tool_results import result_bounding
 
     window = 8_000
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: window)

@@ -15,10 +15,10 @@ from framework.batch.background_follow_up import (
     background_follow_up_seed_part_id,
     owned_background_source,
 )
+from framework.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session, is_terminal_async_job_status
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.conversations.history_rebuilder import format_tool_response_content
 from framework.database.connection import get_database, tenant_write_scope
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -41,7 +41,7 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
+from framework.tool_results.response_content import format_tool_response_content
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 

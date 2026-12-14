@@ -56,12 +56,6 @@ from framework.budget.user_reconciliation import reconcile_users
 from framework.citations.handles import build_kb_citation, citation_handle_ordinal
 from framework.citations.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.context.tool_context import clear_context
-from framework.conversations.history_rebuilder import format_tool_response_content
-from framework.conversations.result_bounding import (
-    count_tool_message_tokens,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
 from framework.database.connection import (
     _build_tenant_database_url,
     close_database,
@@ -85,6 +79,12 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.storage.s3_service import get_s3_service
+from framework.tool_results.response_content import format_tool_response_content
+from framework.tool_results.result_bounding import (
+    count_tool_message_tokens,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_manager import ToolManager

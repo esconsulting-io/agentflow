@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.database.catalog_locks import acquire_locks
 from framework.services.execution_guard import execution_guard, execution_start_guard
-from framework.services.execution_locks import acquire_locks, relationship_lock_keys, tool_lock_keys
+from framework.services.execution_locks import relationship_lock_keys, tool_lock_keys
 
 
 class _Session:

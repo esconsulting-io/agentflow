@@ -19,12 +19,6 @@ from framework.context.system_context import wrap_turn_context
 from framework.context.tool_context import get_tenant_id
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.conversations.history_reads import ConversationHistoryReader, attach_child_notice_result
-from framework.conversations.result_serialization import (
-    ToolResultSource,
-    cached_tool_result_summary,
-    completed_without_output_tool_result,
-    validate_retrieval_source,
-)
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -39,7 +33,6 @@ from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     is_execution_request_part_type,
     is_execution_response_part_type,
-    response_part_type_for_request,
 )
 from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY
@@ -48,7 +41,16 @@ from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_result_images
 from framework.models.system_events import SystemEventTriggerType
-from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_from_storage
+from framework.stored_tool_results import tool_result_from_storage
+from framework.tool_results.response_content import (
+    _completed_without_output_content,
+    _is_completed_without_output_marker,
+    _tool_result_to_json_string_with_retrieval_source,
+    format_tool_response_content,
+)
+from framework.tool_results.result_serialization import (
+    cached_tool_result_summary,
+)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
@@ -105,54 +107,6 @@ REASONING_ARTIFACT_KEY = "reasoning_artifact"
 
 _HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
 _SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
-
-
-def _retrieval_source_for_response_or_pending_request_part_or_none(part: Any) -> str | None:
-    """Return the get_cached_result source for a response row or pending request row.
-
-    History rebuild can synthesize a tool message from a request row when the
-    matching response row is not present yet. In that pending case, the request
-    part maps to the response source that will hydrate the same tool_call_id
-    once the async response write lands.
-    """
-    part_type = getattr(part, "part_type", None)
-    if not isinstance(part_type, str):
-        logger.warning(
-            "Execution part is missing part_type; skipping retrieval hint",
-            event="history_rebuild.invalid_retrieval_source",
-            data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
-        )
-        return None
-    if is_execution_response_part_type(part_type):
-        return validate_retrieval_source(part_type)
-    if is_execution_request_part_type(part_type):
-        return validate_retrieval_source(response_part_type_for_request(part_type))
-    logger.warning(
-        f"Unsupported execution part_type for retrieval source: {part_type!r}; skipping retrieval hint",
-        event="history_rebuild.invalid_retrieval_source",
-        data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
-    )
-    return None
-
-
-def _tool_result_to_json_string_with_retrieval_source(
-    result: Any,
-    *,
-    source_part: Any,
-    tool_name: str | None,
-    tool_call_id: str | None,
-    error_result: bool = False,
-    retrieval_view: str = "result",
-) -> str:
-    retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
-    if retrieval_source == "sub_agent_response":
-        result = sub_agent_result_for_parent(result)
-    return ToolResultSource(
-        tool_name=tool_name,
-        tool_call_id=tool_call_id,
-        retrieval_source=retrieval_source,
-        retrieval_view=retrieval_view,
-    ).to_json(result, error_result=error_result)
 
 
 # History snapshots avoid repeated queries and rebuilds during tool loops with unchanged history.
@@ -1530,16 +1484,6 @@ def _unanswered_request_content(part: Any, tool_call_id: str | None) -> str:
     return _INTERRUPTED_TOOL_PLACEHOLDER
 
 
-def _completed_without_output_content(tool_name: str | None, tool_call_id: str | None) -> str:
-    return ToolResultSource(tool_name=tool_name, tool_call_id=tool_call_id).to_json(
-        completed_without_output_tool_result(tool_name)
-    )
-
-
-def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
-    return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
-
-
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
     """Collapse duplicate-``call_id`` tool_request rows, keeping the latest.
 
@@ -1682,51 +1626,6 @@ def tool_call_from_request_part(part: Any, response: Any | None) -> dict[str, An
         },
     }
     return tool_call
-
-
-def format_tool_response_content(part: Any) -> str:
-    """Serialize a persisted tool_response part's output into a tool-message content string.
-
-    Routes through ``tool_result_to_json_string`` so the sub-agent rebuild
-    applies the same size-bounding as the root rebuild (``_build_tool_result``)
-    and the live ``ToolExecutor.execute()`` path —
-    an oversized result must be truncated identically on rebuild and live.
-
-    A ``cache=`` tool's compact summary wins over the full ``output_data`` for
-    the same reason it does in the root rebuild: the payload is already in the
-    result cache, so replaying it inline into a re-delegated sub-agent's scoped
-    history is pure token waste.
-    """
-    cached = cached_tool_result_summary(part)
-    if cached is not None:
-        return _tool_result_to_json_string_with_retrieval_source(
-            cached,
-            retrieval_view="summary",
-            source_part=part,
-            tool_name=part.tool_name,
-            tool_call_id=part.call_id,
-        )
-    if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
-        part.status == "completed" and part.output_data is None
-    ):
-        return _completed_without_output_content(part.tool_name, part.call_id)
-    if part.output_data is not None:
-        return _tool_result_to_json_string_with_retrieval_source(
-            tool_result_from_storage(part.output_data, metadata=getattr(part, "extra_metadata", None)),
-            source_part=part,
-            tool_name=part.tool_name,
-            tool_call_id=part.call_id,
-            error_result=part.status == "failed",
-        )
-    if part.error_info is not None:
-        return _tool_result_to_json_string_with_retrieval_source(
-            part.error_info,
-            source_part=part,
-            tool_name=part.tool_name,
-            tool_call_id=part.call_id,
-            error_result=True,
-        )
-    return part.content or ""
 
 
 def _stamp_scoped_message(message: dict[str, Any], seq: int | None) -> dict[str, Any]:

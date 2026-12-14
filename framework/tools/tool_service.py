@@ -12,8 +12,10 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.catalog.mcp_tools import ToolPersistence, _approval_timeout_from_config
+from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.integrations.custom_api_references import validate_custom_api_references
@@ -22,8 +24,6 @@ from framework.integrations.tool_dependencies import parse_tool_integration_depe
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
-from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
-from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     BOUND_ARGUMENTS_KEY,

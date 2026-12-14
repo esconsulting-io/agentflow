@@ -22,7 +22,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
 from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
-from framework.conversations.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
+from framework.conversations.system_events import SystemEventStore
 from framework.llm.litellm_service import (
     LiteLLMService,
     ReasoningReplayScope,
@@ -33,6 +33,7 @@ from framework.llm.model_registry import get_model_spec
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
+from framework.tool_results.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -279,7 +280,7 @@ def _install_checkpoint_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add_system_event_part))
     return store
 
 

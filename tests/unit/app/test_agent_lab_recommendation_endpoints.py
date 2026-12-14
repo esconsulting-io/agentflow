@@ -14,6 +14,7 @@ import pytest
 from app import agent_lab_sessions, candidate_config
 from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.agent_lab.agent_lab_resource_reads import AgentLabResourceCatalog
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabFeedback
@@ -490,7 +491,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(agent_lab, "get_execution_principal", AsyncMock(return_value=_test_principal()))
-    monkeypatch.setattr(agent_lab.ConversationService, "add_system_event_part", AsyncMock())
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", AsyncMock())
     persist = AsyncMock(side_effect=ValueError("Concurrent state change"))
     monkeypatch.setattr(agent_lab, "update_agent_lab_auto_state", persist)
     cleanup, enqueue = AsyncMock(), AsyncMock()

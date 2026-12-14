@@ -30,6 +30,7 @@ from app.endpoints import agent_lab, agents, shared as shared_endpoint
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -267,7 +268,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     await _write_lab(session_id, lab)
 
     message_part_id = f"lab_message_{uuid.uuid4().hex[:12]}"
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=session_id,
         content="Explain the plan.",
         part_id=message_part_id,
@@ -310,7 +311,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
         available_options={"models": [MODEL], "tools": [], "skills": [], "artifacts": [], "prompt_blocks": []},
     )
     evidence_part_id = f"lab_evidence_{uuid.uuid4().hex[:12]}"
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=session_id,
         content=evidence.model_dump_json(),
         part_id=evidence_part_id,
@@ -321,7 +322,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     history_conversation = await ConversationService.create_conversation(
         owner_user_id="reasoning-history", title="History", agent_id=source_agent
     )
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=history_conversation.id,
         content='<system_event from_reasoning_effort="low" to_reasoning_effort="high"/>',
         part_id=f"chat_change_{uuid.uuid4().hex[:12]}",
@@ -514,7 +515,7 @@ async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_
             await _write_lab(session_id, lab)
         elif bad == "response_unsupported_effort":
             bad_id = f"lab_message_{uuid.uuid4().hex[:12]}"
-            await ConversationService.add_system_event_part(
+            await SystemEventStore.add_system_event_part(
                 conversation_id=session_id,
                 content="Explain.",
                 part_id=bad_id,
@@ -532,7 +533,7 @@ async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_
             )
         else:
             bad_id = f"lab_evidence_{uuid.uuid4().hex[:12]}"
-            await ConversationService.add_system_event_part(
+            await SystemEventStore.add_system_event_part(
                 conversation_id=session_id,
                 content=json.dumps({"current_agent_config": {"llm_config": {"model": MODEL, "reasoning_effort": 5}}}),
                 part_id=bad_id,

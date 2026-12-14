@@ -26,6 +26,7 @@ from framework.agents.memory_checkpoint import (
 from framework.artifacts.json_contract import json_values_equal
 from framework.citations.egress import expand_owned_citation_messages
 from framework.conversations.history_rebuilder import rebuild_in_session
+from framework.conversations.system_events import SystemEventStore
 from framework.database._root_memory_checkpoint_source import (
     CHECKPOINT_SOURCE_ATTEMPTS,
     checkpoint_source_inputs_unverifiable,
@@ -326,7 +327,7 @@ async def compare_and_set_root_memory_checkpoint_source(
                     session,
                     conversation_id=conversation_id,
                     events=events,
-                    system_event_part_data=ConversationService._system_event_part_data,
+                    system_event_part_data=SystemEventStore._system_event_part_data,
                 )
 
                 await session.commit()

@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
@@ -109,7 +110,7 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
         "observed": True,
         "content": "Original observed answer",
     }
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=saved.id,
         part_id=seed_id,
         content="Original prompt",
@@ -180,7 +181,7 @@ async def test_prompt_committed_after_candidate_read_prevents_structural_edit(pr
 
     async def prompt_wins(*args, **kwargs):
         # A comparison prompt commits after the candidate edit read the session, before the edit commits.
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id=saved.id,
             part_id=f"prompt_{uuid4().hex}",
             content="Now compare",
@@ -410,7 +411,7 @@ async def test_response_retries_use_server_ids_are_idempotent_and_keep_unadmitte
     candidate = saved.candidates[0]
     summary_id = f"summary_{uuid4().hex}"
     initial_id = f"response_{uuid4().hex}"
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=saved.id,
         part_id=summary_id,
         content="Frozen comparison prompt",
@@ -525,7 +526,7 @@ async def test_retry_refuses_active_or_observed_responses_without_changing_saved
     candidate = saved.candidates[0]
     summary_id = f"summary_{uuid4().hex}"
     initial_id = f"response_{uuid4().hex}"
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=saved.id,
         part_id=summary_id,
         content="Frozen prompt",
@@ -557,7 +558,7 @@ async def test_retry_refuses_active_or_observed_responses_without_changing_saved
     assert part.extra_metadata["responses"] == [
         {"candidate_id": candidate.id, "message_id": initial_id, "recommended": True}
     ]
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=saved.id,
         part_id=summary_id,
         content="Frozen prompt",

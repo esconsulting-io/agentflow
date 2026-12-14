@@ -16,12 +16,12 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
+from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id

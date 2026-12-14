@@ -8,6 +8,8 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from framework.agent_tool_requirements import sync_agent_tool_requirements
+from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, ScopedResourceBindingModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
@@ -17,8 +19,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:

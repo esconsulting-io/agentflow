@@ -36,6 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.content_layout import validate_agent_names
 from framework.database.bounded_transaction import lock_wait
 from framework.database.dml_result import affected_rows
@@ -50,7 +51,6 @@ from framework.llm.litellm_errors import litellm_exception_types
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()

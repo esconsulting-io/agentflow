@@ -10,6 +10,7 @@ from framework import conversation_part_store
 from framework.agent_lab.conversations import (
     AGENT_LAB_METADATA_KEY,
 )
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
@@ -513,8 +514,8 @@ async def test_add_system_event_part_bumps_conversation_activity_when_updating_e
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result = await ConversationService.add_system_event_part(
+    with patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
+        result = await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="updated context",
             part_id="ctx_1",
@@ -538,10 +539,10 @@ async def test_add_system_event_part_rejects_empty_part_id():
     db = AsyncMock()
 
     with (
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         pytest.raises(ValueError, match="part_id is required for system event parts"),
     ):
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="<system_events>created</system_events>",
             part_id="",
@@ -588,8 +589,8 @@ async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        await ConversationService.add_system_event_part(
+    with patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
+        await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="updated context",
             part_id="ctx_1",
@@ -604,10 +605,10 @@ async def test_add_system_event_part_creates_system_event_part_type():
     db.create_conversation_part.side_effect = lambda part: part
 
     with (
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         patch.object(conversation_part_store, "reserve_conversation_part_seq_block", new=AsyncMock(return_value=42)),
     ):
-        result = await ConversationService.add_system_event_part(
+        result = await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="<system_events>created</system_events>",
             part_id="ctx_1",
@@ -637,14 +638,14 @@ async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_colli
     db.create_conversation_part.side_effect = _create_conversation_part
 
     with (
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         patch.object(
             conversation_part_store,
             "reserve_conversation_part_seq_block",
             new=AsyncMock(side_effect=[2, 3]),
         ) as reserve_seq,
     ):
-        result = await ConversationService.add_system_event_part(
+        result = await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="<system_events>Goal completed</system_events>",
             part_id="goal_completed_1",

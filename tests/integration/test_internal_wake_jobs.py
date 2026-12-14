@@ -11,7 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.child_message_wake_jobs import child_message_wake_job_id
-from framework.batch import job_store
+from framework.batch import background_follow_up_jobs, job_store
 from framework.batch.internal_wake_jobs import INTERNAL_WAKE_JOB_MAX_ATTEMPTS
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
@@ -27,7 +27,6 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.services import background_follow_up_jobs
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.redis_pool import get_shared_redis

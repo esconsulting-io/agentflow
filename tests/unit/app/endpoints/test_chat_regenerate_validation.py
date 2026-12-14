@@ -35,6 +35,7 @@ from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import conversation_part_store
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
@@ -566,7 +567,7 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
         ),
     )
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(replace_parts))
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(save_notice))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(save_notice))
 
     response = client.post(
         f"/api/v1/agents/{_AGENT_ID}/chat",
@@ -783,7 +784,7 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
         "get_agent_by_id",
         AsyncMock(return_value=SimpleNamespace(name="PreviousAgent", config=SimpleNamespace(label="Previous Agent"))),
     )
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(save_notice))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(save_notice))
     if failure == "lookup":
         monkeypatch.setattr(
             chat_configuration_events, "get_agent_by_id", AsyncMock(side_effect=RuntimeError("lookup failed"))

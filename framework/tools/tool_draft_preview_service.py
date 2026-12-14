@@ -8,13 +8,13 @@ from uuid import UUID
 from sqlalchemy import select
 
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ConversationPart
 from framework.identity.authorization import principal_can_author_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
 from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
-from framework.services.conversation_service import ConversationService
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
 from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
 from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
@@ -65,7 +65,7 @@ def _argument_secrets(value: Any) -> set[str]:
 
 
 async def _store(session, draft, receipt: ToolDraftPreviewReceipt, *, latest: bool) -> None:
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=draft.conversation_id,
         part_id=_receipt_id(receipt.draft_id, receipt.request_id),
         content=receipt.model_dump_json(),
@@ -211,7 +211,7 @@ async def _claim_preview(
             ):
                 raise CatalogDraftError("A preview is already running for this draft")
         if previous is not None:
-            await ConversationService.add_system_event_part(
+            await SystemEventStore.add_system_event_part(
                 conversation_id=cast(str, draft.conversation_id),
                 part_id=_receipt_id(draft_id, previous.request_id),
                 content=previous.model_dump_json(),

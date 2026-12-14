@@ -32,6 +32,7 @@ from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.admin_audit_store import record_audit_event
 from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -62,7 +63,6 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,

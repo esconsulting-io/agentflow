@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.conversations.result_bounding import fit_tool_message_to_model, result_page
+from framework.tool_results.result_bounding import fit_tool_message_to_model, result_page
 from framework.tools.builtins.cached_result import _model_visible_output
 from framework.tools.result_serialization import tool_result_to_json_string
 

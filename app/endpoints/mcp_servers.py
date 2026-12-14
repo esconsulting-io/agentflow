@@ -53,6 +53,7 @@ from app.endpoints.mcp_server_provisioning import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.catalog_exposure import is_tool_exposed_in_catalog
+from framework.database.catalog_locks import acquire_locks
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
@@ -83,7 +84,6 @@ from framework.provider_catalog.mcp_catalog import (
     list_mcp_catalog_manifests,
 )
 from framework.security.redaction import redact_text
-from framework.services.execution_locks import acquire_locks
 from framework.utils.db_session import session_scope, write_scope
 
 router = APIRouter(tags=["mcp-servers"])

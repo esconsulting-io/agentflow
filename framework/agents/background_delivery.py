@@ -12,6 +12,11 @@ from framework.batch.background_follow_up import (
     is_cancelled_background_result,
     manager_completion_notice,
 )
+from framework.batch.background_follow_up_jobs import (
+    BackgroundFollowUpPayload,
+    _persist_completion_receipt,
+    _validate_completion_source,
+)
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
 from framework.database.job_control.job_claim import (
@@ -25,11 +30,6 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.services.background_follow_up_jobs import (
-    BackgroundFollowUpPayload,
-    _persist_completion_receipt,
-    _validate_completion_source,
-)
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.settings.run_preferences import load_follow_up_memory_capabilities

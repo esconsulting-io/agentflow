@@ -57,8 +57,6 @@ from framework.conversations.history_rebuilder import (
     reasoning_artifact_for_message,
     serialize_tool_call_arguments,
 )
-from framework.conversations.result_bounding import tool_result_budget_tokens
-from framework.conversations.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.database.connection import get_database
 from framework.database.job_control import job_identity
 from framework.database.job_control.root_turn_authority import check_current_root_turn
@@ -150,6 +148,8 @@ from framework.tool_arguments import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tool_auth import require_tool_runtime_policy
+from framework.tool_results.result_bounding import tool_result_budget_tokens
+from framework.tool_results.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.tools.argument_locks import framework_filled_arguments
 from framework.tools.result_serialization import (
     fit_kb_document_result_to_context_window,

@@ -6,10 +6,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agent_tool_requirements import ToolGrantChanges
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.migration_models import ArtifactInstance
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.catalog_origin_service import record_catalog_origin
 from framework.skills.content_review import SkillReviewFlag
 from framework.utils.json_types import JsonObject

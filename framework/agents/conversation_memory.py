@@ -33,18 +33,14 @@ from framework.agents.memory_checkpoint import (
     conversation_summary_message,
 )
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.batch.child_notice_receipts import pinned_receipt_seqs
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.context.system_context import escape_context_body, is_system_event_message
 from framework.context.usage import LLMUsageContext
-from framework.conversations.message_tokens import (
-    _count_message_tokens,
-    _encrypted_reasoning_billed_tokens,
-    _message_for_token_count,
-)
-from framework.conversations.result_bounding import fit_tool_messages_to_model
+from framework.conversations.system_events import write_system_event
 from framework.database import response_write_fences
 from framework.database.connection import tenant_session_scope
 from framework.database.job_control.root_turn_authority import current_root_turn
@@ -63,10 +59,14 @@ from framework.llm.reasoning import (
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.message_tokens import (
+    _count_message_tokens,
+    _encrypted_reasoning_billed_tokens,
+    _message_for_token_count,
+)
 from framework.models.system_events import SystemEventKind
-from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.conversation_service import ConversationService
-from framework.services.system_events import write_system_event
+from framework.tool_results.result_bounding import fit_tool_messages_to_model
 
 logger = get_logger()
 

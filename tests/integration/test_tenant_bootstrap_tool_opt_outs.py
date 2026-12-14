@@ -15,9 +15,9 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
+from framework.agent_tool_requirements import RequiredToolError, sync_agent_tool_requirements
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
-from framework.services.agent_tool_requirements import RequiredToolError, sync_agent_tool_requirements
 
 pytestmark = [
     pytest.mark.integration,

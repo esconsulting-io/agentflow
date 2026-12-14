@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework import cancellation
 from framework.context import tool_context
+from framework.conversations.system_events import write_system_event_in_session
 from framework.database import connection
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
@@ -39,7 +40,6 @@ from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.system_events import write_system_event_in_session
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 

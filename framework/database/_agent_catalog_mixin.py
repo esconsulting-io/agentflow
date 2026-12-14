@@ -17,6 +17,7 @@ from framework.database.agent_definition_history import (
     retain_agent_definition_change,
 )
 from framework.database.agent_mapping import agent_model_to_config
+from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import (
@@ -25,7 +26,6 @@ from framework.models.agent_models import (
 )
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services import tenant_llm_service
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE

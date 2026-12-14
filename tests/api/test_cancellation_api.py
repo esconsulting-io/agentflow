@@ -14,6 +14,7 @@ import pytest
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import conversation_part_store
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import tenant_context
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_manager import ApprovalManager
@@ -255,7 +256,7 @@ def cancellation_harness(app_dependency_overrides, monkeypatch):
     )
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "list_runs", _list_runs)
     monkeypatch.setattr(
-        cancellation_endpoints.ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         staticmethod(_add_system_event_part),
     )
@@ -739,7 +740,7 @@ async def test_cancel_execution_swallows_system_event_timeouts(
         return None
 
     monkeypatch.setattr(
-        cancellation_endpoints.ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         staticmethod(_hang),
     )
@@ -797,7 +798,7 @@ async def test_cancel_execution_swallows_system_event_failures(
         raise RuntimeError("write failed")
 
     monkeypatch.setattr(
-        cancellation_endpoints.ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         staticmethod(_boom),
     )
@@ -949,7 +950,7 @@ async def test_cancel_all_system_event_written_false_when_any_write_fails(
         return SimpleNamespace(id="ok")
 
     monkeypatch.setattr(
-        cancellation_endpoints.ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         staticmethod(_add_with_partial_failure),
     )

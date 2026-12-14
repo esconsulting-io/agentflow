@@ -6,11 +6,11 @@ from typing import Any
 from sqlalchemy import select
 
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.conversations.system_events import SystemEventStore
 from framework.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
 from framework.models.skill_preview import SkillPreviewReceipt, SkillPreviewRun, skill_definition_sha256
 from framework.services.access_control_service import require_conversation_access
 from framework.services.catalog_draft_service import CatalogDraftError
-from framework.services.conversation_service import ConversationService
 from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -26,7 +26,7 @@ def preview_plan(configuration: Mapping[str, object] | None) -> SkillPreviewRun 
 
 
 async def store_preview_receipt(session, draft, receipt: SkillPreviewReceipt, *, latest: bool, terminal: bool) -> None:
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=draft.conversation_id,
         part_id=f"skill_preview_{receipt.draft_id}_{receipt.request_id}",
         content=receipt.model_dump_json(),

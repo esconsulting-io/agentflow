@@ -130,6 +130,7 @@ from framework.agent_lab.conversations import (
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.conversations.system_events import SystemEventStore
 from framework.database.agent_lab_rows import (
     read_lab_message_part,
     replace_conversation_metadata,
@@ -496,7 +497,7 @@ async def generate_agent_lab_recommendations(
     )
     updated: ConversationData | None = None
     try:
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id=session_id,
             content=evidence_content,
             part_id=evidence_part_id,

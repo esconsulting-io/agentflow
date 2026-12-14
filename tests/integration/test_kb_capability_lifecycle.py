@@ -11,12 +11,16 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints.manifests import tools as manifest_tools
+from framework.agent_tool_requirements import (
+    REQUIREMENT_CONFIG_KEY,
+    USER_DISABLED_CONFIG_KEY,
+    sync_agent_tool_requirements,
+)
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database
-from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import (
@@ -24,12 +28,8 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
-from framework.services.agent_tool_requirements import (
-    REQUIREMENT_CONFIG_KEY,
-    USER_DISABLED_CONFIG_KEY,
-    sync_agent_tool_requirements,
-)
 from framework.services.content_catalog_store import ContentCatalogStore
+from framework.tool_catalog import KB_CAPABILITY_TOOL_NAMES
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
@@ -203,7 +203,7 @@ async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(
 
 
 async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecycle_state):
-    from framework.services.agent_tool_requirements import RequiredToolError
+    from framework.agent_tool_requirements import RequiredToolError
 
     db, state = lifecycle_state
     await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)

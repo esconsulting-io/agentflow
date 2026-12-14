@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.agent_lab import agent_lab_comparisons as comparisons
 from app.endpoints import agent_lab_comparisons as routes
 from framework.budget.providers import tenant_budget_context
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
@@ -225,7 +226,7 @@ async def test_http_comparison_requires_explicit_consent_authorized_session_and_
             )
             await session.commit()
     await ConversationService.update_conversation(world.parent.id, metadata={"agent_lab": {"candidates": candidates}})
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         world.parent.id,
         "Answer the question",
         world.evidence.message_id,

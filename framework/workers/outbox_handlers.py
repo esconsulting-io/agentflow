@@ -69,6 +69,7 @@ from framework.agents.integration_connected_follow_up import enqueue_integration
 from framework.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
 from framework.batch import artifact_follow_up as follow_up, processor
+from framework.batch.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.provider_dispatch_attempt import (
@@ -108,7 +109,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.services.llm_request_snapshot_service import (
     SNAPSHOT_FORMAT_MANIFEST,
     RequestBlobValues,

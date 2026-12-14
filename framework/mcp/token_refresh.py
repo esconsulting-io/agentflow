@@ -10,6 +10,7 @@ import httpx
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.catalog_locks import acquire_locks
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
@@ -29,7 +30,6 @@ from framework.oauth.protocol import (
 )
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.services.execution_locks import acquire_locks
 from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()

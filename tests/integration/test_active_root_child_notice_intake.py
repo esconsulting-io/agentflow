@@ -14,10 +14,10 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.artifact_authoring import ArtifactAuthoringScope
 from framework.artifacts.result_preview import get_full_tool_result
-from framework.batch import background_follow_up, job_store
+from framework.batch import background_follow_up, background_follow_up_jobs, job_store
+from framework.batch.child_notice_receipts import pending_root_child_notices
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.conversations.history_reads import attach_child_notice_result
-from framework.conversations.result_bounding import tool_result_budget_tokens
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control import job_claim
@@ -27,11 +27,10 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
-from framework.services.child_notice_receipts import pending_root_child_notices
 from framework.services.conversation_service import ConversationService
+from framework.tool_results.result_bounding import tool_result_budget_tokens
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware

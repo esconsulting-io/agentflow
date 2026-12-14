@@ -54,6 +54,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
 from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
@@ -82,6 +83,7 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import AgentRef, ArtifactReviewMarkerProjection
 from framework.database.catalog_assignment_reads import lock_artifact_type_row
+from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
@@ -99,7 +101,6 @@ from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.content_catalog_store import ContentCatalogStore
@@ -110,7 +111,6 @@ from framework.services.custom_artifact_service import (
     build_custom_artifact_mdx_teaching_prompt,
     finalize_custom_artifact_draft,
 )
-from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope, write_scope

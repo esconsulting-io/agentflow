@@ -9,6 +9,7 @@ from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import conversation_streams
+from framework.conversations.system_events import SystemEventStore
 from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_database
 from framework.database.conversation_marker_store import ConversationMarkerStore
@@ -796,7 +797,7 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
         polls += 1
         if polls == 2:
             assert await ConversationService.revoke_grant(row.id, grant.id)
-            await ConversationService.add_system_event_part(row.id, "Next change", uuid4().hex)
+            await SystemEventStore.add_system_event_part(row.id, "Next change", uuid4().hex)
         elif polls > 2:
             pytest.fail("The stream kept polling after revocation")
 

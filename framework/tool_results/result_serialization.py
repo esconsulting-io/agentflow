@@ -7,19 +7,19 @@ import json
 from typing import Any
 
 from framework.citations.model_view import model_visible_tool_result
-from framework.conversations.result_bounding import (
-    STORED_RESULT_MAX_CHARS,
-    bound_result,
-    dumps_tool_message,
-    fit_tool_message_content,
-    truncated_envelope,
-)
 from framework.domain_errors import ToolResultContractError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
 from framework.security.redaction import redact_text
 from framework.stored_tool_results import tool_result_artifact_ids
+from framework.tool_results.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
+    bound_result,
+    dumps_tool_message,
+    fit_tool_message_content,
+    truncated_envelope,
+)
 
 logger = get_logger()
 

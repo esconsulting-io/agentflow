@@ -810,7 +810,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         if stop_mode == "legacy_failed":
             from framework.agents import background_delivery
             from framework.agents.delegated_parent import ManagerDelivery
-            from framework.services import background_follow_up_jobs
+            from framework.batch import background_follow_up_jobs
 
             route_completion = background_delivery.deliver_to_delegated_manager
 

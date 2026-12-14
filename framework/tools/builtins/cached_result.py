@@ -32,15 +32,6 @@ from framework.citations.source_result import CitationSourceResult
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.context.tool_context import get_tenant_id
 from framework.conversations.eviction_stubs import is_active_eviction_stub
-from framework.conversations.result_bounding import (
-    STORED_RESULT_MAX_CHARS,
-    ResultPathIndex,
-    ToolResultBudgetUnavailable,
-    count_tool_message_tokens,
-    dumps_tool_message,
-    result_page,
-    result_search,
-)
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -71,6 +62,15 @@ from framework.stored_tool_results import (
     sub_agent_result_for_parent,
     tool_result_from_storage,
     unique_active_result_source,
+)
+from framework.tool_results.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
+    ResultPathIndex,
+    ToolResultBudgetUnavailable,
+    count_tool_message_tokens,
+    dumps_tool_message,
+    result_page,
+    result_search,
 )
 from framework.tools.result_cache import get_result_cache
 

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from framework.batch import background_follow_up_jobs
 from framework.budget.providers import tenant_budget_context
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.services import background_follow_up_jobs
 
 
 @pytest.mark.parametrize("existing_job", [False, True])

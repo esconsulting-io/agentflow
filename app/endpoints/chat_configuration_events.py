@@ -12,6 +12,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
 )
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationPartData
 from framework.error_codes import ErrorCode
 from framework.llm.model_registry import get_model_spec
@@ -217,7 +218,7 @@ async def persist_applied_chat_configuration_changes_best_effort(
         elif regenerated_root_agent_event is not None and regenerated_root_agent_event.content is not None:
             # Keep the accepted historical wording/identity, but bind it to the
             # replacement user. A newly requested switch above supersedes it.
-            await ConversationService.add_system_event_part(
+            await SystemEventStore.add_system_event_part(
                 conversation_id=conversation_id,
                 part_id=chat_configuration_event_part_id(message_id, "root_agent"),
                 content=regenerated_root_agent_event.content,

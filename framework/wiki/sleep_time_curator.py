@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.billing.errors import ModelPricingMissingError
 from framework.context.tool_context import get_tenant_id
+from framework.conversations.system_events import write_system_event
 from framework.database.base import WikiPageSummaryData
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.llm import tenant_resolution
@@ -22,7 +23,6 @@ from framework.maintenance_progress import OutcomeRecorder, WikiCurationOutcome,
 from framework.models.system_events import OpenWikiPageSystemEventAction, SystemEventKind
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
-from framework.services.system_events import write_system_event
 from framework.utils.service_registry import ServiceRegistry
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 from framework.utils.wiki_paths import validate_wiki_page_path

@@ -12,6 +12,7 @@ import types
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import SummaryRequest
+from framework.conversations.system_events import SystemEventStore
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
@@ -79,7 +80,7 @@ def _stub_system_events(monkeypatch) -> None:
     async def _add(**_kwargs):
         return None
 
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add))
 
 
 async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_prefix(monkeypatch):

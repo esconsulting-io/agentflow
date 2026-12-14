@@ -48,6 +48,7 @@ from framework.agent_lab.conversations import (
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.agents.access import agent_is_accessible
 from framework.agents.conversation_system_prompts import get_system_prompt_uses
+from framework.conversations.system_events import SystemEventStore
 from framework.database import conversation_title_store
 from framework.database.agent_lab_rows import list_lab_created_agents
 from framework.database.base import (
@@ -855,7 +856,7 @@ async def _persist_agent_lab_message(
 ) -> AgentLabMessage:
     session_kwargs: dict[str, Any] = {"session": session} if session is not None else {}
     has_observed_response = any(response.observed for response in stored_responses)
-    part = await ConversationService.add_system_event_part(
+    part = await SystemEventStore.add_system_event_part(
         conversation_id=session_id,
         content=prompt,
         part_id=message_id,

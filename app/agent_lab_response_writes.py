@@ -14,13 +14,13 @@ from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.shared import RecordedAgentRuntimeOverrides
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.agent_lab.tool_behavior import stored_tool_behavior
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, ConversationPart, ConversationRun
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import write_scope
 from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim
 
@@ -174,7 +174,7 @@ async def write_response(
                 update={"recommended": recommended, "recommended_reason": recommended_reason if recommended else None}
             )
         responses = [response if r.candidate_id == candidate_id else r for r in responses]
-        await ConversationService.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             conversation_id=conversation.id,
             content=part.content,
             part_id=message_id,

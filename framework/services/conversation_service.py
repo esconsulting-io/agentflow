@@ -9,7 +9,6 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework import conversation_part_store
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_list_filters import (
     validate_conversation_attention_viewer_scope,
@@ -70,7 +69,6 @@ from framework.database import base as conversation_rows
 from framework.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
-    is_conversation_part_seq_collision,
     sqlstate,
 )
 from framework.database.base import (
@@ -83,7 +81,6 @@ from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
-    SYSTEM_EVENT_PART_TYPE,
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
@@ -1486,123 +1483,6 @@ class ConversationService(ConversationHistoryReader):
         if attachment_ids:
             return await ConversationPartStore(db).create_conversation_part_with_attachments(part, attachment_ids)
         return await ConversationPartStore(db).create_conversation_part(part)
-
-    @staticmethod
-    async def add_system_event_part(
-        conversation_id: str,
-        content: str,
-        part_id: str,
-        extra_metadata: JsonObject | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        *,
-        session: AsyncSession | None = None,
-    ) -> ConversationPartData:
-        """Add or update a durable system-authored conversation event.
-
-        If a part with the same ``part_id`` already exists (e.g. artifact
-        content was refreshed), the content and extra_metadata are replaced
-        in-place while the original seq is preserved.
-
-        ``parent_call_id`` / ``root_call_id`` scope the event under a specific
-        execution call (e.g. a sub-agent container) so the timeline can render
-        it nested in the right tree. Pass ``None`` for top-level conversation
-        events.
-
-        Stored rows use ``part_type='system_event'``. The rendered envelope
-        is ``<system_events>``.
-
-        A supplied session owns commit and the subsequent stream notification.
-        Integrity errors propagate to its owner without retrying inside an aborted transaction.
-        """
-        if not isinstance(part_id, str) or not part_id.strip():
-            raise ValueError("part_id is required for system event parts")
-        session_kwargs: dict[str, Any] = {"session": session} if session is not None else {}
-        db = await get_database()
-        metadata = json_object_arg(extra_metadata, "extra_metadata")
-        existing = await ConversationPartStore(db).update_conversation_part(
-            part_id,
-            {
-                "content": content,
-                "extra_metadata": metadata,
-                "completed_at": utc_now_aware(),
-            },
-            bump_conversation_activity=True,
-            **session_kwargs,
-        )
-        if existing:
-            return existing
-        seq = await conversation_part_store.reserve_conversation_part_seq_block(
-            conversation_id, block_size=1, **session_kwargs
-        )
-        try:
-            return await ConversationPartStore(db).create_conversation_part(
-                ConversationService._system_event_part_data(
-                    conversation_id=conversation_id,
-                    content=content,
-                    part_id=part_id,
-                    extra_metadata=metadata,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    seq=seq,
-                ),
-                **session_kwargs,
-            )
-        except IntegrityError as exc:
-            if session is not None:
-                raise  # The caller owns rollback; never retry inside an aborted transaction.
-            replayed = await ConversationPartStore(db).update_conversation_part(
-                part_id,
-                {
-                    "content": content,
-                    "extra_metadata": metadata,
-                    "completed_at": utc_now_aware(),
-                },
-                bump_conversation_activity=True,
-            )
-            if replayed is not None:
-                return replayed
-            if is_conversation_part_seq_collision(exc) and hasattr(db, "repair_conversation_part_seq_counter"):
-                await ConversationPartStore(db).repair_conversation_part_seq_counter(conversation_id)
-                retry_seq = await conversation_part_store.reserve_conversation_part_seq_block(
-                    conversation_id,
-                    block_size=1,
-                )
-                return await ConversationPartStore(db).create_conversation_part(
-                    ConversationService._system_event_part_data(
-                        conversation_id=conversation_id,
-                        content=content,
-                        part_id=part_id,
-                        extra_metadata=metadata,
-                        parent_call_id=parent_call_id,
-                        root_call_id=root_call_id,
-                        seq=retry_seq,
-                    )
-                )
-            raise
-
-    @staticmethod
-    def _system_event_part_data(
-        *,
-        conversation_id: str,
-        content: str,
-        part_id: str,
-        extra_metadata: dict[str, Any],
-        parent_call_id: str | None,
-        root_call_id: str | None,
-        seq: int,
-    ) -> ConversationPartData:
-        return ConversationPartData(
-            id=part_id,
-            conversation_id=conversation_id,
-            part_type=SYSTEM_EVENT_PART_TYPE,
-            seq=seq,
-            content=content,
-            extra_metadata=extra_metadata,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            started_at=utc_now_aware(),
-        )
 
     @staticmethod
     async def count_scope_execution_requests_by_status(conversation_id: str, parent_call_id: str) -> dict[str, int]:

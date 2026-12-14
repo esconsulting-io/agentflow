@@ -10,6 +10,7 @@ import types
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import system_event_block
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationPartData
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
@@ -96,7 +97,7 @@ def _capture_system_events(monkeypatch) -> list[dict]:
             started_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 
-    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add))
+    monkeypatch.setattr(SystemEventStore, "add_system_event_part", staticmethod(_add))
     return captured
 
 

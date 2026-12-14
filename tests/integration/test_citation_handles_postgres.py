@@ -43,7 +43,6 @@ from framework.citations.read_pages import cited_read_page
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.citations.store import assign_citation_handles
 from framework.citations.web_model_view import build_web_search_model_view
-from framework.conversations.result_bounding import result_page, truncated_envelope
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database
 from framework.execution.recording import ExecutionService
@@ -54,6 +53,7 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.stored_tool_results import tool_result_storage_metadata
+from framework.tool_results.result_bounding import result_page, truncated_envelope
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

@@ -57,6 +57,7 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
+from framework.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.agents.access import visible_agent_associations
 from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
@@ -67,6 +68,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, s
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef
 from framework.database.catalog_assignment_reads import agent_tool_assignment_configs
+from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.session import DbSession
@@ -93,7 +95,6 @@ from framework.models.tool_data import ToolData
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
@@ -104,7 +105,6 @@ from framework.services.catalog_draft_service import (
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (

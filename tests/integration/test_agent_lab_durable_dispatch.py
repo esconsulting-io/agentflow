@@ -12,6 +12,7 @@ from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch.job_store import get_status
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
@@ -402,7 +403,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
         "observed": True,
         "content": "The original answer",
     }
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=saved.id,
         part_id=summary_id,
         content="Compare an approved response.",

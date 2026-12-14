@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
@@ -22,7 +23,6 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     get_active_agent_tool_counts,
 )
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.tool_catalog import BASELINE_TOOL_LABELS
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.customer_toolkit_service import _archive_tool, _restore_tool

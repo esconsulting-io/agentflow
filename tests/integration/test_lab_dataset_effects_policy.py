@@ -16,6 +16,7 @@ from framework.agents import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
@@ -118,7 +119,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
         metadata={"agent_lab": {"candidates": []}},
     )
     part_id = "source_" + uuid4().hex
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=source.id,
         part_id=part_id,
         content="Run the effect probe.",

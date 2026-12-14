@@ -47,7 +47,7 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
     turn has already read the result and answered the user.
     """
     from framework.agents import background_delivery
-    from framework.services import background_follow_up_jobs
+    from framework.batch import background_follow_up_jobs
 
     child_finish = asyncio.Event()
     delivery_started = asyncio.Event()

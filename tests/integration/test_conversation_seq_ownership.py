@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from framework import conversation_part_store
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.context.tool_context import get_user_id
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
 from framework.execution.recording import ExecutionService
@@ -72,7 +73,7 @@ class SeqHarness:
         """
         part_id = f"concurrent_{uuid.uuid4().hex[:12]}"
         async with tenant_context(self.tenant):
-            await ConversationService.add_system_event_part(
+            await SystemEventStore.add_system_event_part(
                 conversation_id=self.conversation_id,
                 content="concurrent writer",
                 part_id=part_id,

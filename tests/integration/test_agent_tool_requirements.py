@@ -7,14 +7,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app.endpoints.tools import _assignment
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel
-from framework.database.postgresql import PostgreSQLDatabase
-from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
-from framework.services.agent_tool_requirements import (
+from framework.agent_tool_requirements import (
     REQUIREMENT_CONFIG_KEY,
     USER_DISABLED_CONFIG_KEY,
     RequiredResourceError,
@@ -23,6 +16,13 @@ from framework.services.agent_tool_requirements import (
     preview_skill_tool_grants,
     sync_agent_tool_requirements,
 )
+from framework.agents.configuration_service import AgentConfigurationService
+from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.database.connection import parse_database_url
+from framework.database.migration_models import Agent, ArtifactModel, SkillModel
+from framework.database.postgresql import PostgreSQLDatabase
+from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
+from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration

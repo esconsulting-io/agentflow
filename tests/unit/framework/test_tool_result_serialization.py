@@ -2,12 +2,12 @@ import json
 
 import pytest
 
-from framework.conversations import result_serialization
-from framework.conversations.result_bounding import STORED_RESULT_MAX_CHARS
-from framework.conversations.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.domain_errors import ToolResultContractError
 from framework.exceptions import ErrorInfo
 from framework.models.core_models import ToolResponse
+from framework.tool_results import result_serialization
+from framework.tool_results.result_bounding import STORED_RESULT_MAX_CHARS
+from framework.tool_results.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.tools.result_serialization import tool_result_to_json_string
 
 

@@ -8,11 +8,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from framework.agent_tool_requirements import read_resource_graph
 from framework.artifacts import get_artifact, list_artifacts
 from framework.artifacts.catalog import get_artifact_labels
 from framework.database.catalog_origins import read_active_definition_id
 from framework.database.connection import get_database
-from framework.services.agent_tool_requirements import read_resource_graph
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 from tests.utils.catalog_writes import CatalogWrites

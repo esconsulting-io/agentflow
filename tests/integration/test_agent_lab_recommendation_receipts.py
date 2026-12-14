@@ -10,6 +10,7 @@ import pytest
 from app.endpoints import agent_lab
 from framework.batch.job_store import get_status
 from framework.budget.providers import tenant_budget_context
+from framework.conversations.system_events import SystemEventStore
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -56,7 +57,7 @@ async def test_worker_retains_proposals_and_exact_evidence_after_new_recommendat
     )
     evidence = snapshot.model_dump_json()
     evidence_id = "labrec_evidence_" + uuid.uuid4().hex
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=parent.id,
         part_id=evidence_id,
         content=evidence,

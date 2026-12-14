@@ -531,7 +531,7 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
 
 
 async def test_large_native_evidence_still_supplies_requested_pixels(authorized_deck, monkeypatch):
-    from framework.conversations.result_bounding import fit_tool_message_content
+    from framework.tool_results.result_bounding import fit_tool_message_content
 
     result = await view_pages(authorized_deck.source, [2])
     result["evidence"] = ["x" * 100_000]

@@ -29,7 +29,6 @@ from requests.structures import CaseInsensitiveDict
 from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
-from framework.conversations.result_bounding import tool_result_budget_tokens
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.recording import ExecutionService
@@ -38,6 +37,7 @@ from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.tool_results.result_bounding import tool_result_budget_tokens
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context

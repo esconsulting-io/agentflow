@@ -175,7 +175,7 @@ async def test_two_same_named_writers_receive_their_own_feedback_and_reply_once(
             "Final dark stanza.",
             "Final hopeful stanza.",
         }
-        from framework.services.background_follow_up_jobs import background_follow_up_job_id
+        from framework.batch.background_follow_up_jobs import background_follow_up_job_id
 
         for request in [*revisions, *final_turns]:
             await harness.wait_for_status(
@@ -328,7 +328,7 @@ async def test_nested_manager_receives_synchronous_reply_without_an_extra_turn(c
 
 async def test_normal_child_question_resumes_from_parent_answer_in_the_same_conversation(children):
     """A clarification is an ordinary reply, not a side message plus a waiting acknowledgement."""
-    from framework.services.background_follow_up_jobs import background_follow_up_job_id
+    from framework.batch.background_follow_up_jobs import background_follow_up_job_id
 
     question = "Should the ending be hopeful or dark?"
     answer = "Use a hopeful ending."

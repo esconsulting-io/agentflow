@@ -280,7 +280,7 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
 async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(completion_intent, receipt_count):
     """Real result receipts retain valid retrieval paths; a burst cannot evade the whole-prompt limit."""
     from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
-    from framework.conversations.result_bounding import tool_result_budget_tokens
+    from framework.tool_results.result_bounding import tool_result_budget_tokens
     from framework.tools.builtins.cached_result import get_cached_result
     from framework.tools.runtime_context import build_tool_runtime_context
 

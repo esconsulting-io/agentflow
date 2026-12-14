@@ -19,6 +19,10 @@ from framework.batch.background_follow_up import (
     build_background_completion_follow_up_payload,
     knowledge_base_scope_from_async_job_config,
 )
+from framework.batch.background_follow_up_jobs import (
+    BackgroundCompletion,
+    persist_background_completion_receipt_in_session,
+)
 from framework.batch.job_store import (
     _ASYNC_RECOVERY_OPERATIONS,
     _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
@@ -47,10 +51,6 @@ from framework.job_control.settlements import (
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.security.redaction import exception_log_data
-from framework.services.background_follow_up_jobs import (
-    BackgroundCompletion,
-    persist_background_completion_receipt_in_session,
-)
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

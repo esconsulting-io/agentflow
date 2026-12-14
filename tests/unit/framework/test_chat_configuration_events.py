@@ -1,14 +1,14 @@
 from unittest.mock import AsyncMock
 
+from framework.conversations.system_events import SystemEventStore
 from framework.llm.reasoning import ReasoningConfig
 from framework.services import chat_configuration_events
-from framework.services.conversation_service import ConversationService
 
 
 async def test_chat_configuration_event_uses_canonical_timeline_only_system_event(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         add_system_event,
     )
@@ -54,7 +54,7 @@ async def test_chat_configuration_event_uses_canonical_timeline_only_system_even
 async def test_model_and_reasoning_effort_changes_share_one_timeline_event(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         add_system_event,
     )
@@ -102,7 +102,7 @@ async def test_model_and_reasoning_effort_changes_share_one_timeline_event(monke
 async def test_reasoning_effort_only_change_is_timeline_only_and_uses_model_icon(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         add_system_event,
     )
@@ -146,7 +146,7 @@ async def test_reasoning_effort_only_change_is_timeline_only_and_uses_model_icon
 async def test_model_only_change_persists_omitted_reasoning_config(monkeypatch):
     add_system_event = AsyncMock()
     monkeypatch.setattr(
-        ConversationService,
+        SystemEventStore,
         "add_system_event_part",
         add_system_event,
     )

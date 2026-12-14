@@ -10,6 +10,7 @@ from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints import agents
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
+from framework.agent_tool_requirements import REQUIREMENT_CONFIG_KEY, USER_DISABLED_CONFIG_KEY
 from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied, require_agent_catalog_read_access
 from framework.catalog.assignment import ASSIGNMENT_OVERRIDE_KEYS
 from framework.database.agent_definition_history import agent_definition_document
@@ -221,9 +222,9 @@ async def export_agent(
         configs = resources.pop("tool_configs")
         resources["tool_ids"] = [key for key in resources["tool_ids"] if key not in resources["required_tool_ids"]]
         managed = {
-            "_managed_by_tool_requirement",
+            REQUIREMENT_CONFIG_KEY,
             "_managed_by_kb_capability",
-            "_user_disabled_before_requirement",
+            USER_DISABLED_CONFIG_KEY,
             "_required_by",
             "disabled_reason",
         }
@@ -233,13 +234,12 @@ async def export_agent(
         ):
             raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "An assigned tool has non-portable configuration.")
         if any(
-            "_user_disabled_before_requirement" in config
-            and type(config["_user_disabled_before_requirement"]) is not bool
+            USER_DISABLED_CONFIG_KEY in config and type(config[USER_DISABLED_CONFIG_KEY]) is not bool
             for config in configs.values()
         ):
             raise ApiError(409, ErrorCode.AGENT_EXPORT_UNSUPPORTED, "A saved prior tool choice is malformed.")
         resources["prior_disabled_tool_ids"] = sorted(
-            key for key, config in configs.items() if config.get("_user_disabled_before_requirement") is True
+            key for key, config in configs.items() if config.get(USER_DISABLED_CONFIG_KEY) is True
         )
         settings = {
             **agent_definition_document(row)["definition"],

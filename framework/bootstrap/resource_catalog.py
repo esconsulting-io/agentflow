@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.defaults import ArtifactDefault
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.catalog_locks import acquire_locks
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_locks import acquire_locks
 from framework.skills.defaults import SkillDefault
 from framework.utils.db_session import session_scope
 from framework.utils.sql_identifiers import require_sql_identifiers

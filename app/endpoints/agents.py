@@ -66,6 +66,7 @@ from framework.agent_request_options import (
     validate_exact_non_empty_string,
     validate_optional_id_list,
 )
+from framework.agent_tool_requirements import RequiredToolError
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.catalog import list_agent_catalog
@@ -120,7 +121,6 @@ from framework.personalization import (
     validate_voice,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
 from framework.tools.approval_policy import ApprovalWaiverDenied

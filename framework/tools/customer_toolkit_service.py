@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database.admin_audit_store import record_audit_event_in_session
+from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.storage.s3_service import get_s3_service
 from framework.tool_catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (

@@ -14,9 +14,8 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import background_follow_up_jobs, job_store
 from framework.database.connection import get_database
-from framework.services import background_follow_up_jobs
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

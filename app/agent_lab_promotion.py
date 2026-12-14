@@ -20,6 +20,7 @@ from framework.agent_configuration_errors import AgentConfigurationConflict, Age
 from framework.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_resource_options,
 )
+from framework.agent_tool_requirements import RequiredToolError
 from framework.agents.configuration_service import (
     CREATED_AGENT_PROMPT_ROLE,
     AgentConfigurationService,
@@ -57,7 +58,6 @@ from framework.services.agent_lab_source_changes import (
 from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
 )
-from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_configuration_fingerprint,

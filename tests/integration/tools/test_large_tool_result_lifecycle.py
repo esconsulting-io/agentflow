@@ -21,17 +21,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.context.tool_context import clear_context
-from framework.conversations.history_rebuilder import (
-    build_sub_agent_scoped_history,
-    format_tool_response_content,
-    rebuild,
-)
-from framework.conversations.result_bounding import (
-    count_tool_message_tokens,
-    dumps_tool_message,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
+from framework.conversations.history_rebuilder import build_sub_agent_scoped_history, rebuild
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -48,6 +38,13 @@ from framework.models.tool_data import ToolData
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.tool_results.response_content import format_tool_response_content
+from framework.tool_results.result_bounding import (
+    count_tool_message_tokens,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context

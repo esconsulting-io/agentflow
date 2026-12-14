@@ -196,7 +196,7 @@ async def test_approval_edit_preserves_catalog_metadata_committed_while_waiting_
 ) -> None:
     import asyncio
 
-    from framework.services.execution_locks import acquire_locks, tool_lock_key
+    from framework.database.catalog_locks import acquire_locks, tool_lock_key
     from framework.tools import tool_service as tool_service_module
 
     server = await McpService.create_server(

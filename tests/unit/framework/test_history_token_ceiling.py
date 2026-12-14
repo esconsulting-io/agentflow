@@ -12,9 +12,9 @@ import time
 
 import pytest
 
+from framework import message_tokens
 from framework.agents import conversation_memory
 from framework.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
-from framework.conversations import message_tokens
 from framework.llm.message_seq import SEQ_KEY
 
 

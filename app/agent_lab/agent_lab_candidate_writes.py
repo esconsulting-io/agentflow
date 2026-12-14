@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_lab.conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
+from framework.conversations.system_events import SystemEventStore
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -30,7 +31,7 @@ from framework.utils.json_types import JsonObject
 
 
 async def _write_seed_history_event(session: AsyncSession, conversation_id: str, turns: JsonValue) -> None:
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id,
         "",
         f"se_labhist_{uuid.uuid4().hex}",

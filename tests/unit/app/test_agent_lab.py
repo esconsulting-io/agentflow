@@ -1018,7 +1018,7 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
 async def test_seeded_message_persists_original_lane_as_read_only(monkeypatch):
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.add_system_event_part",
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part",
         add_system_event_part,
     )
 
@@ -1284,7 +1284,9 @@ async def test_create_message_returns_timezone_aware_created_at(
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
     require_access = serve_agent_lab_sessions(monkeypatch, session)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
 
     metadata = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment})
     monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", metadata)
@@ -1330,7 +1332,9 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
     serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
 
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every configured lane"),
@@ -1357,7 +1361,9 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
     serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
 
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Run every seeded lane"),
@@ -1421,7 +1427,9 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     reset_title = AsyncMock(return_value=True)
 
     require_access = serve_agent_lab_sessions(monkeypatch, session)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.conversation_title_store.reset_auto_title", reset_title)
     monkeypatch.setattr(
         "app.endpoints.agent_lab_session_state.generate_title_background", fake_generate_title_background
@@ -1502,7 +1510,9 @@ async def test_create_message_keeps_manual_title(monkeypatch):
     fire_and_forget = Mock()
 
     serve_agent_lab_sessions(monkeypatch, session)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", fire_and_forget)
 
@@ -1844,7 +1854,9 @@ async def test_lab_attachment_authorization_precedes_prompt_persistence(monkeypa
     add_system_event_part = AsyncMock()
     monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
     monkeypatch.setattr("app.endpoints.agent_lab.lock_candidate_configuration", lock_configuration)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr(
+        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+    )
     with pytest.raises(HTTPException) as error:
         await create_agent_lab_message(
             AgentLabCreateMessageRequest(message="Inspect", attachment_ids=[lab_attachment["file_id"]]),

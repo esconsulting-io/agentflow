@@ -14,6 +14,7 @@ from framework.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_available_resource_ids,
     get_agent_lab_resource_options,
 )
+from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -25,7 +26,6 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 

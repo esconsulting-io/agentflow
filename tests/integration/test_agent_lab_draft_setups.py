@@ -17,6 +17,7 @@ from app.api_errors import ApiError
 from app.candidate_setup import resolve_candidate_setup
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
@@ -122,7 +123,7 @@ async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, A
         "observed": True,
         "content": "The original answer",
     }
-    await ConversationService.add_system_event_part(
+    await SystemEventStore.add_system_event_part(
         conversation_id=session.id,
         part_id=summary_id,
         content="What is two plus two?",

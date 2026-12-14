@@ -14,11 +14,11 @@ from framework.artifacts.defaults import ArtifactDefault
 from framework.bootstrap.resource_catalog import sync_resource_defaults
 from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
-from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.tools.registry import CodeToolSnapshot, tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
