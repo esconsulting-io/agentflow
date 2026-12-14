@@ -548,7 +548,7 @@ def test_unlink_has_empty_success_and_bot_scoped_not_found_response(monkeypatch,
     if found:
         assert response.content == b""
     else:
-        assert _denied_body(response) == ("not_found", "Slack user link not found for this bot.")
+        assert _denied_body(response) == ("slack_link_not_found", "Slack user link not found for this bot.")
 
 
 def test_member_cannot_remove_account_links(monkeypatch):

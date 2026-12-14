@@ -104,7 +104,7 @@ async def provision_tenant(
 
     if tenant != current_principal.tenant_name:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Tenant provisioning target must match the authenticated tenant."
+            403, ErrorCode.TENANT_CONTEXT_MISMATCH, "Tenant provisioning target must match the authenticated tenant."
         )
 
     provisioner = TenantProvisioner()
@@ -131,7 +131,10 @@ async def provision_tenant(
                     return TenantProvisionResponse.model_validate(receipt["result"])
                 if receipt["status"] == "failed":
                     raise ApiError(
-                        503, ErrorCode.SERVICE_UNAVAILABLE, "Tenant provisioning failed", headers={"Location": location}
+                        503,
+                        ErrorCode.TENANT_PROVISIONING_FAILED,
+                        "Tenant provisioning failed",
+                        headers={"Location": location},
                     )
                 await asyncio.sleep(1)
         result = await provisioner.provision_tenant(
@@ -141,9 +144,9 @@ async def provision_tenant(
             provision_s3_bucket=request.provision_s3_bucket,
         )
     except ProvisioningBusy as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
+        raise ApiError(409, ErrorCode.TENANT_PROVISIONING_CONFLICT, str(exc)) from None
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
+        raise ApiError(400, ErrorCode.TENANT_PROVISIONING_INVALID, str(exc)) from None
 
     return TenantProvisionResponse(**result)
 
@@ -173,20 +176,22 @@ async def get_tenant_provisioning_status(
 
     if tenant != current_principal.tenant_name:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Tenant provisioning status target must match the authenticated tenant."
+            403,
+            ErrorCode.TENANT_CONTEXT_MISMATCH,
+            "Tenant provisioning status target must match the authenticated tenant.",
         )
 
     try:
         database_exists, provisioned = await TenantProvisioner().provisioning_status(tenant)
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
+        raise ApiError(400, ErrorCode.TENANT_PROVISIONING_INVALID, str(exc)) from None
     except RuntimeError:
         logger.warning(
             "Tenant provisioning status unavailable", event="tenant.provisioning_status_unavailable", exc_info=True
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.TENANT_STATUS_UNAVAILABLE,
             "Tenant provisioning status is temporarily unavailable. Try again shortly.",
         ) from None
 
@@ -209,12 +214,14 @@ async def get_provisioning_operation(
     )
     if tenant != current_principal.tenant_name:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Provisioning operation target must match the authenticated tenant."
+            403, ErrorCode.TENANT_CONTEXT_MISMATCH, "Provisioning operation target must match the authenticated tenant."
         )
     try:
         return TenantProvisionOperationResponse(**await provisioning_operation_status(TenantProvisioner(), tenant))
     except LookupError:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "No asynchronous provisioning operation exists.") from None
+        raise ApiError(
+            404, ErrorCode.TENANT_OPERATION_NOT_FOUND, "No asynchronous provisioning operation exists."
+        ) from None
 
 
 @internal_router.delete(
@@ -233,21 +240,23 @@ async def deprovision_tenant(
 
     if tenant != current_principal.tenant_name:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Tenant deprovisioning target must match the authenticated tenant."
+            403, ErrorCode.TENANT_CONTEXT_MISMATCH, "Tenant deprovisioning target must match the authenticated tenant."
         )
     if request.confirm_tenant != tenant:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "confirm_tenant must exactly match the tenant path parameter.")
+        raise ApiError(
+            400, ErrorCode.TENANT_CONFIRMATION_MISMATCH, "confirm_tenant must exactly match the tenant path parameter."
+        )
 
     provisioner = TenantProvisioner()
     try:
         result = await provisioner.deprovision_tenant(tenant=tenant, force=request.force)
     except ProvisioningBusy as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
+        raise ApiError(409, ErrorCode.TENANT_DELETION_CONFLICT, str(exc)) from None
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
+        raise ApiError(400, ErrorCode.TENANT_DELETION_INVALID, str(exc)) from None
 
     if not result.resources_deleted:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Tenant database not found")
+        raise ApiError(404, ErrorCode.TENANT_DATABASE_NOT_FOUND, "Tenant database not found")
     return TenantDeprovisionResponse(
         tenant=result.tenant,
         database_dropped=result.database_dropped,

@@ -151,7 +151,7 @@ async def put_tenant_brand_assets(
     try:
         result = await update_brand_assets(fields, updated_by=current_user.user_id)
     except UnsafeUrlError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
+        raise ApiError(400, ErrorCode.BRAND_ASSETS_INVALID, str(exc)) from None
 
     return TenantBrandAssetsResponse(**result)
 

@@ -202,16 +202,16 @@ async def regenerate_brand_profile_endpoint(
             503, ErrorCode.BRAND_UNAVAILABLE, "Website autofill is unavailable in this installation."
         ) from None
     except UnsafeUrlError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
+        raise ApiError(400, ErrorCode.BRAND_GENERATION_INVALID, str(exc)) from None
     except LookupError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
+        raise ApiError(409, ErrorCode.BRAND_GENERATION_CONFLICT, str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — surface upstream HTTP / parser failures as 502
         logger.warning(
             "Brand regenerate failed",
             event="brand_profile.regenerate.failed",
             data=exception_log_data(exc),
         )
-        raise ApiError(502, ErrorCode.SERVER_ERROR, "Could not regenerate brand profile.") from None
+        raise ApiError(502, ErrorCode.BRAND_GENERATION_FAILED, "Could not regenerate brand profile.") from None
 
 
 @router.post(

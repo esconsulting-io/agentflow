@@ -125,18 +125,18 @@ async def start_slack_user_link(
             redirect_uri=request.redirect_uri,
         )
     except SlackUserLinkRedirectUriError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SLACK_LINK_REDIRECT_INVALID, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
         logger.warning(
             "Slack user link start is not configured", event="slack_user_link.start_unconfigured", exc_info=True
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.SLACK_LINK_UNCONFIGURED,
             "Slack account linking is not set up for this workspace. Ask an administrator to finish the setup.",
         ) from exc
     except (SlackUserLinkError, ValueError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SLACK_LINK_INVALID, str(exc)) from exc
     return SlackUserLinkStartResponse(authorization_url=result.authorization_url, expires_at=result.expires_at)
 
 
@@ -154,16 +154,16 @@ async def complete_slack_user_link(
             redirect_uri=request.redirect_uri,
         )
     except (SlackUserLinkRedirectUriError, SlackUserLinkStateError, ValueError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SLACK_LINK_CALLBACK_INVALID, str(exc)) from exc
     except SlackUserLinkConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.SLACK_LINK_CONFLICT, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
         logger.warning(
             "Slack user link completion is not configured", event="slack_user_link.complete_unconfigured", exc_info=True
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.SLACK_LINK_UNCONFIGURED,
             "Slack account linking is not set up correctly, so the link could not be completed. "
             "Ask an administrator to check the setup.",
         ) from exc
@@ -171,11 +171,11 @@ async def complete_slack_user_link(
         logger.warning("Slack identity verification failed", event="slack_user_link.verification_failed", exc_info=True)
         raise ApiError(
             502,
-            ErrorCode.SERVER_ERROR,
+            ErrorCode.SLACK_IDENTITY_FAILED,
             "Slack could not verify your Slack identity. Start linking your Slack account again.",
         ) from exc
     except SlackUserLinkError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SLACK_LINK_INVALID, str(exc)) from exc
 
     item = _link_item(link)
     await record_audit_event(
@@ -203,9 +203,9 @@ async def unlink_current_slack_user(
             slack_team_id=slack_team_id,
         )
     except SlackUserLinkNotFoundError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.SLACK_LINK_NOT_FOUND, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SLACK_LINK_INVALID, str(exc)) from exc
 
     row = cast(Any, link)
     await record_audit_event(
