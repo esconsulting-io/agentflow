@@ -241,6 +241,10 @@ jobs:
         run: python scripts/build_alpha.py --tag "$TAG" --commit "$SHA" --source-ref "$SOURCE_REF" --output dist/release --shared-release
 
       - name: Install outside the core checkout
+        # The packages come from the built commit, but this step runs in the workflow's checkout: without
+        # UV_NO_CONFIG uv applies that checkout's [tool.uv] constraint-dependencies (a later CVE floor) to them.
+        env:
+          UV_NO_CONFIG: '1'
         run: |
           uv venv "$RUNNER_TEMP/release-env"
           uv pip install --python "$RUNNER_TEMP/release-env/bin/python" -r dist/release/core-requirements.txt dist/release/*.whl

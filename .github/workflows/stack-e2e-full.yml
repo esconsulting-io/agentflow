@@ -131,6 +131,10 @@ jobs:
 
       - name: Install the candidate wheel outside the checkout
         if: env.WHEEL_ARTIFACT != ''
+        # The packages come from the built commit, but this step runs in the workflow's checkout: without
+        # UV_NO_CONFIG uv applies that checkout's [tool.uv] constraint-dependencies (a later CVE floor) to them.
+        env:
+          UV_NO_CONFIG: '1'
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/candidate-wheel"

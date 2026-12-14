@@ -166,6 +166,10 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
 
 - Built once per cut: wheel, sdist, `core-requirements.txt` (hash-pinned), a multi-arch image (`linux/amd64`,
   `linux/arm64`) pushed to GHCR **by digest**, and `core-release.json` v2 recording all of them plus rehearsal evidence.
+- Every install of a built release (`core-requirements.txt` plus the wheel) runs with `UV_NO_CONFIG=1`. The workflows
+  run in a checkout of `main`, which can be newer than the release: without it, uv applies `main`'s `[tool.uv]`
+  `constraint-dependencies` to the release's pins, and a CVE floor added after an rc was cut makes that rc's stable cut
+  unresolvable (as happened to the stable cut of v0.10.0rc8). `tests/release/test_install_isolation.py` enforces it.
 - While the repo is private, everything stays in private GitHub Releases and a private GHCR package. That *is* the
   private channel; it is the same line as public, never a second branch.
 - PyPI Trusted Publishing and a public GHCR image are wired but gated by `PUBLIC_PUBLISHING_ENABLED` (default off)
