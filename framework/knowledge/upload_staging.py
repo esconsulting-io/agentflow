@@ -19,6 +19,7 @@ from fastapi import UploadFile
 
 from framework.database.connection import validate_tenant_name
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.knowledge_errors import ZipExtractionError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import run_with_timeout
@@ -66,15 +67,6 @@ _SAFE_UPLOAD_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 class UploadValidationError(Exception):
     """An upload or staging path was rejected; ``status_code`` is the HTTP status it maps to."""
-
-    def __init__(self, detail: str, *, status_code: int = 400):
-        super().__init__(detail)
-        self.detail = detail
-        self.status_code = status_code
-
-
-class ZipExtractionError(Exception):
-    """Archive validation failed before or during safe extraction."""
 
     def __init__(self, detail: str, *, status_code: int = 400):
         super().__init__(detail)

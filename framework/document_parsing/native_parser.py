@@ -15,6 +15,7 @@ import zipfile
 
 from config import environment as envvars
 from config.settings import settings
+from framework.document_parsing.image_text_policy import ImageTextExtractionError
 from framework.document_parsing.office_package import MAX_EXPANDED_PACKAGE_BYTES, OfficePackageError
 from framework.document_parsing.parser_transport import (
     MAX_NATIVE_BINARY_BYTES,
@@ -23,10 +24,8 @@ from framework.document_parsing.parser_transport import (
     decode_result,
 )
 from framework.document_parsing.slide_archive import SlideAssetError
-from framework.knowledge.exceptions import ChunkingError
-from framework.knowledge.sources.image_text_policy import ImageTextExtractionError
-from framework.knowledge.sources.slide_errors import SlidePreparationError
-from framework.knowledge.upload_staging import ZipExtractionError
+from framework.document_parsing.slide_errors import SlidePreparationError
+from framework.knowledge_errors import ChunkingError, ZipExtractionError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.loop_local import LoopLocal
@@ -113,7 +112,7 @@ async def _run_native_parser_admitted(
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "framework.document_parsing.parser_worker",
+            "framework.knowledge.parser_worker",
             str(result_path),
             str(settings.DOCUMENT_PARSER_CPU_SECONDS),
             str(settings.DOCUMENT_PARSER_MEMORY_MB),

@@ -20,6 +20,22 @@ GOAL_PROGRESS_FOLLOW_UP_OPERATION = "goal_progress_follow_up"
 logger = get_logger()
 
 
+def goal_progress_follow_up_call_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
+    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
+    return f"goal_progress_{digest[:32]}"
+
+
+def goal_progress_follow_up_part_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
+    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
+    return f"msg_goalprogress_{digest[:32]}"
+
+
+def _goal_progress_follow_up_id_source(goal_id: str, version: int, reason_key: str | None) -> str:
+    if reason_key is None:
+        return f"{goal_id}:{version}"
+    return f"{goal_id}:{version}:{reason_key}"
+
+
 def goal_progress_follow_up_job_id(*, goal_id: str, version: int, reason_key: str) -> str:
     digest = hashlib.sha256(f"{goal_id}|{version}|{reason_key}".encode()).hexdigest()
     return f"goal_progress_{digest[:32]}"

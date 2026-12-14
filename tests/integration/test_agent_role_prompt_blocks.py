@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.prompt_store import PromptStore

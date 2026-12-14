@@ -28,10 +28,10 @@ from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.kb_catalog_reads import knowledge_base_name_exists
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
 from framework.models.enums import AnimationType
 from framework.plugins.contracts import ScopeRef
-from framework.services.tenant_llm_service import resolve_tenant_model, validate_tenant_embedding_model
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.json_types import JsonObject
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")

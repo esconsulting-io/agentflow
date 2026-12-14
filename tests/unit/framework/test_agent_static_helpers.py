@@ -16,15 +16,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent import Agent, _active_turn_system_message
+from framework.agents.agent import Agent
+from framework.context.message_roles import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    INJECTED_CONTINUATION_KEY,
+    MessageRole,
+    active_turn_system_message,
+)
 from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messages
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, INJECTED_CONTINUATION_KEY, MessageRole
 from framework.vision.content_parts import extract_text_from_content
 
 
 def test_active_turn_system_steering_is_allowed_after_current_user():
     """Temporary guardrail steering must satisfy Anthropic ordering."""
-    steering = _active_turn_system_message("Please revise the answer.")
+    steering = active_turn_system_message("Please revise the answer.")
     messages = [
         {"role": MessageRole.SYSTEM, "content": "stable instructions"},
         {"role": MessageRole.USER, "content": "request"},
@@ -49,7 +54,7 @@ def test_active_turn_steering_survives_injected_user_continuation():
     a marked steering message does not stay trailing. Requiring it to sit after
     the latest user message killed the turn on every Anthropic model.
     """
-    steering = _active_turn_system_message("Turn budget warning: wrap up soon.")
+    steering = active_turn_system_message("Turn budget warning: wrap up soon.")
     messages = [
         {"role": MessageRole.SYSTEM, "content": "stable instructions"},
         {"role": MessageRole.USER, "content": "do the long task"},

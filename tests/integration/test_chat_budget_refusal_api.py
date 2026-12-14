@@ -25,7 +25,7 @@ from app.endpoints import (
     llm as llm_endpoint,
     shared as shared_endpoint,
 )
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
 from framework.database.connection import get_database
 from framework.utils.async_tasks import drain_background_tasks

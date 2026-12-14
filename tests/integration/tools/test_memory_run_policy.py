@@ -19,11 +19,11 @@ from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_promp
 from app.endpoints.prompts import preview_agent_prompt
 from app.endpoints.shared import SystemPromptPreviewRequest
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError, execute_artifact_tool
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database, tenant_context

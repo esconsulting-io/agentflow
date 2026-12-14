@@ -33,7 +33,7 @@ from framework.artifacts.artifact_store import ArtifactStore
 from framework.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.catalog_ownership import guard_owned_catalog_write
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
+from framework.knowledge_errors import KnowledgeBaseQuarantinedError
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest

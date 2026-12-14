@@ -8,14 +8,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from framework.context.message_roles import MessageRole
 from framework.context.system_context import conversation_summary_event, named_context_block
 from framework.file_inputs.attachment_images import (
     render_summarized_images,
 )
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY
 from framework.llm.message_seq import strip_seq_keys
-from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.models.enums import MessageRole
 
 
 def checkpoint_source_json(messages: list[dict[str, Any]]) -> str:

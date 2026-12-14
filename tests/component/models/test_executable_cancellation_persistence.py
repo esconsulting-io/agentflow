@@ -4,9 +4,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.cancellation import OperationCancelled, cancel_call
+from framework.execution.executable import Executable
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED, ExecutionType
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.models.executable import Event, EventMetadata, EventType, Executable
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 
 

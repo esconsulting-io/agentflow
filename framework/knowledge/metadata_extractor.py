@@ -21,9 +21,9 @@ from bs4 import BeautifulSoup
 from framework.content_frontmatter import parse_frontmatter_text
 from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser
 from framework.document_parsing.office_package import OfficePackageError
-from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.mixins.scoring import parse_chunk_timestamp
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.knowledge_errors import ChunkingError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils import pdf_pages
 

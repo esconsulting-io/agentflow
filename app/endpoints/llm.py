@@ -85,6 +85,7 @@ from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
+from framework.llm import tenant_resolution
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.llm_config import (
     LLMGenerationConfig,
@@ -135,6 +136,8 @@ from framework.llm.reasoning import (
 )
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.tenant_model_access import resolve_scope_provider_access
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_chat_model_from_policy
 from framework.llm.usage_helpers import usage_field
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
@@ -143,14 +146,12 @@ from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.provider_catalog.integrations import is_external_api_key_provider
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.services import tenant_llm_service
 from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.image_generation_service import (
     available_image_generation_models,
 )
 from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
-    ResolvedTenantModel,
     TenantLLMService,
     TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
@@ -158,12 +159,10 @@ from framework.services.tenant_llm_service import (
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
-    resolve_chat_model_from_policy,
     resolve_model_access_availability,
 )
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.service_registry import ServiceRegistry
 
@@ -1135,7 +1134,7 @@ async def _model_options_for_tenant(
         # Bedrock discovery must not prevent editing this search-only setting.
         model_ids = get_decision_model_ids() if category == "decision" else sorted(SUPPORTED_RERANK_MODEL_IDS)
         policy = await service.get_model_policy(tenant_id)
-        access = await tenant_llm_service.resolve_provider_model_access(
+        access = await tenant_resolution.resolve_provider_model_access(
             tenant_id=tenant_id,
             model_ids=model_ids,
             credential_mode="active",

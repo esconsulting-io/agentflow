@@ -32,8 +32,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from framework.agent_chat_error_classifier import AgentChatErrorClassification
+    from framework.execution.trace_phases import TracePhase
     from framework.models.executable import ExecutionContext, ExecutionMetrics
-    from framework.models.trace_phases import TracePhase
     from framework.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()

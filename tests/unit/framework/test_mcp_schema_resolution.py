@@ -6,9 +6,9 @@ import json
 import pytest
 
 from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.mcp.runtime_tool import McpTool
 from framework.mcp_contract import McpToolConfiguration
 from framework.models.executable import ExecutionContext
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.runtime_context import build_tool_runtime_context
 
 

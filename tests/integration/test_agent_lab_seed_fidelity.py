@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
-from framework.agents import history_rebuilder
+from framework.conversations import history_rebuilder
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
 from framework.database.job_control.job_claim import BatchJobOwnership, job_claim_scope

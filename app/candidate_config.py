@@ -38,6 +38,8 @@ from framework.llm.llm_config import (
     merge_inherited_llm_config,
 )
 from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, configured_llm_reasoning
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import (
     CANDIDATE_PROMPT_LIST_FIELDS,
@@ -54,8 +56,6 @@ from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.evaluation_run_service import EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
 from framework.utils.inline_prompt_block import InlinePromptBlock

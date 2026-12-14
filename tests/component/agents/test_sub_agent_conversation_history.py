@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents import history_rebuilder
 from framework.agents.agent import Agent
 from framework.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
+from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.llm.message_seq import message_seq
 
@@ -72,7 +72,7 @@ async def test_rebuild_llm_history_user_and_agent():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -103,7 +103,7 @@ async def test_rebuild_llm_history_skips_reasoning_segments():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -150,7 +150,7 @@ async def test_rebuild_llm_history_skips_reasoning_before_tool_turn():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -198,7 +198,7 @@ async def test_rebuild_llm_history_with_tool_results():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -219,7 +219,7 @@ async def test_rebuild_llm_history_requests_full_history_beyond_old_default_page
     get_parts_mock = AsyncMock(return_value=parts)
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new=get_parts_mock,
     ):
         history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
@@ -280,7 +280,7 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -323,7 +323,7 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -350,7 +350,7 @@ async def test_rebuild_consecutive_agent_text_rows_stay_separate_turns():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -375,7 +375,7 @@ async def test_rebuild_user_content_passthrough():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -407,7 +407,7 @@ async def test_rebuild_user_prefers_persisted_text_turn_input():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -435,7 +435,7 @@ async def test_rebuild_user_prefers_persisted_structured_turn_input():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -448,7 +448,7 @@ async def test_rebuild_user_prefers_persisted_structured_turn_input():
 async def test_empty_parts_returns_empty_history():
     """No parts returns empty history."""
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=[],
     ):
@@ -475,7 +475,7 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -525,7 +525,7 @@ async def test_rebuild_non_blocking_completion_as_follow_up_assistant_turn():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -557,7 +557,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -607,7 +607,7 @@ async def test_rebuild_non_blocking_tool_completion_as_follow_up_assistant_turn(
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -639,7 +639,7 @@ async def test_rebuild_history_skips_tool_part_missing_call_id():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -669,7 +669,7 @@ async def test_rebuild_history_trailing_system_event():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):
@@ -694,7 +694,7 @@ async def test_rebuild_history_replays_system_event_parts():
     ]
 
     with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        "framework.conversations.history_reads.ConversationHistoryReader.get_conversation_parts",
         new_callable=AsyncMock,
         return_value=parts,
     ):

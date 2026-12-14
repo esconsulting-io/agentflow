@@ -19,8 +19,8 @@ import pytest
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import resolved_tenant_name
 from framework.knowledge.base import Document
-from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge_errors import IndexingError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import document_chunks
 

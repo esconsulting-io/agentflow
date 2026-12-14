@@ -12,13 +12,13 @@ from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.upload_staging import (
     UploadValidationError,
-    ZipExtractionError,
     _save_uploaded_file,
     cleanup_kb_data,
     cleanup_legacy_kb_source_paths,
     resolve_kb_upload_dir,
     validate_single_file,
 )
+from framework.knowledge_errors import ZipExtractionError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

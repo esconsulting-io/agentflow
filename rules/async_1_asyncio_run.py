@@ -61,7 +61,7 @@ RULE = Rule(
         exclude=[
             "framework/database/tenant_provisioning*",
             "framework/workers/tenant_provisioning_worker.py",
-            "framework/document_parsing/parser_worker.py",
+            "framework/knowledge/parser_worker.py",
         ]
     ),
     fix=(

@@ -10,10 +10,10 @@ from sqlalchemy import event
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.runtime_tool import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpToolConfiguration
 from framework.services.agent_catalog_store import AgentCatalogStore
+from framework.tools.mcp_runtime import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
@@ -143,9 +143,9 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
     monkeypatch, owned_agent_runtime, mutation
 ):
     """A provider may still accept an old token: local revocation must prevent the second wire call."""
+    from framework.bootstrap.tenant_tools import create_tenant_tool_state
     from framework.services.execution_guard import execution_guard
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.tenant_registry import TenantToolState
     from framework.tools.tool_service import ToolService, tool_runtime_from_data
     from tests.fixtures.mcp_wire import SCHEMA, wire
 
@@ -153,7 +153,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
     get_encryption_service.cache_clear()
     identity = owned_agent_runtime.identity
     import_tool_modules()
-    await TenantToolState().sync_system_tools_to_db(await get_database())
+    await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
     server = await McpService.create_server(
         name=f"revoke_{uuid4().hex[:10]}",
         display_name="Revocation fixture",
@@ -262,7 +262,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
             else:
                 await McpService.update_server(server.id, available=False)
             # Expected domain rejection, never a network outage or a local adapter failure.
-            from framework.mcp.runtime_tool import McpServerRequestError
+            from framework.tools.mcp_runtime import McpServerRequestError
 
             with pytest.raises((McpServerRequestError, _McpAuthRequiredError)):
                 await dispatch()

@@ -9,7 +9,7 @@ import copy
 from dataclasses import dataclass
 from functools import cached_property
 import math
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from jsonschema import ValidationError
 from mcp.shared.dispatcher import ProgressFnT
@@ -17,6 +17,7 @@ from referencing.exceptions import Unresolvable
 
 from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.cancellation import await_with_cancellation
+from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.integrations.failure_actions import clear_integration_transport_failures
 from framework.mcp.client import McpClientError, McpRequestTimeoutError, McpToolResultError, StreamableHttpMcpClient
@@ -47,7 +48,6 @@ from framework.security.redaction import redact_text, redact_value
 from framework.tool_arguments import compact_tool_schema
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
-from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
@@ -247,13 +247,18 @@ async def resolve_mcp_server_credentials(
 
     cache = runtime.mcp_runtime_cache
     key = runtime.mcp_cache_key(server.id)
-    credential = await cache.resolve(
-        cache.credentials,
-        key,
-        lambda: McpService.get_runtime_credential(
-            server_id=server.id,
-            credential_scope=credential_scope,
-            user_id=user_id if credential_scope == "user" else None,
+    # Only this adapter populates the turn's credential snapshots, from the service or
+    # a refresh. The execution cache only needs to know their grant identity.
+    credential = cast(
+        McpCredentialRecord | None,
+        await cache.resolve(
+            cache.credentials,
+            key,
+            lambda: McpService.get_runtime_credential(
+                server_id=server.id,
+                credential_scope=credential_scope,
+                user_id=user_id if credential_scope == "user" else None,
+            ),
         ),
     )
     if credential is None:

@@ -18,6 +18,7 @@ from framework.agents.integration_connected_follow_up import (
     _completion_prompt,
     trigger_integration_connected_follow_up,
 )
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
@@ -34,7 +35,6 @@ from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
@@ -197,10 +197,10 @@ async def test_cross_member_and_wrong_agent_cannot_resolve_card(card):
 
 async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog(card, monkeypatch):
     from framework.agents.agent_factory import AgentFactory
+    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_resolution import ResolvedTenantModel
     from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-    from framework.services.tenant_llm_service import ResolvedTenantModel
-    from framework.tenant_model_policy import TenantModelPolicy
     from framework.tools.tool_service import ToolService
     from tests.utils.mock_services import MockLLMService
 
@@ -438,7 +438,7 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
     import httpx
     from sqlalchemy import event
 
-    from framework.mcp.user_connections import member_can_connect_server
+    from framework.agents.mcp_user_connections import member_can_connect_server
 
     server_id = card.entry_id.removeprefix("mcp:")
     statements = []
@@ -491,15 +491,15 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
 async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, interactive, monkeypatch):
     from connection_providers.notion.provider import PROVIDER
     from framework.agents.conversation_memory import ConversationMemoryManager
+    from framework.agents.mcp_user_connections import member_can_connect_server
     from framework.agents.tool_executor import ToolExecutor
     from framework.integrations.states import resolve_integration_states
-    from framework.mcp.runtime_tool import McpTool
-    from framework.mcp.user_connections import member_can_connect_server
     from framework.mcp_contract import McpToolConfiguration
     from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
     from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
     from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
     from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+    from framework.tools.mcp_runtime import McpTool
     from framework.tools.tool_manager import ToolManager
     from framework.utils.async_tasks import drain_background_tasks
     from framework.utils.encryption import get_encryption_service

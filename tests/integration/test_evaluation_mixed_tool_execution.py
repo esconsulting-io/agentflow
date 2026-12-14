@@ -21,8 +21,8 @@ from sqlalchemy import select
 from app.endpoints import conversations, evals
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.agents import shared_registry
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession

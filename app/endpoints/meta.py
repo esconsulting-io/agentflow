@@ -39,11 +39,11 @@ from framework.llm.reasoning import (
     supported_reasoning_efforts_payload,
 )
 from framework.llm.tenant_model_access import resolve_scope_provider_access
+from framework.llm.tenant_resolution import get_available_chat_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantProviderConfigurationSnapshot,
-    get_available_chat_model_ids,
     get_tenant_llm_service,
     resolve_model_access_availability,
 )

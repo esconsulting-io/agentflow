@@ -19,6 +19,11 @@ from framework.catalog.agent_resource_tool_requirements import (
     require_private_tools_stay_with_their_creator,
     validate_tool_assignment_ids,
 )
+from framework.catalog.assignment import (
+    ASSIGNMENT_OVERRIDE_KEYS,
+    AssignmentSource,
+    ToolAssignmentSource,
+)
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session, require_agent_name_available
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.agent_assignment_store import (
@@ -32,6 +37,7 @@ from framework.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
+from framework.database.agent_mapping import agent_model_to_config
 from framework.database.migration_models import Agent
 from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
@@ -55,12 +61,6 @@ from framework.services.agent_tool_requirements import (
 )
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.tools.assignment import (
-    ASSIGNMENT_OVERRIDE_KEYS,
-    SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-    USER_ASSIGNMENT_SOURCE,
-    ToolAssignmentSource,
-)
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
@@ -158,7 +158,7 @@ class AgentCatalogStore:
             async with write_scope(self.db, session) as session:
                 db_agent = await self.create_agent_in_session(session, agent)
                 await session.flush()  # load server defaults (revision, timestamps) before the scope commits
-                return self.db._agent_to_data(db_agent)
+                return agent_model_to_config(db_agent)
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create agent {agent.id}")
@@ -240,7 +240,7 @@ class AgentCatalogStore:
                 if db_agent is None:
                     return None
                 await session.flush()  # load server defaults (revision, timestamps) before the scope commits
-                return self.db._agent_to_data(db_agent)
+                return agent_model_to_config(db_agent)
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update agent {agent_id}")
@@ -304,7 +304,7 @@ class AgentCatalogStore:
         agent_id: str,
         artifact_ids: list[str],
         *,
-        assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
+        assignment_source: ToolAssignmentSource = AssignmentSource.USER.value,
     ) -> None:
         await self._replace_agent_resource_assignments_in_session(
             session, agent_id, "agent_artifacts", "artifact_id", artifact_ids, assignment_source=assignment_source
@@ -319,7 +319,7 @@ class AgentCatalogStore:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        artifact_assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
+        artifact_assignment_source: ToolAssignmentSource = AssignmentSource.USER.value,
         tool_approval_overrides: dict[str, bool] | None = None,
     ) -> None:
         await lock_catalog_resource_assignments(
@@ -338,7 +338,7 @@ class AgentCatalogStore:
                     table,
                     column,
                     resource_ids,
-                    assignment_source=USER_ASSIGNMENT_SOURCE if table == "agent_skills" else None,
+                    assignment_source=AssignmentSource.USER.value if table == "agent_skills" else None,
                 )
         if artifact_ids is not None:
             await self._replace_agent_artifact_assignments_in_session(
@@ -421,7 +421,7 @@ class AgentCatalogStore:
             artifact_ids=artifact_ids,
             tool_approval_overrides=tool_approval_overrides,
         )
-        return self.db._agent_to_data(db_agent)
+        return agent_model_to_config(db_agent)
 
     async def list_agent_identities(self, *, session: AsyncSession | None = None) -> list[tuple[str, str]]:
         """Read active names and IDs without hydrating executable agent configuration."""
@@ -448,7 +448,7 @@ class AgentCatalogStore:
                 result = await scoped_session.execute(stmt)
                 agents = result.scalars().all()
 
-                return [self.db._agent_to_data(agent) for agent in agents]
+                return [agent_model_to_config(agent) for agent in agents]
 
         except SQLAlchemyError as e:
             e.add_note("Failed to list agents")
@@ -578,7 +578,7 @@ class AgentCatalogStore:
                 "tool_id": tool_id,
                 "overrides": None if overrides is None else json.dumps(overrides),
                 "override_keys": sorted(ASSIGNMENT_OVERRIDE_KEYS),
-                "assignment_source": USER_ASSIGNMENT_SOURCE,
+                "assignment_source": AssignmentSource.USER.value,
                 "companion_owners": list(tool_companions()),
             },
         )
@@ -628,7 +628,7 @@ class AgentCatalogStore:
                     {
                         "agent_id": agent_id,
                         "tool_id": tool_id,
-                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                        "assignment_source": AssignmentSource.USER.value,
                     },
                 )
                 if result.scalar_one_or_none() is None:
@@ -743,7 +743,12 @@ class AgentCatalogStore:
 
     async def assign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._assign_resource(
-            "agent_skills", "skill_id", [agent_id], skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+            "agent_skills",
+            "skill_id",
+            [agent_id],
+            skill_id,
+            assignment_source=AssignmentSource.USER.value,
+            session=session,
         )
 
     async def assign_skill_to_agents(self, agent_ids: list[str], skill_id: str, *, session: AsyncSession) -> None:
@@ -752,7 +757,12 @@ class AgentCatalogStore:
             return
         await lock_active_agents_in_session(session, agent_ids)
         await self._assign_resource(
-            "agent_skills", "skill_id", agent_ids, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+            "agent_skills",
+            "skill_id",
+            agent_ids,
+            skill_id,
+            assignment_source=AssignmentSource.USER.value,
+            session=session,
         )
 
     async def assign_default_resources_if_absent(
@@ -818,7 +828,7 @@ class AgentCatalogStore:
                             ],
                             separators=(",", ":"),
                         ),
-                        "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+                        "assignment_source": AssignmentSource.SYSTEM_DEFAULT.value,
                     },
                 )
                 inserted_artifacts = len(result.all())
@@ -827,7 +837,12 @@ class AgentCatalogStore:
 
     async def unassign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._unassign_resource(
-            "agent_skills", "skill_id", agent_id, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
+            "agent_skills",
+            "skill_id",
+            agent_id,
+            skill_id,
+            assignment_source=AssignmentSource.USER.value,
+            session=session,
         )
 
     async def assign_artifact(self, agent_id: str, artifact_id: str, *, session: AsyncSession | None = None) -> bool:
@@ -836,7 +851,7 @@ class AgentCatalogStore:
             "artifact_id",
             [agent_id],
             artifact_id,
-            assignment_source=USER_ASSIGNMENT_SOURCE,
+            assignment_source=AssignmentSource.USER.value,
             session=session,
         )
 
@@ -846,7 +861,7 @@ class AgentCatalogStore:
             "artifact_id",
             agent_id,
             artifact_id,
-            assignment_source=USER_ASSIGNMENT_SOURCE,
+            assignment_source=AssignmentSource.USER.value,
             session=session,
         )
 
@@ -934,7 +949,7 @@ class AgentCatalogStore:
             {
                 "agent_id": agent_id,
                 "guardrail_ids": sorted(set(guardrail_ids)),
-                "assignment_source": USER_ASSIGNMENT_SOURCE,
+                "assignment_source": AssignmentSource.USER.value,
                 "assigned_by": assigned_by,
             },
         )
@@ -1006,7 +1021,7 @@ class AgentCatalogStore:
             {
                 "agent_id": agent_id,
                 "guardrail_id": guardrail_id,
-                "assignment_source": USER_ASSIGNMENT_SOURCE,
+                "assignment_source": AssignmentSource.USER.value,
                 "assigned_by": assigned_by,
             },
         )
@@ -1036,7 +1051,7 @@ class AgentCatalogStore:
                     {
                         "agent_id": agent_id,
                         "guardrail_slug": guardrail_slug,
-                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                        "assignment_source": AssignmentSource.USER.value,
                     },
                 )
                 # AsyncSession.execute erases CursorResult for non-returning DML.

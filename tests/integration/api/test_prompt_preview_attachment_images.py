@@ -22,7 +22,7 @@ from sqlalchemy import text
 from app.asgi import app
 from app.endpoints import shared as shared_endpoint
 from app.middleware.auth0_middleware import get_current_user
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore

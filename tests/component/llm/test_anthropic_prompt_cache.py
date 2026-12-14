@@ -18,6 +18,7 @@ import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.sub_agent import SubAgent
+from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import ExecutionType
 from framework.goals.models import GoalRunData, GoalSnapshot
@@ -38,7 +39,6 @@ from framework.llm._prompt_cache import (
 from framework.llm.litellm_service import _strip_runtime_context_marker
 from framework.llm.platform_models import platform_models
 from framework.llm.providers import responses
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")

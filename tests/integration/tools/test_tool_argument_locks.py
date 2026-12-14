@@ -18,8 +18,8 @@ import sqlalchemy as sa
 
 from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
 from app.middleware.auth0_middleware import get_current_user
-from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.history_rebuilder import rebuild as rebuild_history
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.conversations.history_rebuilder import rebuild as rebuild_history
 from framework.database.connection import get_database
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

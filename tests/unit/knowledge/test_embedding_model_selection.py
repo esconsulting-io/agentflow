@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_config import parse_stored_config
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.multi_kb_search import search_knowledge_bases
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge_errors import SearchError
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

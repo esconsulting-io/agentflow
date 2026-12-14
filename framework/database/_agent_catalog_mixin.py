@@ -16,6 +16,7 @@ from framework.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
+from framework.database.agent_mapping import agent_model_to_config
 from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import (
@@ -68,7 +69,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 db_agent = await scoped_session.get(
                     Agent, agent_id, with_for_update=for_update, populate_existing=for_update
                 )
-                return self._agent_to_data(db_agent) if db_agent else None
+                return agent_model_to_config(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get agent {agent_id}")
@@ -85,7 +86,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 )
                 result = await scoped.execute(stmt)
                 db_agent = result.scalar_one_or_none()
-                return self._agent_to_data(db_agent) if db_agent else None
+                return agent_model_to_config(db_agent) if db_agent else None
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get agent by name {name}")
@@ -220,7 +221,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")
 
                 await session.flush()  # load server defaults (revision, timestamps) before the scope commits
-                return self._agent_to_data(db_agent)
+                return agent_model_to_config(db_agent)
 
         except SQLAlchemyError as e:
             e.add_note("Failed to upsert agent")

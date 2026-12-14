@@ -546,14 +546,14 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
     from sqlalchemy import text
 
     from framework.agents.agent_factory import AgentFactory
+    from framework.bootstrap.tenant_tools import create_tenant_tool_state
     from framework.database.connection import get_database
     from framework.database.migration_models import Agent
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.tenant_registry import TenantToolState
 
     import_tool_modules()
     db = await get_database()
-    await TenantToolState().sync_system_tools_to_db(db)
+    await create_tenant_tool_state().sync_system_tools_to_db(db)
     agent_id = f"mcp-resource-agent-{uuid.uuid4()}"
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))

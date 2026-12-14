@@ -29,10 +29,12 @@ from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import artifact_follow_up, goal_continuation_runner, goal_start_follow_up, shared_registry
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.background_delivery import process_background_follow_up_job
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
+from framework.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
 from framework.agents.question_answer_follow_up import (
     QUESTION_ANSWER_FOLLOW_UP_OPERATION,
     trigger_question_answer_follow_up,
@@ -68,7 +70,7 @@ from framework.batch.background_job_steps import (
     _log_background_finalize_failure,
 )
 from framework.batch.checkpoint_results import _format_checkpoint_results
-from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
+from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION, goal_progress_follow_up_call_id
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import (
     PendingJobItem,
@@ -119,6 +121,8 @@ from framework.batch.provider_batches import (
     ProviderBatchNotAcceptedError,
     ProviderBatchPending,
     ProviderBatchSubmission,
+    _provider_batch_item_count,
+    _validate_provider_item_results,
     build_provider_batch_work_items,
     cancel_provider_batch,
     captured_provider_batch_credentials,
@@ -204,16 +208,15 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import SourceProcessingFailure, fail_source_processing
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
+from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
 from framework.logging.enhanced_logger import get_logger
 from framework.models.call_overrides import resolve_sub_agent_tool_overrides
-from framework.models.events import USER_INTERACTION_WAIT_START_EVENTS, USER_INTERACTION_WAIT_TERMINAL_EVENTS
-from framework.models.executable import (
+from framework.models.events import (
     USER_INTERACTION_EVENT_TYPES,
-    Event,
-    EventType,
-    ExecutionContext,
-    reserve_owned_seq_block,
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
 )
+from framework.models.executable import Event, EventType, ExecutionContext, reserve_owned_seq_block
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name
@@ -222,12 +225,10 @@ from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
-from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
-    process_background_follow_up_job,
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
@@ -237,9 +238,7 @@ from framework.services.executable_approval import (
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
-from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_service import GoalService
-from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
     parse_tool_input_to_args,
@@ -1504,46 +1503,6 @@ async def _poll_owned_provider_batch_job(
             event="provider_batch.poll_failed_transient",
         )
         return await release_provider_poll_lease(ownership)
-
-
-def _provider_batch_item_count(provider_metadata: dict[str, Any]) -> int | None:
-    raw_count = provider_metadata.get("item_count")
-    return raw_count if type(raw_count) is int and raw_count >= 0 else None
-
-
-def _validate_provider_item_results(
-    job_id: str,
-    item_results: list[dict[str, Any]],
-    expected_count: int | None,
-    *,
-    require_complete: bool = True,
-) -> None:
-    seen_indexes: set[int] = set()
-    for result in item_results:
-        if not isinstance(result, dict):
-            raise ProviderBatchError(f"Provider batch {job_id} returned a malformed item result")
-        index = result.get("index")
-        if not isinstance(index, int) or index < 0:
-            raise ProviderBatchError(f"Provider batch {job_id} returned invalid item index {index!r}")
-        if type(result.get("success")) is not bool:
-            raise ProviderBatchError(f"Provider batch {job_id} returned invalid success state for item {index}")
-        if expected_count is not None and index >= expected_count:
-            raise ProviderBatchError(
-                f"Provider batch {job_id} returned item index {index} outside expected range 0-{expected_count - 1}"
-            )
-        if index in seen_indexes:
-            raise ProviderBatchError(f"Provider batch {job_id} returned duplicate item index {index}")
-        seen_indexes.add(index)
-
-    if not require_complete or expected_count is None or len(seen_indexes) == expected_count:
-        return
-
-    missing = sorted(set(range(expected_count)) - seen_indexes)
-    sample = missing[:10]
-    suffix = "" if len(missing) <= len(sample) else f" and {len(missing) - len(sample)} more"
-    raise ProviderBatchError(
-        f"Provider batch {job_id} returned incomplete item results; missing indexes: {sample}{suffix}"
-    )
 
 
 async def _dispatch_internal_async_operation(

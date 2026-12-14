@@ -28,6 +28,7 @@ from framework.knowledge.source_files import (
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.budget_context import BudgetContext
@@ -35,7 +36,6 @@ from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
-from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.storage.s3_service import build_s3_key
 from framework.utils.service_registry import ServiceRegistry
 

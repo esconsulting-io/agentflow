@@ -31,6 +31,7 @@ from app.endpoints.mcp_server_provisioning import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import local_development_features_enabled
+from framework.agents.mcp_user_connections import member_can_connect_server
 from framework.database.connection import get_database, tenant_context
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
@@ -40,6 +41,7 @@ from framework.integrations.action_completion import (
     IntegrationActionNotFound,
     bind_integration_action_flow,
 )
+from framework.integrations.mcp_projection_refresh import activate_projected_oauth_grant
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -59,9 +61,7 @@ from framework.mcp.oauth_flow import (
     validate_authorization_response_issuer,
     validate_redirect_uri,
 )
-from framework.mcp.projection_refresh import activate_projected_oauth_grant
 from framework.mcp.service import McpService
-from framework.mcp.user_connections import member_can_connect_server
 from framework.mcp_contract import (
     McpServerRecord,
     validate_https_url,

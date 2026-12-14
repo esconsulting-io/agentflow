@@ -21,14 +21,20 @@ from framework.agents.conversation_system_prompts import (
     system_prompt_agent_key,
     system_prompt_scope,
 )
-from framework.agents.history_rebuilder import stamp_user_message
 from framework.artifacts.artifact_view_service import get_viewer
+from framework.context.message_roles import (
+    SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
+    USER_TURN_STARTED_AT_KEY,
+    MessageRole,
+    normalize_role,
+)
 from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     memory_policy_scope,
 )
+from framework.conversations.history_rebuilder import stamp_user_message
 from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
@@ -36,12 +42,6 @@ from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
 from framework.memory_policy import MemoryPolicy
-from framework.models.enums import (
-    SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
-    USER_TURN_STARTED_AT_KEY,
-    MessageRole,
-    normalize_role,
-)
 from framework.models.executable import ExecutionContext
 from framework.models.system_prompt_provenance import (
     PromptComponentProvenance,

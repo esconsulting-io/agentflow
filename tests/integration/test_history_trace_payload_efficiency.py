@@ -11,7 +11,12 @@ import pytest
 from sqlalchemy import delete, event, select, text, update
 
 from config import settings as config_settings
-from framework.agents import history_rebuilder
+from framework.conversations import history_rebuilder
+from framework.conversations.result_bounding import (
+    count_tool_message_tokens,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
     AgentLabTracePhaseBlob,
@@ -25,11 +30,6 @@ from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
 from framework.tenant_scope import current_tenant_id
 from framework.tools.builtins.cached_result import get_cached_result
-from framework.tools.result_bounding import (
-    count_tool_message_tokens,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 

@@ -11,11 +11,11 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentTools, ToolModel
 from framework.tools import tenant_registry as registry_module
 from framework.tools.persistence import UnsupportedPythonToolError
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -99,7 +99,7 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
         ).scalars()
         assert {str(tool_id) for tool_id in assigned} == {str(javascript_id)}
 
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     await state.ensure_loaded()
     assert state.get_user_tool(python_name) is None
     loaded = state.get_user_tool(javascript_name)

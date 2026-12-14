@@ -107,6 +107,14 @@ from framework.budget.errors import (
     BudgetEnforcementUnavailable,
 )
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.context.child_notice import render_child_notice_message
+from framework.context.message_roles import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    INJECTED_CONTINUATION_KEY,
+    PENDING_ARTIFACT_CORRECTION_KEY,
+    USER_TURN_STARTED_AT_KEY,
+    MessageRole,
+)
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.context.usage import get_usage_principal_id
 from framework.database.connection import require_matching_tenant_identity
@@ -195,6 +203,11 @@ from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.llm.tenant_resolution import (
+    ResolvedTenantModel,
+    resolve_tenant_litellm_credentials,
+    resolve_tenant_model,
+)
 from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
 from framework.llm.usage_helpers import (
     TokenUsage,
@@ -207,14 +220,6 @@ from framework.llm.usage_helpers import (
 from framework.llm.utils import extract_provider
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.models.child_notice import render_child_notice_message
-from framework.models.enums import (
-    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
-    INJECTED_CONTINUATION_KEY,
-    PENDING_ARTIFACT_CORRECTION_KEY,
-    USER_TURN_STARTED_AT_KEY,
-    MessageRole,
-)
 from framework.observability import llmobs, metrics, tracing
 from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.metrics import MetricsClient as _MC
@@ -222,11 +227,6 @@ from framework.observability.usage_context import get_agent_name, llm_metrics_co
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
-from framework.services.tenant_llm_service import (
-    ResolvedTenantModel,
-    resolve_tenant_litellm_credentials,
-    resolve_tenant_model,
-)
 from framework.usage_contracts.execution_charges import (
     ExecutionCharge,
 )
@@ -581,7 +581,7 @@ def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: st
 # doubles the cost: credential work reads as 807ms + 797ms of parallel effort
 # when it is 807ms total.
 #
-# Same shape as ``_OPEN_PHASE_CALL_IDS`` in ``framework/models/trace_phases.py``
+# Same shape as ``_OPEN_PHASE_CALL_IDS`` in ``framework/execution/trace_phases.py``
 # and a ContextVar for the same reason: concurrent LLM calls in one process must
 # not see each other's open spans. Kept local rather than shared because
 # ``framework.llm`` importing ``framework.agents`` would invert the layering.

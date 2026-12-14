@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import (
     _tenant_database_registry,
     close_database,
@@ -29,7 +30,6 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -45,11 +45,11 @@ _OWNED_TENANT_PREFIX = "owned-test-"
 @pytest_asyncio.fixture
 async def processing_tool_catalog(processing_tenant):
     """Seed the production catalog for tests that converge agent resource grants."""
+    from framework.bootstrap.tenant_tools import create_tenant_tool_state
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.tenant_registry import TenantToolState
 
     import_tool_modules()
-    await TenantToolState().sync_system_tools_to_db(await get_database())
+    await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
 
 
 @pytest_asyncio.fixture

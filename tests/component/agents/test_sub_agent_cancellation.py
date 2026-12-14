@@ -29,8 +29,8 @@ from framework.agents._models import ChatTurnPayload
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import OperationCancelled, active_calls, cancel_call, deregister_call
 from framework.context.call_registration import register_call
+from framework.context.message_roles import MessageRole
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool

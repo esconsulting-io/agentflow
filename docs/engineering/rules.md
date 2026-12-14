@@ -429,7 +429,7 @@ async def wait() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_1_asyncio_run.py`
-- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/document_parsing/parser_worker.py
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/knowledge/parser_worker.py
 - Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A second event loop in a worker thread blocks that thread for the whole coroutine and cannot use any loop-bound resource (DB pools, Redis, httpx clients) of the application loop.
 - Fix: Library code is called from a running loop: make the function async and await it; a worker thread hands work back with `asyncio.run_coroutine_threadsafe(coro, app_loop)`. Only process entrypoints start a loop: an `if __name__ == "__main__":` block, the tenant provisioning and parser child processes (excluded above), or a sync teardown that first checked `asyncio.get_running_loop()` raised RuntimeError (no loop is running).
@@ -462,7 +462,7 @@ def close_sync(client, close) -> None:
         asyncio.run(close(client))
 ```
 
-Compliant (`framework/document_parsing/parser_worker.py`):
+Compliant (`framework/knowledge/parser_worker.py`):
 
 ```python
 import asyncio
@@ -1742,7 +1742,7 @@ async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
 - Waiver: none
 - Why: TypeAdapter construction builds a pydantic-core schema, and mcp_schema_validator re-runs the JSON-Schema metaschema check: both cost far more than the validation itself and repeated on every request or tool call.
 - Fix: Build a TypeAdapter over a static type once at module level (`_X_ADAPTER = TypeAdapter(X)`), or behind @functools.cache when the type must be imported lazily. Compile an MCP tool's JSON-Schema validators once where the tool is loaded (McpTool.__init__), not per call.
-- Good example in the tree: `framework/mcp/runtime_tool.py:507`
+- Good example in the tree: `framework/tools/mcp_runtime.py:507`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -3993,7 +3993,7 @@ def save(row) -> None:
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
 - Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
-- Good example in the tree: `framework/agents/database_registry.py:50`
+- Good example in the tree: `framework/bootstrap/database_registry.py:50`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -4574,7 +4574,7 @@ Compliant (`framework/extensions/api/llm.py`):
 ```python
 """The public extension API re-exports what extensions may import."""
 
-from framework.services.tenant_llm_service import resolve_task_model as resolve_task_model
+from framework.llm.tenant_resolution import resolve_task_model as resolve_task_model
 
 __all__ = ["resolve_task_model"]
 ```
@@ -5549,7 +5549,7 @@ async def call(bundle, export_name, args):
 - Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs the replica out of memory.
 - Fix: Read the pipe in bounded chunks (`await proc.stdout.read(MAX_BYTES)` or a loop that stops at a byte cap) and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an over-size stream from one that fits, and fail or truncate when the cap is hit.
-- Good example in the tree: `framework/document_parsing/parser_worker.py:374`
+- Good example in the tree: `framework/knowledge/parser_worker.py:374`
 
 Violation (`framework/rules_fixture.py`):
 

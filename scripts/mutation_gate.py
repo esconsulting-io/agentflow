@@ -783,7 +783,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M6-metrics-always-success",
-        "framework/models/executable.py",
+        "framework/execution/executable.py",
         "finalize_metrics(success=state.success,",
         "finalize_metrics(success=True,",
         "Every run records success=True: failures vanish from metrics and alerting.",
@@ -843,7 +843,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M12-sub-agent-history-delete-invalidation",
-        "framework/agents/history_rebuilder.py",
+        "framework/conversations/history_rebuilder.py",
         'await _sub_agent_history_cache.delete_prefix(f"{tenant_id}:{conversation_id}:sub-agent:")',
         "return",
         "Deleted conversations retain scoped sub-agent history snapshots in Redis and worker-local caches.",
@@ -878,7 +878,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     *(
         Mutation(
             f"M15-tenant-fail-open[{scope}]",
-            "framework/agents/history_rebuilder.py",
+            "framework/conversations/history_rebuilder.py",
             f"        return None\n    return {tenanted_key}",
             f"        return {untenanted_key}\n    return {tenanted_key}",
             f"{label} snapshots without a tenant use a shared empty namespace and can leak across tenants.",
@@ -967,7 +967,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M24-sent-at-anchor-wall-clock",
-        "framework/agents/history_rebuilder.py",
+        "framework/conversations/history_rebuilder.py",
         "started_at.replace(microsecond=0)",
         "datetime.now(timezone.utc).replace(microsecond=0)",
         "The shared user-turn stamp renders the wall clock instead of the part's immutable started_at, so every "

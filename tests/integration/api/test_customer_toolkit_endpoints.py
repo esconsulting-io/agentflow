@@ -46,8 +46,8 @@ import pytest
 import sqlalchemy as sa
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.sandbox import module_source as module_source_module

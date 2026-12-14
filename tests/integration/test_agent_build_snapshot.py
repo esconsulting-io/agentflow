@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.agents import shared_registry
+from framework.agents import agent_build_snapshot, shared_registry
 from framework.agents.agent_factory import AgentFactory
 from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
@@ -67,13 +67,11 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         await asyncio.sleep(0)
         return tools
 
-    original_mapping = db._agent_to_data
+    original_mapping = agent_build_snapshot.agent_model_to_config
 
     def map_without_lease(row):
         assert engine.pool.checkedout() == 0, "Configuration validation held a DB lease"
         return original_mapping(row)
-
-    from framework.agents import agent_build_snapshot
 
     original_relationships = agent_build_snapshot.sub_agent_relationships_from_rows
 
@@ -82,7 +80,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         return original_relationships(parent_ids, rows)
 
     monkeypatch.setattr(agent_build_snapshot, "sub_agent_relationships_from_rows", relationships_without_lease)
-    monkeypatch.setattr(db, "_agent_to_data", map_without_lease)
+    monkeypatch.setattr(agent_build_snapshot, "agent_model_to_config", map_without_lease)
     monkeypatch.setattr(assigned_catalog, "filter_required_integration_tools", availability)
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
@@ -347,8 +345,6 @@ async def test_overlapping_builds_share_only_snapshot_work_and_one_cancel_does_n
 async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owners_are_isolated(
     processing_tenant, monkeypatch
 ):
-    from framework.agents import agent_build_snapshot
-
     db = await get_database()
     root_id, tool_id = str(uuid4()), uuid4()
     tool_name = f"ownership_tool_{uuid4().hex}"
@@ -471,7 +467,7 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
     from app.asgi import app
     from app.endpoints import agents, shared
     from app.middleware.auth0_middleware import get_current_user
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
@@ -526,8 +522,8 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
 @pytest.mark.parametrize("caller", ["direct", "follow_up", "batch_fallback", "lazy_sub_agent"])
 async def test_all_build_callers_work_without_catalog_revision_selection(owned_tenant, monkeypatch, caller):
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
-    from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.batch import processor
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.services.conversation_service import ConversationService
     from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
     from tests.fixtures.principals import canonical_test_user_id

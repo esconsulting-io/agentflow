@@ -14,6 +14,7 @@ from framework.catalog.agent_relationship_authority_service import (
     sub_agent_relationships_from_rows,
 )
 from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import Agent as AgentRow, AgentSubagents
 from framework.database.proposed_assignments import proposed_setup_sha256
@@ -149,7 +150,7 @@ async def _read_agent_build_snapshot(
     configs: dict[str, AgentConfig] = {}
     for agent_id, row in agent_rows.items():
         try:
-            configs[agent_id] = db._agent_to_data(row)
+            configs[agent_id] = agent_model_to_config(row)
         except (AttributeError, TypeError, ValueError) as exc:
             errors.setdefault(agent_id, f"Agent '{agent_id}' has a malformed configuration row: {exc}")
     try:

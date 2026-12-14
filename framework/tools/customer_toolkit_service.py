@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database, require_resolved_tenant_name
@@ -26,7 +27,6 @@ from framework.tools.jsdoc_tool_parser import (
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
-from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.sandbox.module_source import load_module_source
 from framework.tools.tool_service import ToolService, validate_stored_argument_settings
 from framework.utils.db_session import session_scope, write_scope

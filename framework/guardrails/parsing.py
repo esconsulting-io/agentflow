@@ -7,9 +7,9 @@ import json
 import re
 from typing import Any, Literal
 
+from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, INJECTED_CONTINUATION_KEY
 from framework.guardrails.constants import GUARDRAIL_STATES
 from framework.llm.response_formats import strict_json_schema
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, INJECTED_CONTINUATION_KEY
 
 _WHOLE_JSON_FENCE = re.compile(r"```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```", re.IGNORECASE)
 GUARDRAIL_DIALOGUE_MAX_CHARS = 6000

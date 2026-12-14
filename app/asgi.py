@@ -74,6 +74,7 @@ from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
@@ -81,7 +82,6 @@ from framework.security.redaction import redact_text
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.sandbox.probe import customer_sandbox_required
 from framework.utils.redis_pool import get_shared_redis
 from framework.workers import outbox_handlers  # noqa: F401 - registers the default outbox handlers in the API process

@@ -13,8 +13,8 @@ from typing import Any
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.background_follow_up import owned_background_source
-from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped

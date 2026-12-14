@@ -552,7 +552,7 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
 )
 async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkeypatch, no_budget, index, score, reason):
     from framework.knowledge.document import Document
-    from framework.knowledge.exceptions import VectorDBError
+    from framework.knowledge_errors import VectorDBError
 
     monkeypatch.setitem(
         operation_prices,

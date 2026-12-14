@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from framework.context.child_notice import render_child_notice_message
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.reasoning import message_for_local_token_count
@@ -12,7 +13,6 @@ from framework.llm.reasoning import (
     reasoning_artifacts_replay_to,
 )
 from framework.llm.usage_helpers import count_local_tokens
-from framework.models.child_notice import render_child_notice_message
 from framework.vision.image_parts import (
     IMAGE_TOKEN_ESTIMATE,
     count_attachment_images,

@@ -32,7 +32,7 @@ from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
 from framework.security.redaction import redact_text
 from framework.services.evaluation_config_integrity import agent_in_use
-from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
+from framework.tool_catalog import LOCKED_ARGUMENTS_KEY
 from framework.tools.content_trust import untrusted_content_label
 from framework.tools.datasets import profile_dataset
 from framework.tools.result_summarizers import register_cached_tool

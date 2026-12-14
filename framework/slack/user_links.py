@@ -23,6 +23,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
     SlackUserLink,
 )
+from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.llm.http_client import fetch_jwks
 from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
 from framework.security.jwks import AsyncJwksCache
@@ -31,7 +32,6 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,
 )
-from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service

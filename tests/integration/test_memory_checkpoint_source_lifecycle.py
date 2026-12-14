@@ -11,12 +11,12 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.agents.conversation_memory import ConversationMemoryManager, build_memory_checkpoint_fingerprint
-from framework.agents.history_rebuilder import rebuild
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.history_rebuilder import rebuild
 from framework.database.connection import get_async_session, get_database
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import Agent, Conversation, ConversationPart

@@ -6,11 +6,12 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.agents.message_delivery import ConversationId
 from framework.agents.message_queue import queue_agent_message
 from framework.artifacts import ProgressPhrase
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.services.agent_message_service import ConversationId, send_parent_message, send_task_message
+from framework.services.agent_message_service import send_parent_message, send_task_message
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,

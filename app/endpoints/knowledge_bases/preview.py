@@ -36,7 +36,6 @@ from framework.knowledge.chunking import (
     parse_chunking_strategy,
     resolve_chunking_config,
 )
-from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
@@ -44,11 +43,11 @@ from framework.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,
     ARCHIVE_TOO_LARGE_DETAIL,
     SUPPORTED_FILE_TYPES,
-    ZipExtractionError,
     safe_extract_zip,
     save_temp_file,
 )
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.knowledge_errors import IndexingError, ZipExtractionError
 from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.streaming.response import create_sse_response

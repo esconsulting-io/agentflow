@@ -26,13 +26,13 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run

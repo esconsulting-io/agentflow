@@ -11,16 +11,16 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
-from framework.mcp.runtime_tool import (
+from framework.mcp.server_assignment import load_assigned_mcp_server
+from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+from framework.services.execution_guard import execution_guard
+from framework.tools.content_trust import UNTRUSTED_EXTERNAL
+from framework.tools.mcp_runtime import (
     MCP_REQUEST_FAILURES,
     mark_mcp_request_success,
     mcp_request_tool_error,
     request_mcp_server,
 )
-from framework.mcp.server_assignment import load_assigned_mcp_server
-from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
-from framework.services.execution_guard import execution_guard
-from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.runtime_context import ToolRuntimeContext
 
 MAX_SERVER_NAME_CHARS = 128

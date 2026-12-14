@@ -32,7 +32,7 @@
   model keeps only what it emitted. Never add a decorator option or a per-tool branch for this: expose the
   choice as a typed optional argument and let `framework/tools/argument_locks.py` handle the lock.
 - **Tool result size**: tools return their natural output; never cap, chunk, or cache a result only to fit the
-  context window. `framework/tools/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
+  context window. `framework/conversations/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
   to the active model's budget (10% of its context window, measured with the existing local token estimator)
   right before each LLM request. History compaction measures these same previews
   while retaining the original messages and saved tool results. A trimmed result becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval

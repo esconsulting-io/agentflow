@@ -18,9 +18,10 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
     resolve_reasoning,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantLLMService
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 

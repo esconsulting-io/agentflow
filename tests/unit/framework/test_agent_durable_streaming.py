@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 @pytest.fixture(autouse=True)
 def _stub_trace_phase_persistence(monkeypatch):
     mock = AsyncMock()
-    monkeypatch.setattr("framework.models.trace_phases.ExecutionService.record_trace_phase", mock)
+    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", mock)
     return mock
 
 

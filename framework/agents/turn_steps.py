@@ -30,8 +30,8 @@ from framework.models.call_overrides import LLMCallOverrides
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
+    from framework.llm.tenant_resolution import ResolvedTenantModel
     from framework.models.executable import Event, ExecutionContext
-    from framework.services.tenant_llm_service import ResolvedTenantModel
 
 __all__ = [
     "ChatTurnResult",

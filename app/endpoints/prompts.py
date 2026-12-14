@@ -71,7 +71,6 @@ from framework.agents.catalog import (
     AgentCatalogEntry,
     agent_catalog_entry,
 )
-from framework.agents.conversation_records import format_conversation_recall_best_effort
 from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.prompt_composition import load_prompt_configs
 from framework.agents.sub_agent import SubAgent
@@ -91,6 +90,7 @@ from framework.context.tool_context import (
     set_skills,
     set_tools,
 )
+from framework.conversations.conversation_records import format_conversation_recall_best_effort
 from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
 from framework.database.prompt_block_ownership import PromptBlockOwnershipError
@@ -115,6 +115,8 @@ from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
 from framework.llm.providers.chat import InputTokenCounter
 from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
 from framework.llm.providers.selection import chat_adapter_for_model
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model, resolve_vision_model
 from framework.llm.usage_helpers import count_local_tokens
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
@@ -158,10 +160,8 @@ from framework.services.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.services.settings_service import get_settings_service
-from framework.services.tenant_llm_service import resolve_tenant_model, resolve_vision_model
 from framework.settings.run_preferences import load_user_settings
 from framework.skills import filter_skills_for_runtime, list_skills
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import cancel_and_drain

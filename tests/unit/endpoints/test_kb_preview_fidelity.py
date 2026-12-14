@@ -112,8 +112,8 @@ async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
 
 
 async def test_preview_load_failure_warning_redacts_exception_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.knowledge.exceptions import IndexingError
     from framework.knowledge.sources import file as file_source
+    from framework.knowledge_errors import IndexingError
 
     redacted_value = "sk-" + "proj-" + "SECRET" * 5
 

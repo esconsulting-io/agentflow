@@ -14,8 +14,8 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
 from framework.integrations.action_requests import parse_action_request_id
 from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
-from framework.mcp.runtime_tool import _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.mcp.service import McpService
+from framework.tools.mcp_runtime import _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service

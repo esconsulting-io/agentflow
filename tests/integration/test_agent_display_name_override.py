@@ -10,8 +10,8 @@ from sqlalchemy import text
 from app.api_errors import ApiError
 from app.endpoints import agents
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap import tenant_bootstrap
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent

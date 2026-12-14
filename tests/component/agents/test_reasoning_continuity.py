@@ -13,8 +13,8 @@ import pytest
 from app.endpoints.sse_event_shapes import stream_progress_event
 from framework.agents.agent import Agent, _is_client_visible_content_delta
 from framework.agents.sub_agent import SubAgent
+from framework.context.message_roles import MessageRole
 from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs

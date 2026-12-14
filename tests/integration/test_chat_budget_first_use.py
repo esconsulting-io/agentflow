@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from app.asgi import app as production_app
 from app.endpoints import execution as execution_routes, shared as shared_endpoint
 from config import settings as config
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_redis import UserCounter, UserRedisCounter

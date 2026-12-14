@@ -12,17 +12,17 @@ from botocore.exceptions import ClientError
 from PIL import Image, ImageDraw
 import pytest
 
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import image_text_cache as cache_module
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.image_text_cache import ImageTextCache
-from framework.knowledge.sources.image_text_policy import (
+from framework.document_parsing.image_text_policy import (
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
+from framework.knowledge.chunking import ChunkingOverrides
+from framework.knowledge.source_files import SourceFileInput
+from framework.knowledge.sources import image_text_cache as cache_module
+from framework.knowledge.sources.file import FileKnowledgeSource
+from framework.knowledge.sources.image_text_cache import ImageTextCache
 from framework.storage.s3_service import S3Service
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.pdf_documents import Page, Picture, build_pdf

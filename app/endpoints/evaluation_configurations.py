@@ -27,6 +27,7 @@ from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, Evaluatio
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.candidate_config_overrides import (
     RecordedSetup,
     candidate_resource_overrides,
@@ -43,7 +44,6 @@ from framework.services.evaluation_run_service import (
     EvaluationRunService,
     latest_candidate_attempts,
 )
-from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_unpadded_str

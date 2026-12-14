@@ -1,6 +1,5 @@
 """Persistence of callback delivery identity and processing status for one Slack bot."""
 
-from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -9,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import SlackEventReceipt
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.json_types import JsonObject
 
 _STATUSES = {"received", "processing", "processed", "failed", "ignored"}
 
@@ -19,7 +19,7 @@ def validate_processing_status(status: str) -> None:
 
 
 async def claim_receipt(
-    session: AsyncSession, *, bot_id: UUID, team_id: str, event_id: str, event_type: str | None, payload: dict[str, Any]
+    session: AsyncSession, *, bot_id: UUID, team_id: str, event_id: str, event_type: str | None, payload: JsonObject
 ) -> tuple[SlackEventReceipt, bool]:
     identity = {"bot_id": bot_id, "slack_team_id": team_id, "slack_event_id": event_id}
     created = await session.scalar(
@@ -36,7 +36,7 @@ async def claim_receipt(
 
 
 async def mark_receipt(
-    session: AsyncSession, *, bot_id: UUID, team_id: str, event_id: str, status: str, error_info: dict[str, Any] | None
+    session: AsyncSession, *, bot_id: UUID, team_id: str, event_id: str, status: str, error_info: JsonObject | None
 ) -> SlackEventReceipt | None:
     now = utc_now_aware()
     return await session.scalar(

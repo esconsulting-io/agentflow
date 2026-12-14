@@ -2901,7 +2901,7 @@ async def test_submitted_provider_poll_marks_invalid_payload_failed(monkeypatch:
 
 async def test_provider_item_result_validation_rejects_duplicate_indexes() -> None:
     with pytest.raises(ProviderBatchError, match="duplicate item index 0"):
-        processor._validate_provider_item_results(
+        provider_batches._validate_provider_item_results(
             "job-1",
             [
                 {"index": 0, "success": True, "result": {}, "error": None},

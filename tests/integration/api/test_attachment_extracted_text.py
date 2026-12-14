@@ -28,11 +28,11 @@ from sqlalchemy import text
 from app.asgi import app
 from app.endpoints import shared as shared_endpoint
 from app.middleware.auth0_middleware import get_current_user
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.attachments import get_attachment_metadata, parsers as attachment_parsers, reader as attachment_reader
 from framework.attachments.extracted_text import extracted_text_key
 from framework.attachments.ingestion import ingest_file
 from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.exceptions import ToolError

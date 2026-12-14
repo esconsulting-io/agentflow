@@ -17,7 +17,7 @@ async def main():
     from app.endpoints import execution, shared
     from config import settings
     from framework.agents import foreground_continuations
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.budget.funder_runtime import start_funder_runtime
     from framework.database.connection import get_async_session, tenant_context
     from framework.llm.litellm_service import LiteLLMService

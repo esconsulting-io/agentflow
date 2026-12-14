@@ -1,4 +1,4 @@
-# path: framework/document_parsing/parser_worker.py
+# path: framework/knowledge/parser_worker.py
 import asyncio
 
 

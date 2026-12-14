@@ -372,7 +372,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
 
     # Short-circuit the history rebuild so the happy path doesn't try to hit
     # the database after the validator passes.
-    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _stub_rebuild_history)
+    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _stub_rebuild_history)
 
     app_dependency_overrides[get_current_principal] = _override_principal
     app_dependency_overrides[get_current_user] = _override_principal

@@ -19,8 +19,8 @@ import tempfile
 from framework.document_parsing.native_parser import run_native_binary_job, run_native_parser
 from framework.document_parsing.pdf_render import RENDER_WIDTH
 from framework.document_parsing.slide_archive import MAX_DECK_BYTES, MAX_DECK_SLIDES, SlideDeck, decoded_slide_deck
+from framework.document_parsing.slide_errors import SlidePreparationError
 from framework.knowledge.sources.pptx import read_powerpoint
-from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.storage.kb_storage_writes import capture_kb_storage_identity
 from framework.storage.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.storage.slide_asset_keys import ASSET_SUFFIX

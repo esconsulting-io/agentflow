@@ -26,13 +26,13 @@ from framework.llm.providers.bedrock_access import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     ModelAccessReferenced,
     ResolvedModelPricing,
     TenantProviderConfigurationSnapshot,
 )
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
@@ -60,7 +60,7 @@ def _stub_provider_model_access(monkeypatch):
             for model_id in model_ids
         }
 
-    monkeypatch.setattr("framework.services.tenant_llm_service.resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
 
 
 def _build_test_app() -> FastAPI:
@@ -423,7 +423,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -495,7 +495,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 candidate: llm.ProviderModelAccess(
@@ -613,7 +613,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     )
     monkeypatch.setattr("framework.services.image_generation_service.get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=model_id != static_model)
@@ -1457,7 +1457,7 @@ def test_decision_picker_exposes_workspace_model_to_users_without_exposing_admin
     service.get_tenant_configurations = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(
-        llm.tenant_llm_service,
+        llm.tenant_resolution,
         "resolve_provider_model_access",
         AsyncMock(return_value={model: llm.ProviderModelAccess(accessible=accessible)}),
     )
@@ -1784,7 +1784,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(
         }
 
     access_probe = AsyncMock(side_effect=access)
-    monkeypatch.setattr("framework.services.tenant_llm_service.resolve_provider_model_access", access_probe)
+    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_model_catalog_ids", lambda **_kwargs: model_ids)
     monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))

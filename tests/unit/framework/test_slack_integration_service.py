@@ -171,7 +171,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
         )
 
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.resolve_shared_integration_grant",
+        "framework.integrations.slack_availability.resolve_shared_integration_grant",
         fake_resolve_shared_integration_grant,
     )
 
@@ -214,7 +214,7 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
         )
 
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.resolve_shared_integration_grant",
+        "framework.integrations.slack_availability.resolve_shared_integration_grant",
         fake_resolve_shared_integration_grant,
     )
 

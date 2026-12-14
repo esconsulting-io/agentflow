@@ -16,10 +16,10 @@ if TYPE_CHECKING:
     from framework.citations.egress import CitationInvocation
     from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.trace_phases import TracePhase
+    from framework.llm.tenant_resolution import ResolvedTenantModel
     from framework.models.executable import Event
-    from framework.models.trace_phases import TracePhase
     from framework.observability.llmobs import LLMObsSpanHandle
-    from framework.services.tenant_llm_service import ResolvedTenantModel
 
 
 @dataclasses.dataclass

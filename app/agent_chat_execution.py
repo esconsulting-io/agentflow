@@ -101,6 +101,7 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, BaseAgentRequest, logger
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
+from app.evaluation_tool_behavior import validate_saved_tool_mocks
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
 )
@@ -152,7 +153,6 @@ from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.agent_events import AgentDelivery
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
-from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (

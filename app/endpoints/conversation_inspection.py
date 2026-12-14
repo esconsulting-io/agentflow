@@ -29,7 +29,6 @@ from app.endpoints.conversation_views import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.conversations import is_agent_lab_candidate_conversation
-from framework.agents import history_rebuilder
 from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context_usage import (
@@ -39,6 +38,7 @@ from framework.context_usage import (
     context_usage_value_contains_sensitive_data,
     public_context_usage_from_metrics,
 )
+from framework.conversations import history_rebuilder
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.database.execution_metric_store import ExecutionMetricStore

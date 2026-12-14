@@ -14,15 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
 from framework import conversation_part_store, stored_tool_results
-from framework.agents.conversation_records import format_conversation_recall_best_effort
 from framework.agents.foreground_continuations import foreground_join_is_eligible
-from framework.agents.history_rebuilder import (
-    REASONING_ARTIFACT_KEY,
-    REASONING_PROVENANCE_KEY,
-    get_sub_agent_scoped_history_cached,
-    reasoning_artifact_for_message,
-    serialize_tool_call_arguments,
-)
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
@@ -39,6 +31,7 @@ from framework.citations.egress import CitationInvocation, expand_citation_argum
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.content_sources.registry import extension_registry
+from framework.context.message_roles import MessageRole
 from framework.context.system_context import named_context_block, wrap_system_reminders
 from framework.context.tool_context import (
     apply_tool_approval_policy,
@@ -56,6 +49,16 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context.trace_tags import build_llmobs_context_tags
+from framework.conversations.conversation_records import format_conversation_recall_best_effort
+from framework.conversations.history_rebuilder import (
+    REASONING_ARTIFACT_KEY,
+    REASONING_PROVENANCE_KEY,
+    get_sub_agent_scoped_history_cached,
+    reasoning_artifact_for_message,
+    serialize_tool_call_arguments,
+)
+from framework.conversations.result_bounding import tool_result_budget_tokens
+from framework.conversations.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.database.connection import get_database
 from framework.database.job_control import job_identity
 from framework.database.job_control.root_turn_authority import check_current_root_turn
@@ -77,6 +80,7 @@ from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
+from framework.execution.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     FILLED_ARGUMENTS_KEY,
@@ -108,10 +112,8 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.models.call_overrides import LLMCallOverrides, resolve_sub_agent_tool_overrides
-from framework.models.enums import MessageRole
-from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
+from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
-    USER_INTERACTION_EVENT_TYPES,
     Event,
     EventMetadata,
     EventType,
@@ -121,7 +123,6 @@ from framework.models.executable import (
     is_reasoning_content_type,
     reserve_owned_seq_block,
 )
-from framework.models.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
@@ -150,13 +151,10 @@ from framework.tool_arguments import (
 )
 from framework.tool_auth import require_tool_runtime_policy
 from framework.tools.argument_locks import framework_filled_arguments
-from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_serialization import (
-    completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
     kb_document_context_budget_unavailable,
     tool_result_to_json_string,
-    validate_retrieval_source,
 )
 from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.retired import retired_tool_error

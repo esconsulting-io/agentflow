@@ -439,11 +439,11 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
 async def test_standalone_pending_grant_status_outlives_authorization_deadline_only_for_current_grant(
     browsers, oauth_server, oauth_provider, outcome
 ):
+    from framework.integrations.mcp_projection_refresh import refresh_user_projection
     from framework.mcp.oauth_flow import (
         OAUTH_STATE_TTL_SECONDS,
         exchange_authorization_pending_completion,
     )
-    from framework.mcp.projection_refresh import refresh_user_projection
     from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
     from framework.utils.datetime_utils import utc_now_aware
 

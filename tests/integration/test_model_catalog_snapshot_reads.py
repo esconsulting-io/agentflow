@@ -8,8 +8,7 @@ from sqlalchemy import event, text
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMConfigurationModel
-from framework.llm import litellm_service
-from framework.services import tenant_llm_service
+from framework.llm import litellm_service, tenant_resolution
 from framework.services.tenant_llm_service import TenantLLMService, TenantProviderConfigurationSnapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -162,12 +161,12 @@ async def test_bedrock_target_access_evidence_reuses_the_provider_snapshot(proce
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        with_snapshot = await tenant_llm_service.resolve_provider_model_access(
+        with_snapshot = await tenant_resolution.resolve_provider_model_access(
             tenant_id=tenant, model_ids=[model_id], credential_mode="byo", provider_snapshot=snapshot
         )
         assert with_snapshot[model_id].accessible is False
         assert statements == [] and checkouts == [] and engine.pool.checkedout() == 0
-        without_snapshot = await tenant_llm_service.resolve_provider_model_access(
+        without_snapshot = await tenant_resolution.resolve_provider_model_access(
             tenant_id=tenant, model_ids=[model_id], credential_mode="byo"
         )
         assert without_snapshot == with_snapshot

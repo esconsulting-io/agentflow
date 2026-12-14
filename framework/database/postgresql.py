@@ -29,7 +29,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from framework.database import response_write_fences
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
-from framework.database.agent_mapping import agent_model_to_config
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
 from framework.database.base import (
     CONVERSATION_PART_STATUSES,
@@ -50,7 +49,6 @@ from framework.database.conversation_stream_notifications import (
 )
 from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.database.migration_models import (
-    Agent,
     ArtifactInstance,
     Conversation,
     ConversationContextRef,
@@ -58,7 +56,6 @@ from framework.database.migration_models import (
     ConversationPart,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 
@@ -434,6 +431,3 @@ class PostgreSQLDatabase(
             updated_at=db_marker.updated_at,
             resolved_at=db_marker.resolved_at,
         )
-
-    def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
-        return agent_model_to_config(db_agent)

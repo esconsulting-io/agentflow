@@ -19,12 +19,12 @@ from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
-from framework.knowledge.exceptions import SearchError
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_catalog_reads import readable_kb_records
 from framework.knowledge.kb_lookup import resolve_knowledge_base_record
 from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
+from framework.knowledge_errors import SearchError
 from framework.plugins.budget_context import budget_context_scope
 from framework.utils.async_tasks import bounded_gather
 

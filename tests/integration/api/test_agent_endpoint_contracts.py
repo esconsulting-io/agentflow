@@ -20,9 +20,9 @@ from app.asgi import app
 from app.endpoints.agents import AgentDetail, AgentSummary
 from app.endpoints.shared import get_agent_by_id
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from framework.guardrails.constants import PII_GUARDRAIL_ID

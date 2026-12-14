@@ -34,7 +34,6 @@ from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.message_seq import message_seq
-from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.services import conversation_root_turn_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
@@ -58,27 +57,6 @@ def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Ma
         **source,
         CHILD_NOTICE_RECEIPT_KEY: True,
     }
-
-
-def attach_child_notice_result(message: JsonObject, part: Any) -> None:
-    """Project only a canonical persisted root receipt, never client message metadata."""
-
-    if part.extra_metadata is None or CHILD_NOTICE_RESULT_KEY not in part.extra_metadata:
-        return
-    if is_root_receipt(
-        part_type=part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
-    ):
-        task_id = part.extra_metadata["task_id"]
-        recipient_task_id = part.extra_metadata.get("recipient_task_id", task_id)
-        result = ChildNoticeResult.model_validate(part.extra_metadata[CHILD_NOTICE_RESULT_KEY])
-        if (
-            part.id != background_follow_up_seed_part_id(task_id)
-            or part.root_call_id != background_follow_up_call_id(task_id)
-            or result.tool_call_id != part.extra_metadata["child_call_id"]
-            or result.task_id not in (None, recipient_task_id)
-        ):
-            raise ValueError("Child notice result requires its canonical persisted source identity")
-        message[CHILD_NOTICE_RESULT_KEY] = result.model_copy(update={"task_id": recipient_task_id})
 
 
 async def _upgrade_pre_receipt_completion_seed(

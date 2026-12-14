@@ -6,15 +6,15 @@ import asyncio
 import uuid
 
 from framework.connections.requirements import Connection
-from framework.connections.runtime import bind_tool_connections
 from framework.connections.store import default_user_connections
 from framework.database.connection import get_database
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import IntegrationActionConflict
+from framework.integrations.connection_binding import bind_tool_connections
 from framework.integrations.failure_ledger import record_integration_success
+from framework.integrations.mcp_projection_refresh import refresh_user_projection
 from framework.integrations.states import IntegrationEntryState, UnknownIntegrationEntry, resolve_integration_states
 from framework.mcp.credentials import headers_for_credential
-from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import credential_scope_for_auth_type

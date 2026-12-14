@@ -13,28 +13,28 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
+from framework.catalog.mcp_tools import ToolPersistence, _approval_timeout_from_config
 from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.runtime_tool import McpTool
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
+    BOUND_ARGUMENTS_KEY,
     CUSTOM_TOOL_SOURCE,
+    LOCKED_ARGUMENTS_KEY,
     MCP_SERVER_TOOL_SOURCE,
     SYSTEM_TOOL_SOURCE,
     ToolSource,
     validate_tool_source,
 )
 from framework.tools.argument_locks import (
-    BOUND_ARGUMENTS_KEY,
-    LOCKED_ARGUMENTS_KEY,
     configured_locked_arguments,
     require_enabled_model_locks,
     validate_bound_arguments,
@@ -45,10 +45,9 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.persistence import (
-    ToolPersistence,
     UnsupportedPythonToolError,
-    _approval_timeout_from_config,
     _is_python_function_code_row,
     _validate_tool_runtime_contract,
 )
@@ -917,23 +916,6 @@ class ToolService(ToolPersistence):
             )
             for row in result.mappings()
         ]
-
-    @staticmethod
-    async def list_tools_by_names(tool_names: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:
-        """Return active catalog tools in requested order using one tenant session."""
-        if not tool_names:
-            return []
-        db = None if session is not None else await get_database()
-        async with session_scope(db, session) as scoped:
-            result = await scoped.execute(
-                sa.text(
-                    "SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) "
-                    "AND available = true AND archived_at IS NULL"
-                ),
-                {"tool_names": tool_names},
-            )
-            tools_by_name = {tool.name: tool for tool in map(ToolService._row_to_tool_data, result.fetchall())}
-        return [tools_by_name[name] for name in tool_names if name in tools_by_name]
 
     @staticmethod
     async def list_tools_by_ids(tool_ids: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:

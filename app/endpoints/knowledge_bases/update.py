@@ -29,9 +29,9 @@ from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.citations.document_source import FILE_SOURCE_TYPES
 from framework.database.connection import get_database
+from framework.document_parsing.image_text_policy import ImageTextConfig
 from framework.error_codes import ErrorCode
 from framework.knowledge import kb_registry
-from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.index_state import reindex_required_change
 from framework.knowledge.kb_config import TextSearchConfiguration
@@ -42,14 +42,14 @@ from framework.knowledge.kb_persistence import (
     update_knowledge_base_row,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.sources.image_text_policy import ImageTextConfig
+from framework.knowledge_errors import KnowledgeBaseQuarantinedError
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.validation import is_exact_str
 
 

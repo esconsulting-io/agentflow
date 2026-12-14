@@ -48,13 +48,13 @@ from framework.agent_request_options import (
 from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
-from framework.agents.conversation_records import count_rendered_conversations
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.context.tool_context import get_auth_principal
+from framework.conversations.conversation_records import count_rendered_conversations
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_ORIGIN_ID_MAX_CHARS,

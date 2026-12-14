@@ -726,8 +726,8 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model(fake
     """Pre-resolved model policy skips the DB lookup, not the pricing guard."""
     from framework.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services.tenant_llm_service import ResolvedTenantModel
-    from framework.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_resolution import ResolvedTenantModel
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "custom/byo-unpriced"
@@ -759,8 +759,8 @@ async def test_create_response_checks_pricing_for_pre_resolved_model(fake_tenant
     """Agent-level model pre-resolution must not bypass Responses pricing."""
     from framework.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services.tenant_llm_service import ResolvedTenantModel
-    from framework.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_resolution import ResolvedTenantModel
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "custom/byo-unpriced"

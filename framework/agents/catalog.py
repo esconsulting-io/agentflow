@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import Any, Literal, Protocol, TypedDict
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,8 +41,11 @@ from framework.utils.retrieval_mode import RetrievalMode
 
 logger = get_logger()
 
-if TYPE_CHECKING:
-    from framework.agents.database_registry import DatabaseBackedRegistry
+
+class _CatalogRegistry(Protocol):
+    async def ensure_tenant_ready(self) -> None: ...
+
+    def cached_performance_stats(self, agent_id: str) -> dict[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -250,7 +253,7 @@ class AgentCatalogPayload(TypedDict):
 
 
 def _catalog_payload(
-    registry: "DatabaseBackedRegistry",
+    registry: _CatalogRegistry,
     row: Any,
     entry: AgentCatalogEntry,
     *,
@@ -314,7 +317,7 @@ def _catalog_payload(
 
 
 async def _catalog_row_entry(
-    registry: "DatabaseBackedRegistry", row: Any, config: AgentConfig, overrides: dict[str, str]
+    registry: _CatalogRegistry, row: Any, config: AgentConfig, overrides: dict[str, str]
 ) -> tuple[AgentCatalogEntry, AgentCatalogPayload] | None:
     """Enrich one validated row; None for a system sub-agent with no parents."""
     entry = agent_catalog_entry(config)
@@ -355,7 +358,7 @@ def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
 
 
 async def list_agent_catalog(
-    registry: "DatabaseBackedRegistry",
+    registry: _CatalogRegistry,
     *,
     detail_agent_id: str | None = None,
     session: AsyncSession | None = None,

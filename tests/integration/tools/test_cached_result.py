@@ -24,7 +24,6 @@ from openpyxl import load_workbook
 import pytest
 import pytest_asyncio
 
-from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import (
     clear_context,
@@ -32,6 +31,13 @@ from framework.context.tool_context import (
     get_user_id,
     service_principal_context,
     set_tenant_context,
+)
+from framework.conversations import history_rebuilder
+from framework.conversations.result_bounding import (
+    count_tool_message_tokens,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
 )
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
@@ -42,12 +48,6 @@ from framework.observability.usage_context import get_agent_id
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.builtins.cached_result import get_cached_result
-from framework.tools.result_bounding import (
-    count_tool_message_tokens,
-    dumps_tool_message,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
 from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks

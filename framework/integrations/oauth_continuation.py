@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
@@ -11,43 +10,12 @@ from framework.context import tool_context
 from framework.database import connection
 from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import visible_root_message_sql
+from framework.execution.oauth_continuation import _OAuthContinuationAuthority
 from framework.integrations.action_completion import integration_follow_up_call_id
 from framework.integrations.action_requests import parse_action_request_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from framework.mcp.credentials import McpCredentialRecord
-    from framework.tools.runtime_context import ToolRuntimeContext
-
-
-@dataclass(frozen=True, slots=True)
-class _OAuthContinuationAuthority:
-    tenant_id: str
-    user_id: str
-    agent_id: str
-    conversation_id: str
-    server_id: str
-    grant_id: str
-    root_call_id: str
-
-    def permits_context(self, runtime: ToolRuntimeContext, server_id: str) -> bool:
-        return (
-            runtime.identity.tenant_id == self.tenant_id
-            and runtime.identity.user_id == self.user_id
-            and runtime.identity.agent_id == self.agent_id
-            and runtime.conversation.conversation_id == self.conversation_id
-            and runtime.execution.root_call_id == self.root_call_id
-            and server_id == self.server_id
-        )
-
-    def permits_credential(self, credential: McpCredentialRecord) -> bool:
-        return (
-            credential.status == "active"
-            and credential.user_id == self.user_id
-            and credential.server_id == self.server_id
-            and str(credential.oauth_grant_id) == self.grant_id
-        )
 
 
 async def _mint_oauth_continuation_authority(

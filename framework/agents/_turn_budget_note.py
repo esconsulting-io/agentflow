@@ -14,10 +14,10 @@ from typing import Any
 
 from config.agent_execution import TURN_BUDGET_WARNING_REMAINING_TURNS
 from framework.agents._models import _RunState
+from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 from framework.llm.message_seq import SEQ_KEY
 from framework.logging.enhanced_logger import get_logger
 from framework.models.call_overrides import LLMCallOverrides
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 from framework.models.executable import ExecutionContext
 from framework.models.turn_budget import TurnBudget
 

@@ -6,7 +6,8 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
-from framework.agents import conversation_system_prompts, history_rebuilder
+from framework.agents import conversation_system_prompts
+from framework.conversations import history_rebuilder
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.llm.message_seq import SEQ_KEY
 from framework.memory_policy import MemoryPolicy

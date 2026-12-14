@@ -8,9 +8,9 @@ from uuid import uuid4
 
 from app.job_runtimes import register_app_job_runtimes
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.batch.job_store import get_status
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.database.connection import close_database, tenant_context
 from framework.llm.providers import litellm_transport

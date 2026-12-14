@@ -23,15 +23,15 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.agents.conversation_records import (
+from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_access import verify_conversation_access
+from framework.conversations.conversation_records import (
     MAX_CONTEXT_CHARS,
     RECALL_RECORDS_PREFACE,
     ConversationRecord,
     log_recall_failure,
     part_record,
 )
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_access import verify_conversation_access
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger

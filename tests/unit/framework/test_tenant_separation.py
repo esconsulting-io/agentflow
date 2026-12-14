@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.tenant_registry import TenantToolRegistry
 
@@ -49,11 +50,11 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
     @pytest.fixture(autouse=True)
     def agent_store(self, monkeypatch):
-        monkeypatch.setattr("framework.agents.database_registry.AgentCatalogStore", lambda db: db)
+        monkeypatch.setattr("framework.bootstrap.database_registry.AgentCatalogStore", lambda db: db)
 
     @pytest.fixture
     def registry(self):
-        from framework.agents.database_registry import DatabaseBackedRegistry
+        from framework.bootstrap.database_registry import DatabaseBackedRegistry
 
         return DatabaseBackedRegistry()
 
@@ -91,8 +92,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return agent_b
 
         with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.AgentFactory") as mock_factory,
+            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
+            patch("framework.bootstrap.database_registry.AgentFactory") as mock_factory,
             patch(
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 new_callable=AsyncMock,
@@ -103,14 +104,14 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
             # Initialize and cache an agent as tenant_a
             call_count["tenant"] = "tenant_a"
-            with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+            with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
                 await registry._ensure_tenant_initialized()
                 result_a = await registry.get_agent_by_id("id-a")
                 assert result_a is agent_a
 
             # Switch to tenant_b — agent from tenant_a should NOT be in cache
             call_count["tenant"] = "tenant_b"
-            with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_b"):
+            with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_b"):
                 await registry._ensure_tenant_initialized()
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
@@ -121,9 +122,9 @@ class TestDatabaseBackedRegistryTenantIsolation:
         db = AsyncMock()
         db.list_agent_identities.return_value = []
         bootstrap = AsyncMock(side_effect=AssertionError("requests cannot write the managed catalog"))
-        monkeypatch.setattr("framework.agents.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
-        monkeypatch.setattr("framework.agents.database_registry.get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr("framework.agents.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("framework.bootstrap.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
         monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
 
         with pytest.raises(TenantRegistryUnavailable, match="Tenant catalog is missing active"):
@@ -154,8 +155,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
+            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
@@ -182,8 +183,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
+            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
         ):
             with pytest.raises(TenantBootstrapDeferred):
@@ -217,8 +218,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.agents.database_registry.get_database", fake_get_database),
-            patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
+            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
                 "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
@@ -243,7 +244,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
-        with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+        with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache()
 
         assert "tenant_a" not in registry._cache
@@ -257,7 +258,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         registry._cache["tenant_a"] = {"x-id": agent_mock, "other-id": agent_mock}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "x-id", "OtherAgent": "other-id"}
 
-        with patch("framework.agents.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+        with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache("x-id")
 
         assert "x-id" not in registry._cache["tenant_a"]
@@ -289,9 +290,24 @@ class TestTenantToolState:
 
     @pytest.fixture
     def tool_state(self):
-        from framework.tools.tenant_registry import TenantToolState
+        return create_tenant_tool_state()
 
-        return TenantToolState()
+    async def test_agent_registration_runs_at_sync_before_tool_discovery(self, monkeypatch):
+        events = []
+
+        def discover(**kwargs):
+            events.append("discover")
+            return SimpleNamespace(failed_modules={"example": "unavailable"})
+
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_tools.AgentFactory.ensure_implementations_registered",
+            lambda: events.append("register"),
+        )
+        monkeypatch.setattr("framework.tools.tenant_registry.import_tool_modules", discover)
+        state = create_tenant_tool_state()
+        assert events == []
+        assert await state.sync_system_tools_to_db(object(), raise_on_error=False) == 0
+        assert events == ["register", "discover"]
 
     @pytest.fixture(autouse=True)
     def _stub_tool_discovery(self, monkeypatch):
@@ -605,13 +621,13 @@ class TestGlobalToolRegistryTenantState:
             patch("framework.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch("framework.database.connection.get_database", fake_get_database),
         ):
-            state_a = await TenantToolRegistry(tool_registry).get_tenant_state()
+            state_a = await TenantToolRegistry(tool_registry, create_tenant_tool_state).get_tenant_state()
 
         with (
             patch("framework.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_b"),
             patch("framework.database.connection.get_database", fake_get_database),
         ):
-            state_b = await TenantToolRegistry(tool_registry).get_tenant_state()
+            state_b = await TenantToolRegistry(tool_registry, create_tenant_tool_state).get_tenant_state()
 
         assert state_a is not state_b
         assert "tenant_a" in tool_registry._tenant_states
@@ -627,19 +643,23 @@ class TestGlobalToolRegistryTenantState:
         monkeypatch.setattr(TenantToolState, "sync_system_tools_to_db", sync)
         monkeypatch.setenv("TENANT", "tenant_a")
 
-        assert await TenantToolRegistry(tool_registry).ensure_system_tools_synced_to_db(db, raise_on_error=False) == 0
+        assert (
+            await TenantToolRegistry(tool_registry, create_tenant_tool_state).ensure_system_tools_synced_to_db(
+                db, raise_on_error=False
+            )
+            == 0
+        )
         sync.assert_not_awaited()
-        assert await TenantToolRegistry(tool_registry).sync_system_tools_to_db(db) == 2
+        assert await TenantToolRegistry(tool_registry, create_tenant_tool_state).sync_system_tools_to_db(db) == 2
         sync.assert_awaited_once_with(db, raise_on_error=True)
 
     @pytest.mark.protected_behavior("security-0465")
     def test_invalidate_tenant_state_scoped_vs_global(self, tool_registry):
         """invalidate_tenant_state() scoped to current tenant; global clears all."""
-        from framework.tools.tenant_registry import TenantToolState
 
-        state_a = TenantToolState()
+        state_a = create_tenant_tool_state()
         state_a._loaded = True
-        state_b = TenantToolState()
+        state_b = create_tenant_tool_state()
         state_b._loaded = True
         tool_registry._tenant_states["tenant_a"] = state_a
         tool_registry._tenant_states["tenant_b"] = state_b
@@ -650,7 +670,7 @@ class TestGlobalToolRegistryTenantState:
         assert "tenant_a" not in tool_registry._tenant_states
         assert "tenant_b" in tool_registry._tenant_states
 
-        tool_registry._tenant_states["tenant_a"] = TenantToolState()
+        tool_registry._tenant_states["tenant_a"] = create_tenant_tool_state()
         tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
 
@@ -876,7 +896,7 @@ class TestConfiguredStandaloneTenantLifecycle:
     async def test_standalone_and_bound_context_share_tenant_caches_without_cross_tenant_state(
         self, monkeypatch, configuration
     ):
-        from framework.agents.database_registry import DatabaseBackedRegistry
+        from framework.bootstrap.database_registry import DatabaseBackedRegistry
         from framework.database.connection import (
             _tenant_database_registry,
             get_current_tenant,
@@ -908,7 +928,7 @@ class TestConfiguredStandaloneTenantLifecycle:
                     monkeypatch.setenv("DATABASE_URL", f"postgresql://localhost/{tenant.upper()}")
                 await get_database()
                 assert database.await_args.args == (tenant,)
-                states[tenant] = await TenantToolRegistry(tools).get_tenant_state()
+                states[tenant] = await TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state()
                 kbs[tenant] = SimpleNamespace(id="shared-id", name="docs")
                 await kb_registry.register(kbs[tenant], auto_initialize=False)
                 agent = Mock()
@@ -919,17 +939,22 @@ class TestConfiguredStandaloneTenantLifecycle:
                 assert agents.cached_performance_stats("shared-id") == {"owner": tenant}
             assert states["tenant_a"] is not states["tenant_b"]
             async with tenant_context("tenant_a"):
-                assert await TenantToolRegistry(tools).get_tenant_state() is states["tenant_a"]
+                assert (
+                    await TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state() is states["tenant_a"]
+                )
                 assert kb_registry.get("shared-id") is kbs["tenant_a"]
                 assert agents.cached_performance_stats("shared-id") == {"owner": "tenant_a"}
                 tools.invalidate_tenant_state()
                 await agents.invalidate_cache("shared-id")
                 kb_registry.clear()
-                assert await TenantToolRegistry(tools).get_tenant_state() is not states["tenant_a"]
+                assert (
+                    await TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state()
+                    is not states["tenant_a"]
+                )
                 assert agents.cached_performance_stats("shared-id") is None
                 assert agents.cached_performance_stats("unrelated-id") == {"owner": "tenant_a", "slot": "unrelated"}
                 assert kb_registry.get("shared-id") is None
-            assert await TenantToolRegistry(tools).get_tenant_state() is states["tenant_b"]
+            assert await TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state() is states["tenant_b"]
             assert kb_registry.get("shared-id") is kbs["tenant_b"]
             assert agents.cached_performance_stats("shared-id") == {"owner": "tenant_b"}
         finally:
@@ -938,7 +963,7 @@ class TestConfiguredStandaloneTenantLifecycle:
 
     @pytest.mark.protected_behavior("security-0453")
     async def test_unconfigured_tenant_fails_before_database_cache_or_kb_initialization(self, monkeypatch):
-        from framework.agents.database_registry import DatabaseBackedRegistry
+        from framework.bootstrap.database_registry import DatabaseBackedRegistry
         from framework.database.connection import (
             _tenant_database_registry,
             get_current_tenant,
@@ -962,7 +987,7 @@ class TestConfiguredStandaloneTenantLifecycle:
         try:
             for operation in (
                 get_database,
-                TenantToolRegistry(tools).get_tenant_state,
+                TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state,
                 lambda: kb_registry.register(kb),
                 lambda: kb_registry.replace(kb, kb),
             ):

@@ -24,5 +24,5 @@ RULE = Rule(
         "Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction "
         "formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers."
     ),
-    example="framework/agents/database_registry.py:50",
+    example="framework/bootstrap/database_registry.py:50",
 )

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import json
 from typing import Any, cast
 
@@ -11,7 +11,6 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
-from framework.agents.agent_factory import AgentFactory
 from framework.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.database import connection
 from framework.database.connection import require_resolved_tenant_name
@@ -107,7 +106,8 @@ class TenantToolState:
     - user_tools: user-created tools stored in the tenant's DB
     """
 
-    def __init__(self):
+    def __init__(self, *, ensure_agents_registered: Callable[[], None]):
+        self._ensure_agents_registered = ensure_agents_registered
         self._tenant_active_assignments: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
@@ -227,7 +227,7 @@ class TenantToolState:
         tenant registry state is loaded or invalidated.
         """
 
-        AgentFactory.ensure_implementations_registered()
+        self._ensure_agents_registered()
         discovery = import_tool_modules(raise_on_failure=raise_on_error)
         if discovery.failed_modules:
             logger.warning(
@@ -537,7 +537,8 @@ class TenantToolState:
 class TenantToolRegistry:
     """Load and sync tenant tools against the same process-wide code tool registry."""
 
-    def __init__(self, registry: GlobalToolRegistry):
+    def __init__(self, registry: GlobalToolRegistry, create_state: Callable[[], TenantToolState]):
+        self._create_state = create_state
         self.registry = registry
 
     async def get_tenant_state(self) -> TenantToolState:
@@ -554,7 +555,7 @@ class TenantToolRegistry:
 
         with self.registry._tenant_lock:
             if tenant_key not in self.registry._tenant_states:
-                self.registry._tenant_states[tenant_key] = TenantToolState()
+                self.registry._tenant_states[tenant_key] = self._create_state()
 
         state = self.registry._tenant_states[tenant_key]
         await state.ensure_loaded()
@@ -566,7 +567,7 @@ class TenantToolRegistry:
 
         with self.registry._tenant_lock:
             if tenant_key not in self.registry._tenant_states:
-                self.registry._tenant_states[tenant_key] = TenantToolState()
+                self.registry._tenant_states[tenant_key] = self._create_state()
             state = self.registry._tenant_states[tenant_key]
 
         return await state.sync_system_tools_to_db(db, raise_on_error=raise_on_error)
@@ -587,7 +588,7 @@ class TenantToolRegistry:
 
         with self.registry._tenant_lock:
             if tenant_key not in self.registry._tenant_states:
-                self.registry._tenant_states[tenant_key] = TenantToolState()
+                self.registry._tenant_states[tenant_key] = self._create_state()
             state = self.registry._tenant_states[tenant_key]
 
         return await state.ensure_system_tools_synced(db, raise_on_error=raise_on_error)
@@ -624,6 +625,3 @@ class TenantToolRegistry:
             if tool.name not in code_names:
                 all_tools.append(tool)
         return all_tools
-
-
-tenant_tools = TenantToolRegistry(tool_registry)

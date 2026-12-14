@@ -12,7 +12,8 @@ from sqlalchemy import text
 
 from app.endpoints.manifests import tools as manifest_tools
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
@@ -29,7 +30,6 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [

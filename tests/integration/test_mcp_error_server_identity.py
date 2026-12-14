@@ -20,10 +20,10 @@ from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.mcp import client as mcp_client_module
-from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpServerRecord
 from framework.models.executable import Event, EventType
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to

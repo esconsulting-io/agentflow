@@ -17,8 +17,8 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals as evals_endpoint
 from app.middleware.auth0_middleware import get_current_principal
 from framework.agents import shared_registry
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.providers import litellm_transport

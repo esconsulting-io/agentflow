@@ -9,10 +9,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agent_lab, agent_lab_session_state
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request

@@ -8,9 +8,9 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
-from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
 from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service

@@ -22,9 +22,9 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_database
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.knowledge.base import Document
-from framework.knowledge.exceptions import VectorDBError
 from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
+from framework.knowledge_errors import VectorDBError
 from framework.llm.embedding_dimensions import EmbeddingDimensionError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import ranked_chunks, tenant_asyncpg_dsn

@@ -12,6 +12,7 @@ from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import AgentSubagents
 from framework.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
@@ -21,7 +22,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture

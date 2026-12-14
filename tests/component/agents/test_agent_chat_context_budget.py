@@ -22,6 +22,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
 from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
+from framework.conversations.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
 from framework.llm.litellm_service import (
     LiteLLMService,
     ReasoningReplayScope,
@@ -32,7 +33,6 @@ from framework.llm.model_registry import get_model_spec
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy

@@ -36,7 +36,7 @@ from framework.agents.conversation_system_prompts import (
     record_system_prompt_use,
     store_conversation_system_prompt,
 )
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData

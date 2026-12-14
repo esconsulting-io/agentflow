@@ -196,7 +196,7 @@ async def test_trace_describes_both_storage_formats_exactly_without_reading_cont
 
     db = await get_database()
     with monkeypatch.context() as patched, _statements(db.engine) as statements:
-        patched.setattr("framework.agents.history_rebuilder.rebuild", no_rebuild)
+        patched.setattr("framework.conversations.history_rebuilder.rebuild", no_rebuild)
         trace = await get_conversation_trace(conversation_id)
 
     snapshot_reads = [statement for statement in statements if "llm_request_snapshots" in statement]

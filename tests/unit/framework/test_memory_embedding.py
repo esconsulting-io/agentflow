@@ -8,9 +8,9 @@ import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.billing.errors import ModelPricingMissingError
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.memory import embedding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
-from framework.tenant_model_policy import TenantModelPolicy
 
 
 async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_storage(monkeypatch):

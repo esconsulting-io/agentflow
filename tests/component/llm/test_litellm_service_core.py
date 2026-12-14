@@ -29,6 +29,7 @@ import pytest
 
 from framework.billing import provider_usage_pricing
 from framework.billing.errors import ProviderCostReceiptMissingError
+from framework.context.message_roles import USER_TURN_STARTED_AT_KEY
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
@@ -49,9 +50,8 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
     background_reasoning_for_model,
 )
-from framework.models.enums import USER_TURN_STARTED_AT_KEY
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
-from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
@@ -435,7 +435,7 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     monkeypatch.setattr(policy_service, "get_model_policy", AsyncMock(return_value=policy))
     monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: policy_service)
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={replacement_model: ProviderModelAccess(accessible=True)}),
     )
     monkeypatch.setitem(ServiceRegistry.all(), "batch_service", BatchLLMService(service))
@@ -1004,7 +1004,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
     latest stable history cache breakpoint, then strip the marker before
     dispatch.
     """
-    from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
+    from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
 
     model = "anthropic/claude-sonnet-4-5-20250929"
     messages = [

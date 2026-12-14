@@ -12,8 +12,8 @@ from sqlalchemy.exc import DBAPIError
 from app.endpoints import agents, mention_types
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap import tenant_bootstrap
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, AgentTools, SkillModel, ToolModel

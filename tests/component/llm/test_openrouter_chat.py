@@ -11,10 +11,11 @@ from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec, ReasoningCapabilities
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import set_agent_name
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 
 
 @pytest.fixture

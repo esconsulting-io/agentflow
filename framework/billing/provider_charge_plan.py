@@ -26,8 +26,8 @@ from framework.billing.provider_rate_cards import (
 )
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.llm.model_registry import get_canonical_model_id, get_model_provider, get_model_spec
+from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
-from framework.services.tenant_llm_service import get_tenant_llm_service
 
 
 @dataclass(frozen=True, slots=True)

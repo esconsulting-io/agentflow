@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.exceptions import SearchError
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.query_processing import search_queries
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge_errors import SearchError
 from framework.utils.service_registry import ServiceRegistry
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")

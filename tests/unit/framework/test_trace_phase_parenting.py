@@ -17,22 +17,16 @@ import pytest
 
 from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
+from framework.execution.executable import Executable
+from framework.execution.trace_phases import TracePhase
 from framework.execution_contract import ExecutionType
-from framework.models.executable import (
-    RESULT_SEGMENT_BOUNDARY_KEY,
-    Event,
-    EventMetadata,
-    EventType,
-    Executable,
-    ExecutionContext,
-)
-from framework.models.trace_phases import TracePhase
+from framework.models.executable import RESULT_SEGMENT_BOUNDARY_KEY, Event, EventMetadata, EventType, ExecutionContext
 
 
 @pytest.fixture(autouse=True)
 def _stub_trace_phase_persistence(monkeypatch):
     persistence = AsyncMock()
-    monkeypatch.setattr("framework.models.trace_phases.ExecutionService.record_trace_phase", persistence)
+    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", persistence)
     return persistence
 
 

@@ -18,12 +18,12 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import require_resolved_tenant_name
 from framework.knowledge import multi_kb_search
 from framework.knowledge.base import Document
-from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.knowledge_errors import SearchError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.vector_store import new_knowledge_base_id

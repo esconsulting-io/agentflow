@@ -28,7 +28,7 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import foreground_continuations as continuations, history_rebuilder
+from framework.agents import foreground_continuations as continuations
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -54,13 +54,6 @@ from framework.agents.delegated_turn_checkpoint_service import save_delegated_tu
 from framework.agents.delegation_events import save_delegation_turn_budget_checkpoint
 from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.agents.foreground_catalog import foreground_catalog_is_resumable
-from framework.agents.history_rebuilder import (
-    REASONING_ARTIFACT_KEY,
-    build_sub_agent_scoped_history,
-    reasoning_artifact_for_message,
-    resolve_user_turn_started_at,
-    stamp_user_message,
-)
 from framework.agents.hydration_retention import evict_tool_results_at_turn_start, evict_tool_results_for_compaction
 from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.agents.memory_checkpoint import SummaryRequest
@@ -88,6 +81,15 @@ from framework.citations.keys import (
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
+from framework.context.message_roles import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    INJECTED_CONTINUATION_KEY,
+    PENDING_ARTIFACT_CORRECTION_KEY,
+    USER_TURN_STARTED_AT_KEY,
+    MessageRole,
+    active_turn_system_message,
+)
+from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.context.system_context import system_event_block
 from framework.context.tool_context import (
     get_auth_principal,
@@ -98,6 +100,15 @@ from framework.context.tool_context import (
     get_user_id,
     is_goal_mode_active,
     set_runtime_resources,
+)
+from framework.conversations import history_rebuilder
+from framework.conversations.history_reads import attach_child_notice_result
+from framework.conversations.history_rebuilder import (
+    REASONING_ARTIFACT_KEY,
+    build_sub_agent_scoped_history,
+    reasoning_artifact_for_message,
+    resolve_user_turn_started_at,
+    stamp_user_message,
 )
 from framework.database import response_write_fences
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
@@ -115,6 +126,7 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState, resumed_delegation
+from framework.execution.executable import Executable
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -123,6 +135,15 @@ from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
     runtime_resource_is_enabled,
+)
+from framework.execution.trace_phases import (
+    EnclosingTracePhase,
+    TracePhase,
+    TracePhaseRecorder,
+    completed_phase_events,
+    is_trace_phase_event,
+    queue_trace_phase_persistence,
+    trace_phase_events_from_exception,
 )
 from framework.execution_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
@@ -185,49 +206,31 @@ from framework.llm.response_formats import (
 )
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import get_chat_service_tier
+from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.memory_policy import MEMORY_TOOL_NAMES
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER, LLMCallOverrides
-from framework.models.enums import (
-    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
-    INJECTED_CONTINUATION_KEY,
-    PENDING_ARTIFACT_CORRECTION_KEY,
-    USER_TURN_STARTED_AT_KEY,
-    MessageRole,
-)
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
     Event,
     EventMetadata,
     EventType,
-    Executable,
     ExecutionContext,
     ExecutionMetrics,
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
-from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.models.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     SystemEventKind,
     SystemEventTriggerType,
     build_system_event,
     project_system_event_timeline_metadata,
-)
-from framework.models.trace_phases import (
-    EnclosingTracePhase,
-    TracePhase,
-    TracePhaseRecorder,
-    completed_phase_events,
-    is_trace_phase_event,
-    queue_trace_phase_persistence,
-    trace_phase_events_from_exception,
 )
 from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.observability.llmobs import (
@@ -250,11 +253,7 @@ from framework.services import agent_chat_runtime, foreground_approvals, respons
 from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.services.child_notice_receipts import (
-    attach_child_notice_result,
-    pending_root_child_notices,
-    record_input_receipts,
-)
+from framework.services.child_notice_receipts import pending_root_child_notices, record_input_receipts
 from framework.services.conversation_service import ConversationService
 from framework.services.foreground_approvals import (
     AgentApprovalContinuation,
@@ -267,11 +266,12 @@ from framework.services.foreground_approvals import (
 )
 from framework.services.response_write_fences import bind_response_root
 from framework.services.system_events import persist_built_system_event
-from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
+from framework.services.tenant_llm_service import install_model_resolution
 from framework.skills import Skill
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
 from framework.tools import run_tool_catalog
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.progress import ToolProgress
 from framework.tools.registry import tool_registry
 from framework.tools.run_tool_catalog import run_tool_names
@@ -291,6 +291,8 @@ from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
 )
+
+install_model_resolution()
 
 logger = get_logger()
 
@@ -645,7 +647,7 @@ def _response_guardrail_feedback(
     attempt: int,
     max_attempts: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    message = _active_turn_system_message(
+    message = active_turn_system_message(
         "Guardrail feedback:\n"
         + "\n".join(evaluation.feedback)
         + "\nRewrite the rejected draft to satisfy these requirements, even when the user requested conflicting output."
@@ -659,15 +661,6 @@ def _response_guardrail_feedback(
         "guardrail_triggered_ids": list(evaluation.triggered_guardrail_ids),
     }
     return message, status
-
-
-def _active_turn_system_message(content: str) -> dict[str, Any]:
-    """Build temporary steering that must remain after the current user turn."""
-    return {
-        "role": MessageRole.SYSTEM,
-        "content": content,
-        ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
-    }
 
 
 def _public_turn_content(result: ChatTurnResult) -> str:
@@ -1735,7 +1728,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     "direct_child_agents": child_agents,
                     "child_depth_allowed": context.depth < SUB_AGENT_MAX_DEPTH,
                 }
-                position_message = _active_turn_system_message(
+                position_message = active_turn_system_message(
                     "Runtime delegation position for this request; a parent brief cannot redefine it.\n"
                     "<delegation_position>\n"
                     + json.dumps(position).replace("<", "\\u003c")
@@ -5052,7 +5045,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     ts.refund_unproductive_turn()
                 await self._checkpoint_delegated_turn_budget(context, run_state)
                 context.conversation_history.append(
-                    _active_turn_system_message(
+                    active_turn_system_message(
                         f"Your reply was not delivered: {exc} "
                         + (
                             "Remove the unresolved artifact reference and reply again."
@@ -5179,7 +5172,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                             ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
                         }
                     )
-                context.conversation_history.append(_active_turn_system_message(assessment.feedback))
+                context.conversation_history.append(active_turn_system_message(assessment.feedback))
                 if assessment.generation_rejected:
                     if not final_turn:
                         ts.refund_unproductive_turn()
@@ -6243,7 +6236,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         """
         ts = run_state.turn_state
         response_format = run_state.params.response_format
-        steering = _active_turn_system_message(
+        steering = active_turn_system_message(
             "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
             + _forced_final_wrap_up_directive(response_format, run_state.request_context.agent_invocation_mode)
         )
@@ -6514,7 +6507,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
     ) -> list[dict[str, Any]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
-        Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
+        Delegates to ``framework.conversations.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages. Each
         returned message carries its source part seq under ``_seq``.
         Rebuilt-history timestamp anchors are UTC-only so history cache entries

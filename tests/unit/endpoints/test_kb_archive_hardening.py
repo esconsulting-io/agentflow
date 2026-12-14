@@ -12,7 +12,8 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import create_from_files
-from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
+from framework.knowledge.upload_staging import safe_extract_zip
+from framework.knowledge_errors import ZipExtractionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -451,7 +452,7 @@ async def test_create_from_files_cleans_up_when_job_admission_fails(
 
 @pytest.mark.asyncio
 async def test_unavailable_image_default_rejects_before_staging_or_creation(monkeypatch):
-    from framework.tenant_model_policy import TenantModelPolicyError
+    from framework.llm.tenant_model_policy import TenantModelPolicyError
 
     reason = "No available vision model could be verified for image processing."
     select = AsyncMock(side_effect=TenantModelPolicyError(reason))

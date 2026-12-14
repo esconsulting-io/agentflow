@@ -30,7 +30,6 @@ from framework.execution.scoped_runtime import (
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.base import Document
 from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
-from framework.knowledge.exceptions import SearchError
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.context_expansion import expand_final_results
 from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
@@ -45,6 +44,7 @@ from framework.knowledge.vectordb.pgvector_db import (
     fetch_neighbor_chunks_across_kbs,
     search_chunks,
 )
+from framework.knowledge_errors import SearchError
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import (

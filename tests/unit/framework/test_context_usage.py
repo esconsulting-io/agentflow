@@ -325,7 +325,7 @@ def test_build_context_usage_snapshot_preserves_outbound_chat_tool_result_identi
     )
     monkeypatch.setattr(context_snapshot, "get_model_context_window", lambda _model: 200_000)
 
-    from framework.models.enums import MessageRole
+    from framework.context.message_roles import MessageRole
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",

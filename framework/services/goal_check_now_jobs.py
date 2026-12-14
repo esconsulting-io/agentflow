@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id
 from framework.batch.job_store import (
     ASYNC_JOB_RUNNING_STATUSES,
     JobMetadata,
@@ -15,7 +16,6 @@ from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
-from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 
 GOAL_CHECK_NOW_OPERATION = "goal_check_now"
 GOAL_CHECK_NOW_REASON_KEY = "user_check_now"

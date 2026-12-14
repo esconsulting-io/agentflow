@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from app.api_errors import ApiError
+from app.evaluation_tool_behavior import validate_saved_tool_mocks
 from framework.error_codes import ErrorCode
-from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 
 
 async def validate_question_tool_mocks(questions: Any) -> None:

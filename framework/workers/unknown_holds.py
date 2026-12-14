@@ -20,9 +20,9 @@ from framework.billing.late_receipts import settle_unknown_attempt_from_receipt
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import ProviderCostReceipt
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
 from framework.logging.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.utils.http_client import create_http_client
 

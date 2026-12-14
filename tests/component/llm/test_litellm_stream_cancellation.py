@@ -134,7 +134,8 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
 
 @pytest.mark.asyncio
 async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatch):
-    from framework.models.executable import Event, Executable, ExecutionType
+    from framework.execution.executable import Executable
+    from framework.models.executable import Event, ExecutionType
     from framework.services import agent_chat_runtime
     from framework.services.agent_chat_runtime import consume_agent_chat_stream
 

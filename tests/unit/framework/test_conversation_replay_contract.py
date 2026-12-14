@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.conversations import history_reads
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 import framework.services.conversation_service as conversation_service_module
@@ -90,8 +91,8 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
     async def _fake_get_database():
         return _FakeDb()
 
-    monkeypatch.setattr(conversation_service_module, "ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr(conversation_service_module, "get_database", _fake_get_database)
+    monkeypatch.setattr(history_reads, "ConversationPartReadStore", lambda owner: owner)
+    monkeypatch.setattr(history_reads, "get_database", _fake_get_database)
 
     result = await conversation_service_module.ConversationService.get_conversation_parts("conv_test")
 

@@ -5,20 +5,20 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Literal
 
+from framework.llm import tenant_resolution
 from framework.llm.model_registry import get_model_provider
 from framework.llm.provider_model_access import PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS, ProviderModelAccess
 from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
-from framework.services import tenant_llm_service
 
 if TYPE_CHECKING:
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.llm.tenant_resolver import TenantModelResolver
 
 
 async def resolve_scope_provider_access(
-    service: TenantLLMService,
+    service: TenantModelResolver,
     *,
     tenant_id: str,
     model_ids: list[str],
@@ -32,7 +32,7 @@ async def resolve_scope_provider_access(
     a cold request waits for the slower of the two rather than their sum.
     """
 
-    provider_access = tenant_llm_service.resolve_provider_model_access(
+    provider_access = tenant_resolution.resolve_provider_model_access(
         tenant_id=tenant_id,
         model_ids=model_ids,
         credential_mode=credential_mode,

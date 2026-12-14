@@ -18,17 +18,17 @@ from framework.llm.model_registry import (
     get_model_provider,
     is_agentflow_model_catalog_id,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from framework.llm.tenant_resolution import get_available_guardrail_model_ids
 from framework.services import tenant_llm_service as tenant_llm_service_module
 from framework.services.tenant_llm_service import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     SUPPORTED_EMBEDDING_MODEL_IDS,
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
-    get_available_guardrail_model_ids,
     get_supported_byo_model_ids,
     openrouter_litellm_params,
 )
-from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
@@ -1188,7 +1188,7 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     from framework.llm.provider_model_access import ProviderModelAccess
 
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={model: ProviderModelAccess(accessible=accessible)}),
     )
     service = TenantLLMService()

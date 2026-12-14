@@ -19,7 +19,7 @@ from framework.llm.embedding_dimensions import (
     pad_to_storage_dimension,
     require_storable_dimension,
 )
-from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
+from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
 
 # Storage width of ``memories.content_embedding``; the embedding model itself is resolved per tenant.
 MEMORY_EMBEDDING_DIM = EMBEDDING_STORAGE_DIMENSION

@@ -16,9 +16,10 @@ from framework.approval_config import ApprovalConfig
 from framework.base_client import depends_on_client
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from framework.execution.executable import Executable
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT, ExecutionType
-from framework.models.executable import EventType, Executable, ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
 from framework.runtime_resources.dependencies import resource_dependencies
 from framework.services.approval_manager import ApprovalManager
 from framework.tools.integration_dependencies import (

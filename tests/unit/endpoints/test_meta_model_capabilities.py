@@ -6,11 +6,11 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import meta
+from framework.llm import tenant_resolution
 from framework.llm.model_registry import ModelSpec
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services import tenant_llm_service
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.services.tenant_llm_service import ResolvedModelPricing, TenantProviderConfigurationSnapshot
-from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.tenant_model_policy import helper_assignments
 from tests.utils.principal_fakes import principal_namespace
 
@@ -42,7 +42,7 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
         return {model: ProviderModelAccess(accessible=None, reason="Provider timed out")}
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: TenantService())
-    monkeypatch.setattr(tenant_llm_service, "resolve_provider_model_access", unavailable)
+    monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", unavailable)
     with pytest.raises(HTTPException) as exc:
         await meta.tenant_model_payloads(principal_namespace(tenant_name="tenant-a"))
     assert exc.value.status_code == 503
@@ -91,7 +91,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
             return {model_id: ResolvedModelPricing(priceable=True) for model_id in model_ids}
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
-    monkeypatch.setattr(tenant_llm_service, "resolve_provider_model_access", _allow_provider_access)
+    monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", _allow_provider_access)
 
     models = await meta.list_available_models(
         scope="tenant",
@@ -181,7 +181,7 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
             raise AssertionError("The model picker must not resolve persisted billing prices")
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
-    monkeypatch.setattr(tenant_llm_service, "resolve_provider_model_access", _allow_provider_access)
+    monkeypatch.setattr(tenant_resolution, "resolve_provider_model_access", _allow_provider_access)
 
     models = await meta.list_available_models(
         scope="tenant",

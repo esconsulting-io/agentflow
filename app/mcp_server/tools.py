@@ -52,7 +52,8 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventType
+from framework.models.events import USER_INTERACTION_EVENT_TYPES
+from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.settings.run_preferences import load_user_settings
 from framework.skills import filter_skills_for_runtime, list_skills

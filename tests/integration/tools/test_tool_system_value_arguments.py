@@ -29,9 +29,9 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,

@@ -11,6 +11,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.connections.store import delete_stored_workspace_connection
 from framework.connections.workspace_keys import (
@@ -36,7 +37,6 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_test_config,
 )
 from framework.provider_catalog.integrations import INTEGRATION_SPECS
-from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.tool_service import ToolService, validate_stored_argument_settings
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope

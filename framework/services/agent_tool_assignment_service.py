@@ -14,12 +14,12 @@ if TYPE_CHECKING:
 
 from sqlalchemy import text
 
+from framework.catalog.tool_reads import ToolCatalogReader
 from framework.database.proposed_assignments import assignment_text
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
 from framework.plugins.contributed_resources import contributed_resources
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
-from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
 
 
@@ -283,7 +283,7 @@ async def require_active_run_tools(
         active_agent = await scoped.scalar(
             text("SELECT id FROM agents WHERE id = :id AND archived_at IS NULL"), {"id": agent_id}
         )
-        tools = await ToolService.list_tools_by_names(sorted(expected), session=scoped)
+        tools = await ToolCatalogReader.list_tools_by_names(sorted(expected), session=scoped)
     live = {
         tool.name: run_tool_fingerprint(tool)
         for tool in tools

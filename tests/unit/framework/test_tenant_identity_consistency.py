@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config.settings import settings
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.context import tool_context
 from framework.database import connection
 from framework.llm import litellm_service as dispatch_llm
@@ -44,7 +45,7 @@ async def test_bound_identity_mismatch_refuses_database_and_cache_before_io(monk
     with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
         await connection.get_database()
     with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
-        await TenantToolRegistry(tools).get_tenant_state()
+        await TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state()
     assert tools._tenant_states == {}
     connect.assert_not_awaited()
 
@@ -70,7 +71,7 @@ async def test_context_only_mode_refuses_ambient_tenant_but_accepts_explicit_wor
     connect = AsyncMock(return_value=object())
     monkeypatch.setattr(connection._tenant_database_registry, "get_or_create", connect)
     tools = GlobalToolRegistry()
-    for read in (connection.get_database, TenantToolRegistry(tools).get_tenant_state):
+    for read in (connection.get_database, TenantToolRegistry(tools, create_tenant_tool_state).get_tenant_state):
         with pytest.raises(RuntimeError, match="Tenant is required"):
             await read()
     assert tools._tenant_states == {}

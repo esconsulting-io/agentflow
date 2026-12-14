@@ -25,12 +25,12 @@ import json
 import re
 from typing import Any
 
-from framework.agents import history_rebuilder
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.citations.source_slots import without_source_handles
 from framework.content_provenance import content_trust_label
+from framework.context.message_roles import normalize_role
 from framework.context.prompt_text import sanitize_assistant_artifacts
-from framework.conversations import recall
+from framework.conversations import history_rebuilder, recall
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -39,7 +39,6 @@ from framework.database.base import (
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from framework.llm.message_seq import message_seq
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import normalize_role
 from framework.security.redaction import redact_text
 
 logger = get_logger()

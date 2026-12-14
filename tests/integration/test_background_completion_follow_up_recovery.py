@@ -13,6 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework import conversation_part_store
+from framework.agents import background_delivery
 from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -349,7 +350,7 @@ async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal
         observed.append(("enforce", lease.authority.conversation_id if lease is not None else None))
         return await real_enforce(goal_id, root_call_id)
 
-    monkeypatch.setattr(background_follow_up_jobs, "enforce_goal_turn_contract", observe_enforce)
+    monkeypatch.setattr(background_delivery, "enforce_goal_turn_contract", observe_enforce)
 
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
     assert await cold_poll(state) == 1

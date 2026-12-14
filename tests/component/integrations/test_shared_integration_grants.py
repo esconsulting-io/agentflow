@@ -9,12 +9,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_auth_principal
 from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations.shared_grants import (
-    declared_shared_integration_requirements,
-    register_shared_integration_requirement,
-    resolve_shared_integration_grant,
-    restore_declared_shared_integration_requirements,
-)
+from framework.integrations.shared_grants import resolve_shared_integration_grant
 from framework.integrations.shared_provider import (
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,
@@ -26,6 +21,11 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantResult,
     parse_shared_integration_grant_result,
     shared_integration_provider_registry,
+)
+from framework.provider_catalog.grant_requirements import (
+    declared_shared_integration_requirements,
+    register_shared_integration_requirement,
+    restore_declared_shared_integration_requirements,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 

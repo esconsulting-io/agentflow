@@ -21,12 +21,12 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from tests.utils.principal_fakes import principal_namespace
 

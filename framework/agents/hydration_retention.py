@@ -18,19 +18,19 @@ a user turn, when the batch pays for the cache it breaks, and at compaction, whi
 rewrites the request anyway. A batch evicts every pending stale result at once.
 """
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
+from framework.context.message_roles import MessageRole, normalize_role
+from framework.conversations.eviction_stubs import STUB_MARKER, _build_stub
 from framework.database.connection import get_current_tenant
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm._prompt_cache import history_cache_ttl_seconds
 from framework.llm.message_seq import message_seq
 from framework.llm.model_registry import get_canonical_model_id, get_model_spec
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole, normalize_role
 from framework.models.message_turns import counts_as_user_turn
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.services.conversation_service import ConversationService
@@ -55,8 +55,6 @@ EVICTION_RESENT_FRACTION = Decimal("0.5")
 EVICTION_RESENT_FRACTION_LOW_READ_PRICE = Decimal("1.0")
 LOW_CACHED_READ_PRICE_RATIO = Decimal("0.05")
 
-_STUB_MARKER = "[Evicted "
-
 EvictionTrigger = Literal["removable_tokens", "cache_expired", "compaction"]
 
 
@@ -67,47 +65,6 @@ class EvictionBatch:
     trigger: EvictionTrigger
     evicted: int
     removed_tokens: int
-
-
-def _build_stub(tool_name: str, call_id: str, *, artifact_ids: list[str] | None = None) -> str:
-    artifact_hint = f" artifact_ids={json.dumps(artifact_ids, ensure_ascii=False)}." if artifact_ids is not None else ""
-    return (
-        f"[Evicted {tool_name} result. To re-fetch, call get_cached_result with cache_id='{call_id}'.{artifact_hint}]"
-    )
-
-
-def is_active_eviction_stub(history: Iterable[Mapping[str, Any]], cache_id: str) -> bool:
-    """Return whether *cache_id* names an eviction stub in active history.
-
-    This is deliberately request-scoped: the rebuilt durable history remains
-    authoritative, while the current turn's in-memory stub is the only signal
-    that a ``get_cached_result`` call was caused by hydration eviction.
-    """
-    if not cache_id:
-        return False
-    for message in history:
-        if normalize_role(message.get("role")) != MessageRole.TOOL.value:
-            continue
-        tool_call_id = message.get("tool_call_id")
-        if tool_call_id != cache_id and not cache_id.startswith("art_"):
-            continue
-        content = message.get("content")
-        if not isinstance(content, str) or not content.startswith(_STUB_MARKER):
-            continue
-        if message.get("tool_call_id") == cache_id and f"cache_id='{cache_id}'" in content:
-            return True
-        if not cache_id.startswith("art_"):
-            continue
-        _, separator, encoded_ids = content.partition(" artifact_ids=")
-        if not separator or not encoded_ids.endswith(".]"):
-            continue
-        try:
-            artifact_ids = json.loads(encoded_ids[:-2])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(artifact_ids, list) and cache_id in artifact_ids:
-            return True
-    return False
 
 
 def evictable_tool_results(history: list[dict[str, Any]]) -> list[int]:
@@ -135,7 +92,7 @@ def evictable_tool_results(history: list[dict[str, Any]]) -> list[int]:
         if isinstance(message.get(CACHED_TOOL_RESULT_KEY), dict) and message[CACHED_TOOL_RESULT_KEY]:
             continue
         content = message.get("content")
-        if not isinstance(content, str) or content.startswith(_STUB_MARKER):
+        if not isinstance(content, str) or content.startswith(STUB_MARKER):
             continue
         if len(content) < EVICTION_SIZE_THRESHOLD:
             continue

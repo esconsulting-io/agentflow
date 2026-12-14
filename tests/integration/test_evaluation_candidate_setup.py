@@ -36,9 +36,9 @@ from app.endpoints import (
 )
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store, processor
 from framework.batch.job_store import mark_completed, mark_processing
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.prompt_store import PromptStore

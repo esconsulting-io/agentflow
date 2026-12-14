@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals, skill_draft_preview as api
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget import tenant_budget_context
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
@@ -55,13 +55,13 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
     preview_registry,
     monkeypatch,
 ):
-    from framework.tools.tenant_registry import TenantToolState
+    from framework.bootstrap.tenant_tools import create_tenant_tool_state
 
     state = funded_agent_runtime
     db = await get_database()
     registry = preview_registry
     await registry.get_agents_by_id([state.agent_id])
-    await TenantToolState().sync_system_tools_to_db(db)
+    await create_tenant_tool_state().sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         loader_id = await session.scalar(select(ToolModel.id).where(ToolModel.name == "load_skill"))
     await AgentCatalogStore(db).assign_tool_to_agent(state.agent_id, str(loader_id))

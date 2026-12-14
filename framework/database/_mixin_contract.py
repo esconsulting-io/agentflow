@@ -22,22 +22,17 @@ if TYPE_CHECKING:
         ConversationPartData,
     )
     from framework.database.migration_models import (
-        Agent,
         ConversationPart,
     )
     from framework.database.tenant_registry import SessionFactory
-    from framework.models.agent_models import AgentConfig
 
     class SessionHost(ABC):
         @property
         @abstractmethod
         def async_session_factory(self) -> SessionFactory: ...
 
-    class AgentRows(ABC):
+    class RowUpdates(ABC):
         """Provided by ``PostgreSQLDatabase``."""
-
-        @abstractmethod
-        def _agent_to_data(self, db_agent: Agent) -> AgentConfig: ...
 
         @abstractmethod
         def _apply_updates(
@@ -99,7 +94,7 @@ if TYPE_CHECKING:
             rows: Sequence[RowMapping],
         ) -> list[ConversationPartData]: ...
 
-    class AgentCatalogHost(AgentRows, SessionHost): ...
+    class AgentCatalogHost(RowUpdates, SessionHost): ...
 
     class ConversationPartsHost(SystemEventParts, ConversationPartsQueries, SessionHost): ...
 

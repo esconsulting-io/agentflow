@@ -4,11 +4,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from framework.agents import history_rebuilder
 from framework.agents.memory_checkpoint import (
     MemoryCheckpoint,
     conversation_summary_message,
 )
+from framework.conversations import history_rebuilder
 from framework.database.base import ConversationData
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.logging.enhanced_logger import get_logger

@@ -35,7 +35,7 @@ from framework.document_parsing.preview import (
     _preview_display_frame,
     truncate_context_text,
 )
-from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.document_parsing.slide_errors import SlidePreparationError
 
 
 def _document_blocks(container: BaseOxmlElement, parent: DocxDocument | _Cell) -> Iterator[Paragraph | Table]:

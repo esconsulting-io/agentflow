@@ -17,7 +17,6 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.exceptions import ToolError
 from framework.knowledge import kb_document_reader
-from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -28,6 +27,7 @@ from framework.knowledge.source_files import (
     read_source_file_page,
 )
 from framework.knowledge.source_text import SourceTextReference
+from framework.knowledge_errors import IndexingError
 from framework.plugins.contracts import ScopeRef
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.knowledge_base_rows import write_kb_row

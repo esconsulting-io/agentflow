@@ -11,7 +11,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionSubmission
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.real_api]

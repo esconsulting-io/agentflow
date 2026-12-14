@@ -16,9 +16,9 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.message_roles import MessageRole
 from framework.evals import dispatcher
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import MessageRole
 from framework.models.executable import Event, ExecutionContext
 from framework.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher

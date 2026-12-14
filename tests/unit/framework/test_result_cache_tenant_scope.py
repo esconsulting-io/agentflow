@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents import history_rebuilder
 from framework.context.tool_context import clear_context, set_tenant_context
+from framework.conversations import history_rebuilder
 from framework.database.connection import set_current_tenant
 from framework.result_cache import sources as result_cache
 from tests.utils.real_data_factory import RealTestDataFactory

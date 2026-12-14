@@ -20,9 +20,10 @@ from starlette.requests import Request
 from app.endpoints.conversations import get_conversation_timeline
 from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
-from framework.agents.history_rebuilder import rebuild
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.counter_redis import close_llm_counter_redis
@@ -31,7 +32,6 @@ from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
 from framework.models.call_overrides import LLMCallOverrides
-from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service

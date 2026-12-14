@@ -23,15 +23,15 @@ from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent import Agent
-from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.history_rebuilder import rebuild
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.batch.job_store import get_job
 from framework.batch.processor import _approved_sub_agent_runner, _stored_sub_agent_arguments, process_sub_agent_job
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError

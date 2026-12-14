@@ -33,8 +33,8 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import shared_registry
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import JobMetadata, create_job, get_results, get_status, is_terminal_async_job_status
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority

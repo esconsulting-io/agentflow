@@ -60,7 +60,7 @@ RULE = Rule(
         "@functools.cache when the type must be imported lazily. Compile an MCP tool's JSON-Schema validators once "
         "where the tool is loaded (McpTool.__init__), not per call."
     ),
-    example="framework/mcp/runtime_tool.py:507",
+    example="framework/tools/mcp_runtime.py:507",
     rationale=(
         "TypeAdapter construction builds a pydantic-core schema, and mcp_schema_validator re-runs the JSON-Schema "
         "metaschema check: both cost far more than the validation itself and repeated on every request or tool call."

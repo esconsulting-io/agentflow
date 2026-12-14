@@ -128,7 +128,7 @@ def _read_knowledge_html(request: Request) -> Any:
 
 
 def _convert_office(request: Request) -> Any:
-    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+    from framework.document_parsing.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         SlidePreparationError,
     )
 
@@ -267,7 +267,7 @@ def _read_pdf_pages(request: Request) -> Any:
 
 
 def _read_image_detail(request: Request) -> Any:
-    from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+    from framework.document_parsing.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         detail_image_views,
     )
 
@@ -343,7 +343,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     """Map a reader failure to its fixed native error contract; anything else is ``parse_failed``."""
     envelope: dict[str, Any] = {"error": "parse_failed"}
     if reader == "structured_chunks":
-        from framework.knowledge.exceptions import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ChunkingError,
         )
         from framework.security.redaction import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
@@ -360,7 +360,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
         if isinstance(exc, SlideAssetError):
             envelope = {"error": "slide_assets", "message": str(exc)}
     if reader == "source_zip":
-        from framework.knowledge.upload_staging import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ZipExtractionError,
         )
         from framework.security.redaction import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
@@ -372,7 +372,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     if reader in _IMAGE_READERS and isinstance(exc, ValueError):
         envelope = {"error": "image_input", "message": str(exc)}
     if reader == "image_detail":
-        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        from framework.document_parsing.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ImageTextExtractionError,
         )
 
@@ -381,7 +381,7 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     if reader.startswith("pdf"):
         import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
 
-        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        from framework.document_parsing.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ImageTextExtractionError,
         )
 
@@ -405,7 +405,7 @@ def main() -> None:
         MAX_NATIVE_MESSAGE_BYTES,
         encode_result,
     )
-    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+    from framework.document_parsing.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         SlidePreparationError,
     )
 

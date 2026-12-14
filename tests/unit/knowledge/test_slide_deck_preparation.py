@@ -20,11 +20,11 @@ import pytest
 from framework.attachments import ingestion
 from framework.context.attached_document import attached_document
 from framework.document_parsing import pdf_render, slide_archive
+from framework.document_parsing.slide_errors import SlidePreparationError
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources import slide_deck
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 

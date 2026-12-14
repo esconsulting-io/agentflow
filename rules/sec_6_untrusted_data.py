@@ -96,7 +96,7 @@ RULES = [
             "and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an "
             "over-size stream from one that fits, and fail or truncate when the cap is hit."
         ),
-        example="framework/document_parsing/parser_worker.py:374",
+        example="framework/knowledge/parser_worker.py:374",
         rationale=(
             "A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs "
             "the replica out of memory."

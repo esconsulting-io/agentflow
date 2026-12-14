@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from framework.mcp.credentials import McpCredentialRecord
+    from framework.execution.oauth_continuation import GrantIdentity
     from framework.mcp_contract import McpServerRecord
 
 T = TypeVar("T")
@@ -26,7 +26,7 @@ class McpRuntimeCache:
     revisions: dict[tuple[str | None, ...], int] = field(default_factory=dict, repr=False)
     generations: dict[tuple[str | None, ...], object] = field(default_factory=dict, repr=False)
     servers: dict[CacheKey, McpServerRecord] = field(default_factory=dict, repr=False)
-    credentials: dict[CacheKey, McpCredentialRecord | None] = field(default_factory=dict, repr=False)
+    credentials: dict[CacheKey, GrantIdentity | None] = field(default_factory=dict, repr=False)
     access: dict[CacheKey, frozenset[tuple[str, str]]] = field(default_factory=dict, repr=False)
     healthy: set[CacheKey] = field(default_factory=set, repr=False)
     locks: dict[CacheKey, asyncio.Lock] = field(default_factory=dict, repr=False)

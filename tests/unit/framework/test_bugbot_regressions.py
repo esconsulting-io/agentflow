@@ -3,11 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.execution.executable import Executable
 from framework.execution_contract import ExecutionType
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
+from framework.models.events import USER_INTERACTION_EVENT_TYPES
+from framework.models.executable import Event, EventType
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.services import question_manager as question_manager_module
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
@@ -111,7 +113,7 @@ def test_get_display_metadata_returns_copy():
 
 
 def test_tenant_tool_state_requires_active_assignment_for_user_tools():
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     user_tool = Tool(name="user_tool", description="user", func=lambda: "ok")
     state._user_tools[user_tool.name] = user_tool
 
@@ -131,7 +133,7 @@ def test_tenant_tool_state_requires_active_assignment_for_user_tools():
 
 
 def test_tenant_tool_state_explicit_inactive_assignment_hides_code_tool():
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     code_tool = Tool(name="code_tool", description="code", func=lambda: "ok")
 
     assert (
@@ -169,7 +171,7 @@ def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
         func=lambda: "ok",
         evictable=True,
     )
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     state._user_tools[user_tool.name] = user_tool
     registry._tenant_states["tenant-xyz"] = state
 
@@ -207,7 +209,7 @@ def test_global_registry_is_evictable_respects_evictable_flag():
         func=lambda: "ok",
         evictable=False,
     )
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     state._user_tools[non_evictable_user.name] = non_evictable_user
     registry._tenant_states["tenant-xyz"] = state
 

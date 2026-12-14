@@ -15,8 +15,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap import tenant_bootstrap
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.startup import Application
 from framework.database.bounded_transaction import lock_wait
 from framework.database.connection import get_database

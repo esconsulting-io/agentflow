@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.history_rebuilder import (
+from framework.conversations.history_rebuilder import (
     _INTERRUPTED_TOOL_PLACEHOLDER,
     _HistoryRebuilder,
     format_tool_response_content,

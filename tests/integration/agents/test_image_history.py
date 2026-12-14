@@ -34,16 +34,16 @@ from app.endpoints.attachment_access import gather_authorized_attachment_content
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user
 from framework import file_views
-from framework.agents import history_rebuilder
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest, conversation_summary_message
 from framework.attachments.ingestion import get_attachment_metadata
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.attached_document import attached_document
 from framework.context.tool_context import clear_context
 from framework.context.turn_input import build_turn_input_artifact
+from framework.conversations import history_rebuilder
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
 from framework.execution.root_turn import hold_root_turn
@@ -66,6 +66,7 @@ from framework.llm.model_registry import (
     supports_vision,
     validate_model_specs,
 )
+from framework.llm.tenant_resolution import resolve_vision_model
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
@@ -73,7 +74,6 @@ from framework.services import llm_request_snapshot_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
-from framework.services.tenant_llm_service import resolve_vision_model
 from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry

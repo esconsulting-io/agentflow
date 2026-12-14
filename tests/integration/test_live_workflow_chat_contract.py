@@ -551,7 +551,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     (an allowed POST would execute a full LLM run).
     """
     from app.endpoints import shared as shared_endpoint
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
 
     db = await get_database()
     main_agent_row = await db.get_agent_by_name("MainAgent")

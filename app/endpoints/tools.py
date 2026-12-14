@@ -60,6 +60,7 @@ from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agents.access import visible_agent_associations
 from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
 from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
@@ -107,7 +108,9 @@ from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
+    BOUND_ARGUMENTS_KEY,
     CUSTOM_TOOL_SOURCE,
+    LOCKED_ARGUMENTS_KEY,
     MCP_SERVER_TOOL_SOURCE,
     RUN_RESOURCE_TOOL_LABELS,
     SYSTEM_TOOL_SOURCE,
@@ -121,8 +124,6 @@ from framework.tools.approval_policy import (
     workspace_approval,
 )
 from framework.tools.argument_locks import (
-    BOUND_ARGUMENTS_KEY,
-    LOCKED_ARGUMENTS_KEY,
     LockableArgument,
     WorkspaceModels,
     lockable_arguments,
@@ -138,7 +139,6 @@ from framework.tools.registry import tool_registry
 from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
 from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
-from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from framework.tools.tool_service import (
     _UNSET,

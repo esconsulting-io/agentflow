@@ -139,7 +139,7 @@ async def test_structured_file_chunking_preserves_chunks_in_owned_worker(
 
 @pytest.mark.asyncio
 async def test_isolated_json_chunking_preserves_invalid_document_error():
-    from framework.knowledge.exceptions import ChunkingError
+    from framework.knowledge_errors import ChunkingError
 
     chunker = DocumentSplitter.create_chunker(ChunkingConfig(strategy=ChunkingStrategy.JSON))
     with pytest.raises(ChunkingError) as error:

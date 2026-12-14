@@ -5968,7 +5968,7 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     legacy_snapshot,
     monkeypatch,
 ):
-    from framework.models.enums import MessageRole
+    from framework.context.message_roles import MessageRole
     from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(

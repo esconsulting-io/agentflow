@@ -415,9 +415,9 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
     await site.start()
     base_url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/api/v1"  # type: ignore[union-attr]
 
-    from framework.budget import unknown_holds
-    from framework.budget.unknown_holds import settle_unknown_from_openrouter
     from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+    from framework.workers import unknown_holds
+    from framework.workers.unknown_holds import settle_unknown_from_openrouter
 
     async def credentials(tenant_id, model, **_):
         assert (tenant_id, model) == ("budget-disposable", "openrouter/deepseek/deepseek-v4-flash")

@@ -14,16 +14,15 @@ from framework.agents import hydration_retention
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
-    _build_stub,
     evict_tool_results_for_compaction,
-    is_active_eviction_stub,
     replay_tool_result_evictions,
     stale_tool_results,
 )
+from framework.context.message_roles import MessageRole
+from framework.conversations.eviction_stubs import _build_stub, is_active_eviction_stub
 from framework.domain_errors import ToolResultContractError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY
-from framework.models.enums import MessageRole
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 

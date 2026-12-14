@@ -81,10 +81,10 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     from framework.artifacts import view_controls
     from framework.artifacts.catalog import Artifact
     from framework.artifacts.custom_renderer import CustomArtifactDefinition
+    from framework.conversations.result_bounding import tool_result_budget_tokens
     from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import EventType
-    from framework.tools.result_bounding import tool_result_budget_tokens
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.internal import interact_artifact as module
     from tools.internal.read_artifact import read_artifact

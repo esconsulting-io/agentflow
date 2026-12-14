@@ -69,6 +69,7 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
@@ -85,7 +86,6 @@ from framework.services.tenant_llm_service import (
     get_supported_byo_model_ids,
     get_supported_embedding_model_ids,
 )
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.registry import tool_registry
 
 

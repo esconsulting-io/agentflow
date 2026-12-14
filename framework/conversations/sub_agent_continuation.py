@@ -1,27 +1,65 @@
 """Start the next ordinary turn of an idle delegated conversation."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework import conversation_part_store
-from framework.agents.history_rebuilder import rebuild
-from framework.batch.job_store import JobMetadata, create_job_in_session
+from framework.batch.job_store import (
+    JobMetadata,
+    create_job_in_session,
+    is_running_async_job_status,
+    public_async_job_status,
+)
 from framework.context.tool_context import get_tool_approval_policy
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control.job_identity import sub_agent_async_job_id
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import (
     build_execution_part_id,
 )
-from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+
+
+@dataclass(frozen=True)
+class SubAgentJob:
+    """A background sub-agent job the caller is authorized to act on."""
+
+    task_id: str
+    raw_status: str
+    job: dict[str, Any]
+    conversation_id: str
+    tool_call_id: str
+    tool_name: str
+    root_call_id: str | None
+    config: dict[str, Any]
+    model_policy_overlay: RuntimeModelPolicyOverlay | None
+    has_model_policy_overlay: bool
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None
+    has_runtime_scope_snapshot: bool
+
+    @property
+    def status(self) -> str:
+        return public_async_job_status(self.raw_status)
+
+    @property
+    def is_running(self) -> bool:
+        return is_running_async_job_status(self.raw_status)
+
+    @property
+    def conversation_task_id(self) -> str:
+        return self.config.get("delegation_task_id", self.task_id)
 
 
 async def continue_sub_agent(

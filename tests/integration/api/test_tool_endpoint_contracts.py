@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.integrations import availability as integration_availability
 from framework.llm.model_registry import (
@@ -26,16 +27,11 @@ from framework.llm.model_registry import (
     supports_json_schema_response_format,
 )
 from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.tenant_llm_service import (
-    TenantLLMService,
-    chat_model_waterfall,
-    get_tenant_llm_service,
-    resolve_tenant_model,
-)
-from framework.tools.tenant_registry import TenantToolState
+from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -395,7 +391,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
         reasoning = background_reasoning_for_model(model)
         return reasoning.effort if reasoning.mode == "effort" else "none" if reasoning.mode == "disabled" else None
 
-    await TenantToolState().sync_system_tools_to_db(await get_database())
+    await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
     probe = await _system_tool(tool_contract_client, "argument_lock_probe")
     assert probe["locked_arguments"] == {}
     assert probe["lockable_arguments"] == [
@@ -476,7 +472,7 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             effort_default(other_model),
             "16:9",
         ]
-        await TenantToolState().sync_system_tools_to_db(await get_database())
+        await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
         assert (await _system_tool(tool_contract_client, "argument_lock_probe"))["locked_arguments"] == {
             "model": other_model,
             "reasoning_effort": "high",

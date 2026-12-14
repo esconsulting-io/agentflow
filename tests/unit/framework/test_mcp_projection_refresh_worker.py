@@ -8,9 +8,9 @@ from typing import Any, cast
 
 import pytest
 
+import framework.integrations.mcp_projection_refresh as projection_refresh
+from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
 from framework.mcp.client import McpClientError, McpDiscoveryResult
-import framework.mcp.projection_refresh as projection_refresh
-from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
 from framework.workers import mcp_projection_refresh_worker
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
@@ -182,7 +182,7 @@ async def test_projection_refresh_batch_uses_one_server_query_and_bounded_concur
         active -= 1
 
     monkeypatch.setattr(McpService, "list_servers_by_ids", _servers)
-    monkeypatch.setattr("framework.mcp.projection_refresh.refresh_user_projection", _refresh)
+    monkeypatch.setattr("framework.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
 
     refreshed = await refresh_projection_candidates(
         credentials=cast(Any, candidates),
@@ -208,7 +208,7 @@ async def test_projection_refresh_batch_isolates_one_grant_failure(monkeypatch: 
             raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(McpService, "list_servers_by_ids", _servers)
-    monkeypatch.setattr("framework.mcp.projection_refresh.refresh_user_projection", _refresh)
+    monkeypatch.setattr("framework.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
 
     refreshed = await refresh_projection_candidates(
         credentials=cast(Any, candidates),

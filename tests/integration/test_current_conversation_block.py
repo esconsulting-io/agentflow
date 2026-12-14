@@ -18,15 +18,15 @@ import pytest
 import pytest_asyncio
 
 from config import settings as config_settings
-from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.message_roles import MessageRole, normalize_role
 from framework.context.tool_context import set_conversation_id
+from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.prompt_store import PromptStore
 from framework.llm.litellm_service import _strip_internal_message_keys
 from framework.llm.message_seq import strip_seq_keys
-from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including current_conversation
 from framework.services.conversation_service import ConversationService

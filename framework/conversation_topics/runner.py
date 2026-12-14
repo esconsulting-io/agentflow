@@ -25,11 +25,11 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
     resolve_reasoning,
 )
+from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.service_registry import ServiceRegistry
 

@@ -30,6 +30,7 @@ from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_
 from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
 from framework.bootstrap.composition import composed_agent_relationships, validate_composition
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.connections.workspace_keys import converge_platform_api_keys
@@ -71,15 +72,17 @@ from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
+    install_model_resolution,
 )
 from framework.settings.tenant_config_store import get_persisted_brand_assets
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 from framework.tools.discovery import import_tool_modules
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.db_session import session_scope
 from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
+
+install_model_resolution()
 
 logger = get_logger()
 

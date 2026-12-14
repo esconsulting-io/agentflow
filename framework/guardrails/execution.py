@@ -45,7 +45,7 @@ from framework.guardrails.validation import validate_guardrail_check_every_n_mes
 from framework.observability.metrics import safe_increment
 
 if TYPE_CHECKING:
-    from framework.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_model_policy import TenantModelPolicy
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,7 @@ from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import settings
 from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
+from framework.models.slack_provisioning import SlackBotUsername, SlackProvisioningStatus
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
@@ -40,7 +41,6 @@ from framework.slack.app_provisioning import (
     SlackProvisioningNotConfiguredError,
 )
 from framework.slack.identity import slack_bot_identity
-from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
 from framework.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
 from framework.slack.workspace_access import SlackWorkspaceAccessService
 

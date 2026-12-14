@@ -21,9 +21,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event, text
 
-from framework.agents.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
+from framework.conversations.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner

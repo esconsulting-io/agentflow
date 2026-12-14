@@ -12,9 +12,10 @@ if TYPE_CHECKING:
     from framework.decorators import tool
     from framework.decorators.agent import agent
     from framework.decorators.sub_agent import sub_agent
+    from framework.execution.executable import Executable
     from framework.execution_contract import ExecutionType
     from framework.models.core_models import ToolRequest, ToolResponse
-    from framework.models.executable import Event, EventType, Executable, ExecutionContext
+    from framework.models.executable import Event, EventType, ExecutionContext
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool, ToolResultCacheMode
     from framework.tools.tool_manager import ToolManager
@@ -115,7 +116,7 @@ def __getattr__(name: str):
 
         return ExecutionType
     if name == "Executable":
-        from framework.models.executable import (  # noqa: PLC0415  # LAYER-1[public-export]: keep package imports independent of agent, tool and provider startup
+        from framework.execution.executable import (  # noqa: PLC0415  # LAYER-1[public-export]: keep package imports independent of agent, tool and provider startup
             Executable,
         )
 

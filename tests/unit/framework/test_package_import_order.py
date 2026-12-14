@@ -70,7 +70,7 @@ def test_transcript_readers_import_without_loading_provider_runtime():
     """Transcript readers and extension tool registration work before provider setup."""
     script = (
         "import sys\n"
-        "from framework.agents import history_rebuilder\n"
+        "from framework.conversations import history_rebuilder\n"
         "from framework.tools import result_serialization\n"
         "from framework.extensions.api import llm, tools\n"
         "assert not {'litellm', 'framework.llm.litellm_service'}.intersection(sys.modules)\n"

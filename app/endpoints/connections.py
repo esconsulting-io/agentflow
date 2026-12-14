@@ -49,6 +49,7 @@ from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     bind_integration_action_flow,
+    complete_connection_action,
 )
 from framework.integrations.attention import list_integration_attention
 from framework.logging.enhanced_logger import get_logger
@@ -510,7 +511,9 @@ async def complete_connection_oauth_flow(
     owner_user_id = _require_member(current_user)
     try:
         async with (await get_database()).async_session_factory() as session:
-            record = await complete_connection_flow(session, state=flow_id, code=body.code, user_id=owner_user_id)
+            record = await complete_connection_flow(
+                session, on_connected=complete_connection_action, state=flow_id, code=body.code, user_id=owner_user_id
+            )
     except ConnectionFlowForbiddenError as exc:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.CONNECTION_OAUTH_FORBIDDEN, str(exc)) from exc
     except ConnectionOAuthNotConfiguredError as exc:

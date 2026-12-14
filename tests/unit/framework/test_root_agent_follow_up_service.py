@@ -108,7 +108,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]),
         ) as history_mock,
         patch(
@@ -210,7 +210,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -269,7 +269,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -322,7 +322,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -388,7 +388,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -448,7 +448,7 @@ async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuil
         AsyncMock(return_value=existing_seed),
     )
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         rebuild_history,
     )
     monkeypatch.setattr(
@@ -499,7 +499,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[{"role": "user", "content": "Background job finished", SEQ_KEY: 7}]),
         ),
         patch(
@@ -542,7 +542,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=AsyncMock(
                 return_value=[
                     {
@@ -653,7 +653,7 @@ async def _serialization_patches(events: list[str]):
             ),
         ),
         patch(
-            "framework.agents.history_rebuilder.rebuild",
+            "framework.conversations.history_rebuilder.rebuild",
             new=_rebuild,
         ),
         patch(
@@ -732,7 +732,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
                 )
             ),
         ),
-        patch("framework.agents.history_rebuilder.rebuild", new=AsyncMock(return_value=[])),
+        patch("framework.conversations.history_rebuilder.rebuild", new=AsyncMock(return_value=[])),
         patch(
             "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
@@ -810,7 +810,7 @@ def _background_follow_up_stubs(monkeypatch: pytest.MonkeyPatch, *, existing_run
         "add_user_message_part",
         AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
     )
-    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", AsyncMock(return_value=[]))
+    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", AsyncMock(return_value=[]))
     monkeypatch.setattr(root_agent_follow_up_service, "record_conversation_run_event_markers", AsyncMock())
     agent = _FakeAgent()
     monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent))

@@ -35,7 +35,6 @@ from framework.budget.policy_initialization import (
     initialize_budget_policies_in_session,
 )
 from framework.budget.run_budget import RunCounter, RunRedisCounter
-from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.connection import get_async_session, get_current_tenant
@@ -47,6 +46,7 @@ from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_pro
 from framework.workers.scheduled_job_registry import register_job_handler
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
+from framework.workers.unknown_holds import settle_unknown_from_openrouter
 
 logger = get_logger()
 TENANT_CONCURRENCY = 2

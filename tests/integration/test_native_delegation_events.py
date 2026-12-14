@@ -31,6 +31,7 @@ from config import settings
 from framework import conversation_part_store
 from framework.agents.delegation_events import inspect_delegation_event_target
 from framework.batch import job_cancellation
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.cancellation import is_call_active
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database, tenant_context
@@ -55,7 +56,6 @@ from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
@@ -254,7 +254,7 @@ async def native_scenario(
     monkeypatch.setattr(settings.settings, "REDIS_URL", redis_url)
     plugin_snapshot = plugin_registry.snapshot()
     from app.endpoints import shared
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
 
     try:
         previous_registry = shared.get_agent_registry()
@@ -808,10 +808,11 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
-            from framework.batch.delegated_parent import ManagerDelivery
+            from framework.agents import background_delivery
+            from framework.agents.delegated_parent import ManagerDelivery
             from framework.services import background_follow_up_jobs
 
-            route_completion = background_follow_up_jobs.deliver_to_delegated_manager
+            route_completion = background_delivery.deliver_to_delegated_manager
 
             async def hold_root_completion(**kwargs):
                 # A root-owned completion is persisted as the root's receipt next: hold it at that point.
@@ -827,7 +828,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             # Finish the leaf and deliver its input while Research is still working. This scenario
             # retries only after all delegated work has finished, not while a new turn is queued.
             # Hold Research's root delivery so it cannot supersede the failed human input.
-            monkeypatch.setattr(background_follow_up_jobs, "deliver_to_delegated_manager", hold_root_completion)
+            monkeypatch.setattr(background_delivery, "deliver_to_delegated_manager", hold_root_completion)
             scenario.finish_owned_work = True
             scenario.descendant_may_finish.set()
             await harness.wait_for_status(before_children[0], {"completed"})

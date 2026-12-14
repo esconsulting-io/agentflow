@@ -13,7 +13,7 @@ from app import agent_chat_execution
 from app.conversation_access import require_conversation_access
 from app.endpoints import chat_replay, shared
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
@@ -172,9 +172,9 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
     funded_agent_runtime,
     monkeypatch,
 ):
+    from framework.bootstrap.tenant_tools import create_tenant_tool_state
     from framework.services.artifact_service import ArtifactService
     from framework.services.conversation_service import ConversationService
-    from framework.tools.tenant_registry import TenantToolState
     from framework.utils.async_tasks import drain_background_tasks
 
     state = funded_agent_runtime
@@ -182,7 +182,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
     db = await get_database()
-    await TenantToolState().sync_system_tools_to_db(db)
+    await create_tenant_tool_state().sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         loader_id = await session.scalar(select(ToolModel.id).where(ToolModel.name == "load_skill"))
     await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(loader_id))

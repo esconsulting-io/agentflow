@@ -12,6 +12,7 @@ from sqlalchemy import event, text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integration_assignments
 from app.middleware.auth0_middleware import get_current_user
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
@@ -23,7 +24,6 @@ from framework.mcp.server_assignment import (
 from framework.mcp.service import McpService
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.discovery import import_tool_modules
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -32,7 +32,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def _seed_tools():
     import_tool_modules()
-    await TenantToolState().sync_system_tools_to_db(await get_database())
+    await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
 
 
 async def _agent(owner: str) -> str:
@@ -150,7 +150,7 @@ async def test_owner_adds_installed_server_member_is_denied_and_audit_is_atomic(
 
 
 async def test_resource_only_oauth_assignment_appears_in_my_connections_without_loading_secrets(owned_tenant):
-    from framework.mcp.user_connections import list_user_connections
+    from framework.agents.mcp_user_connections import list_user_connections
 
     await _seed_tools()
     principal = authenticated_principal_fixture(user_id="resource-member", tenant_name=owned_tenant)

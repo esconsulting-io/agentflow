@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
@@ -30,7 +31,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, bootstrapped_agents, root_answers

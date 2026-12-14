@@ -22,11 +22,11 @@ import pytest
 
 from framework import conversation_part_store
 from framework.agents.agent import Agent
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
 from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
@@ -56,7 +56,7 @@ def mocked_sub_agent_persistence():
     """
     with (
         nonpersistent_agent_admission(),
-        patch("framework.models.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
+        patch("framework.execution.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
     ):
         yield
 
@@ -292,7 +292,7 @@ class TestInitialSeqPropagation:
         parent_seq_before = parent_ctx.seq_counter
 
         with patch(
-            "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+            "framework.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
             new_callable=AsyncMock,
             return_value=[],
         ):

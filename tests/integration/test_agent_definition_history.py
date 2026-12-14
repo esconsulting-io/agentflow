@@ -16,8 +16,8 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_versions as versions, agents, catalog_origins
 from app.middleware.auth0_middleware import get_current_principal
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
 from framework.database.connection import get_database

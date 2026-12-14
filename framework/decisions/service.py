@@ -25,10 +25,11 @@ from framework.llm.litellm_service import admit_llm_request
 from framework.llm.model_registry import get_code_model_spec, validate_decision_model_id
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.providers.openrouter import request_decision
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import TenantProviderConfigurationSnapshot, get_tenant_llm_service
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.decimal_format import canonical_decimal

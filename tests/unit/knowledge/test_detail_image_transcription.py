@@ -10,8 +10,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from framework.document_parsing.image_text_policy import ImageTextExtractionError, PdfDetailRegionImageTextConfig
 from framework.knowledge.sources.image_text import transcribe_document_image
-from framework.knowledge.sources.image_text_policy import ImageTextExtractionError, PdfDetailRegionImageTextConfig
 from framework.utils.service_registry import ServiceRegistry
 
 pytestmark = [pytest.mark.asyncio]

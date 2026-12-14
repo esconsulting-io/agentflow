@@ -13,10 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
 from framework.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
+from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.context.prompt_text import xml_attr
 from framework.context.system_context import wrap_turn_context
 from framework.context.tool_context import get_tenant_id
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
+from framework.conversations.history_reads import ConversationHistoryReader, attach_child_notice_result
+from framework.conversations.result_serialization import (
+    ToolResultSource,
+    cached_tool_result_summary,
+    completed_without_output_tool_result,
+    validate_retrieval_source,
+)
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -39,16 +47,8 @@ from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_result_images
-from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.models.system_events import SystemEventTriggerType
-from framework.services.child_notice_receipts import attach_child_notice_result
-from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_from_storage
-from framework.tools.result_serialization import (
-    completed_without_output_tool_result,
-    tool_result_to_json_string,
-    validate_retrieval_source,
-)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
@@ -147,35 +147,15 @@ def _tool_result_to_json_string_with_retrieval_source(
     retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
     if retrieval_source == "sub_agent_response":
         result = sub_agent_result_for_parent(result)
-    return tool_result_to_json_string(
-        result,
+    return ToolResultSource(
         tool_name=tool_name,
         tool_call_id=tool_call_id,
         retrieval_source=retrieval_source,
-        error_result=error_result,
         retrieval_view=retrieval_view,
-    )
+    ).to_json(result, error_result=error_result)
 
 
-def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
-    """Return the compact cached-result summary persisted on *part*, if any.
-
-    ``ToolExecutor`` writes the domain summarizer's payload under
-    ``extra_metadata[CACHED_TOOL_RESULT_KEY]`` for ``cache=`` tools. Both
-    rebuild scopes render that payload in place of the full ``output_data`` and
-    re-attach it to the rebuilt message as a sidecar, so
-    tool-result eviction leaves the summary — and the ``cr_`` cache
-    reference inside it — intact. An empty dict is not a summary and falls
-    through to the full-output rendering.
-    """
-    extra = getattr(part, "extra_metadata", None)
-    cached = extra.get(CACHED_TOOL_RESULT_KEY) if isinstance(extra, dict) else None
-    return cached if isinstance(cached, dict) and cached else None
-
-
-# ---------------------------------------------------------------------------
 # History snapshots avoid repeated queries and rebuilds during tool loops with unchanged history.
-# ---------------------------------------------------------------------------
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
 # across replicas. Each entry holds a
@@ -419,9 +399,7 @@ def stamp_user_message(message: dict[str, Any], started_at: Any) -> None:
     message["content"] = f"{anchor}\n\n{body}" if body else anchor
 
 
-# ---------------------------------------------------------------------------
 # Public API
-# ---------------------------------------------------------------------------
 
 
 async def rebuild(
@@ -487,7 +465,7 @@ async def rebuild(
 
     # Full rebuild (cache miss, expired, malformed, or structure changed), or
     # delta rebuild (same structure, ordinary appends only).
-    all_parts = await ConversationService.get_conversation_parts(
+    all_parts = await ConversationHistoryReader.get_conversation_parts(
         conversation_id,
         limit=None,
         min_seq=cached_max_seq if cached_history else min_seq,
@@ -528,7 +506,7 @@ async def rebuild(
         # already replays. These windows can only see the later rows — abandon
         # the snapshot and rebuild from all active rows.
         logger.debug("History cache delta requires full rebuild")
-        all_parts = await ConversationService.get_conversation_parts(
+        all_parts = await ConversationHistoryReader.get_conversation_parts(
             conversation_id,
             limit=None,
             min_seq=min_seq,
@@ -583,7 +561,7 @@ async def rebuild_in_session(
     if conversation_row.first() is None:
         return []
 
-    all_parts = await ConversationService.get_conversation_parts(
+    all_parts = await ConversationHistoryReader.get_conversation_parts(
         conversation_id,
         limit=None,
         min_seq=min_seq,
@@ -613,7 +591,7 @@ def _conversation_append_seq(conversation: Any | None) -> int | None:
 
 async def _get_conversation_snapshot_versions(conversation_id: str) -> tuple[int | None, int | None]:
     try:
-        conversation = await ConversationService.get_history_cursor(conversation_id)
+        conversation = await ConversationHistoryReader.get_history_cursor(conversation_id)
     except Exception:  # noqa: BLE001 — cache freshness should not break replay fallback
         logger.debug("History cache snapshot cursor lookup failed", exc_info=True)
         return None, None
@@ -683,7 +661,7 @@ async def get_sub_agent_scoped_history_cached(
     # Only finished invocations contribute prior memory. A sibling that
     # finished after the snapshot has parts below ``cached_max_seq``, which an
     # incremental read would skip, so a changed finished set rebuilds in full.
-    invocation_call_ids = await ConversationService.get_finished_sub_agent_invocation_call_ids(
+    invocation_call_ids = await ConversationHistoryReader.get_finished_sub_agent_invocation_call_ids(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
@@ -694,7 +672,7 @@ async def get_sub_agent_scoped_history_cached(
         cached_history = None
         cached_max_seq = None
 
-    parts = await ConversationService.get_sub_agent_history(
+    parts = await ConversationHistoryReader.get_sub_agent_history(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
@@ -703,7 +681,7 @@ async def get_sub_agent_scoped_history_cached(
     if not parts and cached_history is None:
         return []
     if parts and cached_history is not None and any(is_execution_response_part_type(part.part_type) for part in parts):
-        parts = await ConversationService.get_sub_agent_history(
+        parts = await ConversationHistoryReader.get_sub_agent_history(
             conversation_id=conversation_id,
             tool_name=tool_name,
             before_seq=before_seq,
@@ -735,9 +713,7 @@ async def get_sub_agent_scoped_history_cached(
     return _filter_history_before_seq(history, before_seq)
 
 
-# ---------------------------------------------------------------------------
 # Internal implementation
-# ---------------------------------------------------------------------------
 
 
 def _min_seq(values: list[int | None]) -> int | None:
@@ -1399,7 +1375,7 @@ class _HistoryRebuilder:
         response_part = self._response_part_for_request(tp)
         source = response_part or tp
 
-        cached = _cached_tool_result_summary(source)
+        cached = cached_tool_result_summary(source)
         if cached is not None:
             return _tool_result_to_json_string_with_retrieval_source(
                 cached,
@@ -1464,7 +1440,7 @@ class _HistoryRebuilder:
                 continue
             response_part = self._response_part_for_request(tp)
             source = response_part or tp
-            cached = _cached_tool_result_summary(source)
+            cached = cached_tool_result_summary(source)
             message: dict[str, Any] = {
                 "role": MessageRole.TOOL,
                 "tool_call_id": tc_id,
@@ -1519,9 +1495,7 @@ class _HistoryRebuilder:
         self._append_tool_results(tool_parts)
 
 
-# ---------------------------------------------------------------------------
 # Sub-agent scoped history rebuild (pure, no I/O).
-# ---------------------------------------------------------------------------
 
 
 # Placeholder content for a ``tool`` message whose persisted request has no
@@ -1557,10 +1531,8 @@ def _unanswered_request_content(part: Any, tool_call_id: str | None) -> str:
 
 
 def _completed_without_output_content(tool_name: str | None, tool_call_id: str | None) -> str:
-    return tool_result_to_json_string(
-        completed_without_output_tool_result(tool_name),
-        tool_name=tool_name,
-        tool_call_id=tool_call_id,
+    return ToolResultSource(tool_name=tool_name, tool_call_id=tool_call_id).to_json(
+        completed_without_output_tool_result(tool_name)
     )
 
 
@@ -1725,7 +1697,7 @@ def format_tool_response_content(part: Any) -> str:
     result cache, so replaying it inline into a re-delegated sub-agent's scoped
     history is pure token waste.
     """
-    cached = _cached_tool_result_summary(part)
+    cached = cached_tool_result_summary(part)
     if cached is not None:
         return _tool_result_to_json_string_with_retrieval_source(
             cached,
@@ -1755,6 +1727,96 @@ def format_tool_response_content(part: Any) -> str:
             error_result=True,
         )
     return part.content or ""
+
+
+def _stamp_scoped_message(message: dict[str, Any], seq: int | None) -> dict[str, Any]:
+    if seq is not None:
+        message[SEQ_KEY] = seq
+    return message
+
+
+def _append_scoped_iteration(
+    history: list[dict[str, Any]],
+    pending_assistant: dict[str, Any] | None,
+    pending_assistant_seq: int | None,
+    pending_tool_calls: list[tuple[dict[str, Any], int | None]],
+    pending_tool_parts: list[Any],
+    responses_by_call_id: dict[str, list[Any]],
+) -> None:
+    if pending_assistant is None and not pending_tool_calls:
+        return
+    assistant_msg: dict[str, Any] = dict(pending_assistant) if pending_assistant is not None else {"role": "assistant"}
+    if pending_tool_calls:
+        # Within-turn call-id dedup is scope-specific to the sub-agent
+        # rebuild: it pairs every tool_call with a result/placeholder here
+        # and has no cross-history validation pass. The root rebuild
+        # instead resolves duplicate/orphan ids in ``_validate_integrity``.
+        deduped_tool_calls: list[tuple[dict[str, Any], int | None]] = []
+        seen_call_ids: set[str] = set()
+        for tool_call, request_seq in pending_tool_calls:
+            call_id = tool_call.get("id")
+            if not isinstance(call_id, str) or not call_id:
+                continue
+            if call_id in seen_call_ids:
+                continue
+            seen_call_ids.add(call_id)
+            deduped_tool_calls.append((tool_call, request_seq))
+        pending_tool_calls = deduped_tool_calls
+        assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
+        # The iteration's reasoning artifact is stored on its first tool_request row.
+        tool_artifact = _reasoning_artifact_from_parts(pending_tool_parts)
+        if tool_artifact is not None:
+            _attach_assistant_reasoning(assistant_msg, reasoning_content=None, reasoning_artifact=tool_artifact)
+    assistant_seq = (
+        pending_assistant_seq
+        if pending_assistant_seq is not None
+        else (pending_tool_calls[0][1] if pending_tool_calls else None)
+    )
+    history.append(_stamp_scoped_message(assistant_msg, assistant_seq))
+    request_parts_by_call_id: dict[str, Any] = {}
+    for request_part in pending_tool_parts:
+        request_call_id = getattr(request_part, "call_id", None)
+        if isinstance(request_call_id, str) and request_call_id not in request_parts_by_call_id:
+            request_parts_by_call_id[request_call_id] = request_part
+    for tool_call, request_seq in pending_tool_calls:
+        call_id = tool_call.get("id")
+        response_candidates = responses_by_call_id.get(call_id) if call_id else None
+        response = response_candidates[0] if response_candidates else None
+        if response is not None:
+            response_seq = getattr(response, "seq", None)
+            tool_message: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": tool_call.get("function", {}).get("name", ""),
+                "content": format_tool_response_content(response),
+            }
+            # Same sidecar the root rebuild attaches: it marks the content as
+            # an already-compact cached summary so tool-result eviction
+            # does not replace it (and its ``cr_`` reference) with a stub.
+            images = _mcp_image_hint(response)
+            if images:
+                tool_message[TOOL_IMAGE_BLOCKS_KEY] = images
+            cached = cached_tool_result_summary(response)
+            if cached is not None:
+                tool_message[CACHED_TOOL_RESULT_KEY] = cached
+            citation_source = _citation_tool_hint(response)
+            if citation_source is not None:
+                tool_message[CITATION_SOURCE_HINT_KEY] = citation_source
+            history.append(_stamp_scoped_message(tool_message, response_seq if isinstance(response_seq, int) else None))
+            continue
+        request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
+        content = _unanswered_request_content(request_part, call_id if isinstance(call_id, str) else None)
+        history.append(
+            _stamp_scoped_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_call.get("function", {}).get("name", ""),
+                    "content": content,
+                },
+                request_seq,
+            )
+        )
 
 
 def build_sub_agent_scoped_history(
@@ -1806,11 +1868,6 @@ def build_sub_agent_scoped_history(
         return []
     parts = drop_superseded_artifact_validations(parts)
 
-    def _stamp(message: dict[str, Any], seq: int | None) -> dict[str, Any]:
-        if seq is not None:
-            message[SEQ_KEY] = seq
-        return message
-
     # Index tool_response rows by call_id for matching against the
     # tool_request rows in the same iteration.
     responses_by_call_id: dict[str, list[Any]] = {}
@@ -1833,82 +1890,14 @@ def build_sub_agent_scoped_history(
 
     def _flush_assistant() -> None:
         nonlocal pending_assistant, pending_assistant_seq, pending_tool_calls, pending_tool_parts
-        if pending_assistant is None and not pending_tool_calls:
-            return
-        assistant_msg: dict[str, Any] = (
-            dict(pending_assistant) if pending_assistant is not None else {"role": "assistant"}
+        _append_scoped_iteration(
+            history,
+            pending_assistant,
+            pending_assistant_seq,
+            pending_tool_calls,
+            pending_tool_parts,
+            responses_by_call_id,
         )
-        if pending_tool_calls:
-            # Within-turn call-id dedup is scope-specific to the sub-agent
-            # rebuild: it pairs every tool_call with a result/placeholder here
-            # and has no cross-history validation pass. The root rebuild
-            # instead resolves duplicate/orphan ids in ``_validate_integrity``.
-            deduped_tool_calls: list[tuple[dict[str, Any], int | None]] = []
-            seen_call_ids: set[str] = set()
-            for tool_call, request_seq in pending_tool_calls:
-                call_id = tool_call.get("id")
-                if not isinstance(call_id, str) or not call_id:
-                    continue
-                if call_id in seen_call_ids:
-                    continue
-                seen_call_ids.add(call_id)
-                deduped_tool_calls.append((tool_call, request_seq))
-            pending_tool_calls = deduped_tool_calls
-            assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
-            # The iteration's reasoning artifact is stored on its first tool_request row.
-            tool_artifact = _reasoning_artifact_from_parts(pending_tool_parts)
-            if tool_artifact is not None:
-                _attach_assistant_reasoning(assistant_msg, reasoning_content=None, reasoning_artifact=tool_artifact)
-        assistant_seq = (
-            pending_assistant_seq
-            if pending_assistant_seq is not None
-            else (pending_tool_calls[0][1] if pending_tool_calls else None)
-        )
-        history.append(_stamp(assistant_msg, assistant_seq))
-        request_parts_by_call_id: dict[str, Any] = {}
-        for request_part in pending_tool_parts:
-            request_call_id = getattr(request_part, "call_id", None)
-            if isinstance(request_call_id, str) and request_call_id not in request_parts_by_call_id:
-                request_parts_by_call_id[request_call_id] = request_part
-        for tool_call, request_seq in pending_tool_calls:
-            call_id = tool_call.get("id")
-            response_candidates = responses_by_call_id.get(call_id) if call_id else None
-            response = response_candidates[0] if response_candidates else None
-            if response is not None:
-                response_seq = getattr(response, "seq", None)
-                tool_message: dict[str, Any] = {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": tool_call.get("function", {}).get("name", ""),
-                    "content": format_tool_response_content(response),
-                }
-                # Same sidecar the root rebuild attaches: it marks the content as
-                # an already-compact cached summary so tool-result eviction
-                # does not replace it (and its ``cr_`` reference) with a stub.
-                images = _mcp_image_hint(response)
-                if images:
-                    tool_message[TOOL_IMAGE_BLOCKS_KEY] = images
-                cached = _cached_tool_result_summary(response)
-                if cached is not None:
-                    tool_message[CACHED_TOOL_RESULT_KEY] = cached
-                citation_source = _citation_tool_hint(response)
-                if citation_source is not None:
-                    tool_message[CITATION_SOURCE_HINT_KEY] = citation_source
-                history.append(_stamp(tool_message, response_seq if isinstance(response_seq, int) else None))
-                continue
-            request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
-            content = _unanswered_request_content(request_part, call_id if isinstance(call_id, str) else None)
-            history.append(
-                _stamp(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": tool_call.get("function", {}).get("name", ""),
-                        "content": content,
-                    },
-                    request_seq,
-                )
-            )
         pending_assistant = None
         pending_assistant_seq = None
         pending_tool_calls = []
@@ -1922,7 +1911,9 @@ def build_sub_agent_scoped_history(
                 part_seq = getattr(part, "seq", None)
                 delegated_message: dict[str, Any] = {"role": "user", "content": part.content}
                 stamp_user_message(delegated_message, part.started_at)
-                history.append(_stamp(delegated_message, part_seq if isinstance(part_seq, int) else None))
+                history.append(
+                    _stamp_scoped_message(delegated_message, part_seq if isinstance(part_seq, int) else None)
+                )
             continue
         if _is_artifact_validation_part(part):
             # The validation result for an artifact this sub-agent authored sits where the
@@ -1932,7 +1923,7 @@ def build_sub_agent_scoped_history(
             part_seq = getattr(part, "seq", None)
             validation_message: dict[str, Any] = {"role": "user", "content": part.content}
             stamp_user_message(validation_message, part.started_at)
-            history.append(_stamp(validation_message, part_seq if isinstance(part_seq, int) else None))
+            history.append(_stamp_scoped_message(validation_message, part_seq if isinstance(part_seq, int) else None))
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:

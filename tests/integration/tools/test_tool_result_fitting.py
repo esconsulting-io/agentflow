@@ -23,9 +23,16 @@ import pytest
 from sqlalchemy import event, text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import format_tool_response_content
+from framework.conversations.result_bounding import (
+    SEARCH_MATCHED_VALUES_CHARS,
+    count_tool_message_tokens,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
@@ -36,13 +43,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.builtins.cached_result import get_cached_result
-from framework.tools.result_bounding import (
-    SEARCH_MATCHED_VALUES_CHARS,
-    count_tool_message_tokens,
-    dumps_tool_message,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
@@ -63,7 +63,7 @@ BUDGET = 2_000
 
 @pytest.fixture(autouse=True)
 def _small_result_budget(monkeypatch):
-    monkeypatch.setattr("framework.tools.result_bounding.get_model_context_window", lambda _model: BUDGET * 10)
+    monkeypatch.setattr("framework.conversations.result_bounding.get_model_context_window", lambda _model: BUDGET * 10)
 
 
 class _Executed:

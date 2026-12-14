@@ -24,6 +24,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonReceipt,
@@ -35,7 +36,6 @@ from framework.plugins.budget_context import budget_context_scope
 from framework.security.redaction import redact_text
 from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

@@ -114,6 +114,7 @@ from app.endpoints.shared import (
     AgentRuntimeOverrides,
     RecordedAgentRuntimeOverrides,
 )
+from app.evaluation_tool_behavior import available_mock_tool_page, validate_saved_tool_mocks
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
@@ -184,7 +185,6 @@ from framework.services.agent_lab_source_changes import (
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.tools.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope
 from framework.utils.invariants import present

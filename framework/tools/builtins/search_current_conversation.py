@@ -8,13 +8,13 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.agents.conversation_records import (
+from framework.conversation_access import verify_conversation_access
+from framework.conversations import recall
+from framework.conversations.conversation_records import (
     MAX_CURRENT_RECALL_CHARS,
     log_recall_failure,
     render_current_conversation_recall,
 )
-from framework.conversation_access import verify_conversation_access
-from framework.conversations import recall
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 

@@ -629,7 +629,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
         calls.append("activate")
         return active
 
-    from framework.mcp import projection_refresh
+    from framework.integrations import mcp_projection_refresh as projection_refresh
 
     monkeypatch.setattr(mcp_oauth_module, "get_database", _database)
     monkeypatch.setattr(McpService, "discover_url", _discover)

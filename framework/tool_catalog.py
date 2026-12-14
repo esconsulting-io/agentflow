@@ -7,6 +7,9 @@ from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.utils.startup_slot import StartupSlot
 
+LOCKED_ARGUMENTS_KEY = "locked_arguments"
+BOUND_ARGUMENTS_KEY = "bound_arguments"
+
 
 class ToolResources(Protocol):
     """Only the declared dependencies are needed to compose a run's resource graph."""

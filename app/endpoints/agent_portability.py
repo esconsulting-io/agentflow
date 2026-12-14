@@ -11,6 +11,7 @@ from app.endpoints import agents
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
 from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied, require_agent_catalog_read_access
+from framework.catalog.assignment import ASSIGNMENT_OVERRIDE_KEYS
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.agent_portability import load_agent, read_portable_resources, read_resource_references
 from framework.database.connection import get_database
@@ -19,7 +20,6 @@ from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.mentions.catalog import list_mention_types
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.security.redaction import is_sensitive_key, redact_text
-from framework.tools.assignment import ASSIGNMENT_OVERRIDE_KEYS
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 

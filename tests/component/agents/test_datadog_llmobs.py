@@ -9,6 +9,7 @@ import pytest
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import clear_context
+from framework.execution.executable import Executable
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
@@ -16,13 +17,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
 )
-from framework.models.executable import (
-    Event,
-    EventMetadata,
-    EventType,
-    Executable,
-    ExecutionContext,
-)
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -739,7 +734,7 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
         patch("framework.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
         patch(
-            "framework.services.conversation_service.ConversationService.get_sub_agent_history",
+            "framework.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
             new=AsyncMock(return_value=[]),
         ),
     ):

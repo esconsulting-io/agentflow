@@ -18,7 +18,6 @@ from pydantic import Field
 import sqlalchemy as sa
 
 from framework import ToolRuntimeContext
-from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.artifacts.result_preview import (
     get_full_tool_result,
@@ -32,6 +31,16 @@ from framework.citations.model_view import model_visible_tool_result
 from framework.citations.source_result import CitationSourceResult
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.context.tool_context import get_tenant_id
+from framework.conversations.eviction_stubs import is_active_eviction_stub
+from framework.conversations.result_bounding import (
+    STORED_RESULT_MAX_CHARS,
+    ResultPathIndex,
+    ToolResultBudgetUnavailable,
+    count_tool_message_tokens,
+    dumps_tool_message,
+    result_page,
+    result_search,
+)
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -62,15 +71,6 @@ from framework.stored_tool_results import (
     sub_agent_result_for_parent,
     tool_result_from_storage,
     unique_active_result_source,
-)
-from framework.tools.result_bounding import (
-    STORED_RESULT_MAX_CHARS,
-    ResultPathIndex,
-    ToolResultBudgetUnavailable,
-    count_tool_message_tokens,
-    dumps_tool_message,
-    result_page,
-    result_search,
 )
 from framework.tools.result_cache import get_result_cache
 

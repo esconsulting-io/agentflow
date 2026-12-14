@@ -53,6 +53,7 @@ from framework.batch.wake_throttle import (
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.sub_agent_continuation import SubAgentJob
 from framework.database.base import ConversationPartData
 from framework.database.connection import (
     get_current_tenant,
@@ -154,36 +155,6 @@ class RuntimeScope:
     tenant_id: str
     agent_id: str
     conversation_id: str
-
-
-@dataclass(frozen=True)
-class SubAgentJob:
-    """A background sub-agent job the caller is authorized to act on."""
-
-    task_id: str
-    raw_status: str
-    job: dict[str, Any]
-    conversation_id: str
-    tool_call_id: str
-    tool_name: str
-    root_call_id: str | None
-    config: dict[str, Any]
-    model_policy_overlay: RuntimeModelPolicyOverlay | None
-    has_model_policy_overlay: bool
-    runtime_scope_snapshot: RuntimeScopeSnapshot | None
-    has_runtime_scope_snapshot: bool
-
-    @property
-    def status(self) -> str:
-        return public_async_job_status(self.raw_status)
-
-    @property
-    def is_running(self) -> bool:
-        return is_running_async_job_status(self.raw_status)
-
-    @property
-    def conversation_task_id(self) -> str:
-        return self.config.get("delegation_task_id", self.task_id)
 
 
 def require_runtime_scope(runtime: ToolRuntimeContext, tool_name: str) -> RuntimeScope:

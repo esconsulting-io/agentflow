@@ -13,8 +13,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import agent_lab_datasets as rows, evals
 from framework.agents import shared_registry
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
@@ -24,7 +25,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job

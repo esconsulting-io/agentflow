@@ -17,9 +17,9 @@ import sqlalchemy as sa
 
 from framework.agents import conversation_memory
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.history_rebuilder import rebuild
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import rebuild
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import Agent, Conversation, ConversationPart

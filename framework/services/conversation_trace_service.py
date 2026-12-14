@@ -17,6 +17,7 @@ from uuid import UUID
 import sqlalchemy as sa
 
 from framework.citations.egress import expand_visible_citation_parts
+from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -24,7 +25,6 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
-from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
     get_request_snapshot,

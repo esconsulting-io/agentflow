@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from framework.exceptions import FrameworkError
-from framework.models.executable_run_steps import RunState, exception_error_fields, pop_run_options
+from framework.execution.executable_run_steps import RunState, exception_error_fields, pop_run_options
 
 
 def test_pop_run_options_removes_private_options_from_kwargs():

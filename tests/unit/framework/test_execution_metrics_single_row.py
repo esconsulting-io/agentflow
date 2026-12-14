@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import pytest
 
+from framework.execution.executable import Executable
 from framework.execution_contract import ExecutionType
-from framework.models.executable import Executable, ExecutionContext
+from framework.models.executable import ExecutionContext
 from framework.utils.async_tasks import drain_background_tasks
 
 

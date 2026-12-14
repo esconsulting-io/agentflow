@@ -59,7 +59,6 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents import history_rebuilder
 from framework.agents.child_message_wake_jobs import (
     CHILD_MESSAGE_WAKE_OPERATION,
     child_message_wake_request,
@@ -77,6 +76,7 @@ from framework.billing.provider_dispatch_attempt import (
     drain_stale_provider_dispatch_attempt,
 )
 from framework.conversation_access import conversation_exists
+from framework.conversations import history_rebuilder
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore

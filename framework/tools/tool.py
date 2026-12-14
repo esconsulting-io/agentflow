@@ -42,6 +42,11 @@ from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.catalog.reserved_parameters import (
+    RESERVED_TOOL_EXECUTION_PARAM_NAMES,
+    _reserved_param_error,
+    reject_reserved_tool_parameters,
+)
 from framework.citations.egress import expand_citation_arguments
 from framework.connections.requirements import Connection, normalize_connection_requirements
 from framework.context.tool_context import (
@@ -61,7 +66,9 @@ from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from framework.exceptions import MalformedSchemaError, ToolError, ToolExecutionError, ToolValidationError
 from framework.execution import dispatch_wait_queries
 from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.executable import Executable
 from framework.execution.tool_concurrency import tool_operation_slot
+from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
@@ -76,18 +83,15 @@ from framework.live_content import validate_live_stream_content_type
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, RequiredApproval
-from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
+from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
-    USER_INTERACTION_EVENT_TYPES,
     Event,
     EventMetadata,
     EventType,
-    Executable,
     ExecutionContext,
     ensure_owned_seq_capacity,
     progress_delta_event,
 )
-from framework.models.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
@@ -138,11 +142,6 @@ from framework.tools.integration_dependencies import (
 from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
 from framework.tools.parameter_type_hints import build_parameter_type_hints
 from framework.tools.progress import DeclarativeProgressEmitter, ToolProgress, persist_live_stream_delta
-from framework.tools.reserved_parameters import (
-    RESERVED_TOOL_EXECUTION_PARAM_NAMES,
-    _reserved_param_error,
-    reject_reserved_tool_parameters,
-)
 from framework.tools.result_summarizers import dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.sandbox import credential_policy
@@ -1392,7 +1391,7 @@ class Tool(Executable):
         return dict(validated_args)
 
     async def _bind_connections(self, runtime: ToolRuntimeContext) -> "ToolConnections":
-        from framework.connections.runtime import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
+        from framework.integrations.connection_binding import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
             bind_tool_connections,
         )
 

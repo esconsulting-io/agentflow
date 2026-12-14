@@ -909,7 +909,7 @@ class TestResolveTenantApiKeyModuleLevel:
     """Test the module-level resolve_tenant_litellm_credentials() function."""
 
     async def test_litellm_credentials_forwards_explicit_credential_mode(self):
-        from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
+        from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
 
         expected = ResolvedLiteLLMCredentials(params={"api_key": "sk-byo"}, billing_scope_kind="byo")
         mock_service = MagicMock()

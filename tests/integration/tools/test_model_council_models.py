@@ -32,10 +32,11 @@ from framework.first_party.model_council.personas import COUNCIL_ROSTER
 from framework.first_party.model_council.tool import model_council
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
+from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware

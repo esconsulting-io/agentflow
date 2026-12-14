@@ -38,16 +38,16 @@ from framework.llm.providers.embeddings import aembedding_with_exact_provider_re
 from framework.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend
 from framework.llm.retry_manager import RetryManager, RetryStrategy
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.usage_helpers import embedding_input_cost_per_token
-from framework.logging.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.security.redaction import exception_log_data
-from framework.services.tenant_llm_service import (
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import (
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,
     validate_tenant_embedding_model,
 )
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.llm.usage_helpers import embedding_input_cost_per_token
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
+from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 
 logger = get_logger()

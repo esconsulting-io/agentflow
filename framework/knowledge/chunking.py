@@ -33,8 +33,8 @@ from framework.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL_REVISION,
 )
 from framework.knowledge.document import Document
-from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.metadata_extractor import DocumentMetadata
+from framework.knowledge_errors import ChunkingError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens, fixed_tokenizer

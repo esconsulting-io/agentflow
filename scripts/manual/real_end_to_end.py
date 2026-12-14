@@ -48,6 +48,7 @@ from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
+from framework.services.tenant_llm_service import install_model_resolution
 from framework.utils.service_registry import ServiceRegistry
 
 load_dotenv()
@@ -688,5 +689,6 @@ async def main():
 
 
 if __name__ == "__main__":
+    install_model_resolution()
     success = asyncio.run(main())
     sys.exit(0 if success else 1)

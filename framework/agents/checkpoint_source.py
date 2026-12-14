@@ -15,7 +15,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.history_rebuilder import rebuild_in_session
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import (
     MemoryCheckpoint,
@@ -26,6 +25,7 @@ from framework.agents.memory_checkpoint import (
 )
 from framework.artifacts.json_contract import json_values_equal
 from framework.citations.egress import expand_owned_citation_messages
+from framework.conversations.history_rebuilder import rebuild_in_session
 from framework.database._root_memory_checkpoint_source import (
     CHECKPOINT_SOURCE_ATTEMPTS,
     checkpoint_source_inputs_unverifiable,

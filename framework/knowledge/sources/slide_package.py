@@ -23,7 +23,7 @@ from framework.document_parsing.office_package import (
     OfficePackageError,
     validate_package_directory as validate_office_package_directory,
 )
-from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.document_parsing.slide_errors import SlidePreparationError
 
 CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 MAX_PACKAGE_BYTES = MAX_EXPANDED_PACKAGE_BYTES

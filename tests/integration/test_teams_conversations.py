@@ -67,8 +67,8 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
     import sqlalchemy as sa
 
     from app.job_runtimes import register_app_job_runtimes
-    from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.agents.shared_registry import set_agent_registry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.database.migration_models import BatchJob, TeamsBot
     from framework.teams.identity import teams_bot_identity, teams_member_identity
     from framework.teams.jobs import TeamsTurnJob, process_teams_turn_job, queue_teams_turn

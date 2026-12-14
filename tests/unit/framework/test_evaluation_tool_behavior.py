@@ -8,7 +8,7 @@ import pytest
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash, validate_tool_mock
 from framework.execution.runtime_context import RuntimeContext
-from framework.mcp.runtime_tool import McpTool
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.unit.framework.test_mcp_runtime import _config

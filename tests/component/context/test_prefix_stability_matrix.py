@@ -68,22 +68,28 @@ import pytest
 
 from app.endpoints.chat_message_persistence import _build_persisted_turn_input
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._turn_budget_note import build_turn_budget_note
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.history_rebuilder import (
-    _HistoryRebuilder,
-    build_sub_agent_scoped_history,
-    stamp_user_message,
-)
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.tool_executor import _with_replay_stable_arguments
+from framework.context.message_roles import (
+    INJECTED_CONTINUATION_KEY,
+    USER_TURN_STARTED_AT_KEY,
+    MessageRole,
+    normalize_role,
+)
 from framework.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
     extract_turn_input_content,
+)
+from framework.conversations import history_rebuilder as history_rebuilder_module
+from framework.conversations.history_rebuilder import (
+    _HistoryRebuilder,
+    build_sub_agent_scoped_history,
+    stamp_user_message,
 )
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -105,12 +111,6 @@ from framework.llm._prompt_cache import (
 from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
-from framework.models.enums import (
-    INJECTED_CONTINUATION_KEY,
-    USER_TURN_STARTED_AT_KEY,
-    MessageRole,
-    normalize_role,
-)
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.models.turn_budget import TurnBudget
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME

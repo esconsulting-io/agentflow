@@ -13,11 +13,11 @@ from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
-from framework.services.tenant_llm_service import ResolvedTenantModel
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.approval_artifacts import install_approval_artifact_store

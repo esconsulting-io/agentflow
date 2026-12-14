@@ -40,12 +40,12 @@ from framework.execution.request_lock import RequestLockUnavailable
 from framework.knowledge.upload_staging import UploadValidationError
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
-from framework.tenant_model_policy import TenantModelPolicyError
 from main import app
 
 _RESETS_AT = datetime.now(UTC) + timedelta(days=3)

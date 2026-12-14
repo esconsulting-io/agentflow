@@ -24,10 +24,10 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent import Agent
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_status, parse_job_metadata
 from framework.batch.processor import process_tool_job
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext

@@ -76,6 +76,15 @@ class IndexingError(KnowledgeBaseError):
         self.document_count = document_count
 
 
+class ZipExtractionError(Exception):
+    """Archive validation failed before or during safe extraction."""
+
+    def __init__(self, detail: str, *, status_code: int = 400):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
 class ChunkingError(KnowledgeBaseError):
     """Exception raised when document chunking fails."""
 

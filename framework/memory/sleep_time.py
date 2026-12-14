@@ -36,6 +36,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, cap
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.tenant_resolution import resolve_task_model
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import (
@@ -73,7 +74,6 @@ from framework.memory.prompt_memory import MemoryScopePartition
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
-from framework.services.tenant_llm_service import resolve_task_model
 from framework.settings.reader import SettingsReader
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none

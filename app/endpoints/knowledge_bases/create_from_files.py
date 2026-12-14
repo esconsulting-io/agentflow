@@ -59,7 +59,6 @@ from framework.knowledge.upload_staging import (
     MAX_ZIP_COMPRESSION_RATIO,
     SUPPORTED_FILE_TYPES,
     UploadValidationError,
-    ZipExtractionError,
     determine_source_type,
     resolve_kb_upload_dir,
     safe_extract_zip,
@@ -67,7 +66,9 @@ from framework.knowledge.upload_staging import (
     save_uploaded_files,
     validate_uploaded_files,
 )
+from framework.knowledge_errors import ZipExtractionError
 from framework.llm.litellm_service import LLMRateLimitExceeded
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
@@ -75,7 +76,6 @@ from framework.security.redaction import exception_log_data, redact_text
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.resource_drafts import ResourceDraftAlreadyCreated
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 MAX_ARCHIVE_BYTES = 25 * 1024 * 1024

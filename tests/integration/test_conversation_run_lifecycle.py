@@ -259,7 +259,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from app.endpoints import direct_runs
     from app.endpoints.shared import SubAgentCallRequest
     from framework.agents import shared_registry
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
     from framework.database.job_control.root_turn_authority import current_root_turn

@@ -15,6 +15,7 @@ import os
 
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext
+from framework.services.tenant_llm_service import install_model_resolution
 
 
 async def _collect_text(service: LiteLLMService, *, model: str, call_id: str) -> tuple[str, dict]:
@@ -106,4 +107,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    install_model_resolution()
     asyncio.run(main())

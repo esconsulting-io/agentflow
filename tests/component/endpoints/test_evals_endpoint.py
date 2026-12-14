@@ -40,11 +40,11 @@ from framework.llm.model_registry import (
     get_model_spec,
 )
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import EvaluationJudgeAttemptUpdate, EvaluationQuestionInput
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.cancellation import cancel_call, wait_for_call_inactive
+from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -51,12 +52,11 @@ from framework.guardrails.settlement import (
     finalize_unapplied_block,
     renew_block_application,
 )
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

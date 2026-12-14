@@ -16,7 +16,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_website_crawl_config,
 )
-from framework.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:
@@ -99,7 +99,7 @@ async def test_embedding_model_validation_rejects_whitespace_without_policy_look
 ) -> None:
     validator = AsyncMock()
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.validate_tenant_embedding_model",
+        "framework.llm.tenant_resolution.validate_tenant_embedding_model",
         validator,
     )
     monkeypatch.setattr(
@@ -121,7 +121,7 @@ async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
     validator = AsyncMock(side_effect=TenantModelPolicyError("model unavailable"))
     with (
         patch(
-            "framework.services.tenant_llm_service.validate_tenant_embedding_model",
+            "framework.llm.tenant_resolution.validate_tenant_embedding_model",
             validator,
         ),
         patch(

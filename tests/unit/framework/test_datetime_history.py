@@ -23,12 +23,12 @@ import pytest
 from app.endpoints import chat_message_persistence
 from framework import conversation_part_store
 from framework.agents._prompt_mixin import PromptMixin
-from framework.agents.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
+from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import SEQ_KEY
-from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 
 
 class _MixinHost(PromptMixin):
@@ -45,7 +45,7 @@ class _MixinHost(PromptMixin):
 
 def _make_rebuilder_instance(parts: list[ConversationPartData]):
     """Import here to avoid triggering DB imports at module load."""
-    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     return _HistoryRebuilder(conversation_id=parts[0].conversation_id, parent_call_id=None, all_parts=parts)
 
@@ -206,7 +206,7 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
 
 def _stamped_user_messages_for_one_part(started_at, content="look this up"):
     """Render the same user part through all three history producers."""
-    from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+    from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
 
     part = ConversationPartData(
         id=str(uuid4()),

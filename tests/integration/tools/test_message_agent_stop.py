@@ -26,13 +26,13 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import agent as agent_module, message_queue
+from framework.agents import agent as agent_module, message_delivery, message_queue
 from framework.batch import subtree_cancellation
 from framework.batch.job_cancellation import cancel_processing_sub_agent
 from framework.cancellation import cancel_call
 from framework.database.connection import get_async_session
 from framework.models.executable import EventType
-from framework.services import agent_message_service, root_agent_follow_up_service
+from framework.services import root_agent_follow_up_service
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -150,7 +150,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
     if stop_job == "late":
         monkeypatch.setattr(subtree_cancellation, "cancel_background_descendants", late_fence)
 
-    real_run = agent_message_service.run_internal_wake_job
+    real_run = message_delivery.run_internal_wake_job
 
     async def run_attempt(**kwargs: Any) -> None:
         try:
@@ -161,10 +161,10 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
             if stopped.is_set():
                 attempt_done.set()
 
-    monkeypatch.setattr(agent_message_service, "run_internal_wake_job", run_attempt)
+    monkeypatch.setattr(message_delivery, "run_internal_wake_job", run_attempt)
 
     if stop_at == "before_prepare":
-        real_check = agent_message_service.require_background_source_not_stopped
+        real_check = message_delivery.require_background_source_not_stopped
 
         async def check_after_stop(*args: Any, **kwargs: Any) -> None:
             if not stopped.is_set():
@@ -172,7 +172,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
                 await asyncio.create_task(stop_child())
             await real_check(*args, **kwargs)
 
-        monkeypatch.setattr(agent_message_service, "require_background_source_not_stopped", check_after_stop)
+        monkeypatch.setattr(message_delivery, "require_background_source_not_stopped", check_after_stop)
     elif stop_at == "hand_off":
         real_yield = agent_module.yield_to_foreground
 

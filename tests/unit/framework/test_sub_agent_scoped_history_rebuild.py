@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.history_rebuilder import (
+from framework.agents.hydration_retention import stale_tool_results
+from framework.context.system_context import system_event_block
+from framework.conversations.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
     build_sub_agent_scoped_history,
 )
-from framework.agents.hydration_retention import stale_tool_results
-from framework.context.system_context import system_event_block
 from framework.database.base import ConversationPartData
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
@@ -458,7 +458,7 @@ def test_main_rebuilder_carries_reasoning_items_only_when_the_row_persisted_them
     payload on the turn's first tool_request row lands on the rebuilt
     assistant message ahead of its tool results, and nothing lands when the row
     carried none."""
-    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     tool_part = ConversationPartData(
         conversation_id="conv_main",
@@ -516,7 +516,7 @@ def test_rebuild_restores_thought_signatures_per_tool_call():
 
 
 def test_main_rebuilder_restores_thought_signatures_per_tool_call():
-    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     def _part(call_id: str, extra_metadata: dict) -> ConversationPartData:
         return ConversationPartData(
@@ -548,8 +548,8 @@ def test_rebuild_marks_injected_parent_continuation_user_message():
     """A durably-replayed parent-agent continuation must carry the
     hydration-retention marker so the eviction sweep does not treat it as a
     fresh user turn (matching the live-injected dict)."""
-    from framework.agents.history_rebuilder import _HistoryRebuilder
-    from framework.models.enums import INJECTED_CONTINUATION_KEY
+    from framework.context.message_roles import INJECTED_CONTINUATION_KEY
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     injected = ConversationPartData(
         id="inject_1",
@@ -694,7 +694,7 @@ def _root_tool_response_part(
 
 
 def _rebuild_root(parts: list[ConversationPartData]) -> list[dict]:
-    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     rb = _HistoryRebuilder(conversation_id=CONV, parent_call_id=None, all_parts=parts)
     return rb.run()
@@ -724,7 +724,7 @@ _SCOPES = {
 
 
 def test_sub_agent_rebuilder_filters_hidden_compaction_context_marker():
-    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.conversations.history_rebuilder import _HistoryRebuilder
 
     parts = [
         _user_part(1, "sub-agent question"),
@@ -1009,7 +1009,7 @@ def test_root_and_sub_agent_scopes_assemble_identical_turns():
 def test_interrupted_tool_placeholder_identical_across_scopes():
     """A tool_request with no matching tool_response yields the same informative
     placeholder content in both the root and sub-agent scopes."""
-    from framework.agents.history_rebuilder import _INTERRUPTED_TOOL_PLACEHOLDER
+    from framework.conversations.history_rebuilder import _INTERRUPTED_TOOL_PLACEHOLDER
 
     root_parts = [
         _root_user_part(1, "do A"),
@@ -1311,7 +1311,7 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
     """A large sub-agent tool result must be size-bounded on rebuild exactly as
     the live ``ToolExecutor`` bounds it — a plain ``json.dumps`` would replay a
     full-size result the model never saw live."""
-    from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
+    from framework.conversations.result_bounding import STORED_RESULT_MAX_CHARS
 
     huge = "x" * (STORED_RESULT_MAX_CHARS * 3)
     parts = [

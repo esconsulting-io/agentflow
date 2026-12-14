@@ -23,9 +23,9 @@ from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import get_available_guardrail_model_ids
 from framework.plugins.budget_context import BudgetContext, BudgetSubject, budget_context_scope
-from framework.services.tenant_llm_service import get_available_guardrail_model_ids
-from framework.tenant_model_policy import TenantModelPolicy
 
 TENANT = "probe-funding-tenant"
 MODEL = "openai/gpt-5.4-mini"

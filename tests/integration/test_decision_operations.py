@@ -17,7 +17,7 @@ from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture

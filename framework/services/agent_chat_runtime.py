@@ -34,12 +34,8 @@ from framework.execution_contract import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.events import is_nonblocking_question_content
-from framework.models.executable import (
-    USER_INTERACTION_EVENT_TYPES,
-    Event,
-    EventType,
-)
+from framework.models.events import USER_INTERACTION_EVENT_TYPES, is_nonblocking_question_content
+from framework.models.executable import Event, EventType
 from framework.models.question_models import QuestionPermissionError
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span

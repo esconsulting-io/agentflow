@@ -9,6 +9,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from framework.context.message_roles import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.database.base import PromptBlockDefinition
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.execution.mcp_runtime_cache import CacheKey, McpRuntimeCache
@@ -16,7 +17,6 @@ from framework.execution_contract import ToolOperation
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.memory_policy import MemoryPolicy
 from framework.models.approval_models import ToolApprovalEvidence
-from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.plugins.budget_context import BudgetContext
@@ -27,7 +27,7 @@ from framework.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
     from framework.connections.runtime import ToolConnections
-    from framework.integrations.oauth_continuation import _OAuthContinuationAuthority
+    from framework.execution.oauth_continuation import _OAuthContinuationAuthority
 
 
 class AgentInvocationMode(StrEnum):

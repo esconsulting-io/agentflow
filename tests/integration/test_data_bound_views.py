@@ -45,8 +45,6 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
-from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.history_rebuilder import invalidate_history_caches
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT, validate_html_canvas_document
 from framework.artifacts.markers import iter_artifact_markers
@@ -56,8 +54,10 @@ from framework.artifacts.specs import ArtifactContentValidationError
 from framework.attachments.docx_export import markdown_to_docx, render_report_docx
 from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
 from framework.attachments.pdf_export import prepare_report_pdf, render_report_pdf
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import current_auth_principal, set_tenant_context
+from framework.conversations.history_rebuilder import invalidate_history_caches
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore

@@ -30,9 +30,9 @@ from framework.llm.providers.chat import ChatRequest, with_json_object_instructi
 from framework.llm.providers.errors import ProviderRequestError, ProviderRequestNotSent
 from framework.llm.providers.litellm_transport import configure_transport
 from framework.llm.task_executor import build_message_builder
+from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
 from framework.llm.utils import extract_provider, parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
 from framework.utils.http_client import create_http_client
 
 logger = get_logger()
@@ -1382,3 +1382,43 @@ __all__ = [
     "validate_provider_batch_model",
     "validate_provider_batch_request",
 ]
+
+
+def _provider_batch_item_count(provider_metadata: dict[str, Any]) -> int | None:
+    raw_count = provider_metadata.get("item_count")
+    return raw_count if type(raw_count) is int and raw_count >= 0 else None
+
+
+def _validate_provider_item_results(
+    job_id: str,
+    item_results: list[dict[str, Any]],
+    expected_count: int | None,
+    *,
+    require_complete: bool = True,
+) -> None:
+    seen_indexes: set[int] = set()
+    for result in item_results:
+        if not isinstance(result, dict):
+            raise ProviderBatchError(f"Provider batch {job_id} returned a malformed item result")
+        index = result.get("index")
+        if not isinstance(index, int) or index < 0:
+            raise ProviderBatchError(f"Provider batch {job_id} returned invalid item index {index!r}")
+        if type(result.get("success")) is not bool:
+            raise ProviderBatchError(f"Provider batch {job_id} returned invalid success state for item {index}")
+        if expected_count is not None and index >= expected_count:
+            raise ProviderBatchError(
+                f"Provider batch {job_id} returned item index {index} outside expected range 0-{expected_count - 1}"
+            )
+        if index in seen_indexes:
+            raise ProviderBatchError(f"Provider batch {job_id} returned duplicate item index {index}")
+        seen_indexes.add(index)
+
+    if not require_complete or expected_count is None or len(seen_indexes) == expected_count:
+        return
+
+    missing = sorted(set(range(expected_count)) - seen_indexes)
+    sample = missing[:10]
+    suffix = "" if len(missing) <= len(sample) else f" and {len(missing) - len(sample)} more"
+    raise ProviderBatchError(
+        f"Provider batch {job_id} returned incomplete item results; missing indexes: {sample}{suffix}"
+    )

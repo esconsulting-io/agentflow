@@ -10,8 +10,8 @@ import pytest
 from app.endpoints import llm
 from app.middleware.auth0_middleware import get_current_principal
 from framework.llm.provider_model_access import ProviderModelAccess
+from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
-from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -33,7 +33,7 @@ async def test_rerank_picker_returns_actual_tenant_availability_without_bedrock_
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(llm, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_provider_model_access",
+        "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={MODEL: ProviderModelAccess(accessible=True)}),
     )
     app = FastAPI()

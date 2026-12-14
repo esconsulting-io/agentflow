@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.agents import configuration_service as agent_configuration_service
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.base import DatabaseConfig
 from framework.database.connection import require_current_tenant, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
@@ -22,7 +23,6 @@ from framework.services import tenant_llm_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
-from framework.tools.tenant_registry import TenantToolState
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -42,7 +42,7 @@ async def model_access_database(owned_database_url, monkeypatch):
         db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
         db.async_session_factory = factory
         import_tool_modules()
-        await TenantToolState().sync_system_tools_to_db(db)
+        await create_tenant_tool_state().sync_system_tools_to_db(db)
         service = TenantLLMService()
 
         @contextlib.asynccontextmanager

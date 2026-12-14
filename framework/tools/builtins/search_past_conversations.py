@@ -10,12 +10,12 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
-from framework.agents.conversation_records import (
+from framework.conversations import recall
+from framework.conversations.conversation_records import (
     MAX_CONTEXT_CHARS,
     log_recall_failure,
     render_conversation_recall,
 )
-from framework.conversations import recall
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER

@@ -20,6 +20,7 @@ from framework.database.connection import close_database, tenant_context
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.outbox_service import drain_outbox, enqueue_outbox
+from framework.services.tenant_llm_service import install_model_resolution
 from framework.workers.outbox_handlers import register_default_outbox_handlers
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
@@ -143,6 +144,7 @@ def main() -> None:
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--payload", type=Path)
     args = parser.parse_args()
+    install_model_resolution()
     asyncio.run(_run(args.action, args.tenant, args.payload))
 
 

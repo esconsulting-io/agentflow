@@ -27,12 +27,12 @@ from framework.context.tool_context import service_principal_context
 from framework.database.base import MemoryEmbeddingModelChanged
 from framework.database.connection import get_database
 from framework.database.job_control.job_claim import BatchJobClaimLost
+from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
 from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
 from framework.memory.store import MemoryStore
 from framework.security.redaction import redact_text
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

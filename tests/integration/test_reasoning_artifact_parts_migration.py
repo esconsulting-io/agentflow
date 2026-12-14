@@ -13,7 +13,7 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.history_rebuilder import _HistoryRebuilder
+from framework.conversations.history_rebuilder import _HistoryRebuilder
 from framework.database.base import ConversationPartData
 from framework.llm.litellm_service import _fence_reasoning_artifacts, reasoning_tools_digest
 from framework.llm.providers.responses import messages_to_responses_input

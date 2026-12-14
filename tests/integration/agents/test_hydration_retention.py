@@ -20,7 +20,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework import tool
-from framework.agents import history_rebuilder
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import (
     EVICTION_MIN_REMOVED_TOKENS,
@@ -36,15 +35,18 @@ from framework.billing import (
     usage_recording,
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.budget import BudgetContext
 from framework.budget.funder_delivery import fence_from_row
+from framework.context.message_roles import MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.conversations import history_rebuilder
+from framework.conversations.result_bounding import tool_result_budget_tokens
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service as llm
 from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
-from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
 from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
@@ -57,9 +59,7 @@ import framework.tools.builtins.read_conversation  # noqa: F401
 import framework.tools.builtins.search_current_conversation  # noqa: F401
 import framework.tools.builtins.search_past_conversations  # noqa: F401
 from framework.tools.registry import tool_registry
-from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.datetime_utils import utc_now_aware
@@ -366,7 +366,7 @@ def test_injected_continuation_does_not_age_hydration():
     """A parent-agent continuation injected mid-task is stamped with the
     internal marker; it must not count as a fresh user turn against the
     sub-agent's own working tool results."""
-    from framework.models.enums import INJECTED_CONTINUATION_KEY
+    from framework.context.message_roles import INJECTED_CONTINUATION_KEY
 
     call_id = "call_inject"
     history = [
@@ -1293,7 +1293,7 @@ def _install_tenant_user_tool(tenant_id: str, tool_obj: Tool) -> None:
     the per-tenant lazy-load runs."""
     state = tool_registry._tenant_states.get(tenant_id)
     if state is None:
-        state = TenantToolState()
+        state = create_tenant_tool_state()
         tool_registry._tenant_states[tenant_id] = state
     state._user_tools[tool_obj.name] = tool_obj
 

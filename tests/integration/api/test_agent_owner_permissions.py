@@ -19,8 +19,8 @@ from sqlalchemy import text
 
 from agents.research_agent import ResearchAgent
 from app.asgi import app
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.content_catalog_store import ContentCatalogStore

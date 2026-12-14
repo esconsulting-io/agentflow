@@ -12,8 +12,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.agents import background_delivery
 from framework.agents.artifact_follow_up import trigger_artifact_action_follow_up
 from framework.batch import job_store
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
@@ -22,7 +24,6 @@ from framework.outbox_service import enqueue_outbox
 from framework.services import background_follow_up_jobs
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.settings_service import SettingsService
-from framework.tools.tenant_registry import tenant_tools
 from tests.integration.test_background_completion_follow_up_recovery import (
     poll_then_crash,
     recover_dead_claim,
@@ -115,14 +116,14 @@ async def test_background_completion_follow_up_uses_the_users_current_memory_swi
     snapshot (memory on) after the user turned memory off, treats an evaluation conversation's memory as on, or drops
     memory although the user's switch is on."""
     state = completion_intent
-    resolve_goal = background_follow_up_jobs.load_goal_follow_up_context
+    resolve_goal = background_delivery.load_goal_follow_up_context
 
     async def resolve_goal_as_actor(**kwargs):
         # A shared conversation's goal creator may differ from this completion's actor. Consent follows the actor.
         assert kwargs["run_user_id"] == state.owner
         return await resolve_goal(**kwargs)
 
-    monkeypatch.setattr(background_follow_up_jobs, "load_goal_follow_up_context", resolve_goal_as_actor)
+    monkeypatch.setattr(background_delivery, "load_goal_follow_up_context", resolve_goal_as_actor)
     child_config = (await job_store.get_status(state.source_id))["metadata"]["config"]
     assert child_config["request_context"]["memory_enabled"] is True
     await _assign_recall_memory(state.agent_id)

@@ -35,7 +35,6 @@ from framework.mcp.credentials import (
     validate_mcp_header_map,
 )
 from framework.mcp.notifications import McpServiceError
-from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService, _row_to_server
 from framework.mcp_contract import (
     McpServerRecord,
@@ -51,6 +50,7 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.models.tool_data import ToolData
 from framework.security.url_safety import UnsafeUrlError
 from framework.services.approval_manager import get_approval_manager
+from framework.tools.mcp_runtime import McpTool
 from framework.tools.persistence import _validate_tool_runtime_contract
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
@@ -2469,8 +2469,8 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        from framework.mcp import runtime_tool as runtime_module
         from framework.models.executable import ExecutionContext
+        from framework.tools import mcp_runtime as runtime_module
 
         result = {"content": [], "structuredContent": None, "isError": False}
         fake_client = _FakeMcpClient(result)
@@ -2840,7 +2840,7 @@ async def test_direct_mcp_tool_request_owns_a_deadline_around_server_lookup(monk
 
 
 async def test_direct_mcp_server_request_deadline_includes_credential_resolution(monkeypatch):
-    from framework.mcp.runtime_tool import McpServerRequestError, request_mcp_server
+    from framework.tools.mcp_runtime import McpServerRequestError, request_mcp_server
 
     async def blocked(**_kwargs):
         await asyncio.Event().wait()

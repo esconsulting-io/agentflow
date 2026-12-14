@@ -12,8 +12,8 @@ from typing import Any
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.labeling_templates import LABELING_TEMPLATES
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()

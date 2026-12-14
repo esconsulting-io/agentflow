@@ -12,6 +12,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import conversation_summary_event
+from framework.execution.trace_phases import TracePhaseRecorder
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import (
@@ -19,7 +20,6 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
 )
 from framework.models.executable import ExecutionContext
-from framework.models.trace_phases import TracePhaseRecorder
 from framework.services.conversation_service import ConversationService
 
 
@@ -914,7 +914,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
     )
 
     monkeypatch.setattr(
-        "framework.agents.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens
+        "framework.conversations.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens
     )
 
     messages: list[dict[str, object]] = []

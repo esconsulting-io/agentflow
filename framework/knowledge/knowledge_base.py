@@ -49,7 +49,6 @@ from framework.knowledge.base import (
 from framework.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment.models import EnrichmentSchema
-from framework.knowledge.exceptions import IndexingError, SearchError
 from framework.knowledge.index_state import publish_rebuilt_index_state
 from framework.knowledge.kb_config import (
     REMOVED_SOURCE_TYPES,
@@ -86,14 +85,15 @@ from framework.knowledge.sources.file import FileKnowledgeSource
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
+from framework.knowledge_errors import IndexingError, SearchError
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.security.redaction import exception_log_data, redact_value
-from framework.services.tenant_llm_service import resolve_tenant_model, validate_tenant_embedding_model
 from framework.storage.source_keys import validate_kb_source_object_key
-from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.file_digest import file_sha256
 

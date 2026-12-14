@@ -33,7 +33,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm import model_registry
+from framework.llm import model_registry, tenant_resolution
 from framework.llm.council_models import WorkspaceDefaultCouncilModels
 from framework.llm.image_generation import ImageGenerationError
 from framework.llm.model_registry import (
@@ -43,22 +43,20 @@ from framework.llm.model_registry import (
     validate_json_schema_model_id,
 )
 from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
+from framework.llm.tenant_model_policy import TenantModelPolicyError
+from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
 from framework.services import tenant_llm_service
 from framework.services.image_generation_service import enabled_image_generation_models, resolve_image_generation_model
-from framework.services.tenant_llm_service import (
-    chat_model_waterfall,
-    resolve_model_access_availability,
-    resolve_tenant_model,
-)
-from framework.tenant_model_policy import TenantModelPolicyError
+from framework.services.tenant_llm_service import resolve_model_access_availability
+from framework.tool_catalog import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
 from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.services.tenant_llm_service import ResolvedTenantModel
-    from framework.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from framework.llm.tenant_resolution import ResolvedTenantModel
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
 
@@ -80,8 +78,6 @@ class ArgumentOwner(Protocol):
     def validate_argument_value(self, name: str, value: Any) -> Any: ...
 
 
-LOCKED_ARGUMENTS_KEY = "locked_arguments"
-BOUND_ARGUMENTS_KEY = "bound_arguments"
 # Framework-owned call fields; a workspace never fixes or binds them.
 UNLOCKABLE_ARGUMENT_NAMES: frozenset[str] = frozenset({"blocking", "runtime"})
 
@@ -578,7 +574,7 @@ async def chat_model_choices() -> ChatModelChoices:
         and resolve_model_access_availability(model).available
     }
     if tenant_id and accepted:
-        access = await tenant_llm_service.resolve_provider_model_access(
+        access = await tenant_resolution.resolve_provider_model_access(
             tenant_id=tenant_id, model_ids=sorted(accepted), credential_mode=policy.mode, cached_only=True
         )
         accepted -= {model for model, entry in access.items() if entry.accessible is False}

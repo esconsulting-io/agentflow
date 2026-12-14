@@ -678,7 +678,7 @@ class TestGetRequestSnapshotReadPath:
             # An intentionally-broken rebuilder that drops the user turn must flip the
             # stored capture-time verdict to False (real drift), independent of the
             # read-path re-check.
-            import framework.agents.history_rebuilder as history_rebuilder
+            import framework.conversations.history_rebuilder as history_rebuilder
 
             async def _broken_rebuild(conversation_id, *args, **kwargs):
                 return []  # drops every turn
@@ -712,7 +712,7 @@ class TestGetRequestSnapshotReadPath:
             # The rebuild reproduces the sent history at capture (verdict True), but by
             # read time the conversation has advanced, so the read-path re-check differs.
             # That is benign advancement, not drift.
-            import framework.agents.history_rebuilder as history_rebuilder
+            import framework.conversations.history_rebuilder as history_rebuilder
 
             sent_history = [{"role": "user", "content": "q1"}]
             advanced_history = [

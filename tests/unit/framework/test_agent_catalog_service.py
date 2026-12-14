@@ -11,10 +11,10 @@ from app.endpoints import agents
 from app.endpoints.agents import AgentSummary
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents import catalog
-import framework.agents.database_registry as registry_module
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
+import framework.bootstrap.database_registry as registry_module
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 from framework.catalog import agent_catalog_service
 from framework.models.agent_models import AgentConfig

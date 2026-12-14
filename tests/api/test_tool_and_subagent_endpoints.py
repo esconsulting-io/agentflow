@@ -251,7 +251,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
+    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
         "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
@@ -754,7 +754,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
     )
-    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
+    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
         sub_agent_start_service,
         "resolve_requested_agent_knowledge_base_scope",
@@ -3568,7 +3568,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints.ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         AsyncMock(return_value=[]),
     )
 
@@ -3633,7 +3633,7 @@ async def test_chat_refuses_corrupt_history_before_provider_dispatch(test_regist
     )
 
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -3760,7 +3760,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         _msg[SEQ_KEY] = _i + 1
     rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -3884,7 +3884,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         _msg[SEQ_KEY] = _i + 1
     rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -4022,7 +4022,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     )
     monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
     monkeypatch.setattr(
-        "framework.agents.history_rebuilder.rebuild",
+        "framework.conversations.history_rebuilder.rebuild",
         AsyncMock(return_value=[]),
     )
 

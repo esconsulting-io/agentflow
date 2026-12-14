@@ -41,9 +41,9 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents import shared_registry
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_database, tenant_context

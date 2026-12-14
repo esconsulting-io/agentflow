@@ -200,8 +200,7 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     from app import agent_start_service as execution
     from app.endpoints import shared
     from app.middleware.auth0_middleware import get_current_principal, get_current_user
-    from framework.agents import database_registry
-    from framework.bootstrap import tenant_bootstrap
+    from framework.bootstrap import database_registry, tenant_bootstrap
     from framework.execution import request_lock
     from framework.streaming import capacity
     from tests.fixtures.principals import authenticated_principal_fixture

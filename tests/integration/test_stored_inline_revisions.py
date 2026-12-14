@@ -15,8 +15,8 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints.conversation_views import _build_timeline_from_parts
-from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_marker_store import ConversationMarkerStore

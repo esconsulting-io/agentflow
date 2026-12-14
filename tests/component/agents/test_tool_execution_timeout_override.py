@@ -13,8 +13,8 @@ import pytest
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.services.tenant_llm_service import ResolvedTenantModel
-from framework.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy

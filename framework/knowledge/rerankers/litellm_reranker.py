@@ -29,7 +29,7 @@ from framework.billing.usage_recording import (
 )
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
-from framework.knowledge.exceptions import VectorDBError
+from framework.knowledge_errors import VectorDBError
 from framework.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,
@@ -37,9 +37,9 @@ from framework.llm.litellm_service import (
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.providers.litellm_transport import send_rerank
+from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
 from framework.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.async_tasks import await_cancellation_safe
 

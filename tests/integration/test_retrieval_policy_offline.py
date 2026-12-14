@@ -16,7 +16,7 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import chat_preparation, execution, shared
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, tenant_context

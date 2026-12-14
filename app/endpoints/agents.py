@@ -105,6 +105,7 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.llm.tenant_llm_types import ResolvedAgentLlmConfig
+from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.memory_policy import MemoryPolicy
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
@@ -122,7 +123,6 @@ from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
-from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry

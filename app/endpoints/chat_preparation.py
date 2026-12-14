@@ -24,7 +24,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
-from framework.agents.conversation_records import format_conversation_recall_best_effort
 from framework.agents.conversation_system_prompts import (
     core_memory_withdrawal_revision,
     load_conversation_system_prompt,
@@ -56,6 +55,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context.turn_input import build_turn_input_artifact
+from framework.conversations.conversation_records import format_conversation_recall_best_effort
 from framework.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
@@ -86,6 +86,7 @@ from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_a
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.llm.message_seq import without_input_seq
+from framework.llm.tenant_resolution import resolve_vision_model
 from framework.logging import runtime_events
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
@@ -123,7 +124,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
-from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject

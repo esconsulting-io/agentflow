@@ -26,7 +26,7 @@ from app.endpoints import (
     shared as shared_endpoint,
 )
 from framework import conversation_part_store
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.prompt_store import PromptStore

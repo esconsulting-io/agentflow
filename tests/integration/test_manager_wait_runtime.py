@@ -371,7 +371,7 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     assert tree.capacity.active_count == 0
 
     # Retrying a durable notice accepts a continuation of the same recipient, never another child.
-    from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+    from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 
     child_id = next(iter(children))
     part_id = f"msg_bg_{child_id}"

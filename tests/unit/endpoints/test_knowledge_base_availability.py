@@ -9,7 +9,7 @@ import pytest
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import update
 from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
+from framework.knowledge_errors import KnowledgeBaseQuarantinedError
 from framework.services.agent_tool_requirements import RequiredToolError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

@@ -8,10 +8,10 @@ import docx as docx_lib
 import pytest
 
 from framework.knowledge.chunking import BaseChunker, ChunkingOverrides
-from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
+from framework.knowledge_errors import IndexingError
 
 
 def _chunking_overrides() -> ChunkingOverrides:

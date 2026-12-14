@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import history_rebuilder
-from framework.agents.history_rebuilder import serialize_tool_call_arguments
 from framework.context.tool_context import clear_context
+from framework.conversations import history_rebuilder
+from framework.conversations.history_rebuilder import serialize_tool_call_arguments
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Conversation, ConversationPart
 from framework.execution import runtime_partition

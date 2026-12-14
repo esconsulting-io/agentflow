@@ -13,13 +13,13 @@ from sqlalchemy import event, text
 from framework.artifacts.defaults import ArtifactDefault
 from framework.bootstrap.resource_catalog import sync_resource_defaults
 from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.tools.registry import CodeToolSnapshot, tool_registry
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
 
@@ -427,7 +427,7 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
     monkeypatch.setattr(
         "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
     )
-    await TenantToolState().sync_system_tools_to_db(db)
+    await create_tenant_tool_state().sync_system_tools_to_db(db)
     tool_registry.restore(
         CodeToolSnapshot(
             by_name={**system_tools.by_name, **tools},
@@ -448,7 +448,7 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:
-        state = TenantToolState()
+        state = create_tenant_tool_state()
         assert await state.sync_system_tools_to_db(db) == 600
         # A fixed set of reads and writes (including the real catalog's requirement checks) plus two statements
         # per 256-tool batch of the whole code catalog, however many tools it holds.

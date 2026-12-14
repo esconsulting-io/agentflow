@@ -12,8 +12,8 @@ from starlette.responses import StreamingResponse
 
 from app.endpoints.sse_event_shapes import conversation_stream_event
 from framework.context.tool_context import clear_context
+from framework.execution.trace_phases import TracePhase
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.models.trace_phases import TracePhase
 from framework.observability import metrics
 from framework.streaming import capacity, event_json, response as sse_response
 from framework.utils import serialization

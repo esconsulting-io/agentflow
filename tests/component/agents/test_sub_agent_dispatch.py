@@ -13,7 +13,6 @@ import pytest
 
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agents.agent import Agent
-from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
@@ -21,14 +20,15 @@ from framework.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,
 )
+from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import tool_call_from_request_part
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.call_overrides import LLMCallOverrides
-from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.usage_context import get_agent_id
 from framework.resource_catalog import RuntimeResourceCatalog

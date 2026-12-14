@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
+from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
@@ -194,22 +194,6 @@ async def _create_progress_run(
         origin_type=_TRIGGER_TYPE,
         execution_kind="background",
     )
-
-
-def goal_progress_follow_up_call_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
-    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
-    return f"goal_progress_{digest[:32]}"
-
-
-def goal_progress_follow_up_part_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
-    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
-    return f"msg_goalprogress_{digest[:32]}"
-
-
-def _goal_progress_follow_up_id_source(goal_id: str, version: int, reason_key: str | None) -> str:
-    if reason_key is None:
-        return f"{goal_id}:{version}"
-    return f"{goal_id}:{version}:{reason_key}"
 
 
 def goal_progress_follow_up_prompt(

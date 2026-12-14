@@ -27,16 +27,16 @@ from framework.agents._turn_budget_note import (
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import OperationCancelled
+from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.trace_phases import TracePhase, is_trace_phase_event
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.providers.errors import ProviderRateLimitError
 from framework.llm.response_formats import strict_json_schema
 from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
-from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.models.trace_phases import TracePhase, is_trace_phase_event
 from framework.models.turn_budget import TurnBudget
 from framework.services.llm_request_snapshot_service import _sends_a_window_no_root_rebuild_reproduces
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401

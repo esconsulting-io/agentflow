@@ -12,10 +12,10 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tool_draft_preview as preview, tools
-from framework.agents import history_rebuilder
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import get_auth_principal
+from framework.conversations import history_rebuilder
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database

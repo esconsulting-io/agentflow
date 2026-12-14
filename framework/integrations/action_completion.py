@@ -29,6 +29,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import action_request_id, parse_action_request_id
+from framework.integrations.failure_ledger import record_integration_success
 from framework.integrations.integration_follow_up_tasks import stop_local_integration_follow_up
 from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
 from framework.models.system_events import SystemEventKind
@@ -450,3 +451,13 @@ async def stop_integration_action(*, request_id: str, principal: AuthenticatedPr
         raise IntegrationActionConflict("Stop is recorded but cancellation delivery is temporarily unavailable")
     if run is not None and run.status in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
         await agent_chat_runtime.settle_conversation_run(run_id=run.id, status="cancelled")
+
+
+async def complete_connection_action(
+    session: AsyncSession, *, user_id: str, provider_id: str, flow_id: str, connection_id: str
+) -> None:
+    """Record successful authentication before settling the bound action."""
+    await record_integration_success(
+        session, user_id=user_id, entry_id=f"connection:{provider_id}", auth_succeeded=True
+    )
+    await complete_bound_oauth_action_in_session(session, flow_id=flow_id, user_id=user_id, connection_id=connection_id)

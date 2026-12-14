@@ -29,7 +29,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from agents.tool_defaults import get_system_agent_tool_defaults
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.web_model_view import build_web_search_model_view

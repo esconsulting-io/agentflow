@@ -39,6 +39,7 @@ import trafilatura
 from framework.context.usage import LLMUsageContext
 from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
 from framework.integrations import web_search_client
+from framework.llm import tenant_resolution
 from framework.llm.litellm_service import get_llm_service, get_tenant_id
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
@@ -53,7 +54,6 @@ from framework.security.url_safety import (
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
 )
-from framework.services import tenant_llm_service
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.http_client import create_http_session
 
@@ -1726,7 +1726,7 @@ async def _extract_profile_with_llm(
         user_content += "\n\nCSS design token hints:\n" + json.dumps(design_tokens.model_dump(), separators=(",", ":"))
 
     has_company_name_candidate = bool(company_information and company_information.company_name_candidate)
-    resolved = await tenant_llm_service.resolve_task_model("brand profile extraction", require_json_schema=True)
+    resolved = await tenant_resolution.resolve_task_model("brand profile extraction", require_json_schema=True)
     logger.info(
         "Requesting structured brand profile from LLM",
         event="website_to_brand.llm_extract.request",

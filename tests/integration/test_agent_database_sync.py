@@ -49,11 +49,11 @@ async def isolated_catalog_tenant(monkeypatch):
                 raise RuntimeError(
                     f"Refusing catalog bootstrap write: expected {tenant!r}, connected to {actual_database!r}"
                 )
+            from framework.bootstrap.tenant_tools import create_tenant_tool_state
             from framework.tools.discovery import import_tool_modules
-            from framework.tools.tenant_registry import TenantToolState
 
             import_tool_modules()
-            await TenantToolState().sync_system_tools_to_db(db)
+            await create_tenant_tool_state().sync_system_tools_to_db(db)
             yield tenant
     finally:
         if created:

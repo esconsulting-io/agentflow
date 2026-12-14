@@ -10,11 +10,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.llm.response_formats import validate_response_format
 from framework.logging.enhanced_logger import get_logger
-from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 

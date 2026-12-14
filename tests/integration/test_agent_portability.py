@@ -20,9 +20,9 @@ from app.endpoints import (
     tools,
 )
 from app.middleware.auth0_middleware import get_current_principal
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, tenant_context

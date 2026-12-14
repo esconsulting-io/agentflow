@@ -1,8 +1,8 @@
 """Invalidate the affected runtime caches after a committed catalog mutation."""
 
 from collections.abc import Callable
+from typing import Protocol
 
-from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -12,12 +12,16 @@ from framework.tools.registry import GlobalToolRegistry
 logger = get_logger()
 
 
+class _AgentCache(Protocol):
+    async def invalidate_cache(self, agent_id: str | None, /) -> None: ...
+
+
 async def invalidate_runtime_caches_after_commit(
     *agent_ids: str,
     tools: bool,
     operation: str,
     tool_state: GlobalToolRegistry,
-    registry_factory: Callable[[], DatabaseBackedRegistry],
+    registry_factory: Callable[[], _AgentCache],
 ) -> None:
     """Best-effort cache invalidation after an irreversible database commit."""
     unique_agent_ids = list(dict.fromkeys(agent_ids))

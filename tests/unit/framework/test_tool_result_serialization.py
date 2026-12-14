@@ -2,16 +2,13 @@ import json
 
 import pytest
 
+from framework.conversations import result_serialization
+from framework.conversations.result_bounding import STORED_RESULT_MAX_CHARS
+from framework.conversations.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.domain_errors import ToolResultContractError
 from framework.exceptions import ErrorInfo
 from framework.models.core_models import ToolResponse
-from framework.tools import result_serialization
-from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
-from framework.tools.result_serialization import (
-    completed_without_output_tool_result,
-    tool_result_to_json_string,
-    validate_retrieval_source,
-)
+from framework.tools.result_serialization import tool_result_to_json_string
 
 
 def test_validate_retrieval_source_rejects_unknown_source():

@@ -15,6 +15,7 @@ from app.api_errors import ApiError
 from app.candidate_setup import require_unchanged_setup
 from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
 from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
+from app.evaluation_tool_behavior import validate_saved_tool_mocks
 from app.sub_agent_start_service import start_sub_agent
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
@@ -49,7 +50,6 @@ from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
-from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.utils.db_session import session_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject

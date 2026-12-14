@@ -13,8 +13,8 @@ from pptx.util import Inches
 import pytest
 
 from framework.document_parsing.pdf_render import RENDER_WIDTH
+from framework.document_parsing.slide_errors import SlidePreparationError
 from framework.knowledge.sources import slide_deck
-from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.sources.slide_package import prepare_render_package
 
 

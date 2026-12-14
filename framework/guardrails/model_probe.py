@@ -27,12 +27,12 @@ from framework.guardrails.parsing import (
     build_structured_guardrail_messages,
 )
 from framework.llm.model_registry import supports_json_schema_response_format
+from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import get_tenant_llm_service
 
 logger = get_logger()
 

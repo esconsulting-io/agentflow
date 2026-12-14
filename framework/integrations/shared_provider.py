@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from framework.integration_subject import SharedIntegrationSubject
+from framework.provider_catalog.grant_requirements import SharedIntegrationGrantRequirement
 from framework.utils.single_provider import SingleProviderRegistry
 
 
@@ -65,12 +66,6 @@ class SharedIntegrationGrantReason(StrEnum):
     SCOPE_MISSING = "scope_missing"
     POLICY_DENIED = "policy_denied"
     PROVIDER_DISABLED = "provider_disabled"
-
-
-@dataclass(frozen=True, slots=True)
-class SharedIntegrationGrantRequirement:
-    provider_id: str
-    capabilities: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)

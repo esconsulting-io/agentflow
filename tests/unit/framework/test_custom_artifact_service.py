@@ -9,9 +9,9 @@ import uuid
 import pytest
 
 from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
+from framework.conversations.result_bounding import dumps_tool_message
 from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.result_bounding import dumps_tool_message
 
 _SCORECARD_SOURCE = (
     "@surface renewal-scorecard catalog=basic\n\n"

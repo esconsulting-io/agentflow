@@ -19,9 +19,9 @@ from config.settings import (
 )
 from framework.agents.shared_registry import get_agent_registry
 from framework.database.connection import tenant_context
+from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import headers_for_credential
-from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpServerRecord
 from framework.security.redaction import redact_text

@@ -18,11 +18,11 @@ from app.endpoints.resource_drafts import router
 from app.middleware.auth0_middleware import get_current_user
 from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, Attachment, ConversationMarker
 from framework.services import resource_drafts
 from framework.services.conversation_service import ConversationService
-from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_kb_source_creation import pipeline as pipeline
@@ -85,7 +85,7 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
     }
     db = await get_database()
     from framework.agents import shared_registry
-    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.tools.discovery import import_tool_modules
 
     import_tool_modules()

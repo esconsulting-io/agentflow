@@ -14,6 +14,7 @@ from framework.billing.errors import ModelPricingMissingError
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
 from framework.execution.runtime_partition import PersonalScopePartition
+from framework.llm import tenant_resolution
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -21,7 +22,6 @@ from framework.maintenance_progress import OutcomeRecorder, WikiCurationOutcome,
 from framework.models.system_events import OpenWikiPageSystemEventAction, SystemEventKind
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
-from framework.services import tenant_llm_service
 from framework.services.system_events import write_system_event
 from framework.utils.service_registry import ServiceRegistry
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
@@ -207,7 +207,7 @@ async def _call_json_llm(
             on_provider_dispatch()
 
     with main_agent_usage_attribution():
-        resolved = await tenant_llm_service.resolve_task_model("wiki curation", require_json_schema=True)
+        resolved = await tenant_resolution.resolve_task_model("wiki curation", require_json_schema=True)
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=resolved.model,

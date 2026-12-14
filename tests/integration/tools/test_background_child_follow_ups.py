@@ -46,12 +46,13 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
     A delayed delivery worker must not invent new input after a foreground
     turn has already read the result and answered the user.
     """
+    from framework.agents import background_delivery
     from framework.services import background_follow_up_jobs
 
     child_finish = asyncio.Event()
     delivery_started = asyncio.Event()
     release_delivery = asyncio.Event()
-    route_to_manager = background_follow_up_jobs.deliver_to_delegated_manager
+    route_to_manager = background_delivery.deliver_to_delegated_manager
 
     async def delayed_delivery(*args, **kwargs):
         # The root has no delegating manager, so delivery next persists the completion receipt.
@@ -60,7 +61,7 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
         await release_delivery.wait()
         return delivered
 
-    monkeypatch.setattr(background_follow_up_jobs, "deliver_to_delegated_manager", delayed_delivery)
+    monkeypatch.setattr(background_delivery, "deliver_to_delegated_manager", delayed_delivery)
 
     async def script(call: ProviderCall) -> list[Any]:
         if call.agent != "MainAgent":

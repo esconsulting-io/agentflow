@@ -23,6 +23,7 @@ from framework.llm.reasoning import (
     agent_turn_reasoning,
     configured_llm_reasoning,
 )
+from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
 from framework.prompts.block_registry import prompt_block_registry
@@ -32,7 +33,6 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
 )
 from framework.security.redaction import is_sensitive_key, redact_text
-from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.json_types import JsonObject
 
 

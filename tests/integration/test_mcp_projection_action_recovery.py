@@ -8,11 +8,11 @@ import httpx2
 import pytest
 import sqlalchemy as sa
 
+from framework.bootstrap.tenant_tools import tenant_tools
 from framework.integrations.action_requests import parse_action_request_id
+from framework.integrations.mcp_projection_refresh import refresh_user_projection
 from framework.mcp import client as mcp_client
-from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
-from framework.tools.tenant_registry import tenant_tools
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration.test_integration_action_completion import card as card

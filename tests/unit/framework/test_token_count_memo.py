@@ -24,8 +24,8 @@ import pytest
 
 import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.history_rebuilder import stamp_user_message
-from framework.agents.hydration_retention import _build_stub
+from framework.conversations.eviction_stubs import _build_stub
+from framework.conversations.history_rebuilder import stamp_user_message
 from framework.llm.message_seq import SEQ_KEY
 
 ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
@@ -201,7 +201,7 @@ def tokenizer_calls(monkeypatch):
         return original(model=model, messages=messages, text=text, tools=tools)
 
     monkeypatch.setattr(conv_memory, "count_local_tokens", counting)
-    monkeypatch.setattr("framework.agents.message_tokens.count_local_tokens", counting)
+    monkeypatch.setattr("framework.conversations.message_tokens.count_local_tokens", counting)
     return log
 
 
@@ -331,8 +331,8 @@ async def test_native_replay_tokens_evict_oversized_tool_turn_and_recount_warm_m
 
     import litellm
 
-    from framework.agents.history_rebuilder import build_sub_agent_scoped_history
     from framework.agents.memory_checkpoint import SummaryRequest
+    from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
     from framework.llm.memory_config import MemoryConfig
     from framework.llm.reasoning import ReasoningReplayScope, reasoning_provenance
     from framework.llm.usage_helpers import count_local_tokens

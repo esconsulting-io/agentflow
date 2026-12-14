@@ -28,7 +28,7 @@ import hashlib
 import hmac
 import json
 import secrets
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 import uuid
 
 import httpx
@@ -53,8 +53,6 @@ from framework.connections.store import (
     save_user_oauth_connection,
 )
 from framework.database.connection import get_database, require_current_tenant
-from framework.integrations import action_completion
-from framework.integrations.failure_ledger import record_integration_success
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
 from framework.oauth.protocol import (
@@ -439,12 +437,21 @@ async def _fetch_account_identity(
     return _json_field(payload, identity.id_field), _json_field(payload, identity.label_field)
 
 
+class ConnectionCompletion(Protocol):
+    """Record the completed flow in the same transaction as the new connection."""
+
+    async def __call__(
+        self, session: AsyncSession, *, user_id: str, provider_id: str, flow_id: str, connection_id: str
+    ) -> None: ...
+
+
 async def complete_connection_flow(
     session: AsyncSession,
     *,
     state: str,
     code: str,
     user_id: str,
+    on_connected: ConnectionCompletion,
     http: httpx.AsyncClient | None = None,
 ) -> ConnectionRecord:
     """Exchange ``code`` for the member who started the flow and store the connection. Commits.
@@ -518,11 +525,8 @@ async def complete_connection_flow(
         },
     )
 
-    await record_integration_success(
-        session, user_id=consumed.user_id, entry_id=f"connection:{consumed.provider_id}", auth_succeeded=True
-    )
-    await action_completion.complete_bound_oauth_action_in_session(
-        session, flow_id=state, user_id=user_id, connection_id=record.id
+    await on_connected(
+        session, user_id=consumed.user_id, provider_id=consumed.provider_id, flow_id=state, connection_id=record.id
     )
     await session.commit()
     logger.info(

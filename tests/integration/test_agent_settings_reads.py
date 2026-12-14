@@ -18,7 +18,7 @@ from app.endpoints import (
 )
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.database.agent_assignment_store import AgentAssignmentStore

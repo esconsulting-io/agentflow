@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
@@ -26,7 +27,6 @@ from framework.tool_catalog import BASELINE_TOOL_LABELS
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.customer_toolkit_service import _archive_tool, _restore_tool
 from framework.tools.registry import tool_registry
-from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 
@@ -50,7 +50,7 @@ async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPat
     async def restore_catalog() -> None:
         database = await _make_database()
         try:
-            await TenantToolState().sync_system_tools_to_db(database)
+            await create_tenant_tool_state().sync_system_tools_to_db(database)
         finally:
             await database.close()
 
@@ -163,7 +163,7 @@ async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypat
     try:
         # Tenant convergence is the tool sync followed by requirement sync; get_cached_result is a baseline
         # requirement of every agent, not a persisted bundled default.
-        await TenantToolState().sync_system_tools_to_db(database)
+        await create_tenant_tool_state().sync_system_tools_to_db(database)
         await sync_agent_tool_requirements(database, agent_ids=[agent_id])
         assignments = await get_active_agent_tool_assignments(database, [agent_id])
         assert {"get_cached_result", "read_artifact"} <= set(assignments[agent_id].tool_names)
@@ -199,7 +199,7 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
     suffix = uuid4().hex
     tool_name = f"noop_convergence_probe_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Convergence probe v1", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
 
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules",
@@ -295,7 +295,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
     agent_name = f"AssignmentAuthority{suffix}"
     tool_name = f"assignment_authority_tool_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Assignment authority probe", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
     from framework.extensions.contributions import extension_contribution_registry
 
     contribution_snapshot = extension_contribution_registry.snapshot()
@@ -363,7 +363,7 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
     agent_names = {key: f"RemovedDomainDefault{key.title().replace('_', '')}{suffix}" for key in agent_ids}
     tool_name = f"removed_domain_default_tool_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Removed domain default probe", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
 
     async with database.async_session_factory() as session:
         session.add_all(
@@ -444,7 +444,7 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
     omitted_tool_id = uuid4()
     future_tool_name = f"assignment_future_{suffix}"
     future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
 
     async with database.async_session_factory() as session:
         session.add_all(
@@ -531,7 +531,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     customer_tool_name = f"assignment_customer_{suffix}"
     future_tool_name = f"assignment_future_after_delete_{suffix}"
     future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
 
     async with database.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
@@ -804,7 +804,7 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
     unrelated_tool_name = f"preserve_unrelated_{suffix}"
     future_tool_name = f"preserve_future_{suffix}"
     future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
-    state = TenantToolState()
+    state = create_tenant_tool_state()
 
     async with database.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))

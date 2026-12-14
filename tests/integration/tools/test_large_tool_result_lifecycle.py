@@ -18,10 +18,20 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.history_rebuilder import build_sub_agent_scoped_history, format_tool_response_content, rebuild
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.context.tool_context import clear_context
+from framework.conversations.history_rebuilder import (
+    build_sub_agent_scoped_history,
+    format_tool_response_content,
+    rebuild,
+)
+from framework.conversations.result_bounding import (
+    count_tool_message_tokens,
+    dumps_tool_message,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
+)
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -39,12 +49,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.builtins.cached_result import get_cached_result
-from framework.tools.result_bounding import (
-    count_tool_message_tokens,
-    dumps_tool_message,
-    fit_tool_messages_to_model,
-    tool_result_budget_tokens,
-)
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
@@ -165,9 +169,9 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp_types import BlobResourceContents, ListResourcesResult, ReadResourceResult
 
+        from framework.bootstrap.tenant_tools import create_tenant_tool_state
         from framework.mcp.server_assignment import assign_integration_to_agent
         from framework.tools.discovery import import_tool_modules
-        from framework.tools.tenant_registry import TenantToolState
         from tools.mcp.resource_tools import read_mcp_resource
 
         uri = "resource://fixture/document"
@@ -207,7 +211,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         )
         try:
             import_tool_modules()
-            await TenantToolState().sync_system_tools_to_db(await get_database())
+            await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
             await assign_integration_to_agent(
                 agent_id=runtime.identity.agent_id,
                 server_id=record.id,
