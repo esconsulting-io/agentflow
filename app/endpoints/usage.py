@@ -154,13 +154,13 @@ from framework.listing_cursor import listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.plugins.budget_principals import has_individual_budget
-from framework.services.prompt_composition_service import prompt_composition_query
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
 from framework.utils.db_session import session_scope
 from framework.utils.decimal_format import canonical_decimal
 from framework.utils.principal_ref import is_chat_bot_principal
 from framework.utils.validation import is_unpadded_str
+from framework.workers.prompt_composition_service import prompt_composition_query
 
 logger = get_logger()
 

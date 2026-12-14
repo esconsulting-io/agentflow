@@ -742,7 +742,7 @@ async def test_whole_blob_payload_queued_by_the_previous_release_is_applied_by_t
 
 @pytest.mark.asyncio
 async def test_prompt_composition_estimates_manifest_and_whole_blob_rows_identically(manifest_writes):
-    from framework.services import prompt_composition_service as composition
+    from framework.workers import prompt_composition_service as composition
 
     messages = [
         {"role": "system", "content": "Be helpful."},

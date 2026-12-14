@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.services.prompt_composition_service import estimate_prompt_composition
+from framework.workers.prompt_composition_service import estimate_prompt_composition
 
 
 def test_runtime_and_history_growth_does_not_inflate_system_or_tool_estimates():

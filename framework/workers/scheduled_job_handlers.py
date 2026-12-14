@@ -55,9 +55,9 @@ from framework.oauth import flow_states as oauth_flow_states
 from framework.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
 from framework.services.goal_service import GoalService
 from framework.services.llm_request_snapshot_service import BLOB_REAP_SLACK
-from framework.services.prompt_composition_service import handle_prompt_composition
 from framework.workers import goal_continuation_reconciliation
 from framework.workers.funder_recovery_worker import register_funder_handlers
+from framework.workers.prompt_composition_service import handle_prompt_composition
 from framework.workers.provider_cost_reconciliation import (
     JOB_TYPE as PROVIDER_COST_JOB_TYPE,
     reconcile_daily_provider_costs,

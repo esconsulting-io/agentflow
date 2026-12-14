@@ -84,7 +84,7 @@ class Mutation:
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M164-prompt-runtime-attribution",
-        "framework/services/prompt_composition_service.py",
+        "framework/workers/prompt_composition_service.py",
         'message["role"] in {"system", "developer"}',
         'message["role"] in {"system", "developer", "user"}',
         "User-role runtime context is incorrectly attributed to the system prompt.",

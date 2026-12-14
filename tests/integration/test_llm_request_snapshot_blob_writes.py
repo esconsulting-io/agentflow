@@ -324,7 +324,7 @@ async def test_first_capture_with_more_pieces_than_one_statement_binds_is_stored
 
 @pytest.mark.asyncio
 async def test_one_malformed_manifest_is_estimated_unavailable_without_stalling_the_batch(manifest_writes):
-    from framework.services import prompt_composition_service as composition
+    from framework.workers import prompt_composition_service as composition
 
     for key in ("good", "malformed"):
         assert await record_llm_request_snapshot(

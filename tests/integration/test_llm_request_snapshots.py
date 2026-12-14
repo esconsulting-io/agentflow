@@ -917,7 +917,7 @@ async def test_prompt_composition_backfills_snapshots_and_reports_only_authorize
     from datetime import datetime, timedelta, timezone
 
     from app.endpoints.usage_models import PromptCompositionDay
-    from framework.services import prompt_composition_service as composition
+    from framework.workers import prompt_composition_service as composition
 
     messages = [
         {"role": "system", "content": "Be helpful."},
