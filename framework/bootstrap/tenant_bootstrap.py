@@ -35,6 +35,8 @@ from framework.budget.policy_initialization import initialize_budget_policies_in
 from framework.connections.workspace_keys import converge_platform_api_keys
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.database.connection import get_current_tenant
+from framework.database.prompt_store import PromptStore
+from framework.execution_contract import ExecutionType
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
 from framework.first_party import BRAND_MODULE, first_party_enabled
@@ -55,7 +57,6 @@ from framework.llm.reasoning import (
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import queue_memory_reembed_if_needed
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
-from framework.models.enums import ExecutionType
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -82,7 +83,8 @@ logger = get_logger()
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockData, PromptBlockDefinition
-    from framework.database.postgresql import PostgreSQLDatabase, PromptSnapshotSeed
+    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.prompt_store import PromptSnapshotSeed
 
 
 @dataclass
@@ -509,7 +511,7 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         ).all()
         if not agent_rows:
             return 0
-        prompt_rows = await db.list_prompt_blocks(include_all_owned=True, session=session)
+        prompt_rows = await PromptStore(db).list_prompt_blocks(include_all_owned=True, session=session)
         seeds = _prompt_snapshot_seeds(agent_rows, prompt_rows, system_roles)
         owned: dict[str, dict[str, PromptBlockData]] = {row.id: {} for row in agent_rows}
         for block in prompt_rows:
@@ -540,9 +542,9 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
                 {"agent_ids": agent_ids},
             )
         ).all()
-        prompt_rows = await db.list_prompt_blocks(include_all_owned=True, session=session)
+        prompt_rows = await PromptStore(db).list_prompt_blocks(include_all_owned=True, session=session)
         seeds = _prompt_snapshot_seeds(agent_rows, prompt_rows, system_roles)
-        synced = await db.seed_agent_prompt_snapshots_in_session(session, seeds)
+        synced = await PromptStore(db).seed_agent_prompt_snapshots_in_session(session, seeds)
         await session.commit()
     await invalidate_prompt_block_caches(
         {block["block_id"] for seed in seeds for block in seed["snapshot_blocks"]}, tenant_name=tenant

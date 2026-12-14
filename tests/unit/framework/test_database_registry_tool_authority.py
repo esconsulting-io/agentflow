@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import (
     DatabaseBackedRegistry,
     _cached_agent_integration_availability_is_current,
 )
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry

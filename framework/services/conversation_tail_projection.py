@@ -2,12 +2,12 @@
 
 from collections.abc import Mapping
 
-from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database.base import (
     CONVERSATION_RUN_OPEN_STATUSES,
     ConversationPartData,
     split_compare_variant_root_call_id,
 )
+from framework.database.conversation_recovery import ConversationRecoverySource
 
 
 def tail_scope(parts: list[ConversationPartData]) -> tuple[str, int, str] | None:

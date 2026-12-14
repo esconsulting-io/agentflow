@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import DateTime, Select, and_, case, cast as sql_cast, func, literal, select
 
 from framework.database.migration_models import ConversationPart, ConversationRun, ExecutionMetric
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 
 
 def execution_metrics_select(conversation_ids: Select[Any]) -> Select[Any]:

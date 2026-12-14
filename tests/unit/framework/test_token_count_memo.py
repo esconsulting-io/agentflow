@@ -26,7 +26,7 @@ import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import stamp_user_message
 from framework.agents.hydration_retention import _build_stub
-from framework.agents.message_seq import SEQ_KEY
+from framework.llm.message_seq import SEQ_KEY
 
 ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 OPENAI_MODEL = "openai/gpt-5.4"

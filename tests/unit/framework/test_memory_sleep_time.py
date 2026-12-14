@@ -494,7 +494,7 @@ async def _review_llm_operations(monkeypatch, operations, memories, *, active_ag
     _set_memory_learning(monkeypatch, True)
     monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", apply_mock)
     monkeypatch.setattr(
-        "framework.services.service_registry.ServiceRegistry.get",
+        "framework.utils.service_registry.ServiceRegistry.get",
         lambda _name: SimpleNamespace(create_chat_completion=llm_mock),
     )
     await sleep_time._run_sleep_time_creation(
@@ -835,7 +835,7 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
     with (
         patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
-        patch("framework.services.service_registry.ServiceRegistry.get", return_value=llm),
+        patch("framework.utils.service_registry.ServiceRegistry.get", return_value=llm),
     ):
         schedule_memory_creation("conv-in-flight", "u1", "tenant-1")
         await captured.pop()
@@ -996,7 +996,7 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1059,7 +1059,7 @@ async def _drive_user_consolidation(
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_single_add_llm())
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1125,7 +1125,7 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1200,7 +1200,7 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(on_embed=candidates_mock) as select_candidates,
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         set_agent_id("leaked-id")
@@ -1276,7 +1276,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(on_embed=_candidates),
-        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
         # A stale binding from prior work must not survive into the memory row.

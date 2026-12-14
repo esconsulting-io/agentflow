@@ -27,7 +27,7 @@ from framework.billing.usage_recording import _resolve_usage_agent_id
 from framework.context.tool_context import clear_context
 from framework.llm.model_registry import ResponsesAPIRequiredError
 from framework.llm.reasoning import ReasoningNotSupportedError
-from framework.services.service_registry import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]

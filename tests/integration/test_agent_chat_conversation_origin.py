@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE
+from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 

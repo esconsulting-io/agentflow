@@ -2,8 +2,8 @@
 
 import pytest
 
+from framework.budget import contributions as budget_context
 from framework.budget.contributed_context import validate_scoped_budget_definition
-from framework.extensions import budget_context
 from framework.extensions.contributions import ExtensionContributionError
 
 

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel, ConfigDict
 import pytest
 
+from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import tool_call_from_request_part
@@ -24,7 +25,6 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,

@@ -15,6 +15,7 @@ from app.endpoints import evals, skill_draft_preview as api
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.budget import tenant_budget_context
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, ConversationGrant, EvaluationRun, SkillModel, ToolModel
@@ -167,7 +168,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
             isolated.setattr(EvaluationRunService, "_enqueue_work", staticmethod(fail_enqueue))
             with pytest.raises(RuntimeError, match="Local queue write failed"):
                 await client.post(path, json=request)
-        assert (await db.get_artifact(artifact.id)).state.get("preview") is None
+        assert (await ArtifactReadStore(db).get_artifact(artifact.id)).state.get("preview") is None
         async with db.async_session_factory() as session:
             assert (
                 await session.scalar(
@@ -204,14 +205,14 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
         ]
         assert all(result["quality_verdict"] == "pass" for result in receipt["results"])
         assert len(calls) == 5
-        saved = await db.get_artifact(artifact.id)
+        saved = await ArtifactReadStore(db).get_artifact(artifact.id)
         assert saved.state["preview"]["results"] == receipt["results"]
         second_request = {**request, "request_id": str(uuid4())}
         second = await client.post(path, json=second_request)
         assert second.status_code == 202, second.text
         second_id = second.json()["receipt"]["run_id"]
         assert (await client.post(f"/api/v1/evals/runs/{second_id}/cancel")).status_code == 200
-        assert (await db.get_artifact(artifact.id)).state["preview"]["status"] == "cancelled"
+        assert (await ArtifactReadStore(db).get_artifact(artifact.id)).state["preview"]["status"] == "cancelled"
         historical = await client.post(path, json=request)
         assert historical.json()["receipt"]["run_id"] == run_id and len(calls) == 5
         capped = await client.post(path, json={**request, "request_id": str(uuid4()), "max_cost_usd": "0.000001"})

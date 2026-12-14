@@ -27,6 +27,8 @@ from app.endpoints import (
 )
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
+from framework.database.prompt_store import PromptStore
+from framework.database.user_settings_store import UserSettingsStore
 from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
@@ -721,10 +723,10 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
     client, agent_id, conversation_id = chat
     db = await get_database()
     block = None
-    previous_settings = await db.get_user_settings(OWNER)
+    previous_settings = await UserSettingsStore(db).get_user_settings(OWNER)
     if changed_owner == "prompt":
         agent = await shared_endpoint.get_agent_by_id(agent_id)
-        block = await db.create_prompt_block(
+        block = await PromptStore(db).create_prompt_block(
             name=f"retry_policy_{uuid.uuid4().hex[:8]}",
             description="Retry accepted prompt",
             message="system",
@@ -743,7 +745,10 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
         prompt_configs = PromptConfigService()
         config = await prompt_configs.get_tenant_prompt_config(agent_id=agent_id)
         assert config is not None
-        catalog = {row.name: row for row in await db.list_prompt_blocks(agent_name=agent.name, owner_agent_id=agent_id)}
+        catalog = {
+            row.name: row
+            for row in await PromptStore(db).list_prompt_blocks(agent_name=agent.name, owner_agent_id=agent_id)
+        }
         insert_at = next(
             (
                 i
@@ -783,7 +788,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
 
             settings = await load_user_settings(OWNER)
             settings["personalization"]["aboutUser"] = "A changed execution persona"
-            await db.replace_user_settings(OWNER, settings)
+            await UserSettingsStore(db).replace_user_settings(OWNER, settings)
         with measure_queries(db.engine.sync_engine) as queries:
             changed = await client.post(
                 f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
@@ -808,7 +813,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
                 await session.execute(sa.text("DELETE FROM prompt_blocks WHERE id=:id"), {"id": block.id})
         if changed_owner == "settings":
             if previous_settings is not None:
-                await db.replace_user_settings(OWNER, previous_settings.settings)
+                await UserSettingsStore(db).replace_user_settings(OWNER, previous_settings.settings)
             else:
                 async with get_async_session() as session, session.begin():
                     await session.execute(sa.text("DELETE FROM user_settings WHERE user_id=:id"), {"id": OWNER})

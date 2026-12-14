@@ -25,7 +25,6 @@ import pytest
 import pytest_asyncio
 
 from framework.agents import history_rebuilder
-from framework.agents.message_seq import strip_seq_keys
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import (
     clear_context,
@@ -38,9 +37,10 @@ from framework.context.tool_context import (
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
+from framework.execution_contract import build_execution_part_id
+from framework.llm.message_seq import strip_seq_keys
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     TRUNCATED_TOOL_RESULT_TYPE,
@@ -117,7 +117,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.database.connection import get_async_session, tenant_context
     from framework.database.migration_models import ConversationPart
-    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
     from framework.tools import result_summarizers
     from framework.tools.builtins import cached_result as cached_result_module
     from framework.tools.result_cache import CACHED_RESULTS_TABLE

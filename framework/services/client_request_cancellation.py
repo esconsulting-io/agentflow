@@ -32,11 +32,11 @@ from framework.database.migration_models import (
 )
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.plugins.contracts import ScopeRef
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.response_write_fences import revoke_run_writers_in_session
 
 logger = get_logger()

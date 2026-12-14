@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts.errors import PromptBlockContractError
 from framework.utils.validation import validate_unique_string_list
 

@@ -25,7 +25,7 @@ async def test_run_child_registration_is_private_while_configured_loads_stay_coa
         assert identity == "private-child"
         return private
 
-    monkeypatch.setattr("framework.services.run_tool_catalog.load_run_tool_catalog", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.tools.run_tool_catalog.load_run_tool_catalog", AsyncMock(return_value={}))
     monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", load)
     first, second = await asyncio.gather(prototype.with_runtime_tool_catalog(), prototype.with_runtime_tool_catalog())
     shared_loads = [asyncio.create_task(run.get_sub_agent("shared-child")) for run in (first, second)]

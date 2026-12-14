@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError

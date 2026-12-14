@@ -117,6 +117,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import require_matching_tenant_identity
 from framework.execution import root_turn_authority
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm import counter_redis
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
@@ -212,7 +213,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import render_child_notice_message
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
-    CACHED_TOOL_RESULT_KEY,
     INJECTED_CONTINUATION_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
     USER_TURN_STARTED_AT_KEY,
@@ -227,7 +227,6 @@ from framework.observability.usage_context import (
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
 from framework.services.llm_parameter_receipts import dispatched_generation_parameters
-from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
@@ -237,6 +236,7 @@ from framework.services.tenant_llm_service import (
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.lru_cache import LruCache
 from framework.utils.rate_limit import increment_window_counter
+from framework.utils.service_registry import ServiceRegistry
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match

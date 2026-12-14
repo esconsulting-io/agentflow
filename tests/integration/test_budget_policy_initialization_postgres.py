@@ -13,6 +13,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from framework.bootstrap import tenant_bootstrap
+from framework.budget.contributions import (
+    register_budget_policy_template_default,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_initialization import (
     BudgetPolicyInitializationConflict,
@@ -25,11 +30,6 @@ from framework.budget.policy_store import (
 )
 from framework.database.connection import tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.extensions.budget_context import (
-    register_budget_policy_template_default,
-    restore_budget_contributions,
-    snapshot_budget_contributions,
-)
 from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

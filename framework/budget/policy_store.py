@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER, LLM_BUDGET_PER_USER_ENABLED_DEFAULT
 from framework.budget.audit import audit_budget_change
+from framework.budget.contributions import get_budget_policy_template_default
 from framework.budget.policy import BudgetPolicyDocument
 
 
@@ -370,10 +371,6 @@ async def merge_budget_policy_in_session(
 
 def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
     """Resolve a core or extension template without customer-specific logic."""
-
-    from framework.extensions.budget_context import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.budget_context
-        get_budget_policy_template_default,
-    )
 
     registered = get_budget_policy_template_default(policy_id)
     if registered is not None:

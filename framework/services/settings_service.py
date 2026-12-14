@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as app_settings
 from framework.database.connection import get_database, require_current_tenant
+from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions.registry import extension_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
@@ -29,6 +30,10 @@ from framework.utils.json_types import JsonObject
 from framework.utils.settings_merge import merge_settings_objects
 
 logger = get_logger()
+
+
+async def get_user_settings_store() -> UserSettingsStore:
+    return UserSettingsStore(await get_database())
 
 
 class _SettingsSectionPatch(BaseModel):
@@ -231,11 +236,11 @@ class SettingsService:
                 await get_tenant_chat_settings() if session is None else await get_tenant_chat_settings(session=session)
             )
             merged = self._complete_settings(self._validate_stored_settings(tenant_settings))
-            db = await get_database()
+            store = await get_user_settings_store()
             user_settings = (
-                await db.get_user_settings(user_id)
+                await store.get_user_settings(user_id)
                 if session is None
-                else await db.get_user_settings(user_id, session=session)
+                else await store.get_user_settings(user_id, session=session)
             )
             user_override = self._validate_stored_settings(user_settings.settings if user_settings else {})
             detected = self._complete_settings(user_override)["personalization"][DETECTED_TIMEZONE_FIELD]
@@ -243,11 +248,11 @@ class SettingsService:
             return merged
 
         try:
-            db = await get_database()
+            store = await get_user_settings_store()
             user_settings = (
-                await db.get_user_settings(user_id)
+                await store.get_user_settings(user_id)
                 if session is None
-                else await db.get_user_settings(user_id, session=session)
+                else await store.get_user_settings(user_id, session=session)
             )
         except (ValueError, TypeError, RuntimeError) as e:
             if app_settings.DEV_AUTH_BYPASS:
@@ -284,8 +289,8 @@ class SettingsService:
             invalidate_tenant_prompt_block_cache(tenant)
             return await self.get_settings(user_id)
         try:
-            db = await get_database()
-            updated = await db.upsert_user_settings(
+            store = await get_user_settings_store()
+            updated = await store.upsert_user_settings(
                 user_id,
                 incoming_settings,
                 validate_merged=self._validate_stored_settings,
@@ -341,8 +346,8 @@ class SettingsService:
             await update_tenant_chat_settings({}, updated_by=user_id, replace=True)
             invalidate_tenant_prompt_block_cache(tenant)
             return await self.get_settings(user_id)
-        db = await get_database()
-        await db.replace_user_settings(user_id, {})
+        store = await get_user_settings_store()
+        await store.replace_user_settings(user_id, {})
 
         merged = self._complete_settings({})
 
@@ -424,8 +429,8 @@ class SettingsService:
         only the authenticated user's prompt cache is invalidated.
         """
         tenant = self._require_tenant_context("capture_client_timezone")
-        db = await get_database()
-        await db.upsert_user_settings(
+        store = await get_user_settings_store()
+        await store.upsert_user_settings(
             user_id,
             {"personalization": {DETECTED_TIMEZONE_FIELD: client_timezone}},
             validate_merged=self._validate_stored_settings,

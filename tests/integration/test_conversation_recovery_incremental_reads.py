@@ -12,6 +12,7 @@ from app.endpoints import (
     conversation_views,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_recovery import get_conversation_recovery_source
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
@@ -130,7 +131,7 @@ async def test_recovery_tracks_reverse_commit_savepoints_and_tombstones(processi
                     ),
                 ]
             )
-        original = await db.get_conversation_recovery_source(conversation.id)
+        original = await get_conversation_recovery_source(db, conversation.id)
         async with db.async_session_factory() as slow, db.async_session_factory() as fast:
             await slow.execute(
                 update(ConversationPart).where(ConversationPart.id == first).values(content="slow commit")
@@ -149,12 +150,12 @@ async def test_recovery_tracks_reverse_commit_savepoints_and_tombstones(processi
                 update(ConversationPart).where(ConversationPart.id == second).values(content="fast commit")
             )
             await fast.commit()
-            interim = await db.get_conversation_recovery_source(conversation.id, original)
+            interim = await get_conversation_recovery_source(db, conversation.id, original)
             assert interim.parts[first].content == "first"
             assert interim.parts[second].content == "fast commit"
             assert interim.metrics[metric_id].duration_ms == 10
             await slow.commit()
-        final = await db.get_conversation_recovery_source(conversation.id, interim)
+        final = await get_conversation_recovery_source(db, conversation.id, interim)
         assert final.parts[first].content == "slow commit"
         assert final.metrics[metric_id].duration_ms == 20
         assert original.parts[second].content == "second"
@@ -164,7 +165,7 @@ async def test_recovery_tracks_reverse_commit_savepoints_and_tombstones(processi
                 update(ConversationPart).where(ConversationPart.id == first).values(content="rolled back")
             )
             await nested.rollback()
-        unchanged = await db.get_conversation_recovery_source(conversation.id, final)
+        unchanged = await get_conversation_recovery_source(db, conversation.id, final)
         assert unchanged.parts[first].content == "slow commit"
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
@@ -174,7 +175,7 @@ async def test_recovery_tracks_reverse_commit_savepoints_and_tombstones(processi
             await session.execute(
                 update(ExecutionMetric).where(ExecutionMetric.id == metric_id).values(conversation_id=None)
             )
-        removed = await db.get_conversation_recovery_source(conversation.id, unchanged)
+        removed = await get_conversation_recovery_source(db, conversation.id, unchanged)
         assert removed.parts == {} and removed.metrics == {}
         assert final.parts[first].content == "slow commit"
         async with db.async_session_factory() as session, session.begin():
@@ -232,7 +233,7 @@ async def test_recovery_index_does_not_invert_parent_part_writer_locks(processin
                 await direct.commit()
                 result = await writer
             assert result.content == "canonical writer"
-        source = await db.get_conversation_recovery_source(conversation.id)
+        source = await get_conversation_recovery_source(db, conversation.id)
         assert source.parts[part_id].content == "canonical writer"
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", observe_update)
@@ -252,7 +253,7 @@ async def test_recovery_populated_upgrade_preserves_rows_and_indexes(processing_
     from alembic.script import ScriptDirectory
     import sqlalchemy as sa
 
-    from framework.database._conversation_recovery_mixin import RECOVERY_CHANGE_IDS_SQL
+    from framework.database.conversation_recovery import RECOVERY_CHANGE_IDS_SQL
     from framework.database.migration_models import ConversationRecoveryChange
 
     schema = "recovery_upgrade_" + uuid4().hex
@@ -399,14 +400,14 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
     snapshot = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
     assert next(m for m in snapshot["messages"] if m["role"] == "assistant")["metadata"]["duration"] == 10
     sources = []
-    original = db.get_conversation_recovery_source
+    original = conversation_streams.get_conversation_recovery_source
 
     async def capture_source(*args, **kwargs):
         source = await original(*args, **kwargs)
         sources.append(source)
         return source
 
-    monkeypatch.setattr(db, "get_conversation_recovery_source", capture_source)
+    monkeypatch.setattr(conversation_streams, "get_conversation_recovery_source", capture_source)
     polls = 0
 
     async def receipt_arrives(*_args, **_kwargs):
@@ -438,7 +439,7 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
             "trace": "current"
         }
         with pytest.raises(ValueError, match="different conversation or tenant database"):
-            await original("another-conversation", sources[-1])
+            await original(db, "another-conversation", sources[-1])
     finally:
         await stream.aclose()
         async with db.async_session_factory() as session, session.begin():
@@ -868,7 +869,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         assert "original trace value" not in json.dumps(update["content"]["delta"]["messages"])
         after = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
         assert after.redis_generation == before.redis_generation + 1
-        updated = await db.get_conversation_recovery_source(conversation.id, source)
+        updated = await get_conversation_recovery_source(db, conversation.id, source)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 delete(AgentLabTracePhasePayload).where(AgentLabTracePhasePayload.part_id == phase_response)
@@ -876,10 +877,10 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         assert (await db.get_conversation_stream_change_token(conversation.id, recovery_snapshot=updated.snapshot))[
             "recovery_changed"
         ] is True
-        removed = await db.get_conversation_recovery_source(conversation.id, updated)
+        removed = await get_conversation_recovery_source(db, conversation.id, updated)
         assert next(part for part in removed.hydrated_parts if part.id == phase_response).output_data is None
         await db.upsert_trace_phase_payloads([TracePhasePayloadWrite(part_id=phase_response, payload=payload)])
-        restored = await db.get_conversation_recovery_source(conversation.id, removed)
+        restored = await get_conversation_recovery_source(db, conversation.id, removed)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(delete(ConversationPart).where(ConversationPart.id == phase_response))
             assert (
@@ -888,7 +889,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
                 )
                 is None
             )
-        cascaded = await db.get_conversation_recovery_source(conversation.id, restored)
+        cascaded = await get_conversation_recovery_source(db, conversation.id, restored)
         assert phase_response not in cascaded.parts and phase_response not in cascaded.trace_references
         primary_before = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
         assert await db.update_conversation_part(user, {"content": "Edited question"})
@@ -1113,11 +1114,11 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
                 update(ConversationRun).where(ConversationRun.id == second).values(error_info={"code": "late-receipt"})
             )
             await fast.commit()
-            interim = await db.get_conversation_recovery_source(conversation.id, initial)
+            interim = await get_conversation_recovery_source(db, conversation.id, initial)
             assert interim.runs[first].metadata["agent_id"] == "original-agent"
             assert interim.runs[second].error_info == {"code": "late-receipt"}
             await slow.commit()
-        final = await db.get_conversation_recovery_source(conversation.id, interim)
+        final = await get_conversation_recovery_source(db, conversation.id, interim)
         assert final.runs[first].metadata["agent_id"] == "corrected-agent"
         assert initial.runs[first].metadata["agent_id"] == "original-agent"
         changed = await conversation_streams._build_conversation_stream_snapshot(
@@ -1135,11 +1136,11 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
                 .values(extra_metadata={"agent_id": "rolled-back-agent"})
             )
             await nested.rollback()
-        unchanged = await db.get_conversation_recovery_source(conversation.id, final)
+        unchanged = await get_conversation_recovery_source(db, conversation.id, final)
         assert unchanged.runs[first].metadata["agent_id"] == "corrected-agent"
         async with db.async_session_factory() as session, session.begin():
             await session.execute(delete(ConversationRun).where(ConversationRun.id == second))
-        removed = await db.get_conversation_recovery_source(conversation.id, unchanged)
+        removed = await get_conversation_recovery_source(db, conversation.id, unchanged)
         assert set(removed.runs) == {first}
         assert second in final.runs
         # Rolling readers may ignore the extra identity kind. Downgrade removes only
@@ -1150,7 +1151,7 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
             assert await session.get(ConversationRun, first) is not None
         await migrate("upgrade")
         await migrate("upgrade", artifacts=True)
-        assert set((await db.get_conversation_recovery_source(conversation.id)).runs) == {first}
+        assert set((await get_conversation_recovery_source(db, conversation.id)).runs) == {first}
     finally:
         async with db.async_session_factory() as session, session.begin():
             await session.execute(delete(Conversation).where(Conversation.id == conversation.id))

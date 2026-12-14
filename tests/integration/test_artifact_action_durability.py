@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.artifacts.context_writer import build_artifact_action_event_payload
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -122,7 +123,7 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
     with pytest.raises(ArtifactContentConflict, match="artifact changed"):
         await submit("stale")
 
-    latest = await db.get_artifact(artifact_id)
+    latest = await ArtifactReadStore(db).get_artifact(artifact_id)
     async with db.async_session_factory() as session:
         replay_before = await session.scalar(
             sa.select(Conversation.replay_version).where(Conversation.id == conversation_id)
@@ -208,11 +209,11 @@ async def test_content_snapshot_guard_serializes_competing_board_edits():
     loser = outcomes[1 - winners[0]]
     assert isinstance(loser, OptimisticLockError)
     assert str(loser) == "This artifact changed. Refresh it before editing."
-    saved = await db.get_artifact(artifact_id)
+    saved = await ArtifactReadStore(db).get_artifact(artifact_id)
     assert saved.content == changes[winners[0]]
     with pytest.raises(OptimisticLockError, match="This artifact changed"):
         await save(original)
-    assert (await db.get_artifact(artifact_id)).content == saved.content
+    assert (await ArtifactReadStore(db).get_artifact(artifact_id)).content == saved.content
 
     # A catalog edit after validation must also abort the write, even with fresh content.
     async with db.async_session_factory() as session:
@@ -224,4 +225,4 @@ async def test_content_snapshot_guard_serializes_competing_board_edits():
         await session.commit()
     with pytest.raises(ArtifactCatalogChangedError):
         await save(original, saved.updated_at.isoformat())
-    assert (await db.get_artifact(artifact_id)).content == saved.content
+    assert (await ArtifactReadStore(db).get_artifact(artifact_id)).content == saved.content

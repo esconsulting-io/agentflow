@@ -26,7 +26,7 @@ from framework.cancellation import (
     register_call,
     wait_for_call_inactive,
 )
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,

@@ -24,6 +24,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database
 from framework.memory import maintenance_progress as progress
+from framework.memory.store import MemoryStore
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -343,7 +344,7 @@ async def test_memory_effect_and_application_evidence_commit_before_cursor_compl
     async def record_application(session) -> None:
         await progress.record_maintenance_application_in_session(session, frozen, outcome="updated")
 
-    result = await db.apply_memory_operations(
+    result = await MemoryStore(db).apply_memory_operations(
         user,
         [MemoryMutationData(action="add", scope="user", kind="core", content=content)],
         on_applied=record_application,

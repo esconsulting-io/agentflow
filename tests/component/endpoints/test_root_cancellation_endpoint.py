@@ -89,6 +89,7 @@ def test_cancel_execution_reports_retryable_when_child_settlement_is_unavailable
         patch.object(cancellation, "cancel_call", new=AsyncMock(return_value=True)) as cancel_call_mock,
         patch.object(cancellation, "mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled_mock,
         patch.object(cancellation, "get_database", new=AsyncMock(return_value=fake_db)),
+        patch.object(cancellation, "ConversationCallStore", return_value=fake_db),
         patch.object(cancellation, "get_status", new=AsyncMock(return_value=None)),
     ):
         response = client.post("/cancel/root_call_1")

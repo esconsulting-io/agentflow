@@ -42,7 +42,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions
 from framework.observability.backend import start_observability
 from framework.security.redaction import exception_log_data
-from framework.services import ServiceRegistry
 from framework.services.approval_manager import get_approval_manager
 from framework.services.outbox_service import OutboxQueue
 from framework.streaming.capacity import mark_sse_shutting_down
@@ -52,6 +51,7 @@ from framework.tools.sandbox.probe import customer_sandbox_required, customer_to
 from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.executors import configure_default_executor, shutdown_executors
+from framework.utils.service_registry import ServiceRegistry
 from framework.workers import (
     conversation_run_reaper,
     mcp_projection_refresh_worker,

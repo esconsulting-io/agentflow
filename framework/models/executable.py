@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework.agent_chat_error_classifier import (
+    STRUCTURED_ERROR_INFO_KEYS,
+    classify_agent_chat_error,
+    error_part_extra_metadata,
+)
 from framework.agents import trace_phases
 from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
@@ -28,8 +33,12 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
+from framework.execution_contract import (
+    ExecutionType,
+    build_terminal_agent_text_part_id,
+    execution_status_for_terminal_outcome,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 from framework.models.events import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
@@ -51,15 +60,6 @@ from framework.models.executable_run_steps import (
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.security.redaction import redact_text, redact_value
 from framework.services import execution_service, outbox_service
-from framework.services.agent_chat_error_classifier import (
-    STRUCTURED_ERROR_INFO_KEYS,
-    classify_agent_chat_error,
-    error_part_extra_metadata,
-)
-from framework.services.execution_contract import (
-    build_terminal_agent_text_part_id,
-    execution_status_for_terminal_outcome,
-)
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget

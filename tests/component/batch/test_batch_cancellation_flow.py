@@ -16,8 +16,8 @@ from framework.batch.processor import (
     process_sub_agent_job,
     process_tool_job,
 )
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.models.executable import Event, EventMetadata
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 

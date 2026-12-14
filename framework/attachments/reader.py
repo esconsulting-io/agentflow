@@ -28,7 +28,7 @@ from framework.utils.lru_cache import LruCache
 from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.execution.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

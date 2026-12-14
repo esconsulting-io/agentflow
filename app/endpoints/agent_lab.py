@@ -167,10 +167,6 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
-from framework.services.agent_lab_dispatch_jobs import (
-    RequestLaneClaim,
-    lane_job_metadata,
-)
 from framework.services.agent_lab_reads import source_turn_tool_errors
 from framework.services.agent_lab_recommendation_jobs import (
     enqueue_agent_lab_recommendation,
@@ -192,11 +188,12 @@ from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.services.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.tools.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope
 from framework.utils.invariants import present
+from framework.workers import agent_lab_dispatch_jobs
 
 logger = get_logger()
 
@@ -220,7 +217,7 @@ async def _persist_current_agent_lab_message(
     attachments: list[AttachmentFileMetadataResponse],
     principal: AuthenticatedPrincipal | None = None,
     request_id: str | None = None,
-    request_claims: list[RequestLaneClaim] | None = None,
+    request_claims: list[agent_lab_dispatch_jobs.RequestLaneClaim] | None = None,
     tool_behavior: ToolBehavior | None = None,
 ) -> AgentLabMessage:
     try:
@@ -790,7 +787,7 @@ async def approve_agent_lab_recommendation(
             },
         }
         try:
-            approval_result = await ConversationService.commit_agent_lab_recommendation_approval(
+            approval_result = await agent_lab_dispatch_jobs.commit_agent_lab_recommendation_approval(
                 session_id=session_id,
                 owner_user_id=conversation.owner_user_id,
                 agent_id=next_candidate.agent_id,
@@ -807,7 +804,7 @@ async def approve_agent_lab_recommendation(
                 expected_agent_lab_metadata=payload,
                 message_id=message_part.id,
                 request_claims=request_claims,
-                lane_dispatch=lane_job_metadata(
+                lane_dispatch=agent_lab_dispatch_jobs.lane_job_metadata(
                     principal=current_user,
                     session_id=session_id,
                     summary_id=message_part.id,

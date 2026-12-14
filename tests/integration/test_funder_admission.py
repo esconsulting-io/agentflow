@@ -381,10 +381,10 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     and each denial happens before the provider SDK with a known no-spend outcome.
     """
     from config import settings as config
+    from framework.agent_chat_error_classifier import classify_agent_chat_error
     from framework.budget import funder_runtime
     from framework.context.tool_context import current_auth_principal
     from framework.observability.usage_context import LLMUsageContext
-    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.fixtures.provider_prices import captured_chat_price_snapshot

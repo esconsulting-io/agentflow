@@ -6,10 +6,10 @@ import pytest
 
 from framework.database._agent_catalog_mixin import _ASSIGNMENT_RESOURCE_COLUMNS, _assignment_identifiers
 from framework.database._catalog_mixin import _ContentCatalogMixin
-from framework.database._memory_mixin import _recall_scope_filter
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.vectordb.pgvector_db import _VECTOR_COLUMNS
+from framework.memory.store import _recall_scope_filter
 
 
 @pytest.mark.parametrize(("table", "column"), sorted(_ASSIGNMENT_RESOURCE_COLUMNS.items()))

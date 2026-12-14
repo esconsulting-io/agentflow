@@ -12,6 +12,7 @@ from framework.artifacts.custom_renderer import (
     a2mdx_asset_references,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ArtifactModel,
@@ -216,10 +217,12 @@ async def test_invalid_runtime_references_cannot_create_or_replace_saved_content
             )
             assert error.value.errors == [{"loc": expected_path, "msg": expected_message, "type": error_type}]
             assert "file_id" in error.value.feedback
-            unchanged = await db.get_artifact(artifact.id)
+            unchanged = await ArtifactReadStore(db).get_artifact(artifact.id)
             assert unchanged.content == content
             assert unchanged.updated_by_part_id is None
-    assert [saved.id for saved in await db.get_artifacts_by_conversation(conversation_id)] == [artifact.id]
+    assert [saved.id for saved in await ArtifactReadStore(db).get_artifacts_by_conversation(conversation_id)] == [
+        artifact.id
+    ]
     orphan_revision = {**content, "image": {"file_id": files["orphan"]}}
     updated = await ArtifactService.update_artifact_content_state_with_context(
         artifact.id, orphan_revision, {"stream_status": "complete"}, "part_orphan"
@@ -256,7 +259,7 @@ async def test_reusable_examples_allow_other_chats_but_recheck_deleted_files_at_
         await session.commit()
     with pytest.raises(CustomArtifactDraftInvalidError, match="example_data.image.file_id: Attachment does not exist"):
         await finalize_custom_artifact_draft(draft.id, user_id=owner)
-    saved = await db.get_artifact(draft.id)
+    saved = await ArtifactReadStore(db).get_artifact(draft.id)
     assert saved.content == definition
     assert not saved.state.get("saved", False)
     async with db.async_session_factory() as session:
@@ -274,7 +277,7 @@ async def test_reusable_examples_allow_other_chats_but_recheck_deleted_files_at_
         assert catalog.example_data == example
         assert catalog.mdx_source == source
         assert catalog.created_by_user_id == owner
-    saved = await db.get_artifact(draft.id)
+    saved = await ArtifactReadStore(db).get_artifact(draft.id)
     assert saved.state["saved"] is True
     assert saved.state["saved_artifact_id"] == str(catalog_id)
 
@@ -309,5 +312,7 @@ async def test_map_detail_images_cannot_bypass_chat_access_on_creation_or_revisi
                 "type": "value_error.artifact_attachment_unavailable",
             }
         ]
-    assert (await db.get_artifact(saved.id)).content == content
-    assert [artifact.id for artifact in await db.get_artifacts_by_conversation(conversation_id)] == [saved.id]
+    assert (await ArtifactReadStore(db).get_artifact(saved.id)).content == content
+    assert [artifact.id for artifact in await ArtifactReadStore(db).get_artifacts_by_conversation(conversation_id)] == [
+        saved.id
+    ]

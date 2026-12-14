@@ -12,9 +12,9 @@ import sqlalchemy as sa
 
 import app.endpoints.usage as usage_endpoint
 from framework.billing.usage_rows import usage_rows_cte
+from framework.budget.contributions import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.extensions.budget_context import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.integration

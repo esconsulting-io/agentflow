@@ -8,7 +8,7 @@ from typing import Literal
 
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard
-from framework.extensions.model_pricing import (
+from framework.llm.model_pricing import (
     ExtensionModelPricingContributionError,
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,

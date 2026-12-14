@@ -15,7 +15,7 @@ from framework.database.connection import get_database
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.execution import runtime_partition
 from framework.execution.runtime_partition import PersonalScopePartition, bound_scope_partition
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts.block_registry import (
     PromptBlockEmpty,
     PromptBlockRegistry,

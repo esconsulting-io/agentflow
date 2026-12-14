@@ -26,10 +26,10 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import MemoryConfig
-from framework.agents.message_seq import SEQ_KEY
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
+from framework.llm.message_seq import SEQ_KEY
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 

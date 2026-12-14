@@ -26,12 +26,12 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import EvalEnvironmentContribution
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.utils.datetime_utils import as_utc_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

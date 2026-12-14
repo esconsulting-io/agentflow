@@ -54,6 +54,11 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import is_main_agent
+from framework.agent_configuration_errors import (
+    AgentConfigurationConflict,
+    AgentConfigurationTargetMissing,
+    AgentNotAssignableError,
+)
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -63,11 +68,7 @@ from framework.agent_request_options import (
 )
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_errors import (
-    AgentConfigurationConflict,
-    AgentConfigurationTargetMissing,
-    AgentNotAssignableError,
-)
+from framework.agents.catalog import list_agent_catalog
 from framework.agents.configuration_service import (
     AgentConfigurationService,
     InvalidPromptCompositionError,
@@ -77,6 +78,7 @@ from framework.agents.new_agent_template import NewAgentTemplate, build_new_agen
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
+from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
@@ -119,9 +121,7 @@ from framework.services.agent_catalog_access import (
     AgentNotConfigurable,
     AgentResourceNotVisible,
 )
-from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
-from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,

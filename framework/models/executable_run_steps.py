@@ -20,21 +20,20 @@ from config import environment as envvars
 from framework.cancellation import OperationCancelled
 from framework.exceptions import FrameworkError
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import TERMINAL_DETAIL_KEYS, ExecutionType, terminal_outcome_from_metadata
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 from framework.observability import llmobs, tracing
 from framework.observability.llmobs import build_llmobs_context_tags, mark_llmobs_span_error
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
-from framework.services.execution_contract import TERMINAL_DETAIL_KEYS, terminal_outcome_from_metadata
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from framework.agent_chat_error_classifier import AgentChatErrorClassification
     from framework.agents.trace_phases import TracePhase
     from framework.models.executable import ExecutionContext, ExecutionMetrics
     from framework.observability.llmobs import LLMObsSpanHandle
-    from framework.services.agent_chat_error_classifier import AgentChatErrorClassification
 
 logger = get_logger()
 

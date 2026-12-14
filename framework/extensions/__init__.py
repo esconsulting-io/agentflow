@@ -14,8 +14,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_session_tokens import RuntimeSessionError
-    from framework.extensions.budget_context import (
+    from framework.budget.contributions import (
         BudgetGuardrailIdentityContributor,
         BudgetPrimaryContextProvider,
         BudgetReportingEntitlement,
@@ -32,6 +31,8 @@ if TYPE_CHECKING:
         register_scoped_budget_definition_validator,
         register_scoped_budget_funding_resolver,
     )
+    from framework.execution.delegation_event_contract import DelegatedExecutionTarget, DelegationEventConflict
+    from framework.execution.runtime_session_tokens import RuntimeSessionError
     from framework.extensions.contracts import (
         EXTENSION_API_VERSION,
         AgentFlowExtension,
@@ -60,7 +61,6 @@ if TYPE_CHECKING:
         register_streaming_tags,
         register_tool_runtime_policy,
     )
-    from framework.extensions.delegation_events import DelegatedExecutionTarget, DelegationEventConflict
     from framework.extensions.eval_environment_registry import register_eval_environment
     from framework.extensions.eval_environments import (
         EvalEnvironmentArgumentPhase,
@@ -306,7 +306,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_scoped_budget_definition_validator",
             "register_scoped_budget_funding_resolver",
         ],
-        "framework.extensions.budget_context",
+        "framework.budget.contributions",
     ),
     **dict.fromkeys(
         [
@@ -342,7 +342,9 @@ _EXPORT_MODULES: dict[str, str] = {
         ],
         "framework.extensions.contributions",
     ),
-    **dict.fromkeys(["DelegatedExecutionTarget", "DelegationEventConflict"], "framework.extensions.delegation_events"),
+    **dict.fromkeys(
+        ["DelegatedExecutionTarget", "DelegationEventConflict"], "framework.execution.delegation_event_contract"
+    ),
     **dict.fromkeys(
         [
             "EvalEnvironmentArgumentPhase",

@@ -20,11 +20,11 @@ from framework.database.connection import get_current_tenant, get_database, tena
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
 from framework.models.agent_models import AgentConfig
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

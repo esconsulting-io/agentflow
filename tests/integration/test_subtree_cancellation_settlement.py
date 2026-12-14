@@ -33,7 +33,7 @@ from framework.cancellation import (
     wait_for_call_inactive,
 )
 from framework.database.connection import get_async_session, get_database
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils import redis_pool
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable

@@ -23,18 +23,18 @@ import pytest
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
-from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
 from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission

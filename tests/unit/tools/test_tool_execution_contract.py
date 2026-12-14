@@ -14,10 +14,10 @@ import pytest
 from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.decorators.tool import parse_tool_docstring
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools import result_summarizers
 from framework.tools.clean_validation import (
     _inline_local_refs,

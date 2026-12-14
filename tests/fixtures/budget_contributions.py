@@ -6,7 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from framework.extensions import budget_context
+from framework.budget import contributions as budget_context
 
 
 @pytest.fixture

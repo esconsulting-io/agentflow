@@ -6,6 +6,7 @@ from typing import cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.database.catalog_assignment_reads import active_agent_creators
 from framework.database.errors import AgentsNotFoundError
 from framework.identity.authorization import (
@@ -16,7 +17,6 @@ from framework.identity.authorization import (
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.access_policy import KnowledgeBaseReadSubject, can_read_knowledge_base
-from framework.services.catalog_scope_policy import can_read_catalog_owner
 
 
 class AgentCatalogAccessDenied(PermissionError):

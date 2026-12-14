@@ -42,7 +42,6 @@ from app.schemas.conversation_stream import (
 )
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.citations.egress import expand_visible_citation_parts
-from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_OPEN_STATUSES,
@@ -51,6 +50,7 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_recovery import ConversationRecoverySource, get_conversation_recovery_source
 from framework.error_codes import ErrorCode
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
 from framework.logging import runtime_events
@@ -233,7 +233,7 @@ async def _build_conversation_stream_snapshot(
 
     db = await get_database()
     preceding_source = recovery_source
-    recovery_source = await db.get_conversation_recovery_source(conversation_id, preceding_source)
+    recovery_source = await get_conversation_recovery_source(db, conversation_id, preceding_source)
     preceding_controls = (
         previous_snapshot.get("_projection_controls")
         if (

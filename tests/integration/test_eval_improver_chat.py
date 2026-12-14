@@ -64,7 +64,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
-from framework.services import ServiceRegistry, executable_approval
+from framework.services import executable_approval
 from framework.services.approval_manager import get_approval_manager
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
@@ -74,6 +74,7 @@ from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tool_service import ToolService
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.api_client import authenticated_client

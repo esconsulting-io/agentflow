@@ -32,7 +32,7 @@ def test_decorator_infers_name_from_function_when_missing():
 
 
 def test_omitted_agents_target_every_agent_block_lookup():
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
     from framework.prompts.agent_blocks import get_agent_blocks
     from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
     from framework.prompts.metadata_overrides import prompt_block_targets_agent

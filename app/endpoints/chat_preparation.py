@@ -22,7 +22,6 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.agents.message_seq import without_input_seq
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.entity_resolvers import (
     ResolvedMention,
@@ -66,6 +65,7 @@ from framework.execution.request_preparation import (
     render_local_date_context,
 )
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
+from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
@@ -76,6 +76,7 @@ from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import ConversationHistoryMessage
+from framework.llm.message_seq import without_input_seq
 from framework.logging import runtime_events
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
@@ -84,7 +85,6 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import build_archival_recall_items
-from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.models.memory_policy import MemoryPolicy

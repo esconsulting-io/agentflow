@@ -30,8 +30,8 @@ from framework.batch.job_store import (
 from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.root_turn_authority import detached_root_turn
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
 
 logger = get_logger()
 

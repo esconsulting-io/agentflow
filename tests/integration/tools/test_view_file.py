@@ -35,7 +35,6 @@ from framework.agents.hydration_retention import (
     HYDRATION_TTL_USER_TURNS,
     replay_tool_result_evictions,
 )
-from framework.agents.message_seq import SEQ_KEY
 from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
@@ -46,6 +45,7 @@ from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.sources import slide_deck
+from framework.llm.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service

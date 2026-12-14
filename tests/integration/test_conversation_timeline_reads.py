@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.endpoints import conversation_streams
 from framework.database._conversation_timeline_mixin import TimelineAttachment, TimelineMetric
 from framework.database.connection import get_database
+from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.database.migration_models import (
     Attachment,
     Conversation,
@@ -378,7 +379,7 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
     try:
         expected_conversation = await db.get_conversation(conversation_id)
         expected = (
-            await db.get_conversation_metrics(conversation_id),
+            await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
             await db.get_conversation_attachments(conversation_id),
             await db.get_conversation_parts(conversation_id),
             await db.list_conversation_markers(conversation_id, user_id=user_id, state="active", limit=None),
@@ -497,7 +498,7 @@ async def test_timeline_projection_preserves_rendered_metrics_and_uploads(proces
     try:
         expected = TimelineBuilder(
             await db.get_conversation_parts(conversation_id),
-            await db.get_conversation_metrics(conversation_id),
+            await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
             await db.get_conversation_attachments(conversation_id),
         ).build()
         bundle = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
@@ -768,8 +769,8 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
     from unittest.mock import AsyncMock
 
     # Every stream snapshot reads its recovery source once; nothing else on the stream path does.
-    source_reads = AsyncMock(wraps=db.get_conversation_recovery_source)
-    monkeypatch.setattr(db, "get_conversation_recovery_source", source_reads)
+    source_reads = AsyncMock(wraps=conversation_streams.get_conversation_recovery_source)
+    monkeypatch.setattr(conversation_streams, "get_conversation_recovery_source", source_reads)
     snapshot = await conversation_streams._build_conversation_stream_snapshot(row.id, viewer)
     polls = 0
 

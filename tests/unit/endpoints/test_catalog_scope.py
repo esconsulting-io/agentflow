@@ -7,9 +7,9 @@ from fastapi import Request
 import pytest
 
 from app.endpoints import catalog_scope
+from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.context.tool_context import get_auth_principal
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

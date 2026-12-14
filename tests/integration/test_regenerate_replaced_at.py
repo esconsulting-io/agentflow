@@ -30,7 +30,8 @@ from app.endpoints.chat_configuration_events import (
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
-from framework.models.enums import ExecutionType
+from framework.database.execution_metric_store import ExecutionMetricStore
+from framework.execution_contract import ExecutionType
 from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
@@ -372,7 +373,7 @@ async def test_execution_metrics_survive_regenerate():
                 base_ts=base_ts,
             )
         )
-        await db.create_execution_metric(
+        await ExecutionMetricStore(db).create_execution_metric(
             _make_metric(
                 metric_id=f"m_{uuid.uuid4().hex[:10]}",
                 call_id="call_a1",
@@ -398,7 +399,7 @@ async def test_execution_metrics_survive_regenerate():
                 base_ts=base_ts,
             )
         )
-        await db.create_execution_metric(
+        await ExecutionMetricStore(db).create_execution_metric(
             _make_metric(
                 metric_id=f"m_{uuid.uuid4().hex[:10]}",
                 call_id="call_a1_prime",
@@ -409,7 +410,7 @@ async def test_execution_metrics_survive_regenerate():
             )
         )
 
-        metrics = await db.get_conversation_metrics(conversation_id)
+        metrics = await ExecutionMetricStore(db).get_conversation_metrics(conversation_id)
         assert len(metrics) == 2
         assert sum(m.total_cost for m in metrics) == Decimal("0.032")
         assert sum(m.total_tokens for m in metrics) == 800

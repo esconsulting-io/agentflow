@@ -37,11 +37,11 @@ from framework.agents.conversation_memory import build_memory_checkpoint_fingerp
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService

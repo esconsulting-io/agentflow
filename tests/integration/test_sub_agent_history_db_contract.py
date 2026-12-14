@@ -14,9 +14,10 @@ from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cach
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.migration_models import ConversationPart
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
@@ -181,7 +182,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
             await insert_historical_conversation_parts(part)
 
         # before current invocation: include only prior Tasks invocations
-        history = await db.get_sub_agent_history_parts(
+        history = await ConversationCallStore(db).get_sub_agent_history_parts(
             conversation_id=conversation_id,
             tool_name="TasksAgent",
             before_seq=130,
@@ -196,7 +197,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
         assert all(p.parent_call_id in {"call_tasks_1", "call_tasks_2"} for p in history)
 
         # before second Tasks invocation: only first invocation history should remain
-        first_only = await db.get_sub_agent_history_parts(
+        first_only = await ConversationCallStore(db).get_sub_agent_history_parts(
             conversation_id=conversation_id,
             tool_name="TasksAgent",
             before_seq=120,
@@ -204,7 +205,7 @@ async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
         assert [p.seq for p in first_only] == [101, 102]
 
         # before first Tasks invocation: no prior scoped history
-        none = await db.get_sub_agent_history_parts(
+        none = await ConversationCallStore(db).get_sub_agent_history_parts(
             conversation_id=conversation_id,
             tool_name="TasksAgent",
             before_seq=100,
@@ -315,8 +316,18 @@ async def test_running_same_named_invocations_are_not_prior_memory():
             task="running task",
         )
 
-        assert await db.get_sub_agent_history_parts(conversation_id, "ResearchAgent", before_seq=1000) == []
-        assert await db.get_finished_sub_agent_invocation_call_ids(conversation_id, "ResearchAgent", 1000) == []
+        assert (
+            await ConversationCallStore(db).get_sub_agent_history_parts(
+                conversation_id, "ResearchAgent", before_seq=1000
+            )
+            == []
+        )
+        assert (
+            await ConversationCallStore(db).get_finished_sub_agent_invocation_call_ids(
+                conversation_id, "ResearchAgent", 1000
+            )
+            == []
+        )
     finally:
         await ConversationService.delete_conversation(conversation_id)
 
@@ -347,7 +358,9 @@ async def test_completed_failed_and_cancelled_invocations_are_prior_memory():
             task="still running task",
         )
 
-        history = await db.get_sub_agent_history_parts(conversation_id, "ResearchAgent", before_seq=1000)
+        history = await ConversationCallStore(db).get_sub_agent_history_parts(
+            conversation_id, "ResearchAgent", before_seq=1000
+        )
         assert _contents(history) == [
             "completed task",
             "working on: completed task",
@@ -356,7 +369,9 @@ async def test_completed_failed_and_cancelled_invocations_are_prior_memory():
             "cancelled task",
             "working on: cancelled task",
         ]
-        assert await db.get_finished_sub_agent_invocation_call_ids(conversation_id, "ResearchAgent", 1000) == [
+        assert await ConversationCallStore(db).get_finished_sub_agent_invocation_call_ids(
+            conversation_id, "ResearchAgent", 1000
+        ) == [
             "call_cancelled",
             "call_completed",
             "call_failed",

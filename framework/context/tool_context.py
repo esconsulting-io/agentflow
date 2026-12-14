@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -28,7 +29,6 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.llm.service_tier import clear_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
-from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.memory_policy import MemoryPolicy
 from framework.utils.validation import is_unpadded_str
 

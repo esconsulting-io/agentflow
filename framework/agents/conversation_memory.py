@@ -29,11 +29,11 @@ from config.settings import (
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
-from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import tenant_session_scope
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from framework.llm.message_seq import message_seq, strip_seq_keys
 from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
 from framework.llm.providers.reasoning import message_for_local_token_count
 from framework.llm.reasoning import (

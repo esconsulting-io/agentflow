@@ -13,6 +13,7 @@ from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
 from framework.exceptions import ToolError
+from framework.execution_contract import ERROR_CLASSIFICATION_KEYS
 from framework.llm.retry_manager import provider_retry_after_seconds
 from framework.security.redaction import redact_text, redact_value
 from framework.utils.json_types import JsonObject
@@ -81,15 +82,6 @@ _DOMAIN_OPERATION_CATEGORIES: dict[str, AgentChatErrorCategory] = {
 }
 
 
-ERROR_CLASSIFICATION_KEYS = (
-    "error_source",
-    "error_category",
-    "retryable",
-    "provider",
-    "model",
-    "retry_after_seconds",
-    "request_id",
-)
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "tool_display_name", "inputs", "details")
 PLATFORM_SECRET_UNAVAILABLE_MESSAGE = "Platform credentials are temporarily unavailable. Retry shortly."
 PLATFORM_SECRET_RETRY_AFTER_SECONDS = 30

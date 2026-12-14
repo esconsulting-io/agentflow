@@ -16,6 +16,7 @@ from framework.database.base import (
     ConversationRunData,
     validate_conversation_grant_values,
 )
+from framework.database.execution_metric_store import conversation_metrics_query
 from framework.database.migration_models import (
     Attachment,
     Conversation,
@@ -88,7 +89,7 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             metrics = (
                 (
                     await session.execute(
-                        self._conversation_metrics_query(conversation_id).with_only_columns(
+                        conversation_metrics_query(conversation_id).with_only_columns(
                             ExecutionMetric.id,
                             ExecutionMetric.call_id,
                             ExecutionMetric.conversation_id,

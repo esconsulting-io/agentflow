@@ -13,7 +13,7 @@ from framework.llm.batch_service import BatchLLMService
 from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.labeling_templates import LABELING_TEMPLATES
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

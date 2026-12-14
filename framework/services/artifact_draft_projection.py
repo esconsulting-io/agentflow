@@ -17,9 +17,10 @@ from framework.artifacts.child_drafts import (
     referenced_artifact_ids,
     withhold_artifact_drafts,
 )
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_session_scope
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
@@ -249,7 +250,7 @@ class LiveDraftWithholder:
         candidate_ids = referenced_artifact_ids(payload) - self._published
         if not candidate_ids:
             return event_data
-        states = await (await get_database()).get_artifact_draft_states(sorted(candidate_ids))
+        states = await ArtifactReadStore(await get_database()).get_artifact_draft_states(sorted(candidate_ids))
         self._published.update(artifact_id for artifact_id, is_draft in states.items() if not is_draft)
         draft_ids = frozenset(artifact_id for artifact_id, is_draft in states.items() if is_draft)
         if not draft_ids:

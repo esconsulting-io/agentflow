@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Any
 
 from typing_extensions import TypeIs
 
+from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
-from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
 from framework.security.redaction import exception_log_data
 from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments

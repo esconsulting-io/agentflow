@@ -25,6 +25,7 @@ from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError, execute_artifact_tool
 from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
@@ -276,7 +277,7 @@ async def test_artifact_tool_action_cannot_use_memory_tools_when_the_users_memor
                 ("recall_memory", {"query": "codename"}),
                 ("forget_memory", {"memory_id": memory_id}),
             ):
-                artifact = await db.get_artifact(artifact_id)
+                artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
                 assert artifact is not None
                 with pytest.raises(ArtifactToolUnavailableError, match="unavailable while memory is off"):
                     await execute_artifact_tool(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog
 

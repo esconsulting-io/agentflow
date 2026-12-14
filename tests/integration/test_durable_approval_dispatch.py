@@ -24,6 +24,7 @@ from framework.cancellation import active_calls
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -38,7 +39,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool

@@ -26,10 +26,10 @@ from config import settings
 from framework.batch.job_store import get_status
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
@@ -113,7 +113,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
         from copy import deepcopy
         from types import SimpleNamespace
 
-        from framework.services.service_registry import ServiceRegistry
+        from framework.utils.service_registry import ServiceRegistry
         from tests.utils.mock_services import MockLLMService
 
         class ChatModel(MockLLMService):

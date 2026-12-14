@@ -627,8 +627,8 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
 async def test_protected_intent_survives_its_real_normal_settlement(
     protected_writer, monkeypatch, producer, kind, outcome
 ):
+    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 
     terminal_outcome = "failed" if outcome == "unexpected" else outcome
     if producer == "root":
@@ -950,8 +950,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["text", "reasoning", "execution_part", "snapshot"])
 async def test_sealed_intent_cannot_restore_a_discarded_response(protected_writer, monkeypatch, kind):
+    from framework.execution_contract import build_execution_response_part_id
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_contract import build_execution_response_part_id
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)

@@ -65,6 +65,7 @@ from config.settings import (
     EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
     EVALUATION_JUDGE_CONCURRENCY_LIMIT,
 )
+from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.batch.job_store import (
     BatchJobClaimLost,
@@ -159,7 +160,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import request_settings
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import ConversationAccessDenied
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.artifact_service import ArtifactService
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService

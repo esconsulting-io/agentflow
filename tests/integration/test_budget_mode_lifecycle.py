@@ -19,11 +19,7 @@ from config import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_runtime
 from framework.budget.context import BudgetContext, BudgetSubject
-from framework.budget.errors import BudgetLimitReached
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_first_use import ensure_runtime_fence
-from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.extensions.budget_context import (
+from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_budget_primary_context_provider,
     register_scoped_budget_definition_validator,
@@ -31,6 +27,10 @@ from framework.extensions.budget_context import (
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
+from framework.budget.errors import BudgetLimitReached
+from framework.budget.funder_delivery import deliver_funder_events
+from framework.budget.funder_first_use import ensure_runtime_fence
+from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.llm.providers import litellm_transport
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService

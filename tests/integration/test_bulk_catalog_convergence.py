@@ -15,7 +15,8 @@ from framework.bootstrap.resource_catalog import sync_resource_defaults
 from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
-from framework.models.enums import ExecutionType
+from framework.database.prompt_store import PromptStore
+from framework.execution_contract import ExecutionType
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.tools.registry import CodeToolSnapshot, TenantToolState, tool_registry
 from framework.tools.tool import Tool
@@ -77,9 +78,11 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
     count_task = None
     seed_task = None
 
-    async def pause_after_first_seed(session, seeds):
+    original_seed = PromptStore.seed_agent_prompt_snapshots_in_session
+
+    async def pause_after_first_seed(store, session, seeds):
         nonlocal seed_pid
-        result = await db.seed_agent_prompt_snapshots_in_session(session, seeds)
+        result = await original_seed(store, session, seeds)
         if not first_seeded.is_set():
             seed_pid = await session.scalar(text("SELECT pg_backend_pid()"))
             first_seeded.set()
@@ -102,12 +105,8 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:
-        seed_db = SimpleNamespace(
-            async_session_factory=db.async_session_factory,
-            list_prompt_blocks=db.list_prompt_blocks,
-            seed_agent_prompt_snapshots_in_session=pause_after_first_seed,
-        )
-        seed_task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
+        monkeypatch.setattr(PromptStore, "seed_agent_prompt_snapshots_in_session", pause_after_first_seed)
+        seed_task = asyncio.create_task(_sync_prompt_defaults(db, get_current_tenant()))
         tasks.append(seed_task)
         await asyncio.wait_for(first_seeded.wait(), timeout=5)
         count_task = asyncio.create_task(_sync_sub_agent_counts(SimpleNamespace(async_session_factory=count_session)))
@@ -185,11 +184,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
             else:
                 # Canonical prompt publication takes the parent row lock without the catalog advisory lock.
                 await writer.execute(text("SELECT id FROM agents WHERE id = :id FOR UPDATE"), {"id": agent_id})
-            seed_db = SimpleNamespace(
-                async_session_factory=seed_session,
-                list_prompt_blocks=db.list_prompt_blocks,
-                seed_agent_prompt_snapshots_in_session=db.seed_agent_prompt_snapshots_in_session,
-            )
+            seed_db = SimpleNamespace(async_session_factory=seed_session)
             task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
             pid = await asyncio.wait_for(pids.get(), timeout=5)
             async with db.async_session_factory() as observer:
@@ -211,8 +206,8 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
             await writer.commit()
         # Required system snapshots may converge; tenant-authored state must stay exact.
         await asyncio.wait_for(task, timeout=5)
-        config = await db.get_prompt_config(agent_id, None)
-        block = await db.get_prompt_block(block_name, owner_agent_id=agent_id)
+        config = await PromptStore(db).get_prompt_config(agent_id, None)
+        block = await PromptStore(db).get_prompt_block(block_name, owner_agent_id=agent_id)
         assert config is not None and block is not None
         assert (config.configuration_source, config.block_ids, config.revision) == ("tenant_custom", [block_name], 2)
         assert (block.body, block.revision) == ("User-authored instructions", 2)
@@ -262,7 +257,8 @@ async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(p
         await _sync_prompt_defaults(db, get_current_tenant())
 
         configs = {
-            agent_id: await db.get_prompt_config(agent_id, None) for agent_id in (custom_id, missing_id, stale_id)
+            agent_id: await PromptStore(db).get_prompt_config(agent_id, None)
+            for agent_id in (custom_id, missing_id, stale_id)
         }
         assert all(config is not None for config in configs.values())
         assert (configs[custom_id].configuration_source, configs[custom_id].block_ids) == (
@@ -537,7 +533,7 @@ async def test_prompt_snapshot_batch_has_flat_sql_and_preserves_revision_history
         event.listen(db.engine.sync_engine, "before_cursor_execute", query)
         try:
             async with db.async_session_factory() as session:
-                changed = await db.seed_agent_prompt_snapshots_in_session(session, batch)
+                changed = await PromptStore(db).seed_agent_prompt_snapshots_in_session(session, batch)
                 await session.commit()
             return changed, len(statements)
         finally:
@@ -591,8 +587,8 @@ async def test_prompt_bootstrap_does_not_lock_unknown_release_agents(processing_
             async with asyncio.timeout(5):
                 changed = await _sync_prompt_defaults(db, get_current_tenant())
             assert writer.in_transaction() and changed > 0
-            assert await db.get_prompt_config(user_id, None) is not None
-            retained = await db.get_prompt_config(unknown_id, None)
+            assert await PromptStore(db).get_prompt_config(user_id, None) is not None
+            retained = await PromptStore(db).get_prompt_config(unknown_id, None)
             assert retained.revision == 7 and retained.block_ids == ["other_release_policy"]
             assert (
                 await writer.scalar(text("SELECT body FROM prompt_blocks WHERE owner_agent_id=:id"), {"id": unknown_id})
@@ -615,7 +611,7 @@ async def test_current_known_prompt_snapshots_do_not_block_unrelated_bootstrap(p
     async with db.async_session_factory() as session, session.begin():
         session.add(Agent(id=agent_id, name=known_name, is_system_agent=True))
     await _sync_prompt_defaults(db, tenant)
-    before = await db.get_prompt_config(agent_id, None)
+    before = await PromptStore(db).get_prompt_config(agent_id, None)
     new_id = str(uuid4())
     statements = []
 
@@ -638,8 +634,8 @@ async def test_current_known_prompt_snapshots_do_not_block_unrelated_bootstrap(p
                 session.add(Agent(id=new_id, name=f"new-prompt-{new_id}", is_system_agent=False))
             async with asyncio.timeout(5):
                 assert await _sync_prompt_defaults(db, tenant) > 0
-            assert await db.get_prompt_config(new_id, None) is not None
-            assert await db.get_prompt_config(agent_id, None) == before
+            assert await PromptStore(db).get_prompt_config(new_id, None) is not None
+            assert await PromptStore(db).get_prompt_config(agent_id, None) == before
             await writer.rollback()
     finally:
         async with db.async_session_factory() as session, session.begin():

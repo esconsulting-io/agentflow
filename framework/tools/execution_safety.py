@@ -38,6 +38,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
+from framework.execution_contract import ToolOperation
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.tools.content_trust import content_trust_label
@@ -51,7 +52,6 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-ToolOperation = Literal["read", "write", "egress"]
 TOOL_OPERATIONS: tuple[ToolOperation, ...] = ("read", "write", "egress")
 _OPERATION_RANK: dict[str, int] = {"read": 0, "write": 1, "egress": 2}
 

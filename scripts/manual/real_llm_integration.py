@@ -29,8 +29,8 @@ from dotenv import load_dotenv
 from framework.agents.agent import Agent
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.utils.service_registry import ServiceRegistry
 
 load_dotenv()
 REAL_MODEL = os.getenv("AGENTFLOW_REAL_TEST_MODEL", "openai/gpt-5.4")

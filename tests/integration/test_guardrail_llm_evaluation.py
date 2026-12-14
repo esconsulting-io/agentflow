@@ -45,10 +45,10 @@ from framework.guardrails.prompt_block import PromptGuardrailJob, prepare_prompt
 from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, resolve_reasoning
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.guardrail_conversations import (
     persist_answer_parts,
     persist_user_message,

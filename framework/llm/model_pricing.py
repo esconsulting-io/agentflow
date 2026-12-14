@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, overload
 
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.extensions.contracts import ExtensionContributionError
+from framework.exceptions import ExtensionContributionError
 from framework.llm.model_registry import serialize_rate_table
 from framework.utils.validation import is_exact_str
 

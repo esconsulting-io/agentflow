@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import ScopeWriteRequest
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.catalog_ownership import (
     CatalogKind,
     CatalogOwnershipActivationUnavailable,
@@ -26,7 +27,6 @@ from framework.services.catalog_ownership import (
     catalog_owners,
     lock_catalog_ownership_state,
 )
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 Identifier = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")

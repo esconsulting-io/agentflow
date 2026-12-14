@@ -11,12 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import is_main_agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_errors import (
+from framework.agent_configuration_errors import (
     AgentConfigurationConflict,
     AgentConfigurationTargetMissing,
     AgentNotAssignableError,
 )
+from framework.agents.agent_factory import AgentFactory
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
@@ -31,6 +31,8 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.database.prompt_store import PromptStore
+from framework.execution_contract import ExecutionType
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
@@ -44,7 +46,6 @@ from framework.models.agent_models import (
     AgentConfig,
 )
 from framework.models.candidate_config_overrides import ResourceChanges
-from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PromptChip
@@ -135,7 +136,7 @@ async def _apply_prompt_composition_in_session(
     try:
         snapshot_blocks = prompt_block_snapshots(catalog, selected_block_ids)
         db = await get_database()
-        await db.seed_agent_prompt_snapshot_in_session(
+        await PromptStore(db).seed_agent_prompt_snapshot_in_session(
             session,
             agent_id=agent_id,
             block_ids=selected_block_ids,
@@ -741,7 +742,7 @@ class AgentConfigurationService:
                 name,
                 owner_agent_id=agent_id,
                 role=CREATED_AGENT_PROMPT_ROLE.value,
-                rows=[*await db.list_prompt_blocks()],
+                rows=[*await PromptStore(db).list_prompt_blocks()],
             )
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
@@ -839,7 +840,7 @@ class AgentConfigurationService:
             await db.validate_guardrail_assignments_in_session(session, agent_id, validated_guardrail_ids)
             await db.assign_guardrails_in_session(session, agent_id, validated_guardrail_ids, assigned_by=user_id)
             if prompt_snapshot is not None:
-                await db.seed_agent_prompt_snapshot_in_session(
+                await PromptStore(db).seed_agent_prompt_snapshot_in_session(
                     session,
                     agent_id=agent_id,
                     block_ids=block_ids,

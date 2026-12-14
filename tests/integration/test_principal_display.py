@@ -14,12 +14,12 @@ from app import agent_start_service as execution
 from app.endpoints import budget, conversations, usage
 from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.contributions import BudgetReportingEntitlement
 from framework.context.tool_context import set_auth_principal
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.identity.display import ProfileObservation, load_principal_displays, record_profiles
 from framework.identity.display_backfill import backfill_profile_page
 from framework.identity.principal import PrincipalRef

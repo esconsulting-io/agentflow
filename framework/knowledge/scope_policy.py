@@ -1,6 +1,6 @@
 """Knowledge-base owner relations and the execution-carried read ceiling.
 
-Owner reach follows the shared rule in ``framework.services.catalog_scope_policy``: an ownerless KB is tenant-wide
+Owner reach follows the shared rule in ``framework.plugins.catalog_scope``: an ownerless KB is tenant-wide
 and an owned KB is reachable from its owner scope and the scopes below it. Bindings and content permissions narrow
 access further.
 """
@@ -14,13 +14,13 @@ from typing import Any, Literal, cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
-from framework.services.catalog_scope_policy import (
+from framework.plugins.catalog_scope import (
     owner_is_manageable,
     owner_is_readable,
     scope_refs_from_runtime_path,
 )
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 
 KnowledgeBaseScopeRelation = Literal["tenant", "local", "inherited", "out_of_scope"]
 KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"

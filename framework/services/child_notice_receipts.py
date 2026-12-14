@@ -16,11 +16,11 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from framework.agents.message_seq import message_seq
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.llm.message_seq import message_seq
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 

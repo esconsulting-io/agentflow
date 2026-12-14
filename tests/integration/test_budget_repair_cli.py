@@ -15,6 +15,13 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.contributions import (
+    ScopedBudgetFundingDefinition,
+    register_budget_primary_context_provider,
+    register_scoped_budget_funding_resolver,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import fence_from_row
 from framework.budget.funder_rebuild import RebuildPending
@@ -22,13 +29,6 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.operator_repair import InventoryTarget, RepairRefused, inventory_budget, repair_budget
 from framework.budget.providers import tenant_budget_context
 from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.extensions.budget_context import (
-    ScopedBudgetFundingDefinition,
-    register_budget_primary_context_provider,
-    register_scoped_budget_funding_resolver,
-    restore_budget_contributions,
-    snapshot_budget_contributions,
-)
 from framework.plugins.contracts import ScopeRef
 from scripts import recover_funder_authority as cli
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
@@ -181,8 +181,8 @@ async def test_inventory_then_repair_then_repeat_preserves_saved_cap_and_charges
 
 
 async def test_missing_policy_uses_registered_default_cap_without_resetting_it(monkeypatch):
+    from framework.budget.contributions import register_budget_policy_template_default
     from framework.budget.policy import BudgetPolicyDocument
-    from framework.extensions.budget_context import register_budget_policy_template_default
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
         async with sessions() as session:

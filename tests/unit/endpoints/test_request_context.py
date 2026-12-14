@@ -12,7 +12,6 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
 from framework.database import connection
-from framework.database.postgresql import PostgreSQLDatabase
 from framework.identity.principal import PrincipalRef
 from framework.services import settings_service, tenant_config_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -159,7 +158,6 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
 
     class Database:
         async_session_factory = staticmethod(acquire)
-        get_user_settings = PostgreSQLDatabase.get_user_settings
 
     get_db = AsyncMock(return_value=Database())
     monkeypatch.setattr(connection, "get_database", get_db)

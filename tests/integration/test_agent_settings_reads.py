@@ -186,11 +186,11 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
             assert engine.pool.checkedout() == 0
             return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
 
-        from framework.services import agent_catalog_service
+        from framework.agents import catalog
 
         with monkeypatch.context() as gating:
-            gating.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-            gating.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
+            gating.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+            gating.setattr(catalog, "agent_available_for_integrations", available_child)
             gated = await agents.get_agent(ids[0], user)
             assert gated.sub_agent_count == size - 2
 

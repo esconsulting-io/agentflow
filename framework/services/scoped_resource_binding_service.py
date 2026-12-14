@@ -14,6 +14,7 @@ from framework.database.closed_vocabularies import SCOPED_RESOURCE_TYPE_VALUES
 from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.security.redaction import is_sensitive_key
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
@@ -25,7 +26,6 @@ from framework.services._scoped_storage_common import (
     validate_string_list,
 )
 from framework.services.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 

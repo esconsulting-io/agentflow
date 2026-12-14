@@ -9,8 +9,8 @@ from framework.knowledge.scope_policy import (
     owner_scope_from_columns,
     runtime_principal_can_read_owner,
 )
+from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import ScopeRef
-from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")

@@ -134,18 +134,19 @@ async def test_admin_chat_memory_and_wiki_writes_land_in_the_selected_partition(
     set_auth_principal(_admin(_EAST_RIVER))
     expected = canonical_scope_partition("fabrikam_fitness", list(_EAST_RIVER))
     memory_db = AsyncMock()
-    wiki_db = AsyncMock()
+    wiki_store = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", AsyncMock(return_value=memory_db)),
+        patch.object(memory_service, "get_memory_store", AsyncMock(return_value=memory_db)),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
-        patch.object(wiki_service, "get_database", AsyncMock(return_value=wiki_db)),
+        patch.object(wiki_service, "get_database", AsyncMock()),
+        patch.object(wiki_service, "WikiStore", return_value=wiki_store),
     ):
         await memory_service.list_core_memories("admin-1")
         await wiki_service.get_wiki_page("admin-1", "ops/notes.md", partition=PersonalScopePartition.current())
 
     assert memory_db.list_memories.await_args.kwargs["scope_partition_key"] == expected
-    assert wiki_db.get_wiki_page.await_args.kwargs["scope_partition_key"] == expected
+    assert wiki_store.get_wiki_page.await_args.kwargs["scope_partition_key"] == expected
 
 
 @pytest.mark.usefixtures("activated")
@@ -154,7 +155,7 @@ async def test_unscoped_activated_chat_memory_access_never_reaches_storage() -> 
     memory_db = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", AsyncMock(return_value=memory_db)),
+        patch.object(memory_service, "get_memory_store", AsyncMock(return_value=memory_db)),
         pytest.raises(PersonalScopePartitionRequired),
     ):
         await memory_service.list_core_memories("admin-1")

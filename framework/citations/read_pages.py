@@ -10,7 +10,7 @@ from framework.citations.handles import Citation, citation_handle_ordinal
 from framework.citations.store import assign_citation_handles, citation_source_key
 
 if TYPE_CHECKING:
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.execution.runtime_context import ToolRuntimeContext
 
 
 def source_text_sha256(text: str) -> str:

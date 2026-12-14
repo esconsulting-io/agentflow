@@ -29,7 +29,7 @@ from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_pro
 from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
-    from framework.extensions.model_pricing import ExtensionModelPricingProvenance
+    from framework.llm.model_pricing import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (

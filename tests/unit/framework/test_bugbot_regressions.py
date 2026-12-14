@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.services import question_manager as question_manager_module

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from app.endpoints import chat_preparation as exec_mod
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.errors import PromptBlockContractError
 

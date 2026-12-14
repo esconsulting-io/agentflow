@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
 from config.env_types import env_bool
 from framework.conversation_scope import ConversationCreationScope
-from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
+from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
 from framework.utils.json_types import JsonObject
 
 
@@ -90,17 +90,6 @@ class ConversationInboxCountsData(TypedDict):
     needs_approval: int
     needs_reply: int
     needs_review: int
-
-
-class ConversationMetricsSummaryData(TypedDict):
-    total_tokens: int
-    input_tokens: int
-    output_tokens: int
-    total_cost: float
-    llm_calls: int
-    total_executions: int
-    successful_executions: int
-    success_rate: float
 
 
 class PromptBlockUsageData(TypedDict):

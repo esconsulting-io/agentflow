@@ -11,9 +11,9 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
 from framework.batch.job_store import async_job_id
 from framework.context.tool_context import clear_context
-from framework.models.enums import ExecutionType, MessageRole
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, ExecutionType, build_execution_part_id
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.tools.result_serialization import completed_without_output_tool_result
 from tests.fixtures.internal_proxy import configure_test_internal_proxy

@@ -21,9 +21,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import environment as envvars
 from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import AGENTFLOW_ALLOW_NO_DATABASE, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.composition import validate_composition
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.content_validation import log_content_summary
@@ -39,12 +39,12 @@ from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validat
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
 from framework.security.redaction import exception_log_data
-from framework.services import ServiceRegistry
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM
 from framework.slack.thread_context import resolve_slack_thread_entities
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope
+from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

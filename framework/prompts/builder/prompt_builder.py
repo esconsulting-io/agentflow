@@ -7,7 +7,7 @@ request by ``PromptBlockRegistry.build_blocks`` and never pass through here.
 
 Usage:
     from framework.prompts import build_prompt
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
 
     result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
     print(result.prompt)

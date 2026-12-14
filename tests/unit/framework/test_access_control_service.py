@@ -63,7 +63,7 @@ async def test_verify_conversation_access_rejects_missing_identity_before_databa
 
 @pytest.mark.parametrize("guard", ["conversation", "attachment_upload"])
 async def test_authorization_guards_raise_domain_denial_and_preserve_allowed_access(monkeypatch, guard):
-    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+    from framework.agent_chat_error_classifier import classify_agent_chat_error
 
     check = AsyncMock(return_value=False)
     db = SimpleNamespace(verify_conversation_access=check, verify_attachment_upload_access=check)

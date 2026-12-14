@@ -11,14 +11,17 @@ import sqlalchemy as sa
 
 from config.settings import settings as config_settings
 from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
+from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import (
+    SessionFactory,
     bounded_session,
     deliver_funder_events,
     expire_unknown_holds,
     recover_funder_reservations,
+    require_tenant,
 )
-from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
+from framework.budget.funder_enrollment import reconcile_missing_funder, resolve_tenant_budget_context
 from framework.budget.funder_enrollment_requests import reconcile_requested_funders
 from framework.budget.funder_period_retirement import retire_closed_funder_receipts
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
@@ -27,12 +30,16 @@ from framework.budget.funder_retirement import retire_due_funder_generations
 from framework.budget.funder_rollover import roll_over_due_funders
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.initialization_status import inspect_budget_initialization
-from framework.budget.policy_initialization import BudgetPolicyInitializationConflict
+from framework.budget.policy_initialization import (
+    BudgetPolicyInitializationConflict,
+    initialize_budget_policies_in_session,
+)
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.unknown_holds import settle_unknown_from_openrouter
 from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, get_current_tenant
+from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
@@ -352,3 +359,19 @@ async def _run_funder_redis_lanes(redis_url: str, tenant_names: Callable[[], Col
         finally:
             _authority.reset(token)
     raise RuntimeError("funder Redis lanes stopped")
+
+
+async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: FunderRedisAuthority) -> str:
+    """Persist absent defaults, then enroll through existing evidence fences.
+
+    Existing policies and financial state remain authoritative. No provider call,
+    cap reset or outbox replay is performed here. One rebuild page bounds the
+    first run; subsequent due-funder recovery resumes interrupted enrollment.
+    """
+    require_tenant(get_current_tenant())
+    load_configured_extensions()
+    async with bounded_session(sessions) as session:
+        await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
+        await session.commit()
+    context = await resolve_tenant_budget_context()
+    return await reconcile_missing_funder(sessions, authority, context=context)

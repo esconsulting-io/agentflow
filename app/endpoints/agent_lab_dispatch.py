@@ -16,7 +16,7 @@ from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.tool_behavior import ToolBehavior
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_METADATA_KEY,

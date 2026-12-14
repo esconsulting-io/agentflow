@@ -28,6 +28,11 @@ from app.endpoints.principal_guards import (
     principal_has_scope,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agent_chat_error_classifier import (
+    classification_from_error_info,
+    enrich_error_info,
+    error_part_extra_metadata,
+)
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_MESSAGE_MAX_CHARS,
@@ -101,11 +106,6 @@ from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
-from framework.services.agent_chat_error_classifier import (
-    classification_from_error_info,
-    enrich_error_info,
-    error_part_extra_metadata,
-)
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.tool_pre_authorization import ToolPreAuthorization

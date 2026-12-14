@@ -23,10 +23,10 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import ConversationPartData
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

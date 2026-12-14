@@ -23,10 +23,10 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.guardrails import llm_evaluator
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.guardrail_conversations import conversation_messages
 from tests.fixtures.principals import (

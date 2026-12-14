@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from framework.agents.sub_agent_model_choice import recorded_requested_arguments
+from framework.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.batch.job_store import async_job_id
 from framework.billing.assistant_metadata import build_assistant_metadata
@@ -31,6 +31,14 @@ from framework.database.base import (
     is_trace_phase_response_part_type,
     split_compare_variant_root_call_id,
 )
+from framework.execution.sub_agent_model_choice import recorded_requested_arguments
+from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    validate_terminal_outcome,
+)
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
@@ -39,19 +47,11 @@ from framework.guardrails.review import (
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.events import Event, is_nonblocking_question_content
 from framework.security.redaction import exception_log_data
-from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.services.child_notice_receipts import is_root_receipt
 from framework.services.delegation_timeline import project_delegation_timelines
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_USER_STOPPED,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-    validate_terminal_outcome,
-)
 from framework.services.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,
     QUESTION_REQUEST_ID_METADATA_KEY,

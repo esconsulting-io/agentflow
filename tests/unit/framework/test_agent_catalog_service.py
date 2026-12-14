@@ -9,15 +9,16 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.endpoints import agents
 from app.endpoints.agents import AgentSummary
+from framework.agent_registry_errors import AgentRegistryUnavailable
+from framework.agents import catalog
 import framework.agents.database_registry as registry_module
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
-from framework.services import agent_catalog_service as catalog
+from framework.services import agent_catalog_service
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
@@ -97,7 +98,8 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_C
     monkeypatch.setattr(registry_module, "get_database", get_database)
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)
     monkeypatch.setattr(catalog, "get_database", get_database)
-    monkeypatch.setattr(catalog, "get_agent_display_name_overrides", no_overrides)
+    monkeypatch.setattr(agent_catalog_service, "get_database", get_database)
+    monkeypatch.setattr(agent_catalog_service, "get_agent_display_name_overrides", no_overrides)
     return db, bootstraps
 
 
@@ -301,7 +303,7 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
             closed.append(True)
 
     with pytest.raises(AgentRegistryUnavailable) as raised:
-        async with catalog.agent_metadata_read_session(
+        async with agent_catalog_service.agent_metadata_read_session(
             SimpleNamespace(async_session_factory=factory), agent_id=MAIN_ID
         ):
             raise PoolTimeout("Database read timed out")

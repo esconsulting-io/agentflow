@@ -14,7 +14,7 @@ import pytest
 
 import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
-from framework.agents.message_seq import SEQ_KEY
+from framework.llm.message_seq import SEQ_KEY
 
 
 @pytest.mark.asyncio

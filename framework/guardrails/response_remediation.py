@@ -21,9 +21,9 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services import ServiceRegistry
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.db_session import write_scope
+from framework.utils.service_registry import ServiceRegistry
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -16,10 +16,10 @@ from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.proposed_assignments import assignment_text
+from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentAccess
 from framework.models.approval_models import ApprovalConfig
-from framework.models.enums import ExecutionType
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot

@@ -67,6 +67,10 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agents._turn_tools_mixin import TurnTools
 from framework.agents.agent import Agent
+from framework.agents.catalog import (
+    AgentCatalogEntry,
+    agent_catalog_entry,
+)
 from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
@@ -85,6 +89,8 @@ from framework.context.tool_context import (
 )
 from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
+from framework.database.prompt_block_ownership import PromptBlockOwnershipError
+from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.attachments import attached_document, build_user_content
@@ -149,12 +155,7 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.security.redaction import exception_log_data
-from framework.services.agent_catalog_service import (
-    AgentCatalogEntry,
-    agent_catalog_entry,
-    agent_metadata_read_session,
-)
-from framework.services.prompt_block_ownership import PromptBlockOwnershipError
+from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
@@ -290,8 +291,8 @@ async def _read_prompt_state(
     async with agent_metadata_read_session(db, agent_id=agent_id, session=session) as session:
         agent = await _load_readable_agent(agent_id, principal, session=session)
         config_key = _resolve_agent_db_id(agent, agent_id)
-        saved_row = await db.get_prompt_config(config_key, None, session=session)
-        rows = await db.list_prompt_blocks(owner_agent_id=config_key, session=session)
+        saved_row = await PromptStore(db).get_prompt_config(config_key, None, session=session)
+        rows = await PromptStore(db).list_prompt_blocks(owner_agent_id=config_key, session=session)
     return agent, config_key, saved_row, rows
 
 

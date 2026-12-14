@@ -30,12 +30,13 @@ from framework.artifacts.child_drafts import (
 )
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_async_session, get_database
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
 from framework.models.approval_models import ApprovalRequest
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
 from framework.services.artifact_draft_projection import (
     LiveDraftWithholder,
@@ -48,7 +49,6 @@ from framework.services.artifact_service import (
     ArtifactService,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,
@@ -381,7 +381,7 @@ async def test_an_unpresented_draft_stays_hidden_and_kept_while_its_sibling_is_p
 
     assert await ArtifactService.get_artifact(presented.id) is not None
     assert await ArtifactService.get_artifact(kept.id) is None
-    stored = await (await get_database()).get_artifact(kept.id)
+    stored = await ArtifactReadStore(await get_database()).get_artifact(kept.id)
     assert stored is not None and stored.draft is not None
     assert stored.content["content"] == "kept body"
     assert kept.id not in await _user_visible_ids(calls.conversation_id)
@@ -397,7 +397,7 @@ async def test_a_nested_draft_reaches_the_root_only_through_its_manager(calls: C
 
     await _present(calls.child, draft.id)
 
-    handed_up = await (await get_database()).get_artifact(draft.id)
+    handed_up = await ArtifactReadStore(await get_database()).get_artifact(draft.id)
     assert handed_up.draft is not None
     assert handed_up.draft.owner_call_id == calls.child.agent_call_id
     assert handed_up.draft.publisher_call_id is None
@@ -435,7 +435,7 @@ async def test_a_child_edit_of_a_published_artifact_updates_it_in_place_when_pre
     assert f'id="{original.id}"' in output
     assert f'id="{revision.id}"' not in output
     assert (await ArtifactService.get_artifact(original.id)).content["content"] == "version two"
-    rebased = await (await get_database()).get_artifact(revision.id)
+    rebased = await ArtifactReadStore(await get_database()).get_artifact(revision.id)
     assert rebased.draft.base_content_hash == canonical_json_hash({"title": "Plan", "content": "version two"})
     assert await ArtifactService.get_artifact(revision.id) is None
 
@@ -462,7 +462,9 @@ async def test_presenting_a_child_revision_after_the_user_edited_the_artifact_is
         await _present(calls.root, revision.id)
 
     assert (await ArtifactService.get_artifact(original.id)).content["content"] == "user version"
-    assert (await (await get_database()).get_artifact(revision.id)).content["content"] == "child version"
+    assert (await ArtifactReadStore(await get_database()).get_artifact(revision.id)).content[
+        "content"
+    ] == "child version"
 
 
 @pytest.mark.protected_behavior("security-0031")
@@ -522,11 +524,11 @@ async def test_presentation_rejects_a_draft_changed_after_selection(
     with pytest.raises(ArtifactDraftConflictError, match="selected draft"):
         await ArtifactService.present_artifact(selected.id, presenter=presenter)
 
-    current = await db.get_artifact(selected.id)
+    current = await ArtifactReadStore(db).get_artifact(selected.id)
     assert current is not None and current.draft is not None
     assert await _summary_event_count(target_id) == events_before
     if original is not None:
-        published = await db.get_artifact(original.id)
+        published = await ArtifactReadStore(db).get_artifact(original.id)
         assert published.content == original.content and published.state == original.state
         assert current.draft.base_content_hash == selected.draft.base_content_hash
     if change == "owner":
@@ -552,7 +554,7 @@ async def test_selected_unchanged_revision_publishes_content_and_state(calls: Ca
         )
     assert revision is not None
     assert await ArtifactService.present_artifact(revision.id, presenter=calls.root) == original.id
-    published = await (await get_database()).get_artifact(original.id)
+    published = await ArtifactReadStore(await get_database()).get_artifact(original.id)
     assert published.content == content
     assert type(published.state["review_value"]) is int
     assert published.state["review_value"] == 1
@@ -855,7 +857,7 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
     ]
     (end,) = [event for event in events if event.type == EventType.END]
     (artifact_id,) = end.content["result"]["artifact_ids"]
-    stored = await db.get_artifact(artifact_id)
+    stored = await ArtifactReadStore(db).get_artifact(artifact_id)
     projected_end = await LiveDraftWithholder().project(event_to_public_dict(end))
     if not delegated:
         assert stored.draft is None

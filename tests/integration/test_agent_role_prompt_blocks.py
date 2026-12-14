@@ -24,6 +24,7 @@ import sqlalchemy as sa
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.database.prompt_store import PromptStore
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -142,7 +143,7 @@ async def test_fresh_tenant_assigns_company_context_to_main_agent_only() -> None
 async def test_shared_row_retarget_moves_an_agent_targeted_block_into_defaults() -> None:
     await _bootstrap()
     db = await get_database()
-    retarget = await db.create_prompt_block(
+    retarget = await PromptStore(db).create_prompt_block(
         name="company_context",
         description="Company context retargeted to ResearchAgent",
         message="system",

@@ -25,7 +25,7 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
 )
 from framework.database.base import ConversationData, validate_conversation_origin_type_filter
-from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE
+from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

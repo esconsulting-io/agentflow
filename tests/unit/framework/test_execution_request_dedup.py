@@ -39,6 +39,7 @@ from framework.evals.context import EvalChatContext
 from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease, RequestLockUnavailable
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import (
@@ -47,12 +48,10 @@ from framework.llm.reasoning import (
 )
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactService
-from framework.services.execution_contract import build_execution_part_id
 from framework.tools.tool_manager import ToolManager
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -4853,7 +4852,7 @@ async def test_lifecycle_releases_request_lock_when_conversation_lock_release_is
 @pytest.mark.asyncio
 async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(monkeypatch):
     from app import agent_start_service as exec_mod
-    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+    from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
     from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     marker_projection_started = asyncio.Event()

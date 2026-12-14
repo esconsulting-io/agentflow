@@ -29,8 +29,8 @@ from framework.knowledge.sources.image_text_policy import (
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
-from framework.services import ServiceRegistry
 from framework.utils import pdf_pages
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.pdf_documents import Fill, Page, Picture, Text, build_pdf, word_boxes
 
 pytestmark = [pytest.mark.asyncio]

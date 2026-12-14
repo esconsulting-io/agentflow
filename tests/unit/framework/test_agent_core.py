@@ -11,7 +11,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.agent import agent
 from framework.models.agent_models import AgentConfig
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
 
 # Mark all tests in this module as unit tests

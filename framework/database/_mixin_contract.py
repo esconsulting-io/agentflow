@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from framework.database.base import (
-        ArtifactData,
         ConversationData,
         ConversationMarkerData,
         ConversationPartData,
@@ -29,13 +28,11 @@ if TYPE_CHECKING:
     from framework.database.conversation_pages import ConversationPagePosition
     from framework.database.migration_models import (
         Agent,
-        ArtifactInstance,
         Attachment,
         Conversation,
         ConversationMarker,
         ConversationPart,
         ConversationRun,
-        ExecutionMetric,
     )
     from framework.database.tenant_registry import SessionFactory
     from framework.models.agent_models import AgentConfig
@@ -180,10 +177,6 @@ if TYPE_CHECKING:
             after: ConversationPagePosition | None = None,
         ) -> Select[tuple[ConversationMarker]]: ...
 
-        @staticmethod
-        @abstractmethod
-        def _conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]: ...
-
     class AttachmentQueries(ABC):
         """Provided by ``_AttachmentsMixin``."""
 
@@ -252,21 +245,11 @@ if TYPE_CHECKING:
             user_id: str | None,
         ) -> dict[str, str]: ...
 
-    class ArtifactRows(ABC):
-        """Provided by ``PostgreSQLDatabase``."""
-
-        @abstractmethod
-        def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData: ...
-
     class AgentCatalogHost(AgentRows, AgentAssignment, AgentLock, SessionHost): ...
 
     class AttachmentsHost(CatalogRowDeletes, AttachmentQueries, ConversationAccess, SessionHost): ...
 
-    class ConversationArtifactsHost(ArtifactRows, SessionHost): ...
-
     class ContentCatalogHost(AgentAssignment, AgentLock, CatalogRowDeletes, SessionHost): ...
-
-    class ConversationCallLookupsHost(ConversationPartsQueries, SessionHost): ...
 
     class ConversationPartsHost(SystemEventParts, ConversationPartsQueries, SessionHost): ...
 
@@ -284,8 +267,6 @@ else:
     AgentCatalogHost = object
     AttachmentsHost = object
     ContentCatalogHost = object
-    ConversationArtifactsHost = object
-    ConversationCallLookupsHost = object
     ConversationPartsHost = object
     ConversationPagesHost = object
     ConversationSearchHost = object

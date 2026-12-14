@@ -13,7 +13,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.error_codes import ErrorCode
 from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,

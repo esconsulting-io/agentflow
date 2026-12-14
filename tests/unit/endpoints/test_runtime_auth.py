@@ -17,6 +17,7 @@ from app.endpoints.shared import BaseAgentRequest
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.budget.contributions import restore_budget_contributions, snapshot_budget_contributions
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_scope_keys import canonical_scope_partition, policy_digest
@@ -27,7 +28,6 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.extensions import register_budget_primary_context_provider
-from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -1675,7 +1675,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
 
     from app import agent_start_service as execution, sub_agent_start_service as direct_runs
     from app.endpoints import agents, direct_runs as direct_run_routes
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
     from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
     agent_id = "715e1fe7-8543-42b1-b620-3f6001bcbb37"

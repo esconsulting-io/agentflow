@@ -23,8 +23,8 @@ from sqlalchemy.engine import RowMapping
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,

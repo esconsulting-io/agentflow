@@ -15,10 +15,10 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.validation import require_trimmed_str
 

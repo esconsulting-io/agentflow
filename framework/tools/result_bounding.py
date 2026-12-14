@@ -897,7 +897,7 @@ def fit_tool_message_to_model(
     A tool message is fitted to the model's token budget and the storage ceiling with local token counts; anything
     else is unchanged. A shortened authored summary keeps its ``view="summary"`` retrieval hint.
     """
-    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 
     result = message.get(CHILD_NOTICE_RESULT_KEY)
     if result is not None:

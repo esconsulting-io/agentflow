@@ -17,9 +17,9 @@ from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable,
 from framework.billing.usage_cache_metrics import RANGE_DAYS, UsageRange, cache_usage_fields, usage_since
 from framework.billing.usage_summary import reporting_windows_cte
 from framework.budget.context import BudgetSubject
+from framework.budget.contributions import BudgetReportingEntitlement
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, get_database
-from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
 

@@ -483,7 +483,7 @@ async def test_interrupted_claim_acquisition_releases_only_unpaid_claim(topic_co
 
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_topic_schedule_is_owned_by_settings(topic_conversation, processing_tenant, enabled):
-    from framework.services.scheduled_job_service import (
+    from framework.workers.scheduled_job_service import (
         UnknownScheduledJobTypeError,
         activate_scheduled_job,
         find_catalog_drift,

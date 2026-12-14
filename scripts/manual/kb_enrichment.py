@@ -19,7 +19,7 @@ from framework.knowledge.kb_config import KnowledgeBaseSettings
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 from framework.llm.litellm_service import LiteLLMService
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 
 _CATEGORIES = ["Sales", "Support", "Billing", "Product"]
 _URGENCIES = ["Critical", "High", "Normal", "Low"]

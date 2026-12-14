@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.memory import maintenance_progress as progress, sleep_time
+from framework.memory.store import MemoryStore
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -809,7 +810,7 @@ async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
         )
         await session.commit()
 
-    await db.create_memory(foreign_user, "user", None, "core", foreign_marker)
+    await MemoryStore(db).create_memory(foreign_user, "user", None, "core", foreign_marker)
 
     llm = SimpleNamespace(
         create_chat_completion=AsyncMock(
@@ -818,7 +819,7 @@ async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
             )
         )
     )
-    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
 
     try:
         sleep_time.schedule_memory_creation(identity, foreign_user, processing_tenant)
@@ -883,7 +884,7 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(main
             ]
         )
     )
-    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
     monkeypatch.setattr("framework.wiki.sleep_time_curator.get_tenant_id", lambda: "isolation-test")
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.resolve_task_model",
@@ -969,7 +970,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
 
     llm = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
-    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
     apply = sleep_time.apply_memory_operations
 
     async def apply_then_crash(*args, **kwargs):
@@ -1262,7 +1263,7 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
     monkeypatch.setattr(sleep_time, "review_memory", unchanged_memory)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
     monkeypatch.setattr(
-        "framework.services.service_registry.ServiceRegistry.get",
+        "framework.utils.service_registry.ServiceRegistry.get",
         lambda *_args: SimpleNamespace(create_chat_completion=missing_pricing),
     )
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1387,7 +1388,7 @@ def _model_responses(monkeypatch, contents):
             ]
         )
     )
-    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.resolve_task_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4.1-mini")),
@@ -1508,7 +1509,7 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
         assert core_memory_scope_tokens(filler) <= CORE_MEMORY_SCOPE_MAX_TOKENS
         assert core_memory_scope_tokens([*filler, review_row]) > CORE_MEMORY_SCOPE_MAX_TOKENS
         for content in filler:
-            await db.create_memory(user, "user", None, "core", content)
+            await MemoryStore(db).create_memory(user, "user", None, "core", content)
     llm = _model_responses(monkeypatch, [first_response, json.dumps({"operations": []})])
 
     await _run_maintenance(identity, user, processing_tenant, captured)

@@ -24,7 +24,7 @@ from app.api_errors import (
     document_error_codes,
     legacy_detail_message,
 )
-from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,

@@ -28,7 +28,7 @@ from framework.database.connection import set_current_tenant
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import ConversationPart
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
 )

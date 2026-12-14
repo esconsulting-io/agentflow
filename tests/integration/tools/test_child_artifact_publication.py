@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from framework.artifacts import get_artifact as get_artifact_spec
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database, tenant_context
 from framework.services.artifact_service import ArtifactService
 from framework.services.tool_service import ToolService
@@ -61,7 +62,7 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
                 artifact.id for artifact in await ArtifactService.get_artifacts_by_conversation(harness.conversation_id)
             }
             observed["snapshot"] = await _snapshot(harness)
-            observed["row"] = await (await get_database()).get_artifact(drafts["presented"])
+            observed["row"] = await ArtifactReadStore(await get_database()).get_artifact(drafts["presented"])
 
     async def script(call: ProviderCall) -> list[Any]:
         results = call.last_tool_results()
@@ -120,7 +121,7 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
             artifact.id for artifact in await ArtifactService.get_artifacts_by_conversation(harness.conversation_id)
         }
         snapshot = await _snapshot(harness)
-        kept_row = await (await get_database()).get_artifact(kept)
+        kept_row = await ArtifactReadStore(await get_database()).get_artifact(kept)
         kept_user_read = await ArtifactService.get_artifact(kept)
     assert published is not None and published.draft is None
     assert published.content["content"] == _SECRET

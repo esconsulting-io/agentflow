@@ -18,7 +18,7 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from framework.context.tool_context import get_conversation_id
 from framework.database.lease_accounting import request_lease_accounting
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.integration.test_eval_improver_chat import evaluated_agent, improver  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 

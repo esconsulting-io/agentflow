@@ -14,9 +14,9 @@ import pytest
 from app.endpoints import manifests as manifest_endpoint
 from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
 from framework.artifacts import Artifact, specs as artifact_specs
+from framework.execution_contract import ExecutionType
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,

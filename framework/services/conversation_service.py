@@ -1,6 +1,4 @@
-"""
-Conversation service for managing conversations, messages, and chat history.
-"""
+"""Manage conversations, messages, and chat history."""
 
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
@@ -20,7 +18,9 @@ from framework.conversation_list_filters import (
     validate_conversation_owner_filter,
     validate_conversation_owner_ids_filter,
 )
+from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
@@ -37,12 +37,10 @@ from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEY
 from framework.services.run_callback_delivery import enqueue_run_completion_callback
 
 if TYPE_CHECKING:
-    from framework.batch.job_store import JobMetadata
-    from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
     from framework.services.response_write_fences import SelectedResponseWriter
 
 from sqlalchemy import delete, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.conversation_visibility import ConversationReadVisibility
@@ -83,6 +81,11 @@ from framework.database.base import (
 from framework.database.connection import get_current_tenant, require_canonical_tenant_session
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
+from framework.execution_contract import (
+    EXECUTION_REQUEST_PART_TYPES,
+    EXECUTION_RESPONSE_PART_TYPES,
+    TERMINAL_OUTCOME_INCOMPLETE,
+)
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.knowledge.search_models import ConversationHistoryMessage
@@ -96,11 +99,6 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
-)
-from framework.services.execution_contract import (
-    EXECUTION_REQUEST_PART_TYPES,
-    EXECUTION_RESPONSE_PART_TYPES,
-    TERMINAL_OUTCOME_INCOMPLETE,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
@@ -575,41 +573,16 @@ class ConversationService:
         next_auto: JsonObject,
     ) -> ConversationData | None:
         db = await get_database()
-        return await db.update_agent_lab_auto_if_current(conversation_id, expected_auto, next_auto)
-
-    @staticmethod
-    async def commit_agent_lab_recommendation_approval(
-        *,
-        session_id: str,
-        owner_user_id: str,
-        agent_id: str,
-        child_id: str,
-        child_title: str,
-        child_origin_id: str,
-        child_metadata: JsonObject,
-        session_metadata: JsonObject,
-        expected_agent_lab_metadata: JsonObject,
-        message_id: str,
-        message_responses: list[JsonObject],
-        lane_dispatch: "JobMetadata | None" = None,
-        request_claims: "list[RequestLaneClaim] | None" = None,
-    ) -> tuple[ConversationData, ConversationData] | None:
-        db = await get_database()
-        return await db.commit_agent_lab_recommendation_approval(
-            session_id=session_id,
-            owner_user_id=owner_user_id,
-            agent_id=agent_id,
-            child_id=child_id,
-            child_title=child_title,
-            child_origin_id=child_origin_id,
-            child_metadata=child_metadata,
-            session_metadata=session_metadata,
-            expected_agent_lab_metadata=expected_agent_lab_metadata,
-            message_id=message_id,
-            message_responses=message_responses,
-            lane_dispatch=lane_dispatch,
-            request_claims=request_claims,
-        )
+        try:
+            async with write_scope(db, None) as session:
+                updated = await update_agent_lab_auto_if_current(session, conversation_id, expected_auto, next_auto)
+            if not updated:
+                return None
+            await notify_conversation_stream_changed(conversation_id)
+            return await db.get_conversation(conversation_id)
+        except SQLAlchemyError as e:
+            e.add_note(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}")
+            raise
 
     @staticmethod
     async def list_conversations(
@@ -2052,8 +2025,8 @@ class ConversationService:
         before_seq: int,
     ) -> list[str]:
         """Get the sorted call_ids of finished prior invocations of a named sub-agent."""
-        db = await get_database()
-        return await db.get_finished_sub_agent_invocation_call_ids(conversation_id, tool_name, before_seq)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_finished_sub_agent_invocation_call_ids(conversation_id, tool_name, before_seq)
 
     @staticmethod
     async def get_sub_agent_history(
@@ -2064,8 +2037,8 @@ class ConversationService:
         min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get scoped sub-agent conversation history from finished previous invocations."""
-        db = await get_database()
-        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
 
     @staticmethod
     async def get_pending_conversation_inputs(
@@ -2102,8 +2075,8 @@ class ConversationService:
     async def get_completed_follow_up_root_call_id(
         conversation_id: str, seed_part_id: str, original_root_call_id: str | None
     ) -> str | None:
-        db = await get_database()
-        return await db.get_completed_follow_up_root_call_id(conversation_id, seed_part_id, original_root_call_id)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_completed_follow_up_root_call_id(conversation_id, seed_part_id, original_root_call_id)
 
     @staticmethod
     async def get_conversation_part(
@@ -2130,8 +2103,8 @@ class ConversationService:
         call_id: str,
     ) -> ConversationPartData | None:
         """Return the execution request part for ``call_id`` scoped to the conversation."""
-        db = await get_database()
-        return await db.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_REQUEST_PART_TYPES)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_REQUEST_PART_TYPES)
 
     @staticmethod
     async def get_execution_response_by_call_id(
@@ -2139,23 +2112,23 @@ class ConversationService:
         call_id: str,
     ) -> ConversationPartData | None:
         """Return the execution response part for ``call_id`` scoped to the conversation."""
-        db = await get_database()
-        return await db.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_RESPONSE_PART_TYPES)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_execution_part_by_call_id(conversation_id, call_id, EXECUTION_RESPONSE_PART_TYPES)
 
     @staticmethod
     async def get_execution_response_including_replaced(
         conversation_id: str, call_id: str
     ) -> ConversationPartData | None:
         """Inspect source provenance without mistaking a replaced response for a pending one."""
-        db = await get_database()
-        return await db.get_execution_part_by_call_id(
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_execution_part_by_call_id(
             conversation_id, call_id, EXECUTION_RESPONSE_PART_TYPES, include_replaced=True
         )
 
     @staticmethod
     async def get_execution_responses_by_cache_id(conversation_id: str, cache_id: str) -> list[ConversationPartData]:
-        db = await get_database()
-        return await db.get_execution_responses_by_cache_id(conversation_id, cache_id)
+        calls = ConversationCallStore(await get_database())
+        return await calls.get_execution_responses_by_cache_id(conversation_id, cache_id)
 
     @staticmethod
     async def truncate_from_user_part(

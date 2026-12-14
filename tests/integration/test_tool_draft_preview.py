@@ -15,6 +15,7 @@ from app.endpoints import tool_draft_preview as preview, tools
 from framework.agents import history_rebuilder
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.services import tool_draft_preview_service as service
@@ -148,7 +149,7 @@ async def test_native_preview_is_reviewed_idempotent_private_and_never_registers
     historical = await client.post(path, json=request)
     assert historical.json() == first_receipt and len(calls) == 2
     db = await get_database()
-    stored = await db.get_artifact(draft.id)
+    stored = await ArtifactReadStore(db).get_artifact(draft.id)
     assert stored.state["preview"] == first.json() and stored.state["created"] is False
     async with db.async_session_factory() as session:
         assert (
@@ -288,7 +289,7 @@ async def test_preview_redacts_secret_arguments_even_when_code_echoes_them_in_an
     assert result.json()["status"] == "failed"
     assert "sample-private-value" not in result.text
     assert "[REDACTED]" in result.json()["error"]
-    stored = await (await get_database()).get_artifact(draft.id)
+    stored = await ArtifactReadStore(await get_database()).get_artifact(draft.id)
     assert "sample-private-value" not in json.dumps(stored.state)
 
 

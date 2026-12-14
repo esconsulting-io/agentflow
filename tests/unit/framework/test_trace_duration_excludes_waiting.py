@@ -32,8 +32,8 @@ import pytest
 from app.endpoints import direct_runs
 from framework.batch import processor
 from framework.batch.processor import _execute_background_job
+from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership

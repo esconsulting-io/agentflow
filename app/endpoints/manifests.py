@@ -38,9 +38,9 @@ from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.execution_contract import ExecutionType
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.models.approval_models import ApprovalConfig
-from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import Category, prompt_block_registry
 from framework.services.tool_pre_authorization import approval_contract
 from framework.skills import list_skills

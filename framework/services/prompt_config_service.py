@@ -11,6 +11,7 @@ from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
 from framework.database.admission_retry import retrying_admission_active
 from framework.database.base import (
     PromptBlockDefinition,
@@ -19,8 +20,9 @@ from framework.database.base import (
     PromptRevisionConflict,
 )
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.prompt_store import PromptAudit, PromptStore
+from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import (
     default_prompt_block_message,
     default_prompt_block_mode,
@@ -33,7 +35,7 @@ from framework.prompts.configuration import (
     validate_prompt_block_ids,
 )
 from framework.prompts.user_templates import validate_user_prompt_template
-from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
+from framework.services.catalog_audit_service import record_catalog_mutation
 
 PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
 _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
@@ -78,7 +80,7 @@ class PromptConfigService:
             # Work that waits out admission refusals is bounded by its own retry budget, not by this read limit.
             async with asyncio.timeout(None if retrying_admission_active() else PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
                 db = await get_database()
-                configs = await db.list_prompt_configs_with_defaults(user_id)
+                configs = await PromptStore(db).list_prompt_configs_with_defaults(user_id)
         except TimeoutError as exc:
             raise PromptConfigReadTimeout from exc
         resolved: dict[str, RuntimePromptConfig] = {
@@ -92,7 +94,7 @@ class PromptConfigService:
 
     async def get_tenant_prompt_config(self, *, agent_id: str) -> PromptConfigData | None:
         db = await get_database()
-        return await db.get_prompt_config(agent_id, None)
+        return await PromptStore(db).get_prompt_config(agent_id, None)
 
     async def publish_tenant_prompt_config(
         self,
@@ -109,7 +111,7 @@ class PromptConfigService:
         """Publish a tenant-default prompt config."""
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
-        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
+        rows = await PromptStore(db).list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
             agent_name=agent_name,
@@ -125,12 +127,12 @@ class PromptConfigService:
         # Validate the complete prospective composition before either definitions or selection are saved.
         project_prompt_block_ids(catalog, validated_block_ids)
         try:
-            persisted = await db.publish_tenant_prompt_config(
+            persisted = await PromptStore(db).publish_tenant_prompt_config(
                 agent_id=agent_id,
                 agent_name=agent_name,
                 block_ids=validated_block_ids,
                 actor_user_id=actor_user_id,
-                audit_principal=audit_principal,
+                audit=PromptAudit(audit_principal, record_catalog_mutation) if audit_principal is not None else None,
                 expected_revision=expected_revision,
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
@@ -160,7 +162,7 @@ class PromptConfigService:
     ) -> tuple[dict[str, list[str]], list[PromptBlockDefinition]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
-        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id, session=session)
+        rows = await PromptStore(db).list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id, session=session)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
             agent_name=agent_name,

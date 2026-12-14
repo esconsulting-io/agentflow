@@ -20,12 +20,12 @@ from fastapi import APIRouter
 from framework import base_client
 from framework.base_client import BaseClientSingleton
 from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError
-from framework.extensions.model_pricing import (
+from framework.extensions.scoped_config import builtin_scoped_config_sections
+from framework.llm.model_pricing import (
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
-from framework.extensions.scoped_config import ScopedConfigSectionHandler, builtin_scoped_config_sections
 from framework.llm.model_registry import (
     PROVIDER_ALIASES,
     ModelSpec,
@@ -35,6 +35,7 @@ from framework.llm.model_registry import (
     is_provider_qualified_catalog_model_id,
     validate_model_specs,
 )
+from framework.plugins.scoped_config import ScopedConfigSectionHandler
 from framework.security.redaction import redact_text
 from framework.tools.catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
 from framework.utils.validation import is_exact_str

@@ -25,9 +25,10 @@ import pytest
 from config import settings as config_settings
 from framework.agents import history_rebuilder
 from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData, ConversationPartStatus, ConversationPartType
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.models.enums import MessageRole
 from framework.prompts.system_context import system_event_block
 from framework.tools import result_serialization
 from framework.tools.registry import tool_registry

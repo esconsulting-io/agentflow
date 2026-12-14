@@ -23,8 +23,8 @@ from typing import Any
 from dotenv import load_dotenv
 import sqlalchemy as sa
 
-from framework.database._wiki_mixin import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
 from framework.database.connection import close_database, get_database, tenant_context
+from framework.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
 from framework.tenant_discovery import resolve_tenants
 
 LEGACY_PAGES_BY_OWNER_SQL = sa.text(

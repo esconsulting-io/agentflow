@@ -6,9 +6,62 @@ string contract explicit without introducing a second trajectory/event store.
 """
 
 from collections.abc import Mapping
+from enum import Enum
 import hashlib
-from typing import Any
+from typing import Any, Literal
 
+ToolOperation = Literal["read", "write", "egress"]
+
+# Internal sidecar on tool messages whose content is a compact cached-result
+# summary. Hydration retention must not replace the summary because it carries
+# the durable cache reference; the LLM layer strips this sidecar before dispatch.
+CACHED_TOOL_RESULT_KEY = "cached_tool_result"
+
+# === HEADLESS CONVERSATION ORIGINS ===
+
+# Conversation origin types for turns with no live human client: platform
+# background jobs (``system_chat``, e.g. day-at-a-glance) and headless agent
+# runs (``agent_chat``, an agent invoked by a scheduler or a service, owning a
+# conversation only so its parts, run row and artifacts persist). They are
+# separate types so a client can list one without the other.
+#
+# The rest of the origin-type vocabulary — the full set, the ``Literal`` and the
+# filter validators — lives in ``framework.database.base``. These two names and
+# their derived set live on this low, dependency-free module so
+# ``framework.context.tool_context`` can read them: importing
+# ``framework.database.base`` there re-enters the observability layer through
+# the database package and cycles back into a half-initialized tool_context.
+SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
+AGENT_CHAT_ORIGIN_TYPE = "agent_chat"
+
+# These turns cannot answer an approval or question prompt in-turn, their
+# kickoff message is machine-authored (so no memory write by default), and they
+# are excluded from conversation recall and past-conversation search.
+NON_INTERACTIVE_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, AGENT_CHAT_ORIGIN_TYPE})
+NON_INTERACTIVE_ORIGIN_TYPE_FILTER = ",".join(sorted(NON_INTERACTIVE_ORIGIN_TYPES))
+
+
+# === CALL TRACKING ===
+
+
+class ExecutionType(str, Enum):
+    """Simple call type identification."""
+
+    AGENT = "agent"  # Agent execution
+    SUB_AGENT = "sub_agent"  # Sub-agent execution
+    TOOL = "tool"  # Tool execution
+    SUB_TOOL = "sub_tool"  # Sub-tool execution
+
+
+ERROR_CLASSIFICATION_KEYS = (
+    "error_source",
+    "error_category",
+    "retryable",
+    "provider",
+    "model",
+    "retry_after_seconds",
+    "request_id",
+)
 EXECUTION_RESPONSE_PART_ID_SUFFIX = "__response"
 
 EXECUTION_KINDS = frozenset({"tool", "sub_agent"})

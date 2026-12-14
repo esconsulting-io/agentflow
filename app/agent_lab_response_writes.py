@@ -17,11 +17,11 @@ from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
-from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
 from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.conversation_service import ConversationService
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.db_session import write_scope
+from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim
 
 
 async def write_response(

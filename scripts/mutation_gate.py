@@ -471,7 +471,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M130-memory-reviewed-version",
-        "framework/database/_memory_mixin.py",
+        "framework/memory/store.py",
         "!= operation.expected_updated_at",
         "!= operation.expected_updated_at and False",
         "A delayed memory review overwrites or deletes a newer explicit user correction.",
@@ -483,7 +483,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M131-memory-listing-fetch-cap",
-        "framework/database/_memory_mixin.py",
+        "framework/memory/store.py",
         "ORDER BY updated_at DESC, id DESC LIMIT :limit",
         "ORDER BY updated_at DESC, id DESC",
         "A bounded memory page silently loads the full corpus before slicing, exhausting worker memory.",
@@ -494,7 +494,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M134-memory-listing-continuation",
-        "framework/database/_memory_mixin.py",
+        "framework/memory/store.py",
         'next_after=(last["updated_at"], last["id"]) if last is not None else None,',
         "next_after=None,",
         "Listing silently stops at the first page and makes remaining authorized memories unreachable.",
@@ -686,7 +686,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M51-budget-worker-policy-initialization",
-        "framework/budget/funder_enrollment.py",
+        "framework/workers/funder_recovery_worker.py",
         "await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())",
         "pass  # Mutant: leave registered extension policies absent",
         "Existing tenants cannot enroll when their extension policy was never persisted.",

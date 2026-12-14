@@ -14,8 +14,8 @@ import pytest
 
 from framework.agents import history_rebuilder
 from framework.agents.agent import Agent
-from framework.agents.message_seq import message_seq
 from framework.database.base import ConversationPartData
+from framework.llm.message_seq import message_seq
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,

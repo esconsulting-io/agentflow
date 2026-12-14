@@ -8,7 +8,7 @@ import pytest
 from framework import context_usage
 from framework.agents.agent import Agent
 from framework.models.executable import ExecutionContext
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs
 
 

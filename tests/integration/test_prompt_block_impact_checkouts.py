@@ -13,6 +13,7 @@ import app.endpoints.prompt_blocks as endpoints
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -47,7 +48,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
     sa.event.listen(database.engine.sync_engine.pool, "checkout", checkout)
     sa.event.listen(database.engine.sync_engine, "before_cursor_execute", statement)
     try:
-        await database.create_prompt_block(
+        await PromptStore(database).create_prompt_block(
             name=name,
             description="Impact test",
             message="system",
@@ -83,7 +84,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
             # An owned-row request must not silently fall back to the shared row.
             response = await client.get(f"/api/v1/prompt-blocks/{name}/impact?owner_agent_id={agent_ids[0]}")
             assert response.status_code == 404
-            await database.create_prompt_block(
+            await PromptStore(database).create_prompt_block(
                 name=name,
                 description="Private copy",
                 message="system",

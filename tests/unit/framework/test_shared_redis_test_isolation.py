@@ -23,7 +23,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.execution import request_lock
                 from framework.batch import wake_throttle
                 from framework.agents import shared_registry
-                from framework.services import ServiceRegistry
+                from framework.utils.service_registry import ServiceRegistry
                 from framework.context import tool_context
                 from framework.database import connection
                 from framework.skills.defaults import load_skill_defaults
@@ -48,7 +48,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.execution import request_lock
                 from framework.batch import wake_throttle
                 from framework.agents import shared_registry
-                from framework.services import ServiceRegistry
+                from framework.utils.service_registry import ServiceRegistry
                 from framework.context import tool_context
                 from framework.database import connection
                 from framework.skills.defaults import _discover_skill_layers

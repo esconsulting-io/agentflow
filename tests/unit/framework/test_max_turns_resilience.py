@@ -27,12 +27,12 @@ from framework.agents._turn_budget_note import (
     remove_turn_budget_note,
 )
 from framework.agents.agent import Agent
-from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.trace_phases import TracePhase, is_trace_phase_event
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import StreamIdleTimeout
+from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.providers.errors import ProviderRateLimitError
 from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole

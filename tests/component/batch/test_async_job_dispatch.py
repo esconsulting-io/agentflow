@@ -8,8 +8,8 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents import shared_registry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.shared_registry import set_agent_registry
 import framework.batch.processor as processor_module
 from framework.batch.processor import (
@@ -23,9 +23,9 @@ from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name, get_auth_principal
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution_contract import ExecutionType
 from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
-from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership

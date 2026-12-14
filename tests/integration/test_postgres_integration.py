@@ -19,9 +19,10 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_call_store import ConversationCallStore
+from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -239,7 +240,7 @@ class TestPostgreSQLIntegration:
 
             # Retrieve via parts
             db = await get_database()
-            parts = await db.get_parts_by_call_id(call_id)
+            parts = await ConversationCallStore(db).get_parts_by_call_id(call_id)
             assert len(parts) == 2
             request_part = next(p for p in parts if p.part_type == "tool_request")
             response_part = next(p for p in parts if p.part_type == "tool_response")

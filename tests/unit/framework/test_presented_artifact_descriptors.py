@@ -12,6 +12,11 @@ from framework.services.artifact_service import (
 pytestmark = [pytest.mark.asyncio]
 
 
+@pytest.fixture(autouse=True)
+def use_artifact_read_double(monkeypatch):
+    monkeypatch.setattr("framework.services.artifact_service.ArtifactReadStore", lambda db: db)
+
+
 def _artifact(artifact_id: str, artifact_type: str) -> ArtifactData:
     return ArtifactData(
         id=artifact_id,

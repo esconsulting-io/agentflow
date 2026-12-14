@@ -4,7 +4,7 @@ import pytest
 
 from app.endpoints import shared as shared_module, toolkits as module
 from app.endpoints.toolkits import ToolkitImportRequest, ToolkitValidateRequest, _require_toolkit_admin
-from framework.services.customer_toolkit_service import (
+from framework.tools.customer_toolkit_service import (
     CustomerToolkitError,
     CustomerToolkitImportResult,
     ImportedToolkitTool,

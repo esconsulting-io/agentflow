@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from framework.artifacts import Artifact
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.services.artifact_review_markers import artifact_review_marker_projection
@@ -84,7 +85,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
             db.install_session_factory(async_sessionmaker(connection, expire_on_commit=False))
             updated = await db.update_artifact_state(artifact_id, {"viewed": True}, review_marker_projection=projection)
             assert updated is not None and updated.state == {"viewed": True}
-            persisted = await db.get_artifact(artifact_id)
+            persisted = await ArtifactReadStore(db).get_artifact(artifact_id)
             assert persisted is not None and persisted.content == {"count": 58} and persisted.state == {"viewed": True}
             assert (
                 await connection.scalar(
@@ -98,7 +99,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
             )
             with pytest.raises(RuntimeError, match="changed during artifact persistence"):
                 await db.create_artifact(new_artifact, review_marker_projection=projection)
-            assert await db.get_artifact(new_artifact.id) is None
+            assert await ArtifactReadStore(db).get_artifact(new_artifact.id) is None
             await connection.execute(
                 text("UPDATE artifacts SET updated_at = :newer"), {"newer": catalog_time + timedelta(seconds=1)}
             )
@@ -109,7 +110,7 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
                     {"viewed": False},
                     review_marker_projection=replace(projection, catalog_updated_at=catalog_time),
                 )
-            persisted = await db.get_artifact(artifact_id)
+            persisted = await ArtifactReadStore(db).get_artifact(artifact_id)
             assert persisted is not None and persisted.state == {"viewed": True}
         finally:
             db.install_session_factory(previous_session_factory)

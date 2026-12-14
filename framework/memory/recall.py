@@ -1,7 +1,7 @@
 """Memory recall shapes and the fusion of the hybrid archival search.
 
 Archival recall blends two branches over the ``memories`` table (their SQL lives in
-``framework.database._memory_mixin``):
+``framework.memory.store``):
 
 * a **semantic** branch — cosine similarity against ``content_embedding``,
   floored by ``min_score`` (the same pre-fusion threshold KB hybrid search
@@ -23,10 +23,7 @@ from typing import Any, Literal
 from framework.knowledge.document import Document
 from framework.utils.validation import is_exact_str
 
-# NOTE: ``reciprocal_rank_fusion`` is imported inside ``fuse_archival_matches`` on
-# purpose. This module is imported by the database layer
-# (``framework.database._memory_mixin``) during connection bootstrap; the leaf
-# ``framework.knowledge.document`` is cheap, but the fusion mixin pulls numpy.
+# Keep numpy out of callers that only need the recall data types.
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -157,7 +154,7 @@ def fuse_archival_matches(
     canonical scope/kind/agent/updated_at), with the RRF score replacing the
     per-branch relevance score. The result is truncated to ``limit``.
     """
-    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: framework.memory.recall loads during database bootstrap; a module-level result_fusion import adds numpy (+277 modules) to it
+    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: defer optional heavy numpy import until result fusion
         reciprocal_rank_fusion,
     )
 

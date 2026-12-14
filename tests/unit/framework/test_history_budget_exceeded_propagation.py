@@ -14,8 +14,8 @@ import pytest
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.agents.message_seq import SEQ_KEY
 from framework.database.connection import tenant_context
+from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService

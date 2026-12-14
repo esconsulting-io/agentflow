@@ -5,7 +5,7 @@ import pytest
 
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import set_auth_principal
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 

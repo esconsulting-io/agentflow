@@ -1,19 +1,25 @@
 """Artifact reads: by id, by type, per conversation, and draft revisions/states."""
 
 from collections.abc import Sequence
-from typing import cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._mixin_contract import ConversationArtifactsHost
 from framework.database.base import ArtifactData
 from framework.database.migration_models import ArtifactInstance
 from framework.utils.db_session import session_scope
 
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
 
-class _ConversationArtifactsMixin(ConversationArtifactsHost):
+
+@dataclass(frozen=True, slots=True)
+class ArtifactReadStore:
+    db: "PostgreSQLDatabase"
+
     async def get_artifacts_by_conversation(
         self,
         conversation_id: str,
@@ -24,7 +30,7 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
     ) -> list[ArtifactData]:
         """A conversation's published artifacts in creation order; the first ``limit`` when given."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = (
                     select(ArtifactInstance)
                     .where(
@@ -40,7 +46,7 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
                 result = await scoped.execute(stmt)
                 artifacts = result.scalars().all()
 
-                return [self._artifact_to_data(a) for a in artifacts]
+                return [self.db._artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
@@ -55,14 +61,14 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
     ) -> list[ArtifactData]:
         """Get referenced artifacts scoped to a conversation."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(ArtifactInstance).where(
                     ArtifactInstance.conversation_id == conversation_id,
                     ArtifactInstance.id.in_(artifact_ids),
                     ArtifactInstance.draft_owner_call_id.is_(None),
                 )
                 result = await scoped.execute(stmt)
-                return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
+                return [self.db._artifact_to_data(artifact) for artifact in result.scalars().all()]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts by ID for conversation {conversation_id}")
@@ -71,9 +77,9 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
     async def get_artifact(self, artifact_id: str, *, session: AsyncSession | None = None) -> ArtifactData | None:
         """Get an artifact by ID."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 db_artifact = await scoped.get(ArtifactInstance, artifact_id)
-                return self._artifact_to_data(db_artifact) if db_artifact else None
+                return self.db._artifact_to_data(db_artifact) if db_artifact else None
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifact {artifact_id}")
@@ -91,7 +97,7 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
         Ordered by ``(created_at, id)`` ascending.
         """
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(ArtifactInstance).where(
                     ArtifactInstance.artifact_type == artifact_type,
                     ArtifactInstance.draft_owner_call_id.is_(None),
@@ -102,7 +108,7 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
                 result = await scoped.execute(stmt)
                 artifacts = result.scalars().all()
 
-                return [self._artifact_to_data(a) for a in artifacts]
+                return [self.db._artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}")
@@ -112,14 +118,14 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
         self, artifact_id: str, owner_call_id: str, *, session: AsyncSession | None = None
     ) -> ArtifactData | None:
         """The draft revision of a published artifact held by one delegated execution."""
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             db_artifact = await scoped.scalar(
                 select(ArtifactInstance).where(
                     ArtifactInstance.draft_of_artifact_id == artifact_id,
                     ArtifactInstance.draft_owner_call_id == owner_call_id,
                 )
             )
-            return self._artifact_to_data(db_artifact) if db_artifact is not None else None
+            return self.db._artifact_to_data(db_artifact) if db_artifact is not None else None
 
     async def get_artifact_draft_states(
         self, artifact_ids: Sequence[str], *, session: AsyncSession | None = None
@@ -127,7 +133,7 @@ class _ConversationArtifactsMixin(ConversationArtifactsHost):
         """For each existing artifact among ``artifact_ids``: whether it is an unpublished draft."""
         if not artifact_ids:
             return {}
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             rows = await scoped.execute(
                 select(ArtifactInstance.id, ArtifactInstance.draft_owner_call_id.is_not(None)).where(
                     ArtifactInstance.id.in_(list(artifact_ids))

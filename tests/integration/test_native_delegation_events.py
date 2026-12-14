@@ -728,7 +728,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         if stop_mode in {"native", "client_switched"}:
             from framework.batch import job_store, subtree_cancellation
             from framework.database.base import ConversationPartData
-            from framework.services.execution_contract import build_execution_part_id
+            from framework.execution_contract import build_execution_part_id
             from framework.utils.datetime_utils import utc_now_aware
             from tests.fixtures.conversation_history import insert_historical_conversation_parts
 

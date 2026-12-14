@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.catalog_scope_policy import can_manage_catalog_owner
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
@@ -20,10 +21,10 @@ from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
-from framework.services.catalog_scope_policy import can_manage_catalog_owner
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
+    from framework.database.prompt_store import PromptBlockSnapshot
 
 logger = get_logger()
 
@@ -100,20 +101,6 @@ class PromptBlockCatalogItem(BaseModel):
     # registration. Internal to default composition, so it stays out of the
     # API projection and the catalog revision.
     target_agents: list[str] = Field(exclude=True)
-
-
-class PromptBlockSnapshot(TypedDict):
-    owner_scope: NotRequired[dict[str, str] | None]
-    block_id: str
-    body: str | None
-    description: str
-    message: str
-    type: str
-    mode: str
-    scope: str
-    tags: list[str]
-    order: int | None
-    ttl: int | None
 
 
 def prompt_block_lane(*, block_type: str, message: str, tags: list[str]) -> PromptBlockLane:
@@ -536,7 +523,6 @@ __all__ = [
     "PromptBlockCapabilities",
     "PromptBlockCatalogItem",
     "PromptBlockLane",
-    "PromptBlockSnapshot",
     "PROMPT_BLOCK_LANE_ORDER",
     "assign_prompt_block_slots",
     "build_agent_prompt_block_catalog",

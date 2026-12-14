@@ -14,9 +14,9 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
-from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.message_seq import message_seq, strip_seq_keys
 from framework.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 

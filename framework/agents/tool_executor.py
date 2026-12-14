@@ -22,7 +22,6 @@ from framework.agents.history_rebuilder import (
     serialize_tool_call_arguments,
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
-from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
@@ -68,7 +67,20 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    ExecutionType,
+    build_execution_part_id,
+    execution_status_for_terminal_outcome,
+    request_part_type_for_kind,
+    response_part_type_for_kind,
+    terminal_outcome_from_metadata,
+)
 from framework.extensions.registry import extension_registry
+from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
@@ -80,7 +92,7 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
+from framework.models.enums import MessageRole
 from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -111,16 +123,6 @@ from framework.services.agent_tool_assignment_service import require_active_agen
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
-)
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-    TERMINAL_OUTCOME_INCOMPLETE,
-    TERMINAL_OUTCOME_USER_STOPPED,
-    build_execution_part_id,
-    execution_status_for_terminal_outcome,
-    request_part_type_for_kind,
-    response_part_type_for_kind,
-    terminal_outcome_from_metadata,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
@@ -199,8 +201,7 @@ async def _apply_delegated_agent_memory(
     user_id: str | None,
     conversation_id: str | None,
 ) -> None:
-    # Parent recall belongs to the parent execution. A delegated agent starts
-    # from its own policy and query, just as it would in a direct chat.
+    # Delegated agents use their own recall policy and query, just as in a direct chat.
     child_context.set_archival_recall_items([])
     memory_policy = effective_memory_policy(
         sub_agent.config.memory_policy,
@@ -805,8 +806,7 @@ def _normalize_terminal_tool_dispatch_outcome(
         or background_status == "cancelled"
     )
     background_pending = background_status in {"queued", "running"}
-    # A committed background admission belongs to its job, not to the
-    # cancellation token of the turn that returned its handle.
+    # Once admitted, the background job survives cancellation of the turn that returned its handle.
     if explicitly_cancelled:
         kind: _TerminalToolDispatchKind = "cancelled"
         normalized_outcome = normalized_outcome or TERMINAL_OUTCOME_USER_STOPPED

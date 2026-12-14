@@ -34,6 +34,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from framework.database.prompt_store import PromptStore
 from framework.evals.context import EvalChatContext
 from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
@@ -50,7 +51,6 @@ from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
-from framework.services import ServiceRegistry
 from framework.services.agent_lab_source_changes import rollback_source_change
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
@@ -62,6 +62,7 @@ from framework.services.conversation_system_prompts import (
 from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -1459,14 +1460,16 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     conversation = _Conversation(monkeypatch)
     await conversation.start()
     db = await get_database()
-    config = await db.get_prompt_config(conversation.agent_id, None)
-    from framework.models.enums import ExecutionType
+    config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
+    from framework.execution_contract import ExecutionType
     from framework.services.prompt_config_service import PromptConfigService
 
     service = PromptConfigService()
     row = next(
         row
-        for row in await db.list_prompt_blocks(agent_name="MainAgent", owner_agent_id=conversation.agent_id)
+        for row in await PromptStore(db).list_prompt_blocks(
+            agent_name="MainAgent", owner_agent_id=conversation.agent_id
+        )
         if row.name in config.block_ids
         and row.type == "static"
         and row.body
@@ -1494,7 +1497,9 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     )
     row = next(
         row
-        for row in await db.list_prompt_blocks(agent_name="MainAgent", owner_agent_id=conversation.agent_id)
+        for row in await PromptStore(db).list_prompt_blocks(
+            agent_name="MainAgent", owner_agent_id=conversation.agent_id
+        )
         if row.name == block_name
     )
     config = await service.publish_tenant_prompt_config(
@@ -1515,8 +1520,8 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     assert all("<prompt_block_update" not in str(m.get("content", "")) for m in conversation.llm.root_calls[-1])
     refreshed_history = await _stored_prompts(conversation_id)
     assert all(refreshed_history[key] == content for key, content in old_history.items())
-    config = await db.get_prompt_config(conversation.agent_id, None)
-    await db.publish_tenant_prompt_config(
+    config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
+    await PromptStore(db).publish_tenant_prompt_config(
         agent_id=conversation.agent_id,
         agent_name="MainAgent",
         block_ids=[name for name in config.block_ids if name != block_name],
@@ -1542,14 +1547,14 @@ async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_acc
     requires_database, monkeypatch
 ):
     """A save must not create a configuration that only fails on the next process bootstrap."""
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
     from framework.prompts.errors import PromptBlockContractError
     from framework.services.prompt_config_service import PromptConfigService
 
     conversation = _Conversation(monkeypatch)
     await conversation.start()
     db = await get_database()
-    config = await db.get_prompt_config(conversation.agent_id, None)
+    config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     service = PromptConfigService()
     name = "observatory_publication_policy"
     mutation = {"action": "create", "block_id": name, "block_type": "static", "body": "Use violet authorization."}
@@ -1563,9 +1568,9 @@ async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_acc
     }
     with pytest.raises(PromptBlockContractError, match="locked slots"):
         await service.publish_tenant_prompt_config(block_ids=[*config.block_ids, name], **kwargs)
-    unchanged = await db.get_prompt_config(conversation.agent_id, None)
+    unchanged = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     assert (unchanged.revision, unchanged.block_ids) == (config.revision, config.block_ids)
-    rows = await db.list_prompt_blocks(agent_name="MainAgent", owner_agent_id=conversation.agent_id)
+    rows = await PromptStore(db).list_prompt_blocks(agent_name="MainAgent", owner_agent_id=conversation.agent_id)
     assert name not in {row.name for row in rows}
     by_name = {row.name: row for row in rows}
     insertion = next(
@@ -1577,5 +1582,5 @@ async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_acc
     saved = await service.publish_tenant_prompt_config(block_ids=selection, **kwargs)
     assert saved.block_ids == selection and saved.revision == config.revision + 1
     await bootstrap_tenant(db)
-    retained = await db.get_prompt_config(conversation.agent_id, None)
+    retained = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     assert retained.block_ids == selection and retained.revision == saved.revision

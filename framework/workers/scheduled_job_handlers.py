@@ -40,11 +40,11 @@ from config.settings import (
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.conversation_topics.runner import run as run_conversation_topics
-from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.batched_reaper import ReapResult, reap_in_batches
 from framework.database.connection import get_database, tenant_write_scope
 from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
+from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionScheduledJobContribution,
@@ -327,7 +327,7 @@ async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]
     """Purge personal wiki history and trash entries past the retention window."""
     retention_days = _positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
     db = await get_database()
-    deleted = await db.purge_expired_wiki_page_versions(retention_days=retention_days)
+    deleted = await WikiStore(db).purge_expired_wiki_page_versions(retention_days=retention_days)
     logger.info(
         f"wiki_page_version_reaper deleted {deleted} version(s) for tenant {tenant_id}",
         event="wiki_page_version_reaper.completed",

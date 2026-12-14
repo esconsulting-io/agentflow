@@ -14,7 +14,7 @@ from agents import register_agent_implementations
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry, static_block
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids

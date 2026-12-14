@@ -15,9 +15,9 @@ from app.middleware.auth0_middleware import (
 from framework.context.tool_context import set_auth_principal
 from framework.error_codes import ErrorCode
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath
+from framework.plugins.scope_lifecycle import ScopeWriteValidationError
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.catalog_ownership import CatalogOwnershipError
-from framework.services.scope_lifecycle import ScopeWriteValidationError
 
 
 def cached_catalog_scope_selection(

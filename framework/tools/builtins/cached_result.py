@@ -28,8 +28,8 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
 from framework.streaming.conversation_stream_notifications import (

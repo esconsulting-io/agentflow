@@ -16,7 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services import tenant_llm_service
-from framework.services.service_registry import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_vision_message
 
 logger = get_logger()

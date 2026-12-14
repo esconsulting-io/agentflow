@@ -147,6 +147,11 @@ _RECONCILE_MANAGED_GRANTS_SQL = """
                         """
 
 
+def conversation_grant_id(conversation_id: str, grantee_type: str, grantee_id: str) -> str:
+    key = f"{conversation_id}:{grantee_type}:{grantee_id}"
+    return f"cg_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
 class _GrantsMixin(GrantsHost):
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:
@@ -201,11 +206,6 @@ class _GrantsMixin(GrantsHost):
         )
 
     @staticmethod
-    def _grant_id(conversation_id: str, grantee_type: str, grantee_id: str) -> str:
-        key = f"{conversation_id}:{grantee_type}:{grantee_id}"
-        return f"cg_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
-
-    @staticmethod
     def _user_state_id(conversation_id: str, user_id: str) -> str:
         return f"cus_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
 
@@ -258,7 +258,7 @@ class _GrantsMixin(GrantsHost):
                 db_grant = (await session.execute(stmt)).scalar_one_or_none()
                 if db_grant is None:
                     db_grant = ConversationGrant(
-                        id=grant.id or self._grant_id(grant.conversation_id, grantee_type, grantee_id),
+                        id=grant.id or conversation_grant_id(grant.conversation_id, grantee_type, grantee_id),
                         conversation_id=grant.conversation_id,
                         grantee_type=grantee_type,
                         grantee_id=grantee_id,
@@ -333,7 +333,7 @@ class _GrantsMixin(GrantsHost):
                 continue
             desired_payload.append(
                 {
-                    "id": grant.id or self._grant_id(conversation_id, grantee_type, grantee_id),
+                    "id": grant.id or conversation_grant_id(conversation_id, grantee_type, grantee_id),
                     "grantee_type": grantee_type,
                     "grantee_id": grantee_id,
                     "access_level": access_level,

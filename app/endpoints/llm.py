@@ -77,12 +77,14 @@ from app.sse_admission import acquire_sse_slot_or_503
 from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
+from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agents.conversation_memory import MemoryConfig
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.connections.workspace_keys import resolve_external_api_key
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
+from framework.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
 from framework.integrations.manifests import is_external_api_key_provider
 from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -138,12 +140,9 @@ from framework.llm.response_formats import strict_json_schema
 from framework.llm.usage_helpers import usage_field
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-from framework.services import ServiceRegistry
-from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
 from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.image_generation_service import (
     available_image_generation_models,
@@ -165,6 +164,7 @@ from framework.services.tenant_llm_service import (
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.service_registry import ServiceRegistry
 
 # Router with authentication required for all routes
 router = APIRouter(

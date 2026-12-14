@@ -34,9 +34,10 @@ from framework.database.queue_claim import skip_locked_select
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.root_turn_authority import RootTurnLease, current_root_turn
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
@@ -56,7 +57,6 @@ from framework.services.response_write_fences import (
     park_root_writer_for_approval_in_session,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 

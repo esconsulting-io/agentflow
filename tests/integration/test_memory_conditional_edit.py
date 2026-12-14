@@ -10,6 +10,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryContentConflict
 from framework.database.connection import get_database
 from framework.memory import memory_service
+from framework.memory.store import MemoryStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -21,7 +22,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
     new_vector = [0.0, 1.0] + [0.0] * 1534
     expiry = datetime(2099, 1, 1, tzinfo=timezone.utc)
     original = (
-        await db.create_memory(
+        await MemoryStore(db).create_memory(
             owner,
             "agent",
             "agent-a",
@@ -39,7 +40,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
         assert model == DEFAULT_EMBEDDING_MODEL
         embedded.extend(contents)
         if contents == ["Candidate during race"]:
-            await db.update_memory(
+            await MemoryStore(db).update_memory(
                 owner,
                 original.id,
                 content="User's concurrent correction",
@@ -73,7 +74,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
             requesting_agent_id="agent-a",
             enforce_agent_scope=True,
         )
-    after_race = await db.get_memory(owner, original.id)
+    after_race = await MemoryStore(db).get_memory(owner, original.id)
     assert after_race.content == "User's concurrent correction"
     async with db.async_session_factory() as session:
         vector = await session.scalar(
@@ -98,7 +99,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
             text("SELECT content_embedding::text FROM memories WHERE id = :id"), {"id": UUID(original.id)}
         )
     assert vector.startswith("[0,1,")
-    recalled = await db.recall_archival_memories(
+    recalled = await MemoryStore(db).recall_archival_memories(
         owner, "", agent_id="agent-a", limit=10, min_score=0.0, query_embedding=None, query_embedding_model=None
     )
     assert [(match.id, match.content) for match in recalled.matches] == [(original.id, saved.content)]

@@ -19,7 +19,7 @@ from framework.utils.db_session import write_scope
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.execution.runtime_context import ToolRuntimeContext
 
 
 @asynccontextmanager

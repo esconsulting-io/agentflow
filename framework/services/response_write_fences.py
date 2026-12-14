@@ -40,14 +40,14 @@ from framework.execution.root_turn_authority import (
     current_root_turn,
     fence_root_turn_transaction,
 )
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services.access_control_service import require_conversation_access
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     build_execution_response_part_id,
     build_terminal_agent_text_part_id,
 )
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.services.access_control_service import require_conversation_access
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import is_exact_str
 

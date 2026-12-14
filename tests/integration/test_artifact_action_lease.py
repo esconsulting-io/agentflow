@@ -12,6 +12,7 @@ from framework.artifacts.tool_action_execution import (
     ArtifactToolActionOutcomeUnknownError,
     claim_artifact_tool_action,
 )
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 
@@ -38,7 +39,7 @@ async def _in_progress_artifact(executing_at: object):
             )
         )
         await session.commit()
-    artifact = await db.get_artifact(artifact_id)
+    artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
     assert artifact is not None
     config = ArtifactToolActionConfig(
         artifact_type=type_name,
@@ -63,7 +64,7 @@ async def test_corrupt_lease_timestamp_raises_and_leaves_state_unchanged(executi
         await claim_artifact_tool_action(artifact, config=config, expected_content=_CONTENT)
 
     assert type(raised.value) is ArtifactToolActionError
-    persisted = await db.get_artifact(artifact.id)
+    persisted = await ArtifactReadStore(db).get_artifact(artifact.id)
     assert persisted is not None
     assert persisted.state == {"executing": True, "executing_at": executing_at}
 
@@ -75,7 +76,7 @@ async def test_expired_lease_moves_to_outcome_unknown() -> None:
     with pytest.raises(ArtifactToolActionOutcomeUnknownError):
         await claim_artifact_tool_action(artifact, config=config, expected_content=_CONTENT)
 
-    persisted = await db.get_artifact(artifact.id)
+    persisted = await ArtifactReadStore(db).get_artifact(artifact.id)
     assert persisted is not None
     assert persisted.state["executing"] is False
     assert persisted.state["execute_outcome_unknown"] is True
@@ -87,6 +88,6 @@ async def test_live_lease_conflicts() -> None:
     with pytest.raises(ArtifactToolActionConflictError, match="already in progress"):
         await claim_artifact_tool_action(artifact, config=config, expected_content=_CONTENT)
 
-    persisted = await db.get_artifact(artifact.id)
+    persisted = await ArtifactReadStore(db).get_artifact(artifact.id)
     assert persisted is not None
     assert persisted.state["executing"] is True

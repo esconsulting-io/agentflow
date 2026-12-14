@@ -1,7 +1,7 @@
 # Scoped knowledge-base ownership rollout
 
 Knowledge-base owner scope follows the same rule as skills, artifact types and
-prompt blocks (`framework/services/catalog_scope_policy.py`):
+prompt blocks (`framework/plugins/catalog_scope.py`):
 
 - An ownerless KB (null owner tuple) is tenant-wide. Every caller may reach it,
   and a caller with no selected scope or with the directory root selected

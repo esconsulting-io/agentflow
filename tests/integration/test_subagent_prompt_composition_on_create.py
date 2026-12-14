@@ -20,8 +20,9 @@ from framework.agents.configuration_service import AgentConfigurationService, In
 from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
 from framework.database.base import PromptRevisionConflict
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.prompt_store import PromptStore
+from framework.execution_contract import ExecutionType
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.prompts.catalog import default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
@@ -118,7 +119,7 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
         assert await AgentConfigurationService.list_active_parent_ids_by_child([created.id]) == {
             created.id: [parent_id]
         }
-        config = await db.get_prompt_config(created.id, None)
+        config = await PromptStore(db).get_prompt_config(created.id, None)
         assert config is not None
         assert config.revision == 1
         assert list(config.block_ids) == defaults
@@ -158,7 +159,7 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
             **_EMPTY_CREATE_RESOURCES,
             parent_ids=[parent_id],
         )
-        config = await db.get_prompt_config(created.id, None)
+        config = await PromptStore(db).get_prompt_config(created.id, None)
         assert config is not None
         assert config.revision == 1
         assert list(config.block_ids) == customized
@@ -276,7 +277,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             **_EMPTY_CREATE_RESOURCES,
             parent_ids=[parent_id],
         )
-        config = await db.get_prompt_config(created.id, None)
+        config = await PromptStore(db).get_prompt_config(created.id, None)
         assert config is not None
         assert new_block_id in config.block_ids
         prompt_block_rows = await load_db_prompt_blocks(
@@ -303,7 +304,7 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
             parent_ids=[parent_id],
         )
         foreign_block = f"main_only_{uuid.uuid4().hex}"
-        await db.create_prompt_block(
+        await PromptStore(db).create_prompt_block(
             name=foreign_block,
             description="MainAgent-only integration block",
             message="system",
@@ -318,11 +319,11 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
             available=True,
             created_by_user_id=TEST_USER_ID,
         )
-        before = await db.get_prompt_config(created.id, None)
+        before = await PromptStore(db).get_prompt_config(created.id, None)
         assert before is not None
 
         with pytest.raises(PromptRevisionConflict, match=foreign_block):
-            await db.publish_tenant_prompt_config(
+            await PromptStore(db).publish_tenant_prompt_config(
                 agent_id=created.id,
                 agent_name=created.name,
                 block_ids=[*before.block_ids, foreign_block],
@@ -332,7 +333,7 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
                 db_backed_block_ids=[foreign_block],
             )
 
-        after = await db.get_prompt_config(created.id, None)
+        after = await PromptStore(db).get_prompt_config(created.id, None)
         assert after is not None
         assert (after.revision, after.block_ids) == (before.revision, before.block_ids)
     finally:

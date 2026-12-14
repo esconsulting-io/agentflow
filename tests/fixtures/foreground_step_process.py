@@ -12,11 +12,11 @@ from agents import register_agent_implementations
 from app import foreground_approval_runtime as runtime_module
 from config import settings
 from framework.database.connection import tenant_context
-from framework.services.service_registry import ServiceRegistry
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.mock_services import MockLLMService
 

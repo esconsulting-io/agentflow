@@ -23,8 +23,8 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.evals.context import EvalChatContext
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService

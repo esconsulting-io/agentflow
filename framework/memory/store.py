@@ -294,7 +294,10 @@ class _ShorthandWrite:
     content: str
 
 
-class _MemoryMixin(SessionHost):
+@dataclass
+class MemoryStore:
+    db: SessionHost
+
     async def get_memory(
         self,
         owner_user_id: str,
@@ -305,7 +308,7 @@ class _MemoryMixin(SessionHost):
     ) -> MemoryData | None:
         """Get a memory by id."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(Memory).where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.id == uuid.UUID(memory_id),
@@ -329,7 +332,7 @@ class _MemoryMixin(SessionHost):
         if not memory_ids:
             return []
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = (
                     select(Memory)
                     .prefix_with("/* memory_target_preload */")
@@ -601,7 +604,7 @@ class _MemoryMixin(SessionHost):
     ) -> MemoryCreateResult:
         """Create a memory row, or resolve to the exact duplicate it repeats."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 is_shorthand = content.startswith(SHORTHAND_MEMORY_PREFIX)
                 if kind == "core" or is_shorthand:
                     await self._lock_core_memory_budget(session, owner_user_id, scope_partition_key)
@@ -688,7 +691,7 @@ class _MemoryMixin(SessionHost):
     ) -> MemoryData | None:
         """Update a memory by id, rewriting its ``content_embedding`` when content or kind changes."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 memory_uuid = uuid.UUID(memory_id)
                 probe = (
                     await session.execute(
@@ -842,7 +845,7 @@ class _MemoryMixin(SessionHost):
             scopes.append(and_(Memory.scope == "agent", Memory.agent_id == agent_id))
         if not scopes:
             return []
-        async with session_scope(self, None) as session:
+        async with session_scope(self.db, None) as session:
             result = await session.execute(
                 select(Memory)
                 .where(
@@ -874,7 +877,7 @@ class _MemoryMixin(SessionHost):
     ) -> list[MemoryData]:
         """List a user's memories, expired archival rows included, optionally filtered by scope/kind."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 kind_rank = literal_column("CASE WHEN kind = 'core' THEN 1 ELSE 0 END")
                 scope_rank = literal_column("CASE WHEN scope = 'user' THEN 1 ELSE 0 END")
                 stmt = (
@@ -925,7 +928,7 @@ class _MemoryMixin(SessionHost):
     ) -> int:
         """Count a user's memories, expired archival rows included, optionally filtered by scope/kind."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = (
                     select(func.count())
                     .select_from(Memory)
@@ -956,7 +959,7 @@ class _MemoryMixin(SessionHost):
     ) -> MemoryData | None:
         """Delete a memory row and its embedding; return the row as it was, or None when none matched."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 access_filters = [
                     Memory.owner_user_id == owner_user_id,
                     Memory.id == uuid.UUID(memory_id),
@@ -1003,7 +1006,7 @@ class _MemoryMixin(SessionHost):
         ``ShorthandMemoryError`` is raised. ``on_applied`` runs inside the transaction after the rows are written.
         """
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await self._lock_memory_write_scopes(session, owner_user_id, operations, scope_partition_key)
                 target_ids, existing_by_id = await self._lock_memory_targets(
                     session, owner_user_id, operations, scope_partition_key
@@ -1241,7 +1244,7 @@ class _MemoryMixin(SessionHost):
     ) -> bool:
         """Whether ``user_id`` has an unexpired archival memory in the user scope or ``agent_id``'s agent scope."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 user_scope = Memory.scope == "user"
                 if agent_id is not None:
                     scope_filter = or_(user_scope, and_(Memory.scope == "agent", Memory.agent_id == agent_id))
@@ -1294,7 +1297,7 @@ class _MemoryMixin(SessionHost):
         # rerank across them before truncating (mirrors KB hybrid search).
         candidate_limit = limit * 4 if search_text else limit
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 # Keyword branch always runs: it owns the empty-query ordering
                 # and supplies the lexical side of fusion. No ``min_score`` floor
                 # here — the floor lives on the semantic branch.
@@ -1356,7 +1359,7 @@ class _MemoryMixin(SessionHost):
         if after is not None:
             seek = "AND (updated_at, id) < (:after_updated_at, CAST(:after_id AS uuid))"
             parameters["after_updated_at"], parameters["after_id"] = after
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             result = await scoped.execute(
                 text(f"""
                     SELECT id::text AS id, scope, agent_id, kind, content, source_conversation_id,
@@ -1399,7 +1402,7 @@ class _MemoryMixin(SessionHost):
         Core rows carry no embeddings, so matching is FTS only. An empty/whitespace query returns every core memory.
         """
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(
                     text(CORE_RECALL_SQL),
                     {
@@ -1431,7 +1434,7 @@ class _MemoryMixin(SessionHost):
         if limit <= 0:
             raise ValueError(f"select_archival_candidates: limit must be a positive integer, got {limit}")
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(
                     text(ARCHIVAL_SCOPE_CANDIDATES_SQL),
                     {
@@ -1454,7 +1457,7 @@ class _MemoryMixin(SessionHost):
     ) -> bool:
         """Whether any archival row, across every owner, has a missing vector or one from another model."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(
                     text(f"SELECT EXISTS (SELECT 1 FROM memories WHERE {_ARCHIVAL_NEEDS_EMBEDDING_SQL})"),  # noqa: S608  # QRY-5[module-constant]: _ARCHIVAL_NEEDS_EMBEDDING_SQL module constant
                     {"embedding_model": embedding_model},
@@ -1473,7 +1476,7 @@ class _MemoryMixin(SessionHost):
     ) -> list[tuple[str, str]]:
         """``(id, content)`` of the next page of archival rows to embed with ``embedding_model``, in id order."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(
                     text(
                         f"""
@@ -1512,7 +1515,7 @@ class _MemoryMixin(SessionHost):
             for memory_id, content, vector in embeddings
         ]
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 # Model changes take FOR UPDATE on this singleton before queuing replacement work. Take the
                 # compatible read lock first: no provider request runs while holding it, only this bulk write.
                 selected_models = (

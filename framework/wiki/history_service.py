@@ -1,7 +1,7 @@
 """Personal wiki page history and trash, restored by the user.
 
 Every delete, replace and edit of a personal wiki page records the page's prior content in ``wiki_page_versions`` in
-the same transaction (see ``_WikiMixin``). This module lists those versions for the owning user in one scope
+the same transaction (see ``WikiStore``). This module lists those versions for the owning user in one scope
 partition and restores them. There is deliberately no agent tool over it: restore is a user action in the SPA.
 """
 
@@ -13,9 +13,9 @@ from typing import Literal
 import uuid
 
 from framework.citations.read_pages import source_text_sha256
-from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
 from framework.database.connection import get_database
+from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.utils.datetime_utils import as_utc_aware
 from framework.wiki.citation import parse_wiki_citation_locator
@@ -109,7 +109,7 @@ async def _list_versions(
         else None
     )
     db = await get_database()
-    rows = await db.list_wiki_page_versions(
+    rows = await WikiStore(db).list_wiki_page_versions(
         user_id,
         scope_partition_key=partition.scope_partition_key,
         path=path,
@@ -168,7 +168,9 @@ async def get_wiki_page_version(
     """Read one recorded version owned by the user in this partition."""
     validated_id = _validate_version_id(version_id)
     db = await get_database()
-    version = await db.get_wiki_page_version(user_id, validated_id, scope_partition_key=partition.scope_partition_key)
+    version = await WikiStore(db).get_wiki_page_version(
+        user_id, validated_id, scope_partition_key=partition.scope_partition_key
+    )
     if version is None:
         raise WikiPageVersionNotFound(validated_id)
     return version
@@ -188,7 +190,7 @@ async def restore_wiki_page_version(
     """
     version = await get_wiki_page_version(user_id, version_id, partition=partition)
     db = await get_database()
-    status, page = await db.restore_wiki_page_version(
+    status, page = await WikiStore(db).restore_wiki_page_version(
         user_id,
         version.id,
         scope_partition_key=partition.scope_partition_key,
@@ -212,7 +214,7 @@ async def read_wiki_citation(user_id: str, source: str, *, partition: PersonalSc
 
     path, updated_at, digest = parse_wiki_citation_locator(source)
     db = await get_database()
-    content = await db.get_wiki_citation_content(
+    content = await WikiStore(db).get_wiki_citation_content(
         user_id, path, updated_at, scope_partition_key=partition.scope_partition_key
     )
     if content is None or source_text_sha256(content) != digest:

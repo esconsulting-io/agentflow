@@ -31,13 +31,13 @@ from framework.batch.processor import process_tool_job
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
-from framework.services import ServiceRegistry
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import (

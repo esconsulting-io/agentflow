@@ -4,7 +4,7 @@ Tests for the modular prompt system.
 
 import pytest
 
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry

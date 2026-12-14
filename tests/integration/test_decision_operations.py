@@ -361,11 +361,11 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     from framework.batch.processor import process_tool_job
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import ExecutionContext
-    from framework.services import ServiceRegistry
     from framework.services.agent_chat_runtime import settle_conversation_run
     from framework.services.conversation_service import ConversationService
     from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.tools.runtime_context import ToolRuntimeSnapshot
+    from framework.utils.service_registry import ServiceRegistry
     from tests.fixtures.principals import set_full_context_fixture
     from tests.utils.mock_services import MockLLMService
     from tools.internal.evaluate_decisions import evaluate_decisions

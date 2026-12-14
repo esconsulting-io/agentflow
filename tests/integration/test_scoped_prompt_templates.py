@@ -15,6 +15,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
@@ -80,7 +81,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
             assert response.status_code == 201, response.text
             assert response.json()["type"] == "dynamic"
             assert response.json()["owner_scope"] == owner
-            row = await database.get_prompt_block(name)
+            row = await PromptStore(database).get_prompt_block(name)
             assert row is not None and row.owner_agent_id is None
             assert row.owner_scope == owner
             assert row.body == "Guidance for {{ agent_name }}."
@@ -101,7 +102,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
             )
             assert updated.status_code == 200, updated.text
             assert updated.json()["revision"] == 2
-            assert (await database.get_prompt_block(name)).body == "Updated for {{ agent_name }}."
+            assert (await PromptStore(database).get_prompt_block(name)).body == "Updated for {{ agent_name }}."
             for agent_id in agent_ids:
                 assert await rendered_bodies(agent_id) == [f"Updated for {agent_id}."]
             exported = await client.get(f"/api/v1/prompt-blocks/{name}/export")
@@ -120,13 +121,13 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
                 json={"body": "{{ agent_name.upper() }}", "expected_revision": 2},
             )
             assert rejected.status_code == 422, rejected.text
-            assert (await database.get_prompt_block(name)).revision == 2
+            assert (await PromptStore(database).get_prompt_block(name)).revision == 2
             rejected_create = await client.post(
                 "/api/v1/prompt-blocks",
                 json={"name": f"bad_{suffix}", "type": "dynamic", "body": "{{ unknown_input }}"},
             )
             assert rejected_create.status_code == 422, rejected_create.text
-            assert await database.get_prompt_block(f"bad_{suffix}") is None
+            assert await PromptStore(database).get_prompt_block(f"bad_{suffix}") is None
 
             if scope_type != "tenant":
                 sibling_path = (

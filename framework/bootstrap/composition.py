@@ -9,7 +9,7 @@ reference to an agent, tool, skill or artifact type that is not registered fails
 
 from collections.abc import Mapping
 
-from framework.agents.configuration_errors import AgentNotAssignableError
+from framework.agent_configuration_errors import AgentNotAssignableError
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import defaults
 from framework.content_validation import validate_content_targeting

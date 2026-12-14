@@ -347,7 +347,7 @@ async def create_completed_sub_agent_source(
     from framework.budget.providers import tenant_budget_context
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_context import RuntimeContext
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.utils.datetime_utils import as_utc_aware
 
     call_id = f"completion_child_{uuid.uuid4().hex}"

@@ -9,9 +9,9 @@ from framework.budget.providers import tenant_budget_context
 from framework.cancellation import _cancel_key, active_calls, queue_call_cancellation
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 from framework.utils.redis_pool import get_shared_redis

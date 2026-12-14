@@ -12,7 +12,7 @@ import pytest
 
 from framework.knowledge.sources.image_text import transcribe_document_image
 from framework.knowledge.sources.image_text_policy import ImageTextExtractionError, PdfDetailRegionImageTextConfig
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 
 pytestmark = [pytest.mark.asyncio]
 

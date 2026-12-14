@@ -4,7 +4,7 @@ from framework.database.base import (
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
 )
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,

@@ -29,9 +29,9 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.service_registry import ServiceRegistry
 
 BATCH_SIZE = 10
 RUN_SECONDS = 300

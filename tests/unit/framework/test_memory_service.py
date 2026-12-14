@@ -74,7 +74,7 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     )
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         result = await memory_service.create_memory("u1", "new", "core")
@@ -103,7 +103,7 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
     mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
@@ -153,7 +153,7 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
     partition = memory_service.MemoryScopePartition(None)
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
@@ -185,7 +185,7 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
     valid_until = datetime(2026, 8, 1, 12, tzinfo=timezone(timedelta(hours=-4)))
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
@@ -212,7 +212,7 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
 
 async def test_core_memory_rejects_valid_until_before_database_access():
     with (
-        patch.object(memory_service, "get_database", new_callable=AsyncMock) as mock_get_database,
+        patch.object(memory_service, "get_memory_store", new_callable=AsyncMock) as mock_get_database,
         pytest.raises(ValueError, match="only supported for archival memory"),
     ):
         await memory_service.create_memory(
@@ -230,7 +230,7 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
     mock_db.get_memory = AsyncMock(return_value=_make_memory(kind="core"))
     mock_db.update_memory = AsyncMock(return_value=_make_memory(content="new", kind="core"))
 
-    with patch.object(memory_service, "get_database", return_value=mock_db):
+    with patch.object(memory_service, "get_memory_store", return_value=mock_db):
         result = await memory_service.update_memory("u1", TEST_MEMORY_ID, content="new")
 
     mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
@@ -257,7 +257,7 @@ async def test_update_memory_missing_row_returns_none_before_content_validation(
     mock_db = AsyncMock()
     mock_db.get_memory = AsyncMock(return_value=None)
 
-    with patch.object(memory_service, "get_database", return_value=mock_db):
+    with patch.object(memory_service, "get_memory_store", return_value=mock_db):
         result = await memory_service.update_memory("u1", TEST_MEMORY_ID, content="x")
 
     assert result is None
@@ -269,7 +269,7 @@ async def test_update_memory_kind_only_validates_existing_content_against_new_ki
     mock_db.get_memory = AsyncMock(return_value=_make_memory(content="x" * 4001, kind="archival"))
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="core memory cannot exceed 4000 characters"),
     ):
         await memory_service.update_memory("u1", TEST_MEMORY_ID, kind="core")
@@ -281,7 +281,7 @@ async def test_update_memory_rejects_malformed_id_before_db_call():
     mock_db = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="is not a UUID"),
     ):
         await memory_service.update_memory("u1", "not-a-uuid", content="new")
@@ -293,7 +293,7 @@ async def test_update_memory_rejects_noop_before_db_call():
     mock_db = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="at least one of content, kind, or valid_until is required"),
     ):
         await memory_service.update_memory("u1", TEST_MEMORY_ID)
@@ -310,7 +310,7 @@ async def test_update_archival_memory_can_clear_valid_until():
     mock_db.update_memory = AsyncMock(return_value=existing)
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "embed_memory_contents", new_callable=AsyncMock) as embed_mock,
     ):
         await memory_service.update_memory(
@@ -346,7 +346,7 @@ async def test_delete_memory_invalidates_cache_only_when_deleted():
     mock_db.delete_memory = AsyncMock(return_value=None)
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is None
@@ -355,7 +355,7 @@ async def test_delete_memory_invalidates_cache_only_when_deleted():
     forgotten = _make_memory(content="forgotten")
     mock_db.delete_memory = AsyncMock(return_value=forgotten)
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         assert await memory_service.delete_memory("u1", TEST_MEMORY_ID) is forgotten
@@ -380,7 +380,7 @@ async def test_apply_memory_operations_add_update_delete():
     )
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(memory_service, "invalidate_user_prompt_block_cache") as mock_inv,
     ):
         result = await memory_service.apply_memory_operations(
@@ -422,7 +422,7 @@ async def test_apply_memory_operations_stamps_conversation_source_expiry_and_one
     model = "bedrock/amazon.titan-embed-text-v2:0"
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch.object(
             memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]] * count)
         ) as embed,
@@ -456,7 +456,7 @@ async def test_apply_memory_operations_rejects_batches_above_safe_cap_before_dat
     ]
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db) as get_database,
+        patch.object(memory_service, "get_memory_store", return_value=mock_db) as get_database,
         pytest.raises(ValueError, match="memory operations cannot exceed 20 items"),
     ):
         await memory_service.apply_memory_operations("u1", operations)
@@ -470,7 +470,7 @@ async def test_apply_memory_operations_preflights_before_first_write():
     mock_db.apply_memory_operations = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="core memory cannot exceed 4000 characters"),
     ):
         await memory_service.apply_memory_operations(
@@ -495,7 +495,7 @@ async def test_apply_memory_operations_rejects_missing_existing_row_before_write
     mock_db.apply_memory_operations = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="target not found"),
     ):
         await memory_service.apply_memory_operations(
@@ -517,7 +517,7 @@ async def test_apply_memory_operations_rejects_duplicate_existing_row_targets():
     mock_db = AsyncMock()
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="duplicate memory operation"),
     ):
         await memory_service.apply_memory_operations(
@@ -544,7 +544,7 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
     mock_db.get_memories = AsyncMock(return_value=[_make_memory(scope="agent", agent_id="agent-x")])
 
     with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "get_memory_store", return_value=mock_db),
         pytest.raises(ValueError, match="scope does not match existing row"),
     ):
         await memory_service.apply_memory_operations(
@@ -565,7 +565,7 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
 async def test_select_archival_candidates_threads_the_captured_embedding_model():
     mock_db = AsyncMock()
     mock_db.select_archival_candidates = AsyncMock(return_value=[])
-    with patch.object(memory_service, "get_database", return_value=mock_db):
+    with patch.object(memory_service, "get_memory_store", return_value=mock_db):
         await memory_service.select_archival_candidates(
             "u1", [0.1, 0.2], query_embedding_model="bedrock/amazon.titan-embed-text-v2:0", scope="user", limit=5
         )

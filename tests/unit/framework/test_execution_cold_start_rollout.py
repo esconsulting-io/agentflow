@@ -12,19 +12,18 @@ from app.endpoints import (
     direct_runs as direct_run_mod,
 )
 from framework.agents.agent import Agent
-from framework.agents.message_seq import SEQ_KEY
 from framework.context.tool_context import set_auth_principal
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.llm.message_seq import SEQ_KEY
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
@@ -1137,7 +1136,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
 
 
 async def test_direct_tool_persisting_stream_records_cancellation_terminal_metadata(monkeypatch):
-    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+    from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
     from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     payloads: list[tuple[str, dict]] = []

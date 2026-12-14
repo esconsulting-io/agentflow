@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from framework.agents.agent_factory import AgentFactory
+from framework.execution_contract import ExecutionType
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.catalog import (
     assign_prompt_block_slots,

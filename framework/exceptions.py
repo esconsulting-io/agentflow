@@ -68,6 +68,10 @@ class MalformedSchemaError(FrameworkError):
     """
 
 
+class ExtensionContributionError(ValueError):
+    """Raised when an extension declares an invalid contribution."""
+
+
 class OptimisticLockError(ValueError):
     """Artifact content write lost the version race against a concurrent update.
 

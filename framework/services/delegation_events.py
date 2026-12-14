@@ -38,15 +38,17 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import BatchJob, ConversationPart
-from framework.execution.delegation_events import DelegationParked, DelegationResumeState
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.extensions.delegation_events import (
+from framework.execution.delegation_event_contract import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
     DelegationEventConflict,
     DelegationEventReceipt,
     DelegationEventState,
 )
+from framework.execution.delegation_events import DelegationParked, DelegationResumeState
+from framework.execution.runtime_context import ToolRuntimeContext
+from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services._delegation_event_access import (
@@ -55,10 +57,8 @@ from framework.services._delegation_event_access import (
     _lock_owned_target,
     _locked_current_delegation,
 )
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import seal_job_writer_in_session
-from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

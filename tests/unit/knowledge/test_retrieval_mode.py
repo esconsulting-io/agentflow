@@ -7,7 +7,7 @@ from app.endpoints.agents import AgentUpdateRequest
 from app.endpoints.shared import BaseAgentRequest
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
-from framework.services.run_tool_catalog import run_tool_names
+from framework.tools.run_tool_catalog import run_tool_names
 
 
 def test_run_override_and_child_inheritance_survive_serialization():

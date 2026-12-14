@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
 from framework.budget.policy import BudgetPolicyDocument
-from framework.extensions.contributions import ExtensionContributionError
+from framework.exceptions import ExtensionContributionError
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
 
 

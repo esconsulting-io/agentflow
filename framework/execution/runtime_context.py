@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
@@ -12,9 +13,11 @@ from framework.budget.context import BudgetContext
 from framework.database.base import PromptBlockDefinition
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.execution.mcp_runtime_cache import McpRuntimeCache
+from framework.execution_contract import ToolOperation
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.skill_preview import SkillPreviewDefinition
@@ -23,6 +26,7 @@ from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
+    from framework.connections.runtime import ToolConnections
     from framework.integrations.oauth_continuation import _OAuthContinuationAuthority
 
 
@@ -885,6 +889,129 @@ def _optional_exact_string_list(values: Any, field_name: str) -> list[str] | Non
             raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot include surrounding whitespace")
         names.append(value)
     return names
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionContext:
+    """Stable call coordinates for one tool invocation."""
+
+    call_id: str
+    # Native asynchronous transports return a receipt unless a caller requests the reply.
+    blocking: bool = field(default=False, kw_only=True)
+    # Set by Tool.run for the logical call, stable over approval and worker attempts.
+    idempotency_key: str | None = None
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+    # Local token budget for the receiving model; absent outside an agent run.
+    result_model: str | None = None
+    result_budget_tokens: int | None = None
+    # The background job id when the calling agent is a background (non-blocking)
+    # delegated child; ``None`` in root and blocking runs.
+    background_task_id: str | None = None
+    # Set by ``Tool.run`` only after the user approved this call on its approval card.
+    user_approved: bool = False
+    # Executor-owned consumed/current round and bounded policy counters. This
+    # is not request input and contains no transcript or provider history.
+    turn_budget_checkpoint: Mapping[str, int | bool] | None = None
+    approved_evidence: ToolApprovalEvidence | None = field(default=None, repr=False)
+    # The running tool's declared operation, set by ``Tool.run``; host write helpers require write or egress.
+    operation: ToolOperation = "read"
+    # The user gave or reviewed this call's arguments directly (a direct tool run, an artifact action), so no
+    # model chose them and execution safety does not ask again.
+    arguments_from_user: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolConversationContext:
+    """Conversation coordinates and the visible history at dispatch time."""
+
+    conversation_id: str | None = None
+    message_id: str | None = None
+    history: tuple[Mapping[str, Any], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPrincipalContext:
+    """Authenticated tenant, user, and executing-agent identity.
+
+    ``user_id`` is the canonical principal id of whoever the call runs for. ``account_user_id`` is that id when it
+    names a person's own account: the human principal every sign-in method resolves to (web, auth-service
+    delegation, and a Slack or Teams member linked to their account). A service principal or an unlinked Slack or
+    Teams member leaves it ``None``. ``user_email`` and ``user_display_name`` come from the authenticated human
+    principal's credential (for a Slack or Teams turn, the workspace profile); a principal without them, such as
+    a background worker, leaves them ``None``.
+    """
+
+    agent_id: str | None = None
+    tenant_id: str | None = None
+    user_id: str | None = None
+    account_user_id: str | None = None
+    user_email: str | None = None
+    user_display_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResourceScopes:
+    """Already-resolved resource allowlists for the current run."""
+
+    knowledge_bases: tuple[str, ...] | None = None
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
+    skills: tuple[str, ...] | None = None
+    artifacts: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolClientContext:
+    """Request capabilities that may affect safe tool behavior."""
+
+    interactive: bool = True
+    automated: bool = False
+    origin_type: str | None = None
+    agent_message_chain_id: str | None = None
+    goal_mode_active: bool = False
+    goal_unattended: bool = False
+    goal_autonomy: GoalAutonomy | None = None
+    artifact_viewer_id: str | None = None
+    tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
+    owner_pre_authorized_tools: tuple[str, ...] = ()
+    eval_environment: str | None = None
+    eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
+    tool_effects_mode: Literal["live", "isolated"] = "live"
+    timezone: str | None = None
+    """The requesting user's IANA timezone (``RuntimeContext.user_timezone``); None for runs that sent none."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRuntimeContext:
+    """The only hidden dependency-injection contract exposed to tool functions."""
+
+    execution: ToolExecutionContext
+    # The run's resolved memory policy (``effective_memory_policy``). None only for a call outside an agent's
+    # policy: an artifact tool action, or a queued call whose stored snapshot predates the policy.
+    memory_policy: MemoryPolicy | None
+    # Whether saved memory is available to the run; past-chat access has its own permission.
+    memory_enabled: bool
+    chat_search_enabled: bool = field(default=False, kw_only=True)
+    conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
+    identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
+    resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
+    client: ToolClientContext = field(default_factory=ToolClientContext)
+    budget_context: BudgetContext | None = None
+    cancellation_token: asyncio.Event | None = field(default=None, repr=False)
+    # Conversation rows this call published or consumed outside its executor's seq block.
+    # The executor orders subsequent writes after them; this never enters a tool result.
+    observed_seqs: list[int] = field(default_factory=list, repr=False, compare=False)
+    oauth_continuation_authority: _OAuthContinuationAuthority | None = field(default=None, repr=False, compare=False)
+    mcp_runtime_cache: McpRuntimeCache = field(default_factory=McpRuntimeCache, repr=False, compare=False)
+    # The connected accounts a tool declared with ``requires=``, bound by ``Tool`` for one execution from this
+    # context's principal. ``None`` for a tool without connection requirements; never serialized.
+    connections: ToolConnections | None = field(default=None, repr=False, compare=False)
+
+    def require_connections(self) -> ToolConnections:
+        """The bound connected accounts; raises when the tool declared no ``requires=``."""
+        if self.connections is None:
+            raise RuntimeError("runtime.connections is unbound: the tool declares no requires= connections")
+        return self.connections
 
 
 __all__ = ["AgentInvocationMode", "RuntimeContext"]

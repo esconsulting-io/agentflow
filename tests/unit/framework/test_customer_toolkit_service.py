@@ -11,8 +11,8 @@ from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
-from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools import customer_toolkit_service as module
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")

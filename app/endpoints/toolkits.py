@@ -15,7 +15,7 @@ from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.error_codes import ErrorCode
-from framework.services.customer_toolkit_service import (
+from framework.tools.customer_toolkit_service import (
     CustomerToolkitError,
     export_customer_toolkit,
     import_customer_toolkit,

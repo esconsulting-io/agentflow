@@ -15,7 +15,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
 )
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
-from framework.services import ServiceRegistry
 from framework.services.agent_lab_recommendations import (
     AGENT_LAB_METADATA_KEY,
     _compile_analyst_result,
@@ -26,6 +25,7 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
     validate_recommendation_configuration,
 )
+from framework.utils.service_registry import ServiceRegistry
 
 
 @pytest.fixture(autouse=True)

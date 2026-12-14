@@ -45,6 +45,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.scope_headers import selected_scope_headers_present
 from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
@@ -77,7 +78,6 @@ from framework.services.catalog_draft_service import (
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.skills import (
     Skill,
     SkillFileEntry,

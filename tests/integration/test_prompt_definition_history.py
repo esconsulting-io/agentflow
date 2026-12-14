@@ -14,6 +14,7 @@ from app.endpoints import catalog_origins, prompt_block_versions as versions, pr
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
+from framework.database.prompt_store import PromptStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -123,7 +124,7 @@ async def test_prompt_edit_and_restore_roll_back_on_audit_failure_and_fence_conc
             await client.patch(path, json={"expected_revision": 1, "body": "Must roll back"})
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
-    current = await db.get_prompt_block(created["id"])
+    current = await PromptStore(db).get_prompt_block(created["id"])
     assert (current.revision, current.body) == (1, created["body"])
     async with db.async_session_factory() as session:
         assert (
@@ -139,7 +140,7 @@ async def test_prompt_edit_and_restore_roll_back_on_audit_failure_and_fence_conc
         *(client.post(path + "/versions/1/restore", json={"expected_revision": 2}) for _ in range(2))
     )
     assert sorted(r.status_code for r in result) == [200, 409]
-    assert (await db.get_prompt_block(created["id"])).revision == 3
+    assert (await PromptStore(db).get_prompt_block(created["id"])).revision == 3
 
 
 async def test_prompt_first_history_write_retains_real_previous_revision_without_inventing_older_source(
@@ -149,7 +150,7 @@ async def test_prompt_first_history_write_retains_real_previous_revision_without
     created = await create(client)
     path = "/api/v1/prompt-blocks/" + created["id"]
     db = await get_database()
-    row = await db.get_prompt_block(created["id"])
+    row = await PromptStore(db).get_prompt_block(created["id"])
     old = row.model_dump(
         include={
             "description",
@@ -219,7 +220,7 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
             "configuration_source": "system_default",
         }
         async with db.async_session_factory() as session:
-            await db.seed_agent_prompt_snapshots_in_session(session, [seed])
+            await PromptStore(db).seed_agent_prompt_snapshots_in_session(session, [seed])
             await session.commit()
         changed = [{**b, "body": "Changed owned instruction"} for b in snapshots]
         statements = []
@@ -230,7 +231,9 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
         event.listen(db.engine.sync_engine, "before_cursor_execute", count)
         try:
             async with db.async_session_factory() as session:
-                await db.seed_agent_prompt_snapshots_in_session(session, [{**seed, "snapshot_blocks": changed}])
+                await PromptStore(db).seed_agent_prompt_snapshots_in_session(
+                    session, [{**seed, "snapshot_blocks": changed}]
+                )
                 await session.commit()
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", count)
@@ -241,17 +244,17 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
         old = await client.get(path, params={"owner_agent_id": agent_id})
         assert old.status_code == 200, old.text
         assert old.json()["definition"]["body"] == snapshots[0]["body"]
-        before = await db.get_prompt_config(agent_id, None)
+        before = await PromptStore(db).get_prompt_config(agent_id, None)
         restored = await client.post(
             path + "/restore", params={"owner_agent_id": agent_id}, json={"expected_revision": 2}
         )
         assert restored.status_code == 200, restored.text
         assert restored.json()["body"] == snapshots[0]["body"]
-        current = await db.get_prompt_block(block_name, owner_agent_id=agent_id)
+        current = await PromptStore(db).get_prompt_block(block_name, owner_agent_id=agent_id)
         assert (current.owner_agent_id, current.revision) == (agent_id, 3)
-        after = await db.get_prompt_config(agent_id, None)
+        after = await PromptStore(db).get_prompt_config(agent_id, None)
         assert (after.block_ids, after.revision) == (before.block_ids, before.revision)
-        published = await db.publish_tenant_prompt_config(
+        published = await PromptStore(db).publish_tenant_prompt_config(
             agent_id=agent_id,
             agent_name="HistoryAgent",
             block_ids=after.block_ids,
@@ -273,7 +276,7 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
         )
         assert retained.status_code == 200, retained.text
         assert retained.json()["definition"]["body"] == snapshots[0]["body"]
-        await db.publish_tenant_prompt_config(
+        await PromptStore(db).publish_tenant_prompt_config(
             agent_id=agent_id,
             agent_name="HistoryAgent",
             block_ids=[name for name in after.block_ids if name != block_name],
@@ -316,7 +319,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
             await client.post("/api/v1/prompt-blocks", json={"name": name, "body": private_body})
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
-    assert await db.get_prompt_block(name) is None
+    assert await PromptStore(db).get_prompt_block(name) is None
     async with db.async_session_factory() as session:
         assert (await session.scalars(select(AdminAuditEvent).where(AdminAuditEvent.resource_id == name))).all() == []
         assert (
@@ -357,7 +360,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
             text("UPDATE prompt_blocks SET owner_scope=NULL WHERE name=:name AND owner_agent_id IS NULL"),
             {"name": name},
         )
-    before = await db.get_prompt_block(name)
+    before = await PromptStore(db).get_prompt_block(name)
     before_hash = hashlib.sha256(
         json.dumps(before.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
@@ -367,7 +370,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
             await client.delete(path, params={"expected_revision": 1})
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
-    retained = await db.get_prompt_block(name)
+    retained = await PromptStore(db).get_prompt_block(name)
     assert retained is not None, "Audit failure must leave the prompt block active"
     assert (retained.id, retained.revision, retained.body, retained.available) == (
         before.id,
@@ -381,7 +384,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
         ) == ["prompt_block.create"]
     deleted = await client.delete(path, params={"expected_revision": 1})
     assert deleted.status_code == 204, deleted.text
-    assert await db.get_prompt_block(name) is None
+    assert await PromptStore(db).get_prompt_block(name) is None
     assert (await client.get(origin_path)).status_code == 404
     async with db.async_session_factory() as session:
         stored, active = (

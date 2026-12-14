@@ -16,6 +16,7 @@ from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
@@ -98,7 +99,7 @@ async def recover_dead_claim(state: CompletionIntent, job_id: str) -> None:
 
 async def source_parts(state: CompletionIntent) -> dict:
     db = await get_database()
-    parts = await db.get_parts_by_call_id(state.call_id)
+    parts = await ConversationCallStore(db).get_parts_by_call_id(state.call_id)
     return {part.id: (part.status, part.output_data) for part in parts}
 
 

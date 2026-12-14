@@ -12,6 +12,7 @@ from sqlalchemy.sql.dml import Insert
 from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 import framework.services.prompt_config_service as prompt_config_service_module
 from framework.services.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
 
@@ -178,7 +179,7 @@ def _db(session: _Session) -> PostgreSQLDatabase:
 async def test_prompt_snapshot_seed_creates_system_config_and_owned_blocks_in_session() -> None:
     session = _Session(["agent-a", None, []], [])
 
-    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+    changed = await PromptStore(_db(session)).seed_agent_prompt_snapshot_in_session(
         session,
         agent_id="agent-a",
         block_ids=["role"],
@@ -203,7 +204,7 @@ async def test_prompt_snapshot_seed_converges_existing_system_default_compositio
     owned = _block("role", revision=2, body="Old central role")
     session = _Session(["agent-a", config, [owned]], [config, owned])
 
-    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+    changed = await PromptStore(_db(session)).seed_agent_prompt_snapshot_in_session(
         session,
         agent_id="agent-a",
         block_ids=["new-default"],
@@ -227,7 +228,7 @@ async def test_prompt_snapshot_seed_leaves_authored_rows_unchanged_when_snapshot
     unselected = _block("custom", revision=7, body="Authored library block")
     session = _Session(["agent-a", config, [owned, unselected]], [config, owned, unselected])
 
-    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+    changed = await PromptStore(_db(session)).seed_agent_prompt_snapshot_in_session(
         session,
         agent_id="agent-a",
         block_ids=["different-default"],
@@ -250,7 +251,7 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
     session = _Session([config, [first, second]], [config, first, second])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
-        await _db(session).publish_tenant_prompt_config(
+        await PromptStore(_db(session)).publish_tenant_prompt_config(
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role", "context"],
@@ -286,7 +287,7 @@ async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revi
     role = _block("role", revision=2, body="Old role")
     session = _Session([config, role], [config, role])
 
-    persisted = await _db(session).publish_tenant_prompt_config(
+    persisted = await PromptStore(_db(session)).publish_tenant_prompt_config(
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
@@ -310,7 +311,7 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
     role = _block("role", revision=2, body="Old role")
     session = _Session([config, role], [config, role])
 
-    persisted = await _db(session).publish_tenant_prompt_config(
+    persisted = await PromptStore(_db(session)).publish_tenant_prompt_config(
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
@@ -333,7 +334,7 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
     session = _Session([config, []], [config])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
-        await _db(session).publish_tenant_prompt_config(
+        await PromptStore(_db(session)).publish_tenant_prompt_config(
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role", "tenant_playbook"],
@@ -357,7 +358,7 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
     # revision the catalog shows to clients.
     session = _Session([config, [], [("role", 7)]], [config])
 
-    persisted = await _db(session).publish_tenant_prompt_config(
+    persisted = await PromptStore(_db(session)).publish_tenant_prompt_config(
         agent_id="agent-a",
         agent_name="UserCreatedAgent",
         block_ids=["role"],
@@ -380,7 +381,7 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
     session = _Session([config, [], [("role", 9)]], [config])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
-        await _db(session).publish_tenant_prompt_config(
+        await PromptStore(_db(session)).publish_tenant_prompt_config(
             agent_id="agent-a",
             agent_name="UserCreatedAgent",
             block_ids=["role"],
@@ -450,7 +451,7 @@ async def test_update_prompt_block_raises_conflict_with_current_revision() -> No
     session = _Session([row], [row])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
-        await _db(session).update_prompt_block(
+        await PromptStore(_db(session)).update_prompt_block(
             "role",
             {"body": "New body"},
             owner_agent_id="agent-a",
@@ -468,7 +469,7 @@ async def test_delete_prompt_block_rechecks_config_references_inside_the_transac
     session = _Session([row, ["agent-a", "agent-b"]], [row])
 
     with pytest.raises(PromptBlockReferenced) as exc_info:
-        await _db(session).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=6)
+        await PromptStore(_db(session)).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=6)
 
     assert exc_info.value.agent_ids == ["agent-a", "agent-b"]
     assert row.archived_at is None
@@ -480,7 +481,7 @@ async def test_delete_prompt_block_raises_conflict_instead_of_returning_false() 
     session = _Session([row], [row])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
-        await _db(session).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=5)
+        await PromptStore(_db(session)).delete_prompt_block("role", owner_agent_id="agent-a", expected_revision=5)
 
     assert (exc_info.value.resource_id, exc_info.value.current_revision) == ("role", 6)
     assert row.archived_at is None

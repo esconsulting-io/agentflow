@@ -8,11 +8,11 @@ import sqlalchemy as sa
 
 from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.contributions import BudgetReportingEntitlement
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.extensions.budget_context import BudgetReportingEntitlement
 
 pytestmark = pytest.mark.integration
 

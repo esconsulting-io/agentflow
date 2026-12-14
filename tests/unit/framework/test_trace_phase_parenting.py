@@ -18,7 +18,7 @@ import pytest
 from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.agents.trace_phases import TracePhase
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     Event,

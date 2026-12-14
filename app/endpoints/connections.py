@@ -44,6 +44,7 @@ from framework.connections.store import (
 )
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
+from framework.execution_contract import ExecutionType
 from framework.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
@@ -52,7 +53,6 @@ from framework.integrations.action_completion import (
 from framework.integrations.attention import list_integration_attention
 from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
 from framework.security.redaction import redact_text

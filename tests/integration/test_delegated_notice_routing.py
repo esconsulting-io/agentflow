@@ -13,12 +13,12 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
+from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     build_execution_response_part_id,
 )
+from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent

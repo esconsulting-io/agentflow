@@ -14,8 +14,8 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

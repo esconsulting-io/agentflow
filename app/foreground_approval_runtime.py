@@ -44,6 +44,11 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from framework.execution_contract import (
+    build_execution_part_id,
+    build_execution_response_part_id,
+    execution_status_for_terminal_outcome,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
@@ -53,11 +58,6 @@ from framework.services.agent_tool_assignment_service import require_active_agen
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    build_execution_part_id,
-    build_execution_response_part_id,
-    execution_status_for_terminal_outcome,
-)
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import (
     ForegroundApprovalCheckpointData,

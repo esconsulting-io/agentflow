@@ -24,12 +24,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import shared_registry
 from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.registry_errors import AgentRegistryUnavailable
-from framework.agents.sub_agent_model_choice import end_event_run_metadata
 from framework.artifacts import follow_up
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
@@ -175,6 +174,17 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.execution.sub_agent_model_choice import end_event_run_metadata
+from framework.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.execution_contract import (
+    TERMINAL_DETAIL_KEYS,
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    ExecutionType,
+    build_execution_part_id,
+    execution_status_for_terminal_outcome,
+    terminal_outcome_from_metadata,
+)
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
@@ -188,7 +198,6 @@ from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
-from framework.models.enums import ExecutionType
 from framework.models.events import USER_INTERACTION_WAIT_START_EVENTS, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -217,14 +226,6 @@ from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
 )
-from framework.services.execution_contract import (
-    TERMINAL_DETAIL_KEYS,
-    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-    TERMINAL_OUTCOME_INCOMPLETE,
-    build_execution_part_id,
-    execution_status_for_terminal_outcome,
-    terminal_outcome_from_metadata,
-)
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
@@ -247,7 +248,6 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope

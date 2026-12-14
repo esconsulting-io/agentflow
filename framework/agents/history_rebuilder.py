@@ -11,7 +11,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
-from framework.agents.message_seq import SEQ_KEY
 from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
 from framework.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import get_tenant_id
@@ -25,21 +24,23 @@ from framework.database.base import (
 )
 from framework.database.connection import resolved_tenant_name
 from framework.evals.lab_seed_history import replayed_event_turns
+from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    response_part_type_for_request,
+)
 from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
+from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
+from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.prompts.system_context import wrap_turn_context
 from framework.prompts.utils import xml_attr
 from framework.services.child_notice_receipts import attach_child_notice_result
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-    response_part_type_for_request,
-)
 from framework.services.system_events import SystemEventTriggerType
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
@@ -174,8 +175,7 @@ def _cached_tool_result_summary(part: Any) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# History snapshot cache — avoids redundant DB queries + rebuilds when
-# conversation history hasn't changed (e.g., during tool-call loops).
+# History snapshots avoid repeated queries and rebuilds during tool loops with unchanged history.
 # ---------------------------------------------------------------------------
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots

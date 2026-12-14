@@ -29,7 +29,6 @@ from framework.agents.hydration_retention import (
     evict_tool_results_at_turn_start,
     stale_tool_results,
 )
-from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.billing import (
     dispatch_admission,
     provider_dispatch_attempt,
@@ -44,6 +43,7 @@ from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service as llm
+from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact

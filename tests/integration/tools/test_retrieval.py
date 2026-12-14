@@ -78,7 +78,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.s3_service import get_s3_service
-from framework.services.service_registry import ServiceRegistry
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
@@ -90,6 +89,7 @@ from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.serialization import safe_json_serialize
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.retrieval_metrics import labelled_relevance_metrics

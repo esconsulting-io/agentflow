@@ -20,8 +20,8 @@ from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
 from framework.llm.provider_model_access import resolve_scope_provider_access
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-from framework.services import ServiceRegistry
 from framework.services.tenant_llm_service import TenantModelPolicyError, chat_model_waterfall, get_tenant_llm_service
+from framework.utils.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_image_content
 
 _IMAGE_TEXT_CONFIG = TypeAdapter(ImageTextConfig)

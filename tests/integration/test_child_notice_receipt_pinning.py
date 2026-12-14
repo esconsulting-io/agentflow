@@ -423,7 +423,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
 
             # The canonical post-execution cache must not turn the same private
             # child scope into an unrestricted cr_ alias.
-            from framework.services.execution_contract import build_execution_part_id
+            from framework.execution_contract import build_execution_part_id
             from framework.services.execution_service import ExecutionService
             from framework.tools.result_summarizers import cache_large_result
             from framework.tools.runtime_context import tool_runtime_scope

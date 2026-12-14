@@ -24,13 +24,13 @@ from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution_contract import ExecutionType
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
     ReasoningConfig,
     resolve_reasoning,
 )
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture
 

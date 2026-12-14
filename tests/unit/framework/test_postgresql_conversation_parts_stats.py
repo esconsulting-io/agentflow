@@ -10,7 +10,7 @@ from framework.database.base import (
     DatabaseConfig,
 )
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
+from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 
 
 class _MappingResult:

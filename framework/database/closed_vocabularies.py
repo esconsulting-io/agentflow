@@ -52,7 +52,7 @@ CATALOG_ORIGIN_RESOURCE_KIND_VALUES: tuple[str, ...] = (
 )
 # framework.connections.store.ConnectionOwnerKind.
 CONNECTION_OWNER_KIND_VALUES: tuple[str, ...] = ("user", "workspace")
-# framework.models.enums.ExecutionType.
+# framework.execution_contract.ExecutionType.
 EXECUTION_TYPE_VALUES: tuple[str, ...] = ("agent", "sub_agent", "tool", "sub_tool")
 # The provider-attempt transition a funder delivery settles or rejects.
 FUNDER_DELIVERY_TRANSITION_PHASE_VALUES: tuple[str, ...] = ("settled", "rejected")

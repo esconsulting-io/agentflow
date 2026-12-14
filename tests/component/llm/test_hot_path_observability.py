@@ -19,9 +19,9 @@ import pytest
 
 from framework.billing import usage_recording
 from framework.cancellation import OperationCancelled
+from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async, _LLMSlotStream
-from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 

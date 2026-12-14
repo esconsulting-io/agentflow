@@ -350,7 +350,7 @@ execution_store = ScheduledJobExecutionStore(
 
 async def _warn_catalog_drift(tenant_id: str) -> None:
     """Emit one WARN + counter when catalog job types are missing or inactive."""
-    from framework.services.scheduled_job_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.scheduled_job_service
+    from framework.workers.scheduled_job_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.workers.scheduled_job_service
         find_catalog_drift,
     )
 

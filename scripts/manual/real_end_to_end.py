@@ -47,8 +47,8 @@ from framework.bootstrap.startup import get_application
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
-from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
+from framework.utils.service_registry import ServiceRegistry
 
 load_dotenv()
 REAL_MODEL = os.getenv("AGENTFLOW_REAL_TEST_MODEL", "openai/gpt-5.4")

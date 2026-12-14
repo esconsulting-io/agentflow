@@ -15,7 +15,7 @@ from app.endpoints.shared import (
     AgentRuntimeOverrides,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.agents.configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
+from framework.agent_configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
 from framework.agents.configuration_service import (
     CREATED_AGENT_PROMPT_ROLE,
     AgentConfigurationService,
@@ -23,6 +23,7 @@ from framework.agents.configuration_service import (
 )
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.execution_contract import ExecutionType
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     merge_inherited_llm_config,
@@ -34,7 +35,6 @@ from framework.models.agent_lab_source_change import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup, ResourceChanges
-from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import (
     AgentLabPromotionEvidence,
     source_change_validation,

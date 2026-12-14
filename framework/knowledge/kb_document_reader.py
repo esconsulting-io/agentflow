@@ -38,7 +38,7 @@ from framework.tools.line_pages import render_line_page, select_line_page, split
 from framework.tools.result_serialization import READ_PAGE_CHARS
 
 if TYPE_CHECKING:
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.execution.runtime_context import ToolRuntimeContext
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.utils.loop_local import LoopLocal
 from framework.utils.single_flight_cache import SingleFlightTtlCache

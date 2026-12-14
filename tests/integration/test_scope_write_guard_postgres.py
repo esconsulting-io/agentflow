@@ -28,6 +28,7 @@ from framework.database.migration_models import (
     TenantMappingModel,
 )
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptBlockSnapshot, PromptStore
 from framework.knowledge import knowledge_base
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -37,9 +38,8 @@ from framework.plugins.contracts import (
     ScopeWriteRequest,
 )
 from framework.plugins.registry import plugin_registry
-from framework.prompts.catalog import PromptBlockSnapshot
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import (
     ScopedResourceBindingService,
@@ -213,7 +213,7 @@ class _Store:
         database = self.prompt_database()
         if kind == "prompt-seed":
             async with self.sessions() as session:
-                await database.seed_agent_prompt_snapshot_in_session(
+                await PromptStore(database).seed_agent_prompt_snapshot_in_session(
                     session,
                     agent_id=self.scope.scope_id,
                     block_ids=[block["block_id"] for block in snapshots],
@@ -222,7 +222,7 @@ class _Store:
                 )
                 await session.commit()
         else:
-            await database.publish_tenant_prompt_config(
+            await PromptStore(database).publish_tenant_prompt_config(
                 agent_id=self.scope.scope_id,
                 agent_name="Guard",
                 block_ids=[block["block_id"] for block in snapshots],
@@ -265,7 +265,7 @@ class _Store:
             finally:
                 await kb.close()
         elif kind == "prompt-create":
-            await self.prompt_database().create_prompt_block(
+            await PromptStore(self.prompt_database()).create_prompt_block(
                 name=f"guard_{self.scope.scope_id.replace('-', '')}",
                 owner_scope=scope,
                 description="Owned prompt",
@@ -1048,7 +1048,7 @@ async def test_prompt_legacy_none_owner_remains_usable(guard_store: _Store, kind
     name = f"legacy_{uuid.uuid4().hex}"
     try:
         if kind == "prompt-create":
-            await guard_store.prompt_database().create_prompt_block(
+            await PromptStore(guard_store.prompt_database()).create_prompt_block(
                 name=name,
                 owner_scope=None,
                 description="Legacy prompt",
@@ -1088,7 +1088,7 @@ async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transacti
     await guard_store.prepare_prompt("prompt-seed")
     snapshots = guard_store.prompt_snapshots([guard_store.scope.model_dump()])
     async with guard_store.sessions() as caller:
-        await guard_store.prompt_database().seed_agent_prompt_snapshot_in_session(
+        await PromptStore(guard_store.prompt_database()).seed_agent_prompt_snapshot_in_session(
             caller,
             agent_id=guard_store.scope.scope_id,
             block_ids=["guard_0"],
@@ -1121,7 +1121,7 @@ async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_n
     with pytest.raises(ValueError, match="Scope is unavailable"):
         if kind == "prompt-seed":
             async with guard_store.sessions() as session:
-                await guard_store.prompt_database().seed_agent_prompt_snapshot_in_session(
+                await PromptStore(guard_store.prompt_database()).seed_agent_prompt_snapshot_in_session(
                     session,
                     agent_id=guard_store.scope.scope_id,
                     block_ids=["guard_0"],
@@ -1130,7 +1130,7 @@ async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_n
                 )
                 await session.commit()
         else:
-            await guard_store.prompt_database().publish_tenant_prompt_config(
+            await PromptStore(guard_store.prompt_database()).publish_tenant_prompt_config(
                 agent_id=guard_store.scope.scope_id,
                 agent_name="Guard",
                 block_ids=["guard_0"],
@@ -1162,7 +1162,7 @@ async def test_prompt_history_release_does_not_require_an_active_owner(guard_sto
     async with guard_store.sessions.begin() as session:
         await session.execute(guard_store.state.update().values(archived=True))
     if kind == "reset":
-        await guard_store.prompt_database().publish_tenant_prompt_config(
+        await PromptStore(guard_store.prompt_database()).publish_tenant_prompt_config(
             agent_id=guard_store.scope.scope_id,
             agent_name="Guard",
             block_ids=[],
@@ -1172,7 +1172,7 @@ async def test_prompt_history_release_does_not_require_an_active_owner(guard_sto
             db_backed_block_ids=[],
         )
     else:
-        assert await guard_store.prompt_database().delete_prompt_block(
+        assert await PromptStore(guard_store.prompt_database()).delete_prompt_block(
             f"guard_{guard_store.scope.scope_id.replace('-', '')}", expected_revision=1
         )
     assert guard_store.guard.calls == 0

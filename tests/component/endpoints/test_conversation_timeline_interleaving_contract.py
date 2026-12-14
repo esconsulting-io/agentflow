@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.endpoints.conversation_views import _build_timeline_from_parts
+from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -14,9 +15,8 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.exceptions import ToolExecutionError
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 

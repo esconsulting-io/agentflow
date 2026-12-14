@@ -68,7 +68,13 @@ from framework.artifacts.defaults import (
 )
 from framework.artifacts.history import ArtifactTypeRevisionConflict
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
+from framework.catalog_scope_policy import (
+    can_manage_catalog_owner,
+    can_read_catalog_owner,
+    selected_catalog_scope,
+)
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.catalog_assignment_reads import lock_artifact_type_row
 from framework.database.connection import get_database
@@ -83,6 +89,7 @@ from framework.execution.runtime_partition import (
 )
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.icons.contracts import IconSelection
+from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
@@ -91,12 +98,6 @@ from framework.services.artifact_review_markers import artifact_review_marker_pr
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.catalog_scope_policy import (
-    can_manage_catalog_owner,
-    can_read_catalog_owner,
-    catalog_owner_path,
-    selected_catalog_scope,
-)
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftAuthoringDetailsError,
     CustomArtifactDraftInvalidError,
@@ -751,7 +752,7 @@ async def create_artifact_type_from_draft(
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Artifact creation")
     creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     db = await get_database()
-    draft = await db.get_artifact(request.draft_id)
+    draft = await ArtifactReadStore(db).get_artifact(request.draft_id)
     if draft is None or draft.artifact_type != CUSTOM_ARTIFACT_DRAFT_TYPE:
         raise _draft_not_found(request.draft_id)
     partition = (

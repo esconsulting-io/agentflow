@@ -61,9 +61,9 @@ async def test_pre_send_observer_failure_proves_no_spend_and_closes_owned_client
 
 
 async def test_native_http_timeout_keeps_category_without_replaying_an_accepted_stream():
+    from framework.agent_chat_error_classifier import classify_agent_chat_error
     from framework.llm.litellm_service import _read_provider_stream_chunk
     from framework.llm.providers.errors import ProviderAcceptedStreamError, interactive_retryable_errors
-    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 
     async def timeout(request):
         raise httpx.ReadTimeout("provider read timed out", request=request)

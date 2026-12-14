@@ -20,8 +20,8 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import history_rebuilder
-from framework.agents.message_seq import strip_seq_keys
 from framework.database.connection import get_current_tenant, get_database
+from framework.llm.message_seq import strip_seq_keys
 from framework.services import llm_request_snapshot_service as snapshot_service
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (

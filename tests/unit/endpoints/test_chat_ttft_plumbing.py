@@ -98,7 +98,7 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
 async def test_run_rejects_a_non_float_request_stamp():
     """A stray string would make every TTFT subtraction blow up mid-stream,
     long after the bad value was introduced. Fail at the boundary instead."""
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
     from framework.models.executable import Executable
 
     class _Noop(Executable):

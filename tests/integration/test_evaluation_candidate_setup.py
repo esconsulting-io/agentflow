@@ -41,16 +41,17 @@ from framework.batch import job_store, processor
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_current_tenant, get_database
+from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
 from framework.evals.context import job_setup_scope
 from framework.evals.datasets import QuestionTurn
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
+from framework.execution_contract import ExecutionType
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.source_files import SourceFileInput, begin_source_processing, register_source_files_in_session
 from framework.llm.providers import litellm_transport
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
-from framework.models.enums import ExecutionType
 from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
@@ -915,7 +916,7 @@ async def test_applying_a_block_other_agents_use_changes_it_for_this_agent_only_
     that block for another agent or in the shared catalog, or if rolling it back does not restore this agent's text."""
     ((other,),) = await _rows("SELECT id FROM agents WHERE name = :name", name=lab.child_name)
     name = "house_rule_" + uuid4().hex[:8]
-    await (await get_database()).create_prompt_block(
+    await PromptStore(await get_database()).create_prompt_block(
         name=name,
         description="A rule several agents use",
         message="system",

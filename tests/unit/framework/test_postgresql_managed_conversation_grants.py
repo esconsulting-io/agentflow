@@ -3,6 +3,7 @@
 import json
 from types import TracebackType
 
+from framework.database._grants_mixin import conversation_grant_id
 from framework.database.base import ConversationGrantData
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -90,7 +91,7 @@ async def test_reconcile_managed_conversation_grants_uses_two_set_based_statemen
     ]
     assert json.loads(str(reconcile_params["desired_grants_json"])) == [
         {
-            "id": database._grant_id("conv_query_shape", "user", "auth0|managed"),
+            "id": conversation_grant_id("conv_query_shape", "user", "auth0|managed"),
             "grantee_type": "user",
             "grantee_id": "auth0|managed",
             "access_level": "editor",

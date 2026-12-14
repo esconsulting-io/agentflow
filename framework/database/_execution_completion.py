@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, cast as typing_cast
 
 from framework.database.migration_models import ConversationPart
-from framework.services.execution_contract import response_part_type_for_request
+from framework.execution_contract import response_part_type_for_request
 from framework.utils.datetime_utils import utc_now_aware
 
 

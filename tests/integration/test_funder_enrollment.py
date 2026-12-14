@@ -239,13 +239,13 @@ async def test_enrollment_refuses_stale_policy_or_wrong_subject_without_creating
 async def test_enrollment_revalidates_scoped_cap_owner_under_lock(monkeypatch, manifest_cap):
     from dataclasses import replace
 
-    from framework.database.migration_models import ScopedConfigOverrideModel
-    from framework.extensions.budget_context import (
+    from framework.budget.contributions import (
         ScopedBudgetFundingDefinition,
         register_scoped_budget_funding_resolver,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
+    from framework.database.migration_models import ScopedConfigOverrideModel
     from framework.plugins.contracts import ScopeRef
 
     snapshot = snapshot_budget_contributions()

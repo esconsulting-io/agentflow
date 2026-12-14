@@ -24,6 +24,7 @@ from app.endpoints import memory
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
+from framework.memory.store import MemoryStore
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result
 from tools.memory.memory_tools import recall_memory, save_memory
@@ -346,7 +347,7 @@ async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(te
 
     event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
     try:
-        rows = await db.list_memories(
+        rows = await MemoryStore(db).list_memories(
             tenant.user_id,
             limit=20,
             after=MemoryListPosition(

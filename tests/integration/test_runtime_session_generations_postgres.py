@@ -585,6 +585,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
         }
         metric = SimpleNamespace(conversation_id=conversation_id, custom_metrics=custom_metrics)
         metric_db = SimpleNamespace(get_execution_metrics=AsyncMock(return_value=[metric]))
+        monkeypatch.setattr(conversation_inspection, "ExecutionMetricStore", lambda owner: owner)
         monkeypatch.setattr(conversation_inspection, "get_database", AsyncMock(return_value=metric_db))
         monkeypatch.setattr(
             conversation_inspection,

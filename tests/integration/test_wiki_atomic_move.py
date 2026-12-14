@@ -8,10 +8,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, select
 
-from framework.database._wiki_mixin import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import WikiPage
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, WikiStore
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 
 pytestmark = [
@@ -41,43 +41,43 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
     )
 
     try:
-        legacy_status, legacy = await database.upsert_wiki_page(
+        legacy_status, legacy = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "legacy parking marker",
             scope_partition_key=None,
             expected_updated_at=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
-        legacy_only_status, legacy_only = await database.upsert_wiki_page(
+        legacy_only_status, legacy_only = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             legacy_only_path,
             "owner-only legacy marker",
             scope_partition_key=None,
             expected_updated_at=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
-        downtown_status, downtown = await database.upsert_wiki_page(
+        downtown_status, downtown = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "downtown parking marker",
             scope_partition_key=downtown_partition,
             expected_updated_at=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
-        airport_status, airport = await database.upsert_wiki_page(
+        airport_status, airport = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "airport parking marker",
             scope_partition_key=airport_partition,
             expected_updated_at=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
@@ -94,50 +94,50 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
         assert airport.scope_partition_key == airport_partition
 
         assert (
-            await database.get_wiki_page(owner_user_id, path, scope_partition_key=None)
+            await WikiStore(database).get_wiki_page(owner_user_id, path, scope_partition_key=None)
         ).content == "legacy parking marker"
         assert (
-            await database.get_wiki_page(
+            await WikiStore(database).get_wiki_page(
                 owner_user_id,
                 path,
                 scope_partition_key=downtown_partition,
             )
         ).content == "downtown parking marker"
         assert (
-            await database.get_wiki_page(
+            await WikiStore(database).get_wiki_page(
                 owner_user_id,
                 path,
                 scope_partition_key=airport_partition,
             )
         ).content == "airport parking marker"
 
-        downtown_rows = await database.search_wiki_page_candidates(
+        downtown_rows = await WikiStore(database).search_wiki_page_candidates(
             owner_user_id,
             "parking marker",
             scope_partition_key=downtown_partition,
             limit=10,
         )
-        airport_rows = await database.list_wiki_page_summaries(
+        airport_rows = await WikiStore(database).list_wiki_page_summaries(
             owner_user_id,
             scope_partition_key=airport_partition,
             limit=10,
         )
         assert [row.content for row in downtown_rows] == ["downtown parking marker"]
         assert [row.scope_partition_key for row in airport_rows] == [airport_partition]
-        relevant_downtown = await database.list_relevant_wiki_page_summaries(
+        relevant_downtown = await WikiStore(database).list_relevant_wiki_page_summaries(
             owner_user_id,
             scope_partition_key=downtown_partition,
             terms=["downtown"],
             limit=10,
         )
         assert [row.path for row in relevant_downtown] == [path]
-        directory_rows = await database.list_wiki_directory_summaries(
+        directory_rows = await WikiStore(database).list_wiki_directory_summaries(
             owner_user_id,
             scope_partition_key=downtown_partition,
             limit=10,
         )
         assert [(row.name, row.page_count) for row in directory_rows] == [("parking", 1)]
-        tree_rows = await database.list_wiki_tree_entries(
+        tree_rows = await WikiStore(database).list_wiki_tree_entries(
             owner_user_id,
             scope_partition_key=downtown_partition,
             limit=10,
@@ -145,7 +145,7 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
         assert [(row.kind, row.path) for row in tree_rows] == [("directory", "parking")]
 
         moved_path = f"archive/{suffix}.md"
-        move_status, moved = await database.move_wiki_page(
+        move_status, moved = await WikiStore(database).move_wiki_page(
             owner_user_id,
             path,
             moved_path,
@@ -156,7 +156,7 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
         assert move_status == "moved"
         assert moved is not None and moved.scope_partition_key == downtown_partition
         assert (
-            await database.get_wiki_page(
+            await WikiStore(database).get_wiki_page(
                 owner_user_id,
                 path,
                 scope_partition_key=downtown_partition,
@@ -164,34 +164,34 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             is None
         )
         assert (
-            await database.get_wiki_page(
+            await WikiStore(database).get_wiki_page(
                 owner_user_id,
                 path,
                 scope_partition_key=airport_partition,
             )
         ).content == "airport parking marker"
 
-        airport_update_status, updated_airport = await database.upsert_wiki_page(
+        airport_update_status, updated_airport = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "airport updated marker",
             scope_partition_key=airport_partition,
             expected_updated_at=airport.updated_at,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
         assert airport_update_status == "saved"
         assert updated_airport is not None and updated_airport.content == "airport updated marker"
         assert (
-            await database.get_wiki_page(
+            await WikiStore(database).get_wiki_page(
                 owner_user_id,
                 moved_path,
                 scope_partition_key=downtown_partition,
             )
         ).content == "downtown parking marker"
 
-        wrong_partition_delete = await database.delete_wiki_page(
+        wrong_partition_delete = await WikiStore(database).delete_wiki_page(
             owner_user_id,
             legacy_only_path,
             scope_partition_key=franchise_partition,
@@ -199,14 +199,14 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
             agent_id=None,
         )
         assert wrong_partition_delete == "not_found"
-        missing_in_new_partition = await database.get_wiki_page(
+        missing_in_new_partition = await WikiStore(database).get_wiki_page(
             owner_user_id,
             legacy_only_path,
             scope_partition_key=downtown_partition,
         )
         assert missing_in_new_partition is None
         assert (
-            await database.get_wiki_page(owner_user_id, legacy_only_path, scope_partition_key=None)
+            await WikiStore(database).get_wiki_page(owner_user_id, legacy_only_path, scope_partition_key=None)
         ).content == "owner-only legacy marker"
     finally:
         async with database.async_session_factory() as session:
@@ -246,28 +246,28 @@ async def test_personal_wiki_list_query_counts_stay_constant_as_result_cardinali
             await session.commit()
 
         event.listen(database.engine.sync_engine, "before_cursor_execute", record_statement)
-        await database.list_wiki_page_summaries(
+        await WikiStore(database).list_wiki_page_summaries(
             owner_user_id,
             scope_partition_key=partition,
             limit=1,
         )
         one_row_list_queries = len(statements)
         statements.clear()
-        await database.list_wiki_page_summaries(
+        await WikiStore(database).list_wiki_page_summaries(
             owner_user_id,
             scope_partition_key=partition,
             limit=25,
         )
         many_row_list_queries = len(statements)
         statements.clear()
-        await database.list_wiki_tree_entries(
+        await WikiStore(database).list_wiki_tree_entries(
             owner_user_id,
             scope_partition_key=partition,
             limit=1,
         )
         one_row_tree_queries = len(statements)
         statements.clear()
-        await database.list_wiki_tree_entries(
+        await WikiStore(database).list_wiki_tree_entries(
             owner_user_id,
             scope_partition_key=partition,
             limit=25,
@@ -307,13 +307,13 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
             await session.commit()
 
         # The stored token is decades ahead of the application clock, as after the clock moves backward.
-        status, saved = await database.upsert_wiki_page(
+        status, saved = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "# Updated",
             expected_updated_at=future_updated_at,
             scope_partition_key=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
@@ -322,13 +322,13 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
         assert saved is not None
         assert saved.updated_at == future_updated_at + timedelta(microseconds=1)
 
-        stale_status, stale_page = await database.upsert_wiki_page(
+        stale_status, stale_page = await WikiStore(database).upsert_wiki_page(
             owner_user_id,
             path,
             "# Stale overwrite",
             expected_updated_at=future_updated_at,
             scope_partition_key=None,
-            maintenance_claim=None,
+            on_saved=None,
             history_op="replaced",
             agent_id=None,
         )
@@ -408,7 +408,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
             )
             await session.commit()
 
-        status, moved = await database.move_wiki_page(
+        status, moved = await WikiStore(database).move_wiki_page(
             owner_user_id,
             source_path,
             destination_path,
@@ -425,7 +425,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
         assert moved.created_at == created_at
         assert moved.updated_at > updated_at
 
-        stale_status, stale_page = await database.move_wiki_page(
+        stale_status, stale_page = await WikiStore(database).move_wiki_page(
             owner_user_id,
             stale_source_path,
             f"stale-destination/{suffix}.md",
@@ -433,7 +433,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
             scope_partition_key=None,
             agent_id=None,
         )
-        stale_collision_status, stale_collision_page = await database.move_wiki_page(
+        stale_collision_status, stale_collision_page = await WikiStore(database).move_wiki_page(
             owner_user_id,
             collision_source_path,
             collision_destination_path,
@@ -441,7 +441,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
             scope_partition_key=None,
             agent_id=None,
         )
-        collision_status, collision_page = await database.move_wiki_page(
+        collision_status, collision_page = await WikiStore(database).move_wiki_page(
             owner_user_id,
             collision_source_path,
             collision_destination_path,
@@ -506,7 +506,7 @@ async def test_concurrent_wiki_moves_to_same_destination_have_one_winner_and_pre
 
         results = await asyncio.gather(
             *(
-                database.move_wiki_page(
+                WikiStore(database).move_wiki_page(
                     owner_user_id,
                     source_path,
                     destination_path,

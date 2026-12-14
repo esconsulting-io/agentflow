@@ -23,6 +23,10 @@ from app.endpoints import usage_metric_queries
 import app.endpoints.usage as usage_endpoints
 from framework.billing.usage_summary import refresh_usage_summary_day
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
+from framework.budget.contributions import (
+    BudgetReportingEntitlement,
+    register_budget_reporting_entitlement_provider,
+)
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
 from framework.database.connection import get_database
@@ -33,10 +37,6 @@ from framework.database.tenant_registry import (
     sessions_are_admission_leases,
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.extensions.budget_context import (
-    BudgetReportingEntitlement,
-    register_budget_reporting_entitlement_provider,
-)
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -1778,7 +1778,7 @@ async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_
 async def test_skill_usage_separates_operations_files_outcomes_and_paginates(authed_client):
     """A load attempt must not become a read when it failed, was denied, or only searched/listed."""
     from framework.database.migration_models import ConversationPart
-    from framework.services.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
+    from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
 
     now = datetime.now(timezone.utc)
     conversation = f"skill-usage-{uuid.uuid4().hex}"

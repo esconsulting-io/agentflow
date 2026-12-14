@@ -144,7 +144,7 @@ async def test_delegated_agent_without_a_user_recalls_nothing(monkeypatch: pytes
     async def _database():
         return _RecordingStore()
 
-    monkeypatch.setattr("framework.memory.memory_service.get_database", _database)
+    monkeypatch.setattr("framework.memory.memory_service.get_memory_store", _database)
     monkeypatch.setattr("framework.services.conversation_service.get_database", _database)
     child_context = RuntimeContext(
         memory_enabled=True,

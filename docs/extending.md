@@ -1084,7 +1084,7 @@ Never commit, roll back, close the session, or move validation into another
 connection. Locks must survive until the caller commits or rolls back.
 
 Caller-owned transactions that save multiple references can call
-`framework.services.scope_lifecycle.validate_scope_writes_in_session` with the
+`framework.plugins.scope_lifecycle.validate_scope_writes_in_session` with the
 complete batch before their first write. It dispatches one batch per provider in
 provider-name order. The provider must order its locks deterministically and
 reuse locks for subsequent writes in that transaction; callers must batch first

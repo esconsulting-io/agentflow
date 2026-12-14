@@ -14,7 +14,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.cancellation import OperationCancelled
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
-from framework.extensions.delegation_events import (
+from framework.execution.delegation_event_contract import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
     DelegationEventConflict,

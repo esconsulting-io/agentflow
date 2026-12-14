@@ -17,6 +17,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import set_auth_principal
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import ExecutionType
 from framework.llm.model_registry import (
     REASONING_EFFORT_VALUES,
     get_model_spec,
@@ -26,7 +27,6 @@ from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
-from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager

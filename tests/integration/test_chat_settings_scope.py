@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framework.database.connection import get_current_tenant, parse_database_url, tenant_context
 from framework.database.migration_models import UserSettings
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
 from framework.extensions.registry import ExtensionRegistry, LoadedExtension
 from framework.services import settings_service, tenant_config_service
@@ -93,7 +94,7 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
         service = SettingsService()
         async with tenant_context(schemas[0]):
             # Pre-existing personal data must never become the shared baseline.
-            await databases[schemas[0]].upsert_user_settings(
+            await UserSettingsStore(databases[schemas[0]]).upsert_user_settings(
                 "alice",
                 {"personalization": {"aboutUser": "Private profile"}},
                 validate_merged=service._validate_stored_settings,
@@ -167,7 +168,7 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
             )
             assert reset == expected
             assert await service.get_settings("bob") == DEFAULT_SETTINGS
-            stored = await databases[schemas[0]].get_user_settings("alice")
+            stored = await UserSettingsStore(databases[schemas[0]]).get_user_settings("alice")
             assert stored.settings == (
                 {"personalization": {"aboutUser": "Private profile", "detectedTimezone": "Europe/Berlin"}}
                 if shared

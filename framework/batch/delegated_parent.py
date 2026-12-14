@@ -16,6 +16,7 @@ from framework.database.migration_models import ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution.tool_runtime import build_tool_runtime_context
 from framework.services.agent_message_service import send_task_message
 from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import (
@@ -23,7 +24,6 @@ from framework.services.sub_agent_messaging_service import (
     RuntimeScope,
     delegated_conversation_is_stopped,
 )
-from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.validation import require_trimmed_str

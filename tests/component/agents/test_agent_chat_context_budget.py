@@ -28,11 +28,11 @@ from framework.agents.conversation_memory import (
     OutboundContextBudgetExceeded,
     conversation_summary_message,
 )
-from framework.agents.message_seq import SEQ_KEY
 from framework.llm.litellm_service import (
     LiteLLMService,
     ReasoningReplayScope,
 )
+from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService

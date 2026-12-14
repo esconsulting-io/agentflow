@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 import re
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BeforeValidator
 
@@ -23,15 +24,14 @@ from framework.database.base import (
     WikiTreeEntryData,
 )
 from framework.database.connection import get_database
+from framework.database.wiki_store import WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.prompt_read_budget import prompt_database_read
 from framework.utils.text_edits import replace_exact_text
 from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
-
-if TYPE_CHECKING:
-    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MAX_WIKI_PATH_CHARS = 500
 MAX_WIKI_PAGE_CHARS = 64_000
@@ -390,7 +390,7 @@ def invalidate_wiki_prompt_cache(user_id: str) -> None:
 async def get_wiki_page(user_id: str, path: str, *, partition: PersonalScopePartition) -> WikiPageData | None:
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    return await db.get_wiki_page(user_id, validated_path, scope_partition_key=partition.scope_partition_key)
+    return await WikiStore(db).get_wiki_page(user_id, validated_path, scope_partition_key=partition.scope_partition_key)
 
 
 async def list_wiki_page_summaries(
@@ -403,7 +403,7 @@ async def list_wiki_page_summaries(
     validate_wiki_list_limit(limit)
     db = await get_database()
     async with prompt_database_read(db):
-        return await db.list_wiki_page_summaries(
+        return await WikiStore(db).list_wiki_page_summaries(
             user_id, limit=limit, scope_partition_key=partition.scope_partition_key
         )
 
@@ -437,7 +437,7 @@ async def list_relevant_wiki_page_summaries(
     if not terms:
         return []
     db = await get_database()
-    return await db.list_relevant_wiki_page_summaries(
+    return await WikiStore(db).list_relevant_wiki_page_summaries(
         user_id,
         terms=terms,
         limit=limit,
@@ -454,7 +454,7 @@ async def list_wiki_directory_summaries(
     validate_wiki_list_limit(limit)
     db = await get_database()
     async with prompt_database_read(db):
-        return await db.list_wiki_directory_summaries(
+        return await WikiStore(db).list_wiki_directory_summaries(
             user_id, limit=limit, scope_partition_key=partition.scope_partition_key
         )
 
@@ -475,7 +475,7 @@ async def list_wiki_tree_page(
         else None
     )
     db = await get_database()
-    rows = await db.list_wiki_tree_entries(
+    rows = await WikiStore(db).list_wiki_tree_entries(
         user_id,
         scope_partition_key=partition.scope_partition_key,
         prefix=prefix,
@@ -519,7 +519,7 @@ async def search_wiki(
     )
 
     db = await get_database()
-    candidates = await db.search_wiki_page_candidates(
+    candidates = await WikiStore(db).search_wiki_page_candidates(
         user_id,
         validated_query,
         scope_partition_key=partition.scope_partition_key,
@@ -583,13 +583,15 @@ async def upsert_wiki_page(
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
-    result = await db.upsert_wiki_page(
+    result = await WikiStore(db).upsert_wiki_page(
         user_id,
         validated_path,
         validated_content,
         scope_partition_key=partition.scope_partition_key,
         expected_updated_at=expected_updated_at,
-        maintenance_claim=maintenance_claim,
+        on_saved=partial(record_maintenance_application_in_session, claim=maintenance_claim, outcome="wiki_updated")
+        if maintenance_claim is not None
+        else None,
         history_op="replaced",
         agent_id=agent_id,
     )
@@ -621,7 +623,9 @@ async def edit_wiki_page(
     """
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    current = await db.get_wiki_page(user_id, validated_path, scope_partition_key=partition.scope_partition_key)
+    current = await WikiStore(db).get_wiki_page(
+        user_id, validated_path, scope_partition_key=partition.scope_partition_key
+    )
     if current is None:
         raise WikiPageNotFound(validated_path)
     if current.updated_at != expected_updated_at:
@@ -629,13 +633,15 @@ async def edit_wiki_page(
 
     updated_content, replacements = replace_exact_text(current.content, old_text, new_text, replace_all=replace_all)
     validate_wiki_page_content(updated_content)
-    result = await db.upsert_wiki_page(
+    result = await WikiStore(db).upsert_wiki_page(
         user_id,
         validated_path,
         updated_content,
         scope_partition_key=partition.scope_partition_key,
         expected_updated_at=expected_updated_at,
-        maintenance_claim=maintenance_claim,
+        on_saved=partial(record_maintenance_application_in_session, claim=maintenance_claim, outcome="wiki_updated")
+        if maintenance_claim is not None
+        else None,
         history_op="edited",
         agent_id=agent_id,
     )
@@ -649,7 +655,7 @@ async def lost_write_race_error(
 ) -> WikiPageConflict | WikiPageNotFound:
     """Describe a lost CAS race by the page's current version, or as not found when it is gone by now."""
     db = await get_database()
-    current = await db.get_wiki_page(user_id, path, scope_partition_key=partition.scope_partition_key)
+    current = await WikiStore(db).get_wiki_page(user_id, path, scope_partition_key=partition.scope_partition_key)
     if current is None:
         return WikiPageNotFound(path)
     return WikiPageConflict(path, current.updated_at)
@@ -689,7 +695,7 @@ async def move_wiki_page(
         raise ValueError("destination_path must differ from source_path")
 
     db = await get_database()
-    move_status, page = await db.move_wiki_page(
+    move_status, page = await WikiStore(db).move_wiki_page(
         user_id,
         validated_source_path,
         validated_destination_path,
@@ -720,7 +726,7 @@ async def delete_wiki_page(
     """Delete a page, moving its content to the user's wiki trash."""
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    delete_status = await db.delete_wiki_page(
+    delete_status = await WikiStore(db).delete_wiki_page(
         user_id,
         validated_path,
         expected_updated_at=expected_updated_at,

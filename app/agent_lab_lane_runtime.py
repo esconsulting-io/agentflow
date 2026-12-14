@@ -45,13 +45,13 @@ from framework.models.proposed_setup import ProposedSetup
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
-from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
 from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
+from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.utils.db_session import session_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
+from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
 from framework.workers.batch_capacity import job_capacity_context
 from framework.workers.batch_worker import _request_payload_from_job
 

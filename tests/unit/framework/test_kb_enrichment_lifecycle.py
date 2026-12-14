@@ -1062,7 +1062,7 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
             )
         )
     )
-    from framework.services import ServiceRegistry
+    from framework.utils.service_registry import ServiceRegistry
 
     monkeypatch.setattr(
         ServiceRegistry,

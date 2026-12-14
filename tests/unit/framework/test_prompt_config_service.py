@@ -134,6 +134,7 @@ def fake_prompt_config_db(monkeypatch: pytest.MonkeyPatch) -> _FakePromptConfigD
         return db
 
     monkeypatch.setattr(prompt_config_service, "get_database", get_fake_database)
+    monkeypatch.setattr(prompt_config_service, "PromptStore", lambda db: db)
     monkeypatch.setattr(prompt_config_service, "get_current_tenant", lambda: "tenant-a")
     return db
 

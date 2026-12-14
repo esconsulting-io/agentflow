@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from framework.billing.scoped_usage_summary import reporting_scope_predicate
 from framework.budget.context import BudgetContext
-from framework.extensions.budget_context import BudgetReportingEntitlement
+from framework.budget.contributions import BudgetReportingEntitlement
 
 # A request part contributes once to each reporting dimension. PostgreSQL can
 # populate all four groups from one scan of the authorized conversation parts.

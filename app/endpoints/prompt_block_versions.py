@@ -21,6 +21,7 @@ from framework.database.definition_versions import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
+from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.services.catalog_audit_service import record_catalog_mutation
@@ -91,7 +92,9 @@ async def _current(
     *,
     for_update: bool = False,
 ) -> PromptBlockData:
-    row = await db.get_prompt_block(name, owner_agent_id=owner_agent_id, session=session, for_update=for_update)
+    row = await PromptStore(db).get_prompt_block(
+        name, owner_agent_id=owner_agent_id, session=session, for_update=for_update
+    )
     if row is None:
         raise blocks._not_found(name)
     blocks._require_block_management(row, principal)

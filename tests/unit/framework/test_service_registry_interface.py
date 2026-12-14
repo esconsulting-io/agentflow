@@ -9,7 +9,7 @@ from typing import Protocol
 
 import pytest
 
-from framework.services.service_registry import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 
 # Mark all tests in this module
 

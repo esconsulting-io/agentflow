@@ -104,7 +104,7 @@ class ProductionReadinessValidator:
             agent_registry.clear()
 
             # Also clear any services that might have been registered
-            from framework.services import ServiceRegistry
+            from framework.utils.service_registry import ServiceRegistry
 
             ServiceRegistry.clear()
 

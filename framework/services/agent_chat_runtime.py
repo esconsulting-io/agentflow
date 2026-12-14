@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
+from framework.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
@@ -27,6 +28,11 @@ from framework.execution.root_turn_authority import (
     current_root_turn,
     detached_root_turn,
     stopped_by_claim_cancellation,
+)
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    terminal_outcome_from_metadata,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
@@ -40,7 +46,6 @@ from framework.models.question_models import QuestionPermissionError
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
-from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.child_notice_receipts import (
     consume_turn_receipts,
@@ -48,11 +53,6 @@ from framework.services.child_notice_receipts import (
     turn_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
-    TERMINAL_OUTCOME_INCOMPLETE,
-    terminal_outcome_from_metadata,
-)
 from framework.services.foreground_approvals import is_foreground_approval_event, require_parked_foreground_approval
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event

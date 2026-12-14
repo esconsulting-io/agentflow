@@ -8,6 +8,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
 from framework.artifacts import Artifact
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ArtifactModel, Conversation
@@ -81,7 +82,7 @@ async def test_required_conversation_update_failure_propagates_and_preserves_pri
         persisted = await session.get(Conversation, conversation_id)
         assert persisted.extra_metadata == {"existing": 1}
     if operation == "artifact_state":
-        assert (await db.get_artifact(artifact_id)).state == {"viewed": False}
+        assert (await ArtifactReadStore(db).get_artifact(artifact_id)).state == {"viewed": False}
     else:
         await db.merge_conversation_metadata(conversation_id, {"new": 2}, preserve_existing=True)
         async with get_async_session() as session:

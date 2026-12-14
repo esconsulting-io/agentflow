@@ -102,6 +102,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         update_artifact_content_state_with_system_events=save,
         update_artifact_content_with_system_events=save,
     )
+    monkeypatch.setattr(service, "ArtifactReadStore", lambda database: database)
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))

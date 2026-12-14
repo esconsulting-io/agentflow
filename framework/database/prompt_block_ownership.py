@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopeRef, ScopeWriteRequest
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 
 
 class PromptBlockOwnershipError(ValueError):

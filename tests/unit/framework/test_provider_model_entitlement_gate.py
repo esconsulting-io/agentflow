@@ -20,13 +20,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
 from framework.llm.provider_model_access import (
     ProviderModelAccess,
     _access_caches,
     remember_target_model_access,
     resolve_provider_model_access,
 )
-from framework.services.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     TenantLLMService,

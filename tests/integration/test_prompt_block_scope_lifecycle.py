@@ -11,6 +11,7 @@ from framework.database.base import PromptBlockReferenced
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -37,7 +38,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     try:
         await database.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
-        row = await database.create_prompt_block(
+        row = await PromptStore(database).create_prompt_block(
             name=block_name,
             description="HQ guidance",
             message="system",
@@ -54,7 +55,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             owner_scope=owner,
         )
         assert row.owner_scope == owner
-        global_row = await database.create_prompt_block(
+        global_row = await PromptStore(database).create_prompt_block(
             name=global_name,
             description="Tenant guidance",
             message="system",
@@ -101,7 +102,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             session.add(PromptConfig(agent_id=agent_id, user_id=None, block_ids=[block_name]))
             await session.commit()
         account_owner = {"provider": "test", "scope_type": "account", "scope_id": "account-a"}
-        await database.publish_tenant_prompt_config(
+        await PromptStore(database).publish_tenant_prompt_config(
             agent_id=agent_id,
             agent_name=agent_id,
             block_ids=[block_name],
@@ -127,28 +128,28 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
                 }
             ],
         )
-        shared = await database.get_prompt_block(block_name)
+        shared = await PromptStore(database).get_prompt_block(block_name)
         assert (shared.body, shared.owner_scope, shared.revision) == ("Private HQ instructions", owner, 1)
-        copy = await database.get_prompt_block(block_name, owner_agent_id=agent_id)
+        copy = await PromptStore(database).get_prompt_block(block_name, owner_agent_id=agent_id)
         assert (copy.body, copy.owner_scope) == ("Agent instructions", account_owner)
         sa.event.listen(database.engine.sync_engine, "before_cursor_execute", capture)
-        _, usage = await database.read_prompt_block_impact(block_name, authorize=lambda _block: None)
+        _, usage = await PromptStore(database).read_prompt_block_impact(block_name, authorize=lambda _block: None)
         assert usage == [{"id": agent_id, "name": agent_id, "has_override": True}]
         assert len(statements) == 2
         with pytest.raises(PromptBlockReferenced) as referenced:
-            await database.delete_prompt_block(block_name, expected_revision=1)
+            await PromptStore(database).delete_prompt_block(block_name, expected_revision=1)
         assert referenced.value.agent_ids == [agent_id]
-        assert (await database.get_prompt_block(block_name)).body == "Private HQ instructions"
+        assert (await PromptStore(database).get_prompt_block(block_name)).body == "Private HQ instructions"
         async with database.async_session_factory() as session:
             await session.execute(sa.update(PromptConfig).where(PromptConfig.agent_id == agent_id).values(block_ids=[]))
             await session.commit()
-        _, usage = await database.read_prompt_block_impact(
+        _, usage = await PromptStore(database).read_prompt_block_impact(
             block_name, owner_agent_id=agent_id, authorize=lambda _block: None
         )
         assert usage == []
-        assert await database.delete_prompt_block(block_name, owner_agent_id=agent_id, expected_revision=1)
-        assert (await database.get_prompt_block(block_name)).body == "Private HQ instructions"
-        assert await database.get_prompt_block(block_name, owner_agent_id=agent_id) is None
+        assert await PromptStore(database).delete_prompt_block(block_name, owner_agent_id=agent_id, expected_revision=1)
+        assert (await PromptStore(database).get_prompt_block(block_name)).body == "Private HQ instructions"
+        assert await PromptStore(database).get_prompt_block(block_name, owner_agent_id=agent_id) is None
 
     finally:
         current_auth_principal.reset(token)
@@ -175,7 +176,7 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(_l
         return database
 
     async def create(body: str):
-        return await database.create_prompt_block(
+        return await PromptStore(database).create_prompt_block(
             name=name,
             description="Archived guidance",
             message="system",
@@ -192,13 +193,17 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(_l
         )
 
     async def readers() -> tuple[str | None, set[str], str | None, set[str], bool]:
-        block, _usage = await database.read_prompt_block_impact(name, authorize=lambda _block: None)
+        block, _usage = await PromptStore(database).read_prompt_block_impact(name, authorize=lambda _block: None)
         async with database.async_session_factory() as session:
             owner_scope = await read_active_prompt_block_owner_scope(session, name, None)
-        got = await database.get_prompt_block(name)
+        got = await PromptStore(database).get_prompt_block(name)
         return (
             got.body if got is not None else None,
-            {row.body or "" for row in await database.list_prompt_blocks(include_all_owned=True) if row.name == name},
+            {
+                row.body or ""
+                for row in await PromptStore(database).list_prompt_blocks(include_all_owned=True)
+                if row.name == name
+            },
             block.body if block is not None else None,
             {row.body or "" for row in await db_blocks.load_db_prompt_blocks() if row.name == name},
             owner_scope is not None,
@@ -217,10 +222,10 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(_l
     try:
         await create("First body")
         assert await readers() == ("First body", {"First body"}, "First body", {"First body"}, True)
-        assert await database.delete_prompt_block(name, expected_revision=1)
+        assert await PromptStore(database).delete_prompt_block(name, expected_revision=1)
 
         assert await readers() == (None, set(), None, set(), False)
-        assert await database.update_prompt_block(name, {"body": "Edited"}, expected_revision=1) is None
+        assert await PromptStore(database).update_prompt_block(name, {"body": "Edited"}, expected_revision=1) is None
         assert await stored() == [(False, False)]
 
         await create("Second body")

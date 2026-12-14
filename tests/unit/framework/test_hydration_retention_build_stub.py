@@ -20,8 +20,9 @@ from framework.agents.hydration_retention import (
     replay_tool_result_evictions,
     stale_tool_results,
 )
-from framework.agents.message_seq import SEQ_KEY
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.llm.message_seq import SEQ_KEY
+from framework.models.enums import MessageRole
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import ToolResultContractError

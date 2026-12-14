@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, TypeVar
 
+from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_database
+from framework.database.prompt_store import PromptStore
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistry,
@@ -18,7 +20,6 @@ from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
 from framework.security.redaction import exception_log_data
-from framework.services.catalog_scope_policy import can_read_catalog_owner
 
 logger = get_logger()
 
@@ -95,7 +96,7 @@ async def load_db_prompt_blocks(
     try:
         db = await get_database()
         rows: list[PromptBlockDefinition] = [
-            *await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
+            *await PromptStore(db).list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
         ]
         return filter_db_prompt_blocks_for_agent(
             rows,

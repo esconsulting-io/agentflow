@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
 from config.settings import DEFAULT_EMBEDDING_MODEL, local_development_features_enabled
-from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,

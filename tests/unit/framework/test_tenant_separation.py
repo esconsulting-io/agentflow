@@ -111,7 +111,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
     @pytest.mark.protected_behavior("security-0459")
     async def test_managed_catalog_recovers_after_provisioning_without_runtime_writes(self, registry, monkeypatch):
-        from framework.agents.registry_errors import TenantRegistryUnavailable
+        from framework.agent_registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
         db.list_agent_identities.return_value = []
@@ -138,7 +138,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.protected_behavior("security-0460")
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
-        from framework.agents.registry_errors import TenantRegistryUnavailable
+        from framework.agent_registry_errors import TenantRegistryUnavailable
         from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
 
         db = AsyncMock()
@@ -202,7 +202,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.protected_behavior("security-0461")
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
         """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
-        from framework.agents.registry_errors import TenantRegistryUnavailable
+        from framework.agent_registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])

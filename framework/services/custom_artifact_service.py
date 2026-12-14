@@ -31,11 +31,11 @@ from framework.database.connection import get_current_tenant, get_database, tena
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_ownership import require_catalog_writes_available
-from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware
 

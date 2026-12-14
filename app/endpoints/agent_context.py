@@ -49,11 +49,11 @@ from framework.database.connection import get_database
 from framework.database.session import DbRow
 from framework.execution.request_preparation import load_user_settings
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
+from framework.execution_contract import ExecutionType
 from framework.identity.authorization import principal_can_author_agent_resources
 from framework.llm.model_registry import get_model_spec, sort_model_ids_for_display
 from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.system_context import PromptPart

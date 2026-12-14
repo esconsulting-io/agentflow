@@ -185,6 +185,7 @@ def fake_db(monkeypatch):
         return db
 
     monkeypatch.setattr(prompt_blocks_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(prompt_blocks_endpoint, "PromptStore", lambda db: db)
     monkeypatch.setattr(prompt_blocks_endpoint, "record_catalog_mutation", AsyncMock())
 
     async def _noop(**_kwargs):

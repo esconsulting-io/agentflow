@@ -22,13 +22,13 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.execution_contract import ExecutionType
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
 )
-from framework.models.enums import ExecutionType
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_lab_recommendations import (
     AgentLabEvidenceTooLarge,

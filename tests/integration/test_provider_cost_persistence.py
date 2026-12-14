@@ -1170,9 +1170,9 @@ async def test_recorded_openrouter_turn_without_its_receipt_is_an_unknown_charge
     an estimate being settled into the ledger as though it were the charge, and
     the hold being released while the charge is unknown.
     """
+    from framework.agent_chat_error_classifier import classify_agent_chat_error
     from framework.budget.funder_delivery import deliver_funder_events
     from framework.budget.policy import exact_usd
-    from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 
     recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
     _, usage = _recorded_terminal_usage(recorded)

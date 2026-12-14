@@ -17,8 +17,8 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.memory import memory_service, sleep_time
 from framework.memory.memory_service import MemoryOperation, MemoryScopePartition, format_memory_timestamp
-from framework.services.service_registry import ServiceRegistry
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.memory import memory_tools

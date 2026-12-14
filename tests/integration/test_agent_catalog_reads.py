@@ -10,9 +10,9 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agents, mention_types
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_database
@@ -225,15 +225,15 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
         # Child availability still applies after the set-based projection. It
         # must not turn the assigned-child count into an unconditional count.
-        from framework.services import agent_catalog_service
+        from framework.agents import catalog
 
         async def available_child(name, *, parent_agent_name):
             assert parent_agent_name == "MainAgent"
             return name != "CatalogAgent1"
 
         with monkeypatch.context() as patch:
-            patch.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-            patch.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
+            patch.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+            patch.setattr(catalog, "agent_available_for_integrations", available_child)
             gated = await _list_agents(principal)
             assert next(agent for agent in gated if agent["id"] == agent_ids[0])["sub_agent_count"] == 48
 
@@ -506,10 +506,10 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
 async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(processing_tenant, monkeypatch, count):
     from dataclasses import replace
 
+    from framework.agents import catalog
     from framework.context.tool_context import current_request_cache
     from framework.integrations import availability
     from framework.integrations.manifests import IntegrationAgentBinding
-    from framework.services import agent_catalog_service
 
     db = await get_database()
     main_id = str(uuid4())
@@ -544,7 +544,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     )
     monkeypatch.setenv("PERPLEXITY_API_KEY", "fixture-only-not-a-provider-key")
     await converge_platform_keys(processing_tenant)
-    monkeypatch.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    monkeypatch.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)

@@ -16,6 +16,7 @@ from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.conversation_service import ConversationService
+from framework.workers import agent_lab_dispatch_jobs
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
@@ -265,7 +266,6 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     from fastapi import BackgroundTasks
 
     from framework.models.agent_models import AgentConfig
-    from framework.services import agent_lab_dispatch_jobs
     from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 
     other = await db.create_agent(
@@ -473,7 +473,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
     assert len(current.candidates) == 1
     assert len(current.messages[0].responses) == 1
     assert current.auto.proposals[0].status == "recommended"
-    real_commit = ConversationService.commit_agent_lab_recommendation_approval
+    real_commit = agent_lab_dispatch_jobs.commit_agent_lab_recommendation_approval
     both_ready = asyncio.Event()
     ready = 0
 
@@ -486,7 +486,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
         return await real_commit(**kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(ConversationService, "commit_agent_lab_recommendation_approval", simultaneous_approval)
+        patch.setattr(agent_lab_dispatch_jobs, "commit_agent_lab_recommendation_approval", simultaneous_approval)
         approved, duplicate = await asyncio.gather(
             *[
                 agent_lab.approve_agent_lab_recommendation(None, approval, saved.id, "proposal", editor)

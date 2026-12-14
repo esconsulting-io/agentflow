@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 from config.settings import settings, settings as process_settings
-from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
@@ -53,7 +53,6 @@ from framework.services import (
     approval_manager,
     outbox_handlers,  # noqa: F401 - jobs enqueue default outbox handlers; register them
 )
-from framework.services.agent_lab_dispatch_jobs import lab_lane_job_processor
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.foreground_approvals import (
     foreground_approval_processor,
@@ -66,6 +65,7 @@ from framework.services.slide_deck_jobs import process_slide_deck_job
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
+from framework.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     get_batch_job_background_capacity,

@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
-from framework.database._conversation_recovery_mixin import PENDING_ROOT_WAKE_SQL, RECOVERY_CHANGE_IDS_SQL
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._mixin_contract import ConversationPartsHost
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
@@ -30,6 +29,7 @@ from framework.database.base import (
     compare_variant_group,
     is_user_visible_part,
 )
+from framework.database.conversation_recovery import PENDING_ROOT_WAKE_SQL, RECOVERY_CHANGE_IDS_SQL
 from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     ArtifactInstance,
@@ -41,23 +41,23 @@ from framework.database.migration_models import (
 )
 from framework.exceptions import OptimisticLockError
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import CACHED_TOOL_RESULT_KEY
-from framework.observability.trace_payloads import (
-    TracePhasePayloadWrite,
-    decode_trace_phase_payload,
-    encode_trace_phase_payload,
-)
-from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS
-from framework.services.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
-from framework.services.conversation_stream_signatures import pending_execution_signature
-from framework.services.execution_contract import (
+from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
+    ERROR_CLASSIFICATION_KEYS,
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
     PENDING_EXECUTION_STATUSES,
     is_execution_request_part_type,
     is_terminal_status,
 )
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.trace_payloads import (
+    TracePhasePayloadWrite,
+    decode_trace_phase_payload,
+    encode_trace_phase_payload,
+)
+from framework.services.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
+from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,

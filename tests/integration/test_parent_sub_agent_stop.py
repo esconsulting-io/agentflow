@@ -16,7 +16,7 @@ from framework.cancellation import _cancel_key, cancelled_outcome, deregister_ca
 from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.redis_pool import get_shared_redis

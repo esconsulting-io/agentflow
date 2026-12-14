@@ -14,10 +14,12 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
+from framework.database.prompt_store import PromptAudit, PromptStore
 import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
 )
+from framework.services.catalog_audit_service import record_catalog_mutation
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -75,12 +77,12 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
         assert len(sql) == 3 and len(leases) == 1
         assert engine.pool.checkedout() == 0
 
-        original = db.get_prompt_config
+        original = PromptStore.get_prompt_config
         published = False
 
-        async def publish_between_reads(agent_id, user_id, *, session=None):
+        async def publish_between_reads(store, agent_id, user_id, *, session=None):
             nonlocal published
-            row = await original(agent_id, user_id, session=session)
+            row = await original(store, agent_id, user_id, session=session)
             if not published:
                 async with db.async_session_factory() as writer:
                     await writer.execute(update(PromptConfig).where(PromptConfig.agent_id == ids[0]).values(revision=2))
@@ -93,7 +95,7 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
                 published = True
             return row
 
-        monkeypatch.setattr(db, "get_prompt_config", publish_between_reads)
+        monkeypatch.setattr(PromptStore, "get_prompt_config", publish_between_reads)
         old = await prompts.get_agent_prompt_blocks(ids[0], admin)
         assert old.revision == 1
         assert {block.body for block in old.blocks if block.id in block_names} == {"Before publish"}
@@ -186,7 +188,7 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
         await save(1, stale_revision)
     assert stale.value.status_code == 409
     assert stale.value.code == "prompt_catalog_revision_conflict"
-    assert (await db.get_prompt_config(ids[0], None)).revision == 1
+    assert (await PromptStore(db).get_prompt_config(ids[0], None)).revision == 1
 
     editor = await prompts.get_agent_prompt_blocks(ids[0], admin)
     assert editor.catalog_revision != stale_revision
@@ -265,7 +267,7 @@ async def test_agent_settings_tool_publishes_revision_visible_to_prompt_editor(p
     from unittest.mock import AsyncMock
 
     from framework.exceptions import ToolError
-    from framework.models.enums import ExecutionType
+    from framework.execution_contract import ExecutionType
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.settings import edit_settings as settings
 
@@ -309,9 +311,9 @@ async def test_block_publish_preserves_unmigrated_instructions(processing_tenant
         )
         await session.commit()
 
-    original = await db.get_prompt_config(ids[0], None)
+    original = await PromptStore(db).get_prompt_config(ids[0], None)
     with pytest.raises(ValueError, match="legacy instructions"):
-        await db.publish_tenant_prompt_config(
+        await PromptStore(db).publish_tenant_prompt_config(
             agent_id=ids[0],
             agent_name="Existing agent",
             block_ids=[],
@@ -320,7 +322,7 @@ async def test_block_publish_preserves_unmigrated_instructions(processing_tenant
             block_mutations=[],
             db_backed_block_ids=[],
         )
-    retained = await db.get_prompt_config(ids[0], None)
+    retained = await PromptStore(db).get_prompt_config(ids[0], None)
     assert (retained.custom_instructions, retained.revision) == ("Saved before cutover", original.revision)
 
 
@@ -370,8 +372,8 @@ async def test_prompt_composition_publish_rolls_back_config_definition_history_a
                 await client.put(path, json=payload)
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
-        retained = await db.get_prompt_block(block_name, owner_agent_id=agent_id)
-        config = await db.get_prompt_config(agent_id, None)
+        retained = await PromptStore(db).get_prompt_block(block_name, owner_agent_id=agent_id)
+        config = await PromptStore(db).get_prompt_config(agent_id, None)
         assert (retained.body, retained.revision, config.revision, config.block_ids) == (
             before_body,
             1,
@@ -422,7 +424,7 @@ async def test_prompt_composition_publish_rolls_back_config_definition_history_a
         assert before_body not in json.dumps([audit.before, audit.after])
         assert after_body not in json.dumps([audit.before, audit.after])
     with pytest.raises(ValueError, match="audit actor does not match"):
-        await db.publish_tenant_prompt_config(
+        await PromptStore(db).publish_tenant_prompt_config(
             agent_id=agent_id,
             agent_name=_names[0],
             block_ids=[block_name],
@@ -430,6 +432,6 @@ async def test_prompt_composition_publish_rolls_back_config_definition_history_a
             expected_revision=editor.revision + 1,
             block_mutations=[],
             db_backed_block_ids=[block_name],
-            audit_principal=admin.model_copy(update={"tenant_name": "another-tenant"}),
+            audit=PromptAudit(admin.model_copy(update={"tenant_name": "another-tenant"}), record_catalog_mutation),
         )
-    assert (await db.get_prompt_config(agent_id, None)).revision == editor.revision + 1
+    assert (await PromptStore(db).get_prompt_config(agent_id, None)).revision == editor.revision + 1

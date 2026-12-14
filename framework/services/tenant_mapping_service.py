@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from framework.database.connection import validate_tenant_name
 from framework.database.migration_models import TenantMappingModel
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
@@ -19,7 +20,6 @@ from framework.services._scoped_storage_common import (
     validate_optional_string,
     validate_required_string,
 )
-from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:

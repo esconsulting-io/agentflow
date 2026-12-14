@@ -33,11 +33,11 @@ from framework.context.tool_context import (
     set_tenant_context,
 )
 from framework.database.connection import get_database
+from framework.execution_contract import build_execution_part_id
 from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer

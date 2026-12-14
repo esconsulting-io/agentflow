@@ -147,10 +147,10 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from framework.services.conversation_service import ConversationService
     from framework.services.foreground_approvals import reconcile_foreground_approval_lifecycle
     from framework.services.outbox_service import drain_outbox
-    from framework.services.service_registry import ServiceRegistry
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
+    from framework.utils.service_registry import ServiceRegistry
     from framework.workers.batch_worker import BatchJobWorker
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.integration.test_chat_turn_admission import OWNER

@@ -14,11 +14,12 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.billing.errors import ProviderCostReceiptMissingError
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
+from framework.models.enums import MessageRole
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.fake_llm import active_fake_tenant_llm, in_memory_tenant_llm

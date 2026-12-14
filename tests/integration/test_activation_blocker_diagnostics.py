@@ -17,7 +17,7 @@ async def test_blocked_enrollment_logs_counts_without_mutating_accounting(monkey
     from config import settings as config
     from framework.budget import deployment_activation
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
     from tests.integration.test_funder_enrollment import enrollment_stack
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")

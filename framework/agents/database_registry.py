@@ -17,13 +17,13 @@ from typing import Any
 
 from config.agent_identity import MAIN_AGENT_NAME, is_main_agent, is_main_agent_name
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
-from framework.agents.registry_errors import (
+from framework.agent_registry_errors import (
     DATABASE_UNAVAILABLE_ERRORS,
     AgentRegistryUnavailable,
     TenantRegistryUnavailable,
 )
+from framework.agents.agent import Agent
+from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name

@@ -23,6 +23,7 @@ from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service, sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
+from framework.memory.store import MemoryStore
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -86,7 +87,7 @@ async def _seed(
     user_id: str,
     operations: list[MemoryMutationData],
 ) -> list[MemoryData]:
-    return (await database.apply_memory_operations(user_id, operations)).rows
+    return (await MemoryStore(database).apply_memory_operations(user_id, operations)).rows
 
 
 @pytest.mark.parametrize("action", ["update", "delete"])
@@ -102,7 +103,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
 
     async def review(**_kwargs):
         if racing_correction:
-            await database.update_memory(
+            await MemoryStore(database).update_memory(
                 user_id, reviewed.id, content="Monday meeting", expected_updated_at=reviewed.updated_at
             )
         operations = [
@@ -144,7 +145,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
-        "framework.services.service_registry.ServiceRegistry.get",
+        "framework.utils.service_registry.ServiceRegistry.get",
         lambda _name: SimpleNamespace(create_chat_completion=review),
     )
     outcomes = []
@@ -158,7 +159,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
         on_provider_dispatch=lambda: None,
         partition=MemoryScopePartition(None),
     )
-    persisted = await database.list_memories(user_id)
+    persisted = await MemoryStore(database).list_memories(user_id)
     if racing_correction:
         assert outcomes == ["skipped_invariant"]
         assert [(row.id, row.content) for row in persisted] == [(reviewed.id, "Monday meeting")]
@@ -204,7 +205,7 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
         ],
         partition=partition,
     )
-    await database.create_memory(
+    await MemoryStore(database).create_memory(
         user_id,
         "user",
         None,
@@ -214,7 +215,7 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
         content_embedding_model=DEFAULT_EMBEDDING_MODEL,
         scope_partition_key=partition.scope_partition_key,
     )
-    await database.create_memory(
+    await MemoryStore(database).create_memory(
         user_id,
         "user",
         None,
@@ -326,9 +327,9 @@ async def test_expired_archival_stays_listed_and_counted(
         ],
     )
 
-    [expired] = await database.list_memories(user_id, kind="archival")
+    [expired] = await MemoryStore(database).list_memories(user_id, kind="archival")
     assert expired.valid_until is not None and expired.valid_until < utc_now_aware()
-    assert await database.count_memories(user_id, kind="archival") == 1
+    assert await MemoryStore(database).count_memories(user_id, kind="archival") == 1
 
 
 async def test_memory_mutations_return_committed_embedding_provenance(
@@ -336,7 +337,7 @@ async def test_memory_mutations_return_committed_embedding_provenance(
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
     created = (
-        await database.create_memory(
+        await MemoryStore(database).create_memory(
             user_id,
             "user",
             None,
@@ -348,7 +349,7 @@ async def test_memory_mutations_return_committed_embedding_provenance(
     ).memory
     assert created.content_embedding_model == DEFAULT_EMBEDDING_MODEL
 
-    updated = await database.update_memory(
+    updated = await MemoryStore(database).update_memory(
         user_id,
         created.id,
         kind="core",
@@ -357,7 +358,7 @@ async def test_memory_mutations_return_committed_embedding_provenance(
     assert updated.content_embedding_model is None
 
     [batched] = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -383,7 +384,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
     agent_b = "agent-beta"
 
     owner_row = (
-        await database.create_memory(
+        await MemoryStore(database).create_memory(
             user_id,
             "agent",
             agent_a,
@@ -393,7 +394,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
         )
     ).memory
     wrong_partition = (
-        await database.create_memory(
+        await MemoryStore(database).create_memory(
             user_id,
             "agent",
             agent_a,
@@ -402,7 +403,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
             scope_partition_key=partition_b,
         )
     ).memory
-    await database.create_memory(
+    await MemoryStore(database).create_memory(
         user_id,
         "agent",
         agent_b,
@@ -410,7 +411,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
         "owner / agent-beta / athens",
         scope_partition_key=partition_a,
     )
-    await database.create_memory(
+    await MemoryStore(database).create_memory(
         foreign_user,
         "agent",
         agent_a,
@@ -420,7 +421,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
     )
 
     try:
-        visible = await database.list_memories(
+        visible = await MemoryStore(database).list_memories(
             user_id,
             scope="agent",
             agent_id=agent_a,
@@ -428,7 +429,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
         )
         assert [row.id for row in visible] == [owner_row.id]
         assert (
-            await database.get_memory(
+            await MemoryStore(database).get_memory(
                 user_id,
                 wrong_partition.id,
                 scope_partition_key=partition_a,
@@ -436,16 +437,16 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
             is None
         )
         assert (
-            await database.get_memory(
+            await MemoryStore(database).get_memory(
                 foreign_user,
                 owner_row.id,
                 scope_partition_key=partition_a,
             )
             is None
         )
-        assert await database.get_memory(user_id, owner_row.id, scope_partition_key=None) is None
+        assert await MemoryStore(database).get_memory(user_id, owner_row.id, scope_partition_key=None) is None
         assert (
-            await database.update_memory(
+            await MemoryStore(database).update_memory(
                 user_id,
                 owner_row.id,
                 content="wrong-partition update",
@@ -454,7 +455,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
             is None
         )
         assert (
-            await database.delete_memory(
+            await MemoryStore(database).delete_memory(
                 user_id,
                 owner_row.id,
                 scope_partition_key=partition_b,
@@ -462,7 +463,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
             is None
         )
         assert (
-            await database.delete_memory(
+            await MemoryStore(database).delete_memory(
                 user_id,
                 owner_row.id,
                 requesting_agent_id=agent_b,
@@ -471,7 +472,7 @@ async def test_memory_lookup_requires_owner_agent_and_runtime_partition(memory_c
             )
             is None
         )
-        preserved = await database.get_memory(user_id, owner_row.id, scope_partition_key=partition_a)
+        preserved = await MemoryStore(database).get_memory(user_id, owner_row.id, scope_partition_key=partition_a)
         assert preserved is not None
         assert preserved.content == "owner / agent-alpha / athens"
     finally:
@@ -555,7 +556,7 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
         for statement in statements
     )
 
-    rows = await database.list_memories(user_id)
+    rows = await MemoryStore(database).list_memories(user_id)
     by_id = {row.id: row for row in rows}
     assert delete_id not in by_id
     assert by_id[update_id].content == "updated core"
@@ -603,7 +604,7 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
         memory_service.create_memory(user_id, "Acme renewal closes September 30.", "archival"),
     )
 
-    rows = await database.list_memories(user_id, kind="archival")
+    rows = await MemoryStore(database).list_memories(user_id, kind="archival")
     assert len(rows) == 1
     assert results[0].memory.id == results[1].memory.id == rows[0].id
     assert sorted(result.outcome for result in results) == ["created", "unchanged_duplicate"]
@@ -619,7 +620,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
     database, user_id = memory_case.database, memory_case.user_id
     vector = _vector(0)
     existing = (
-        await database.create_memory(
+        await MemoryStore(database).create_memory(
             user_id,
             "user",
             None,
@@ -632,7 +633,8 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
 
     probe_reached = asyncio.Event()
     release_probe = asyncio.Event()
-    original_probe = database._find_memory_duplicates
+    store = MemoryStore(database)
+    original_probe = store._find_memory_duplicates
 
     async def paused_probe(session, owner_user_id, candidates, **kwargs):
         result = await original_probe(session, owner_user_id, candidates, **kwargs)
@@ -640,9 +642,9 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
         await release_probe.wait()
         return result
 
-    monkeypatch.setattr(database, "_find_memory_duplicates", paused_probe)
+    monkeypatch.setattr(store, "_find_memory_duplicates", paused_probe)
     dedup_add = asyncio.create_task(
-        database.create_memory(
+        store.create_memory(
             user_id,
             "user",
             None,
@@ -656,7 +658,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
 
     async def run_mutation():
         if mutation == "update":
-            return await database.update_memory(
+            return await MemoryStore(database).update_memory(
                 user_id,
                 existing.id,
                 content="explicit update",
@@ -665,7 +667,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
             )
         if mutation == "batch_update":
             [result] = (
-                await database.apply_memory_operations(
+                await MemoryStore(database).apply_memory_operations(
                     user_id,
                     [
                         MemoryMutationData(
@@ -681,7 +683,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
                 )
             ).rows
             return result
-        return await database.delete_memory(user_id, existing.id)
+        return await MemoryStore(database).delete_memory(user_id, existing.id)
 
     mutation_task = asyncio.create_task(run_mutation())
     await asyncio.sleep(0)
@@ -690,7 +692,7 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
     mutation_result = await asyncio.wait_for(mutation_task, timeout=5)
     assert (await asyncio.wait_for(dedup_add, timeout=5)).memory.id == existing.id
 
-    active = await database.list_memories(user_id)
+    active = await MemoryStore(database).list_memories(user_id)
     if mutation == "delete":
         assert mutation_result is not None
         assert mutation_result.id == existing.id
@@ -725,7 +727,7 @@ async def test_concurrent_archival_batches_coalesce_in_one_row(
         add("Acme renewal closes September 30."),
     )
 
-    rows = await database.list_memories(user_id, kind="archival")
+    rows = await MemoryStore(database).list_memories(user_id, kind="archival")
     assert len(rows) == 1
     assert results[0][0].id == results[1][0].id == rows[0].id
 
@@ -770,7 +772,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
     )
 
     assert result.id != existing.id
-    expired = await database.get_memory(user_id, existing.id)
+    expired = await MemoryStore(database).get_memory(user_id, existing.id)
     assert expired is not None
     assert expired.valid_until == datetime(2020, 1, 1, tzinfo=timezone.utc)
 
@@ -790,7 +792,7 @@ async def test_core_budget_rejects_service_create_without_partial_write(memory_c
     ):
         await memory_service.create_memory(user_id, content, "core")
 
-    rows = await database.list_memories(user_id, scope="user", kind="core")
+    rows = await MemoryStore(database).list_memories(user_id, scope="user", kind="core")
     assert len(rows) == 6
 
 
@@ -804,12 +806,12 @@ async def test_core_budget_rejects_a_batch_without_partial_write(memory_case: Me
     )
 
     with pytest.raises(ValueError, match="user core memory budget"):
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [MemoryMutationData(action="add", kind="core", content=content)],
         )
 
-    rows = await database.list_memories(user_id, scope="user", kind="core")
+    rows = await MemoryStore(database).list_memories(user_id, scope="user", kind="core")
     assert len(rows) == 6
 
 
@@ -825,9 +827,9 @@ async def test_core_budget_rejects_an_update_without_partial_write(memory_case: 
     target = next(row for row in seeded if row.content == "x")
 
     with pytest.raises(ValueError, match="user core memory budget"):
-        await database.update_memory(user_id, target.id, content=content)
+        await MemoryStore(database).update_memory(user_id, target.id, content=content)
 
-    unchanged = await database.get_memory(user_id, target.id)
+    unchanged = await MemoryStore(database).get_memory(user_id, target.id)
     assert unchanged is not None
     assert unchanged.content == "x"
 
@@ -845,7 +847,7 @@ async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTest
     target, duplicate = seeded
 
     results = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -860,8 +862,8 @@ async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTest
     ).rows
 
     assert [row.id for row in results] == [target.id]
-    assert await database.get_memory(user_id, duplicate.id) is None
-    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert await MemoryStore(database).get_memory(user_id, duplicate.id) is None
+    rows = await MemoryStore(database).list_memories(user_id, scope="user", kind="core")
     assert [(row.id, row.content) for row in rows] == [(target.id, "new preference")]
 
 
@@ -878,7 +880,7 @@ async def test_batch_rejects_converging_core_updates_without_partial_write(memor
     first, second = seeded
 
     with pytest.raises(ValueError, match="multiple core updates"):
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -898,7 +900,7 @@ async def test_batch_rejects_converging_core_updates_without_partial_write(memor
             ],
         )
 
-    rows = await database.list_memories(user_id, scope="user", kind="core")
+    rows = await MemoryStore(database).list_memories(user_id, scope="user", kind="core")
     assert {row.content for row in rows} == {"first preference", "second preference"}
 
 
@@ -917,7 +919,7 @@ async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     assert second.source_conversation_id == "conv-2"
 
     [batch_result] = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -931,7 +933,7 @@ async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     ).rows
     assert batch_result.id == first.id
     assert batch_result.source_conversation_id == "conv-3"
-    assert await database.count_memories(user_id, scope="user", kind="core") == 1
+    assert await MemoryStore(database).count_memories(user_id, scope="user", kind="core") == 1
 
     agent_result = (
         await memory_service.create_memory(
@@ -950,7 +952,7 @@ async def test_identical_core_adds_in_one_batch_share_a_row(memory_case: MemoryT
     content = "User prefers concise replies."
 
     results = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-1"),
@@ -962,7 +964,7 @@ async def test_identical_core_adds_in_one_batch_share_a_row(memory_case: MemoryT
     assert len(results) == 2
     assert results[0].id == results[1].id
     assert results[1].source_conversation_id == "conv-2"
-    assert await database.count_memories(user_id, scope="user", kind="core") == 1
+    assert await MemoryStore(database).count_memories(user_id, scope="user", kind="core") == 1
 
 
 async def test_explicit_core_correction_updates_the_canonical_row(memory_case: MemoryTestCase) -> None:
@@ -974,7 +976,7 @@ async def test_explicit_core_correction_updates_the_canonical_row(memory_case: M
     )
 
     [updated] = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -993,7 +995,7 @@ async def test_explicit_core_correction_updates_the_canonical_row(memory_case: M
     assert updated.id == existing.id
     assert updated.content == "I live in New York."
     assert updated.source_conversation_id == "conversation-correction"
-    assert await database.count_memories(user_id, scope="user", kind="core") == 1
+    assert await MemoryStore(database).count_memories(user_id, scope="user", kind="core") == 1
 
 
 async def test_duplicate_targets_fail_before_any_database_query(memory_case: MemoryTestCase) -> None:
@@ -1020,7 +1022,7 @@ async def test_duplicate_targets_fail_before_any_database_query(memory_case: Mem
         )
 
     assert statements == []
-    persisted = await database.get_memory(user_id, existing.id)
+    persisted = await MemoryStore(database).get_memory(user_id, existing.id)
     assert persisted is not None
     assert persisted.content == "preserve me"
 
@@ -1040,7 +1042,7 @@ async def test_safe_operation_cap_rejects_before_database_access(memory_case: Me
         await memory_service.apply_memory_operations(user_id, operations)
 
     assert statements == []
-    assert await database.count_memories(user_id) == 0
+    assert await MemoryStore(database).count_memories(user_id) == 0
 
 
 async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: MemoryTestCase) -> None:
@@ -1055,7 +1057,7 @@ async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: 
     )
 
     with pytest.raises(SQLAlchemyError):
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             user_id,
             [
                 MemoryMutationData(
@@ -1073,7 +1075,7 @@ async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: 
             ],
         )
 
-    rows = await database.list_memories(user_id)
+    rows = await MemoryStore(database).list_memories(user_id)
     assert {row.id: row.content for row in rows} == {
         seeded[0].id: "original update",
         seeded[1].id: "original delete",
@@ -1109,7 +1111,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         ],
     )
 
-    visible_to_a = await database.recall_archival_memories(
+    visible_to_a = await MemoryStore(database).recall_archival_memories(
         user_id,
         "",
         agent_id=agent_a,
@@ -1118,7 +1120,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         query_embedding=None,
         query_embedding_model=None,
     )
-    visible_to_b = await database.recall_archival_memories(
+    visible_to_b = await MemoryStore(database).recall_archival_memories(
         user_id,
         "",
         agent_id=agent_b,
@@ -1127,7 +1129,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         query_embedding=None,
         query_embedding_model=None,
     )
-    visible_to_other_user = await database.recall_archival_memories(
+    visible_to_other_user = await MemoryStore(database).recall_archival_memories(
         other_user_id,
         "",
         agent_id=agent_a,
@@ -1170,7 +1172,7 @@ async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(me
         ],
     )
 
-    matches = await database.recall_archival_memories(
+    matches = await MemoryStore(database).recall_archival_memories(
         user_id,
         "no lexical overlap",
         limit=10,
@@ -1209,7 +1211,7 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
     )
     unlabelled_id = await _insert_unlabelled_archival(database, user_id, "unlabelled model fact", vector)
 
-    matches = await database.recall_archival_memories(
+    matches = await MemoryStore(database).recall_archival_memories(
         user_id,
         "no lexical overlap",
         limit=10,
@@ -1217,7 +1219,7 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
         query_embedding=vector,
         query_embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
-    candidates = await database.select_archival_candidates(
+    candidates = await MemoryStore(database).select_archival_candidates(
         user_id,
         scope="user",
         agent_id=None,
@@ -1227,7 +1229,7 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
     )
     assert [match.id for match in matches.matches] == [current.id]
     assert [candidate.id for candidate in candidates] == [current.id]
-    same_text_other_model = await database.create_memory(
+    same_text_other_model = await MemoryStore(database).create_memory(
         user_id,
         "user",
         None,
@@ -1239,7 +1241,7 @@ async def test_same_width_different_model_isolated_from_semantic_candidates_and_
     assert same_text_other_model.outcome == "created"
     assert same_text_other_model.memory.id not in {foreign_id, unlabelled_id}
     all_ids = {current.id, foreign_id, unlabelled_id, same_text_other_model.memory.id}
-    assert {row.id for row in await database.list_memories(user_id)} == all_ids
+    assert {row.id for row in await MemoryStore(database).list_memories(user_id)} == all_ids
 
 
 async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memory_case: MemoryTestCase) -> None:
@@ -1258,7 +1260,7 @@ async def test_keyword_recall_retains_rows_from_a_different_embedding_model(memo
         _vector(0),
     )
 
-    matches = await database.recall_archival_memories(
+    matches = await MemoryStore(database).recall_archival_memories(
         user_id,
         "quasarledger absentterm",
         limit=10,
@@ -1292,7 +1294,7 @@ async def test_archival_add_preserves_separate_facts_with_identical_embeddings(
             user_id, [MemoryOperation(action="add", kind="archival", content=meetings[1])]
         )
     assert first.id != second.id
-    assert {row.content for row in await database.list_memories(user_id)} == set(meetings)
+    assert {row.content for row in await MemoryStore(database).list_memories(user_id)} == set(meetings)
 
 
 @pytest.mark.parametrize("write_path", ["single", "batch"])
@@ -1347,7 +1349,7 @@ async def test_exact_archival_repeat_keeps_source_and_expiry_and_stays_in_its_ow
             source_conversation_id="later-source",
         )
     assert duplicate.id == existing.id
-    persisted = await database.get_memory(user_id, existing.id)
+    persisted = await MemoryStore(database).get_memory(user_id, existing.id)
     assert persisted is not None
     assert (persisted.valid_until, persisted.source_conversation_id, persisted.updated_at) == (
         expiry,
@@ -1391,7 +1393,7 @@ async def test_archival_duplicate_lookup_round_trips_stay_bounded_as_batch_grows
             for index in range(size)
         ]
         with _capture_statements(database) as statements:
-            await database.apply_memory_operations(user_id, operations)
+            await MemoryStore(database).apply_memory_operations(user_id, operations)
         counts.append(len(statements))
         assert sum("memory_duplicate_preload" in query for query in statements) == 1
         assert sum("memory_embedding_batch" in query for query in statements) == 1
@@ -1403,7 +1405,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
     """Exact recall and curator candidates survive a legal ANN-favoring planner profile."""
     from contextlib import asynccontextmanager
 
-    from framework.database._memory_mixin import ARCHIVAL_VECTOR_SQL
+    from framework.memory.store import ARCHIVAL_VECTOR_SQL
 
     database, user_id = memory_case.database, memory_case.user_id
     foreign_owner = f"memory-filtered-other-{uuid4().hex}"
@@ -1475,7 +1477,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
             yield from plan_nodes(child)
 
     try:
-        from framework.database._memory_mixin import ARCHIVAL_SCOPE_CANDIDATES_SQL
+        from framework.memory.store import ARCHIVAL_SCOPE_CANDIDATES_SQL
 
         database.install_session_factory(scoped_factory)
         params = {
@@ -1507,7 +1509,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
                         }
                     ),
                 )
-            recalled = await database.recall_archival_memories(
+            recalled = await MemoryStore(database).recall_archival_memories(
                 user_id,
                 "lexically absent needle",
                 limit=1,
@@ -1516,7 +1518,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
                 query_embedding_model=DEFAULT_EMBEDDING_MODEL,
             )
             assert [row.id for row in recalled.matches] == [expected.id]
-            candidates = await database.select_archival_candidates(
+            candidates = await MemoryStore(database).select_archival_candidates(
                 user_id,
                 scope="user",
                 agent_id=None,
@@ -1574,10 +1576,10 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
             session.add_all(rows)
             await session.commit()
         monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
-        expected_user = await database.list_memories(
+        expected_user = await MemoryStore(database).list_memories(
             user_id, scope="user", kind="core", scope_partition_key=partition.scope_partition_key
         )
-        expected_agent = await database.list_memories(
+        expected_agent = await MemoryStore(database).list_memories(
             user_id, scope="agent", agent_id="agent-a", kind="core", scope_partition_key=partition.scope_partition_key
         )
         expected_user = [memory for memory in expected_user if memory.valid_until is None]
@@ -1606,7 +1608,9 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
         # A different transaction commits a forget; no cache invalidation is
         # needed before the next dispatch observes it.
         forgotten = expected_user[0]
-        assert await database.delete_memory(user_id, forgotten.id, scope_partition_key=partition.scope_partition_key)
+        assert await MemoryStore(database).delete_memory(
+            user_id, forgotten.id, scope_partition_key=partition.scope_partition_key
+        )
         after = await memory_service.list_prompt_core_memories(
             user_id, agent_id="agent-a", include_user_core=True, include_agent_core=True, partition=partition
         )

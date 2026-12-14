@@ -104,7 +104,7 @@ def _prepare_clean_test_environment() -> None:
 
 def _finish_clean_test_environment() -> None:
     _reset_loaded_runtime_state()
-    registry = sys.modules.get("framework.services.service_registry")
+    registry = sys.modules.get("framework.utils.service_registry")
     if registry is not None:
         registry.ServiceRegistry.clear()
 
@@ -388,7 +388,7 @@ def isolated_service_registry():
 
     Use this when you need to ensure no services are registered initially.
     """
-    from framework.services import ServiceRegistry
+    from framework.utils.service_registry import ServiceRegistry
 
     return ServiceRegistry
 

@@ -26,6 +26,7 @@ from framework.budget.contributed_context import (
     resolve_scoped_budget_funding,
     snapshot_budget_policy_defaults,
 )
+from framework.budget.contributions import ScopedBudgetFundingDefinition
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
 from framework.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
@@ -38,7 +39,6 @@ from framework.budget.policy_initialization import initialize_budget_policies_in
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant, validate_tenant_name
-from framework.extensions.budget_context import ScopedBudgetFundingDefinition
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.utils.async_tasks import bounded_gather

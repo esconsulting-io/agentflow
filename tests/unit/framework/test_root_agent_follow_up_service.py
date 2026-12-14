@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.agents.message_seq import SEQ_KEY
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
+from framework.llm.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
 from framework.services import root_agent_follow_up_service

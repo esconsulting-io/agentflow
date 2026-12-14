@@ -15,8 +15,8 @@ from framework.agents.agent import Agent, _is_client_visible_content_delta
 from framework.agents.sub_agent import SubAgent
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.services import ServiceRegistry
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.session_database import SESSION_TENANT

@@ -71,10 +71,10 @@ async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
 @pytest.mark.usefixtures("restored_budget_contributions")
 @pytest.mark.parametrize("historical_spend", ["0", "0.63000001"])
 async def test_worker_initializes_missing_registered_policy_before_enrollment(monkeypatch, historical_spend):
+    from framework.budget import contributions as registry
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
     from framework.budget.policy import BudgetPolicyDocument
-    from framework.extensions import budget_context as registry
+    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template = "extension-" + uuid.uuid4().hex
@@ -120,10 +120,10 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
 
 @pytest.mark.parametrize("delivered", [False, True])
 async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, delivered):
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
     from framework.budget.funder_policy_changes import deliver_due_policy_changes
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import append_budget_policy_version_in_session
+    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
@@ -173,7 +173,7 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
 @pytest.mark.parametrize("mismatch", ["cap", "policy", "retired", "shard", "override", "scope"])
 async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypatch, mismatch):
     from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
+    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -330,16 +330,16 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from framework.budget import funder_runtime
     from framework.budget.context import BudgetContext, BudgetSubject
     from framework.budget.contributed_context import resolve_budget_primary_context
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
-    from framework.extensions.budget_context import (
+    from framework.budget.contributions import (
         register_budget_policy_template_default,
         register_budget_primary_context_provider,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
+    from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
+    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.integration.test_funder_first_use import dispatch
 

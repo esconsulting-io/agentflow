@@ -18,12 +18,12 @@ from framework.context.tool_context import (
 )
 from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
 from framework.models.enums import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
-    ExecutionType,
     MessageRole,
     normalize_role,
 )

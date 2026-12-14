@@ -12,13 +12,13 @@ if TYPE_CHECKING:
     from framework.decorators import tool
     from framework.decorators.agent import agent
     from framework.decorators.sub_agent import sub_agent
+    from framework.execution_contract import ExecutionType
     from framework.models.core_models import ToolRequest, ToolResponse
-    from framework.models.enums import ExecutionType
     from framework.models.executable import Event, EventType, Executable, ExecutionContext
-    from framework.services import ServiceRegistry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool, ToolResultCacheMode
     from framework.tools.tool_manager import ToolManager
+    from framework.utils.service_registry import ServiceRegistry
 
 __all__ = [
     "Agent",
@@ -81,7 +81,7 @@ def __getattr__(name: str):
 
         return ToolManager
     if name == "ServiceRegistry":
-        from framework.services import ServiceRegistry  # noqa: PLC0415  # LAYER-1: PEP 562 public lazy facade
+        from framework.utils.service_registry import ServiceRegistry  # noqa: PLC0415  # LAYER-1: PEP 562 lazy facade
 
         return ServiceRegistry
     if name == "ToolRequest":
@@ -97,7 +97,7 @@ def __getattr__(name: str):
 
         return ToolResponse
     if name == "ExecutionType":
-        from framework.models.enums import ExecutionType  # noqa: PLC0415  # LAYER-1: PEP 562 public lazy facade
+        from framework.execution_contract import ExecutionType  # noqa: PLC0415  # LAYER-1: PEP 562 public lazy facade
 
         return ExecutionType
     if name == "Executable":

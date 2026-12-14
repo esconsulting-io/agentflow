@@ -12,6 +12,7 @@ import pytest
 
 from framework.attachments import extracted_text as extracted_text_module, ingestion as ingestion_module
 from framework.attachments.parsers import ImageParser
+from framework.budget import contributions as extensions
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject, budget_context_scope
 from framework.budget.contributed_context import attach_budget_guardrail_identity
 from framework.context.tool_context import (
@@ -22,7 +23,6 @@ from framework.context.tool_context import (
     set_tenant_context,
 )
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.extensions import budget_context as extensions
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture

@@ -13,9 +13,9 @@ from sqlalchemy import delete, event, select, update
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agents
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.agent_configuration_errors import AgentNotAssignableError
 from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_errors import AgentNotAssignableError
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import current_auth_principal, set_auth_principal

@@ -32,14 +32,15 @@ from framework.cancellation import cancelled_outcome, deregister_call, register_
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
 from framework.services import agent_message_service, retained_run_cancellation
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
@@ -653,9 +654,12 @@ async def test_cancel_all_resolves_a_batch_without_selecting_a_reused_child_hand
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        assert await db.get_cancelled_call_roots(["child-1"]) == {}
+        assert await ConversationCallStore(db).get_cancelled_call_roots(["child-1"]) == {}
         expected = {f"child-{i}": (left, "root-a") for i in range(2, 41)}
-        assert await db.get_cancelled_call_roots(["child-1", *expected, "background-job"]) == expected
+        assert (
+            await ConversationCallStore(db).get_cancelled_call_roots(["child-1", *expected, "background-job"])
+            == expected
+        )
         assert len(statements) == 2
         assert all("output_data" not in statement for statement in statements)
     finally:

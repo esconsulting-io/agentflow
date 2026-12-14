@@ -26,7 +26,6 @@ import re
 from typing import Any
 
 from framework.agents import history_rebuilder
-from framework.agents.message_seq import message_seq
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.citations.source_slots import without_source_handles
 from framework.database.base import (
@@ -34,12 +33,13 @@ from framework.database.base import (
     ConversationData,
     ConversationRecallMatch,
 )
+from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
+from framework.llm.message_seq import message_seq
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from framework.tools.content_trust import content_trust_label
 
 logger = get_logger()

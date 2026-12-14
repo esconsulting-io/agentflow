@@ -22,8 +22,8 @@ from app.endpoints.shared import (
 )
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.execution_contract import ExecutionType
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
 from tests.fixtures.settings import user_settings_fixture
@@ -109,6 +109,7 @@ def _use_tenant_database(monkeypatch: pytest.MonkeyPatch, database: _TenantDatab
         yield object() if session is None else session
 
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompts_endpoint, "PromptStore", lambda db: db)
     monkeypatch.setattr(agent_assignment_routes, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(prompts_endpoint, "agent_metadata_read_session", read_session)
     monkeypatch.setattr(prompts_endpoint, "agent_catalog_entry", lambda _config: agent)

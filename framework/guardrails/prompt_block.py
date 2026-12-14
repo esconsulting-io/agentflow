@@ -23,6 +23,7 @@ from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_model_policy_overlay,
 )
+from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GuardrailEvaluationStatus,
@@ -53,7 +54,6 @@ from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import bounded_gather, fire_and_forget

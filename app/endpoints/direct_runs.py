@@ -66,6 +66,11 @@ from framework.execution.scoped_runtime import (
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    terminal_outcome_from_metadata,
+)
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
@@ -76,11 +81,6 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tools,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_USER_STOPPED,
-    build_execution_part_id,
-    terminal_outcome_from_metadata,
-)
 from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope

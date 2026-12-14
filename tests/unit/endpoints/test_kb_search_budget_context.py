@@ -14,10 +14,10 @@ from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import authorization, search
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
+from framework.budget import contributions as extensions
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
-from framework.extensions import budget_context as extensions
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef

@@ -27,9 +27,9 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
-from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 from tests.utils.postgresql_helpers import make_postgresql_db

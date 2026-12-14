@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
+from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 
 
 def principal(*segments):

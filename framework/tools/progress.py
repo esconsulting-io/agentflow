@@ -118,7 +118,7 @@ async def persist_live_stream_delta(
         return False
 
     try:
-        from framework.services.execution_contract import build_execution_part_id
+        from framework.execution_contract import build_execution_part_id
         from framework.services.execution_service import ExecutionService
 
         normalized = dict(output_data)

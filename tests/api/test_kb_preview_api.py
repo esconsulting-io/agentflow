@@ -10,7 +10,7 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import set_current_tenant
 from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module

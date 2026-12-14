@@ -34,7 +34,7 @@ from framework.context.tool_context import clear_context, get_memory_enabled, ge
 from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
@@ -96,6 +96,7 @@ def _serve_tenant_prompt_block_rows(
         return filter_rows(blocks, agent_name, **kwargs)
 
     monkeypatch.setattr(db_blocks, "get_database", AsyncMock(return_value=_TenantDatabase()))
+    monkeypatch.setattr(db_blocks, "PromptStore", lambda db: db)
     monkeypatch.setattr(db_blocks, "filter_db_prompt_blocks_for_agent", _recording_filter)
     return loads
 

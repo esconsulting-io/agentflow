@@ -30,9 +30,9 @@ from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIntentTarget,

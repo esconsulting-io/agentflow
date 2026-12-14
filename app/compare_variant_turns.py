@@ -21,6 +21,9 @@ from app.endpoints.shared import (
     logger,
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
+from framework.agent_chat_error_classifier import (
+    enrich_error_info,
+)
 from framework.cancellation import (
     cancel_call,
     deregister_call,
@@ -39,9 +42,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services import agent_chat_runtime
-from framework.services.agent_chat_error_classifier import (
-    enrich_error_info,
-)
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import register_response_roots_in_session
 from framework.utils.kwargs_utils import (

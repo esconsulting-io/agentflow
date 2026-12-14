@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from framework.batch import job_store
 from framework.batch.subtree_cancellation import SUBTREE_CANCELLATION_OPERATION
 from framework.database.connection import get_async_session
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import CompletionIntent

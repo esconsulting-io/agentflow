@@ -44,12 +44,12 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.goals import feature_policy
 from framework.identity.principal import PrincipalRef
-from framework.services import ServiceRegistry
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_service import GoalService
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
 from framework.utils import redis_pool
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService

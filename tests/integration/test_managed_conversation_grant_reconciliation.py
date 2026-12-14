@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.exc import DBAPIError
 
+from framework.database._grants_mixin import conversation_grant_id
 from framework.database.base import ConversationGrantData
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, ConversationGrant
@@ -160,7 +161,7 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
             "editor",
             "conversation_access_share",
         )
-        assert first_active[new_id].id == database._grant_id(conversation_id, "user", new_id)
+        assert first_active[new_id].id == conversation_grant_id(conversation_id, "user", new_id)
         first_state = {row.id: (row.updated_at, row.revoked_at) for row in first_rows}
 
         with patch(

@@ -14,8 +14,9 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.models.approval_models import ApprovalStatus
-from framework.services import ServiceRegistry, executable_approval
+from framework.services import executable_approval
 from framework.services.approval_manager import get_approval_manager
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

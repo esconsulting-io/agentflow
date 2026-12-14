@@ -33,6 +33,7 @@ from framework.database.base import MemoryEmbeddingModelChanged
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
+from framework.memory.store import MemoryStore
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.db_session import write_scope
@@ -94,25 +95,25 @@ async def queue_memory_reembed_if_needed(tenant_id: str, *, session: AsyncSessio
             data={"tenant_id": tenant_id, "reason": redact_text(str(e))},
         )
         return False
-    db = await get_database()
-    if not await db.has_archival_memories_to_embed(embedding_model):
+    store = MemoryStore(await get_database())
+    if not await store.has_archival_memories_to_embed(embedding_model):
         return False
-    async with write_scope(db, session) as scoped:
+    async with write_scope(store.db, session) as scoped:
         await enqueue_memory_reembed_in_session(scoped, tenant_id=tenant_id)
     return True
 
 
 async def reembed_archival_memories(tenant_id: str) -> dict[str, int | str]:
     """Embed every archival row whose vector is missing or from another model, one provider request per page."""
-    db = await get_database()
+    store = MemoryStore(await get_database())
     embedding_model = await resolve_memory_embedding_model(tenant_id)
     rows_read = 0
     rows_embedded = 0
     after_id: str | None = None
-    while page := await db.list_archival_memories_to_embed(embedding_model, after_id=after_id):
+    while page := await store.list_archival_memories_to_embed(embedding_model, after_id=after_id):
         vectors = await embed_memory_contents([content for _id, content in page], model=embedding_model)
         try:
-            rows_embedded += await db.store_archival_memory_embeddings(
+            rows_embedded += await store.store_archival_memory_embeddings(
                 [(memory_id, content, vector) for (memory_id, content), vector in zip(page, vectors, strict=True)],
                 embedding_model=embedding_model,
             )
@@ -130,7 +131,7 @@ async def reembed_archival_memories(tenant_id: str) -> dict[str, int | str]:
             }
         rows_read += len(page)
         after_id = page[-1][0]
-    if await db.has_archival_memories_to_embed(embedding_model):
+    if await store.has_archival_memories_to_embed(embedding_model):
         raise RuntimeError(f"archival memories still need embedding with {embedding_model}")
     return {"embedding_model": embedding_model, "rows_read": rows_read, "rows_embedded": rows_embedded}
 

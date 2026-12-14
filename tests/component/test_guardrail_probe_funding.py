@@ -12,10 +12,10 @@ import pytest
 
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.billing import dispatch_admission
+from framework.budget import contributions
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.extensions import budget_context as contributions
 from framework.extensions.contributions import ExtensionContributionError
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
 from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS

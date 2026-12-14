@@ -19,9 +19,9 @@ from framework.agents.agent import Agent
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401

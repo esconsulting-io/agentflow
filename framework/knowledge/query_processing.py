@@ -20,8 +20,8 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.prompts.kb_prompts import HYDE_PROMPT, MULTI_QUERY_EXPANSION_PROMPT
 from framework.prompts.templates import QUERY_REWRITE_PROMPT
-from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import resolve_task_model
+from framework.utils.service_registry import ServiceRegistry
 
 QUERY_REWRITE_MAX_TOKENS = 120
 HYDE_MAX_TOKENS = 400

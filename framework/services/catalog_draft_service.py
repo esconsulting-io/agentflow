@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ArtifactInstance,
@@ -45,7 +46,7 @@ CatalogDraftKind = Literal["tool", "skill", "agent", "guardrail", "knowledge_bas
 
 
 async def require_catalog_draft(draft_id: str, kind: CatalogDraftKind, user_id: str) -> Any:
-    draft = await (await get_database()).get_artifact(draft_id)
+    draft = await ArtifactReadStore(await get_database()).get_artifact(draft_id)
     if draft is None or cast(str, draft.artifact_type) != f"draft_{kind}" or draft.draft is not None:
         raise CatalogDraftError("The catalog draft does not exist.")
     await require_conversation_access(draft.conversation_id, user_id, required_access_level="editor")

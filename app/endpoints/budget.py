@@ -35,6 +35,7 @@ from framework.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
+from framework.budget.contributions import BudgetReportingEntitlement
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_first_use import ensure_runtime_fence
@@ -58,7 +59,6 @@ from framework.budget.providers import tenant_budget_context
 from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
 from framework.database.connection import get_current_tenant, get_database
 from framework.error_codes import ErrorCode
-from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,

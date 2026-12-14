@@ -9,6 +9,7 @@ import pytest
 from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
@@ -18,7 +19,6 @@ from framework.knowledge.knowledge_base import (
 )
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.knowledge_bases import make_knowledge_base

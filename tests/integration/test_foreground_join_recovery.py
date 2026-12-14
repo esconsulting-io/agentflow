@@ -60,10 +60,10 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.approval_models import ApprovalConfig
     from framework.services.conversation_service import ConversationService
-    from framework.services.service_registry import ServiceRegistry
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
+    from framework.utils.service_registry import ServiceRegistry
     from framework.workers.batch_worker import BatchJobWorker
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
     from tests.fixtures.principals import authenticated_principal_fixture

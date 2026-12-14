@@ -28,6 +28,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import ConversationPartData
+from framework.database.conversation_call_store import ConversationCallStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -1049,7 +1050,7 @@ async def test_get_sub_agent_history_filters_children_by_conversation_id():
     db = make_postgresql_db()
     db._async_session_factory = _SubAgentHistorySessionFactory(session)
 
-    await db.get_sub_agent_history_parts("conv_target", "RecordsAgent", before_seq=10)
+    await ConversationCallStore(db).get_sub_agent_history_parts("conv_target", "RecordsAgent", before_seq=10)
 
     assert len(session.execute_calls) == 1
     child_query = session.execute_calls[0]

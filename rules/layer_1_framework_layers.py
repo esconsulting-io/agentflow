@@ -35,6 +35,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
         "foundation",
         frozenset(
             {
+                "agent_configuration_errors",
                 "agent_request_options",
                 "base_client",
                 "cancellation",
@@ -49,6 +50,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
                 "database_endpoint",
                 "domain_errors",
                 "exceptions",
+                "execution_contract",
                 "icons",
                 "listing_cursor",
                 "logging",

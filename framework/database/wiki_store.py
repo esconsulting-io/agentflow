@@ -1,7 +1,11 @@
+"""Personal wiki queries and transactional page history."""
+
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 import uuid
 
 from sqlalchemy import and_, case, delete, desc, func, or_, select, union_all, update
@@ -33,9 +37,6 @@ from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_unpadded_str
-
-if TYPE_CHECKING:
-    from framework.memory.maintenance_progress import MaintenanceClaim
 
 logger = get_logger()
 
@@ -159,7 +160,10 @@ def _wiki_page_summary(row: Any) -> WikiPageSummaryData:
     )
 
 
-class _WikiMixin(SessionHost):
+@dataclass(frozen=True, slots=True)
+class WikiStore:
+    db: SessionHost
+
     async def get_wiki_page(
         self,
         owner_user_id: str,
@@ -170,7 +174,7 @@ class _WikiMixin(SessionHost):
     ) -> WikiPageData | None:
         """Get a user-owned wiki page by path."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 stmt = select(WikiPage).where(
                     WikiPage.owner_user_id == owner_user_id,
@@ -195,7 +199,7 @@ class _WikiMixin(SessionHost):
         """List lightweight wiki page metadata, root pages first, then by path."""
         limit = _validate_positive_query_limit("list_wiki_page_summaries", limit)
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 result = await scoped.execute(
                     select(*_WIKI_PAGE_SUMMARY_COLUMNS)
@@ -240,7 +244,7 @@ class _WikiMixin(SessionHost):
                 rank = term_rank if rank is None else rank + term_rank
             assert rank is not None  # The validated terms sequence is nonempty.
 
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(
                     select(*_WIKI_PAGE_SUMMARY_COLUMNS)
                     .where(
@@ -267,7 +271,7 @@ class _WikiMixin(SessionHost):
         """List top-level wiki directory page counts."""
         limit = _validate_positive_query_limit("list_wiki_directory_summaries", limit)
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 directory = func.split_part(WikiPage.path, "/", 1).label("name")
                 result = await scoped.execute(
@@ -303,7 +307,7 @@ class _WikiMixin(SessionHost):
         """List immediate child directories and pages under a wiki prefix."""
         limit = _validate_positive_query_limit("list_wiki_tree_entries", limit)
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 if prefix:
                     escaped_prefix = f"{_escape_like_pattern(prefix)}%"
@@ -392,7 +396,7 @@ class _WikiMixin(SessionHost):
         try:
             storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
             pattern = f"%{_escape_like_pattern(query)}%"
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = (
                     select(WikiPage)
                     .where(
@@ -426,7 +430,7 @@ class _WikiMixin(SessionHost):
         *,
         scope_partition_key: str | None,
         expected_updated_at: datetime | None,
-        maintenance_claim: MaintenanceClaim | None,
+        on_saved: Callable[[AsyncSession], Awaitable[None]] | None,
         history_op: WikiPageHistoryOp,
         agent_id: str | None,
         session: AsyncSession | None = None,
@@ -436,7 +440,7 @@ class _WikiMixin(SessionHost):
         Updating an existing page records its prior content as a ``history_op`` version in the same transaction.
         """
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 stmt = (
                     select(WikiPage)
@@ -474,12 +478,8 @@ class _WikiMixin(SessionHost):
                     )
                     session.add(row)
 
-                if maintenance_claim is not None:
-                    from framework.memory.maintenance_progress import (  # noqa: PLC0415  # LAYER-1: memory.maintenance_progress imports database.connection, which composes this mixin
-                        record_maintenance_application_in_session,
-                    )
-
-                    await record_maintenance_application_in_session(session, maintenance_claim, outcome="wiki_updated")
+                if on_saved is not None:
+                    await on_saved(session)
 
                 return "saved", self._wiki_page_to_data(row)
         except IntegrityError:
@@ -502,7 +502,7 @@ class _WikiMixin(SessionHost):
     ) -> WikiPageDeleteStatus:
         """Delete a wiki page guarded by ``updated_at`` CAS, moving its content to the trash in the same transaction."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 stmt = (
                     select(WikiPage)
@@ -544,7 +544,7 @@ class _WikiMixin(SessionHost):
         cap of replace/edit versions.
         """
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
                 row = (
                     await session.execute(
@@ -653,7 +653,7 @@ class _WikiMixin(SessionHost):
                     ),
                 )
             )
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             result = await scoped.execute(stmt)
             return [_wiki_page_version_summary(row) for row in result.all()]
 
@@ -685,7 +685,7 @@ class _WikiMixin(SessionHost):
             WikiPageVersion.updated_at == updated_at,
             WikiPageVersion.recorded_at > func.now() - timedelta(days=WIKI_PAGE_VERSION_RETENTION_DAYS),
         )
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             return await scoped.scalar(union_all(current, historical).limit(1))
 
     async def get_wiki_page_version(
@@ -698,7 +698,7 @@ class _WikiMixin(SessionHost):
     ) -> WikiPageVersionData | None:
         """Get one recorded version, only when it belongs to this user and partition."""
         storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             result = await scoped.execute(
                 select(WikiPageVersion).where(
                     WikiPageVersion.id == uuid.UUID(version_id),
@@ -740,7 +740,7 @@ class _WikiMixin(SessionHost):
         """
         try:
             storage_partition_key = _wiki_storage_partition_key(scope_partition_key)
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 version_result = await session.execute(
                     select(WikiPageVersion)
                     .where(
@@ -800,7 +800,7 @@ class _WikiMixin(SessionHost):
         if type(retention_days) is not int or retention_days <= 0:
             raise ValueError(f"retention_days must be a positive integer, got {retention_days!r}")
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 result = await session.execute(
                     delete(WikiPageVersion)
                     .where(WikiPageVersion.recorded_at < func.now() - timedelta(days=retention_days))

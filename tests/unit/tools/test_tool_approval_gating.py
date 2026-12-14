@@ -8,6 +8,11 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalDecisionOutcome,
@@ -17,11 +22,6 @@ from framework.models.approval_models import (
 )
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.approval_manager import get_approval_manager
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_APPROVAL_DENIED,
-    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
-)
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

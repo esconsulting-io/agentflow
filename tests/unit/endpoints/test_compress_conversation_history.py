@@ -7,8 +7,8 @@ import pytest
 
 from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
 from framework.agents import history_rebuilder
-from framework.agents.message_seq import SEQ_KEY
 from framework.batch.job_store import BatchJobOwnership
+from framework.llm.message_seq import SEQ_KEY
 from framework.models.executable import EventType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services import conversation_system_prompts

@@ -24,10 +24,10 @@ from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_context
 from framework.models.executable import Event, EventType
-from framework.services import ServiceRegistry
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import (
     no_prompt_block_sources,  # noqa: F401
     nonpersistent_agent_admission,

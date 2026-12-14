@@ -6,7 +6,7 @@ from typing import Any
 
 from app.api_errors import ApiError
 from framework.error_codes import ErrorCode
-from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
+from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 
 
 async def validate_question_tool_mocks(questions: Any) -> None:

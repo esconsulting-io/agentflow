@@ -10,9 +10,9 @@ import pytest
 from sqlalchemy import delete, event, text, update
 
 from app.endpoints import conversations
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     Agent,

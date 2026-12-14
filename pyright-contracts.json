@@ -11,7 +11,7 @@
     "framework/content_paths.py",
     "framework/database/_grants_mixin.py",
     "framework/database/_mixin_contract.py",
-    "framework/database/_wiki_mixin.py",
+    "framework/database/wiki_store.py",
     "framework/document_parsing",
     "framework/evals/judge_contract.py",
     "framework/extensions",

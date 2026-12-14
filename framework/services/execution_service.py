@@ -12,6 +12,7 @@ import uuid
 
 from sqlalchemy.exc import IntegrityError
 
+from framework.agent_chat_error_classifier import classification_from_error_info
 from framework.database._sqlstate import (
     is_conversation_part_seq_collision,
 )
@@ -25,11 +26,9 @@ from framework.database.base import (
     json_object_arg,
 )
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
-from framework.observability.trace_payloads import TracePhasePayloadWrite
-from framework.services.agent_chat_error_classifier import classification_from_error_info
-from framework.services.execution_contract import (
+from framework.database.execution_metric_store import ExecutionMetricStore
+from framework.execution_contract import (
+    ExecutionType,
     build_execution_part_id,
     build_execution_response_part_id,
     is_execution_request_part_type,
@@ -37,6 +36,8 @@ from framework.services.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.trace_payloads import TracePhasePayloadWrite
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
@@ -337,13 +338,13 @@ class ExecutionService:
             timestamp=utc_now_aware(),
         )
         db = await get_database()
-        return await db.create_execution_metric(metric_data)
+        return await ExecutionMetricStore(db).create_execution_metric(metric_data)
 
     @staticmethod
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:
         """Get all metrics for an execution."""
         db = await get_database()
-        return await db.get_execution_metrics(call_id)
+        return await ExecutionMetricStore(db).get_execution_metrics(call_id)
 
     @staticmethod
     async def get_conversation_metrics(
@@ -351,7 +352,7 @@ class ExecutionService:
     ) -> list[ExecutionMetricData]:
         """Get all metrics for a conversation."""
         db = await get_database()
-        return await db.get_conversation_metrics(conversation_id, call_ids=call_ids)
+        return await ExecutionMetricStore(db).get_conversation_metrics(conversation_id, call_ids=call_ids)
 
     # ── conversation_parts write methods ──
 

@@ -9,8 +9,8 @@ from framework.budget.audit import audit_budget_change
 from framework.budget.contributed_context import validate_scoped_budget_definition
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_scoped_cap_changes_in_session
-from framework.extensions.scoped_config import ScopedConfigSectionHandler
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.scoped_config import ScopedConfigSectionHandler
 
 
 class BudgetScopedConfigSection(ScopedConfigSectionHandler):

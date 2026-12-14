@@ -31,13 +31,13 @@ from framework.batch.job_store import (
     _select_stale_async_jobs_in_session,
 )
 from framework.database.connection import get_current_tenant, get_database
+from framework.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
 )
-from framework.services.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply

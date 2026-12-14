@@ -22,6 +22,7 @@ from sqlalchemy import event
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EvalImproverAgent
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints, shared as shared_endpoint
+from framework.agent_chat_error_classifier import TOOL_FAILURE_USER_MESSAGE
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.connections.availability import agent_connection_availability
@@ -31,7 +32,6 @@ from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
 from framework.models.executable import Event, EventType
-from framework.services.agent_chat_error_classifier import TOOL_FAILURE_USER_MESSAGE
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

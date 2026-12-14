@@ -1,6 +1,12 @@
 import httpx
 import pytest
 
+from framework.agent_chat_error_classifier import (
+    classify_agent_chat_error,
+    enrich_error_info,
+    error_part_extra_metadata,
+    project_public_error_content,
+)
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
 from framework.llm.litellm_service import LLMProtocolError
 from framework.llm.providers.errors import (
@@ -10,12 +16,6 @@ from framework.llm.providers.errors import (
     ProviderTimeoutError,
     ProviderTransportError,
     raise_for_provider_status,
-)
-from framework.services.agent_chat_error_classifier import (
-    classify_agent_chat_error,
-    enrich_error_info,
-    error_part_extra_metadata,
-    project_public_error_content,
 )
 from framework.services.artifact_service import ArtifactPresentationContractError
 

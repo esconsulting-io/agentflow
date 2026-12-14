@@ -18,7 +18,6 @@ from app.endpoints import (
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
 from framework.agents.agent import Agent
-from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
@@ -28,6 +27,7 @@ from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
@@ -232,9 +232,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         return None
 
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
-    monkeypatch.setattr(
-        "framework.services.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[])
-    )
+    monkeypatch.setattr("framework.tools.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[]))
     monkeypatch.setattr(request_preparation_module, "load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _mock_fetch_user_profile)

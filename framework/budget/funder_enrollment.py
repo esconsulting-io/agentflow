@@ -13,7 +13,6 @@ from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
     resolve_scoped_budget_funding,
-    snapshot_budget_policy_defaults,
 )
 from framework.budget.deployment_activation import inspect_tenant_activation
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
@@ -28,10 +27,8 @@ from framework.budget.identity import (
     canonical_budget_subject_key_for,
 )
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
-from framework.extensions.loader import load_configured_extensions
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
@@ -308,22 +305,6 @@ async def resolve_tenant_budget_context() -> BudgetContext:
         tenant_name=tenant,
         scope_path=None,
     )
-
-
-async def reconcile_missing_tenant_budget(sessions: SessionFactory, authority: FunderRedisAuthority) -> str:
-    """Persist absent defaults, then enroll through existing evidence fences.
-
-    Existing policies and financial state remain authoritative. No provider call,
-    cap reset or outbox replay is performed here. One rebuild page bounds the
-    first run; subsequent due-funder recovery resumes interrupted enrollment.
-    """
-    require_tenant(get_current_tenant())
-    load_configured_extensions()
-    async with bounded_session(sessions) as session:
-        await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())
-        await session.commit()
-    context = await resolve_tenant_budget_context()
-    return await reconcile_missing_funder(sessions, authority, context=context)
 
 
 async def reconcile_missing_funder(

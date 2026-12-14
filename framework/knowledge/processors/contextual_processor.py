@@ -17,7 +17,7 @@ from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import system_usage_attribution
-from framework.services.service_registry import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

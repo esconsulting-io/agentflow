@@ -48,7 +48,7 @@ async def test_recall_stops_its_embedding_before_returning_a_failure(
         recall_core_memories=core_lookup,
         recall_archival_memories=AsyncMock(),
     )
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "get_memory_store", AsyncMock(return_value=database))
     monkeypatch.setattr(
         memory_service, "resolve_memory_embedding_model", AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL)
     )

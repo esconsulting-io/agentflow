@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from framework.content_paths import builtin_prompt_root
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.prompts.discovery import default_prompt_root, discover_prompts

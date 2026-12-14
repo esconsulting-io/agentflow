@@ -7,9 +7,9 @@ from fastapi import HTTPException
 import pytest
 
 from app import agent_lab_job_admission
+from framework.agent_chat_error_classifier import enrich_error_info
 from framework.domain_errors import DomainOperationError
-from framework.services import agent_lab_dispatch_jobs
-from framework.services.agent_chat_error_classifier import enrich_error_info
+from framework.workers import agent_lab_dispatch_jobs
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

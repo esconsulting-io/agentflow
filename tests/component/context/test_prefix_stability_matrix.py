@@ -79,7 +79,6 @@ from framework.agents.history_rebuilder import (
     stamp_user_message,
 )
 from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.tool_executor import _with_replay_stable_arguments
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -99,6 +98,7 @@ from framework.llm._prompt_cache import (
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
+from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import (
     INJECTED_CONTINUATION_KEY,
     USER_TURN_STARTED_AT_KEY,

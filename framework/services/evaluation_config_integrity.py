@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
 from framework.database.proposed_assignments import assignment_text
+from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
 from framework.llm.reasoning import (
@@ -23,7 +24,6 @@ from framework.llm.reasoning import (
     configured_llm_reasoning,
 )
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
-from framework.models.enums import ExecutionType
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import (

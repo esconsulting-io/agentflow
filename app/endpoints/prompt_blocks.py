@@ -33,10 +33,16 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.catalog_scope_policy import (
+    can_manage_catalog_owner,
+    can_read_catalog_owner,
+    catalog_creation_owner,
+)
 from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
+from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.request_preparation import load_run_memory_capabilities
@@ -62,11 +68,6 @@ from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.catalog_scope_policy import (
-    can_manage_catalog_owner,
-    can_read_catalog_owner,
-    catalog_creation_owner,
-)
 from framework.utils.db_session import write_scope
 from framework.utils.validation import is_unpadded_str
 
@@ -407,7 +408,7 @@ async def _update_prompt_block_or_conflict(
 ) -> Any:
     """Run a CAS block update; a conflict or a concurrently deleted row maps to 409."""
     try:
-        row = await db.update_prompt_block(
+        row = await PromptStore(db).update_prompt_block(
             block_name,
             updates,
             expected_revision=expected_revision,
@@ -477,9 +478,9 @@ def _create_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | N
 async def _db_prompt_block(name: str, owner_agent_id: str | None = None):
     db = await get_database()
     return (
-        await db.get_prompt_block(name, owner_agent_id=owner_agent_id)
+        await PromptStore(db).get_prompt_block(name, owner_agent_id=owner_agent_id)
         if owner_agent_id is not None
-        else await db.get_prompt_block(name)
+        else await PromptStore(db).get_prompt_block(name)
     )
 
 
@@ -669,7 +670,7 @@ async def list_prompt_blocks(
 ) -> list[PromptBlockSummary]:
     """Code-registered blocks (with any tenant override merged in) and tenant-created blocks the caller can read."""
     db = await get_database()
-    db_rows = await db.list_prompt_blocks(include_body=False)
+    db_rows = await PromptStore(db).list_prompt_blocks(include_body=False)
     readable_rows = {row.name: row for row in db_rows if can_read_catalog_owner(row.owner_scope, current_user)}
     registered_names = [registration.name for registration in prompt_block_registry.get_all_blocks()]
     blocks = [
@@ -709,7 +710,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
             "Built-in shared blocks can only be changed at tenant scope.",
         )
     db = await get_database()
-    existing = await db.get_prompt_block(request.name)
+    existing = await PromptStore(db).get_prompt_block(request.name)
     if existing is not None:
         raise _prompt_block_already_exists(request.name)
     if reg is not None and not (reg.block_type == "static" and request.type == "static"):
@@ -721,7 +722,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
         _prompt_block_row_mutation(request.name, current_user, invalidate=False),
     ):
         try:
-            row = await db.create_prompt_block(
+            row = await PromptStore(db).create_prompt_block(
                 session=session,
                 name=request.name,
                 owner_scope=owner_scope,
@@ -815,7 +816,7 @@ async def _update_prompt_block_impl(
     if reg is not None:
         _validate_body_payload(block_name, updates, block_type=reg.block_type)
         db = await get_database()
-        existing = await db.get_prompt_block(block_name, session=session)
+        existing = await PromptStore(db).get_prompt_block(block_name, session=session)
         if existing is not None and (expected_revision is None or existing.revision != expected_revision):
             raise _prompt_block_revision_conflict(block_name, existing.revision)
         if reg.block_type == "static":
@@ -838,7 +839,7 @@ async def _update_prompt_block_impl(
                 if body is None:
                     raise _invalid("Static prompt block overrides require body content.")
                 async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
-                    row = await db.create_prompt_block(
+                    row = await PromptStore(db).create_prompt_block(
                         session=session,
                         name=block_name,
                         description=updates.get("description", reg.description),
@@ -890,7 +891,7 @@ async def _update_prompt_block_impl(
                 default_scope=reg.scope,
             )
             async with _prompt_block_row_mutation(block_name, current_user, invalidate=session is None):
-                row = await db.create_prompt_block(
+                row = await PromptStore(db).create_prompt_block(
                     session=session,
                     name=block_name,
                     description=updates.get("description", reg.description),
@@ -927,7 +928,7 @@ async def _update_prompt_block_impl(
     if updates.get("body") is None and "body" in updates:
         raise _invalid("Prompt blocks require body content.")
     db = await get_database()
-    existing = await db.get_prompt_block(block_name, session=session)
+    existing = await PromptStore(db).get_prompt_block(block_name, session=session)
     if existing is None:
         raise _not_found(block_name)
     if expected_revision is None or existing.revision != expected_revision:
@@ -982,7 +983,7 @@ async def _update_saved_prompt_block(
     db = await get_database()
     # Boundary: the prompt-block cache is invalidated after this function's own commit.
     async with write_scope(db, None) as session:
-        before_row = await db.get_prompt_block(block_name, session=session, for_update=True)
+        before_row = await PromptStore(db).get_prompt_block(block_name, session=session, for_update=True)
         _require_block_management(before_row, current_user)
         if not _validated_update_payload(request):
             if before_row is not None:
@@ -1028,7 +1029,7 @@ async def delete_prompt_block(
     reg = prompt_block_registry.get_block(block_name)
     try:
         async with write_scope(db, None) as session:
-            db_row = await db.get_prompt_block(
+            db_row = await PromptStore(db).get_prompt_block(
                 block_name,
                 owner_agent_id=owner_agent_id,
                 session=session,
@@ -1040,7 +1041,7 @@ async def delete_prompt_block(
                 raise _not_found(block_name)
             _require_block_management(db_row, current_user)
             async with _prompt_block_row_mutation(block_name, current_user, invalidate=False):
-                deleted = await db.delete_prompt_block(
+                deleted = await PromptStore(db).delete_prompt_block(
                     block_name,
                     expected_revision=expected_revision,
                     session=session,
@@ -1094,7 +1095,9 @@ async def get_prompt_block_impact(
         _require_block_management(row, current_user)
 
     db = await get_database()
-    row, agents = await db.read_prompt_block_impact(block_name, owner_agent_id=owner_agent_id, authorize=authorize)
+    row, agents = await PromptStore(db).read_prompt_block_impact(
+        block_name, owner_agent_id=owner_agent_id, authorize=authorize
+    )
     return PromptBlockImpactResponse(
         id=block_name,
         revision=row.revision if row is not None else 1,
@@ -1119,7 +1122,7 @@ async def revert_prompt_block_override(
     """Restore the stored row's one previous snapshot."""
     block_name = prompt_block_id
     db = await get_database()
-    existing = await db.get_prompt_block(block_name)
+    existing = await PromptStore(db).get_prompt_block(block_name)
     if existing is None:
         raise _not_found(block_name)
     _require_block_management(existing, current_user)
@@ -1185,7 +1188,7 @@ async def preview_prompt_block(
     preview_agent_name = request.agent_name
     db = await get_database()
     preview_agent = await _bind_preview_agent_context(preview_agent_name, db)
-    db_row = await db.get_prompt_block(block_name)
+    db_row = await PromptStore(db).get_prompt_block(block_name)
     if db_row is not None and not can_read_catalog_owner(db_row.owner_scope, current_user):
         raise _not_found(block_name)
     reg = prompt_block_registry.get_block(block_name)

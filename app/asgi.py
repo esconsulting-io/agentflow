@@ -41,7 +41,14 @@ from app.openapi_schema import document_json_values, document_sse_models
 from app.router_catalog import INTERNAL_ROUTERS, V1_ROUTERS
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled, production_like_environment, settings
-from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agent_chat_error_classifier import (
+    PLATFORM_SECRET_RETRY_AFTER_SECONDS,
+    PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
+    PROMPT_CONFIG_RETRY_AFTER_SECONDS,
+    PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+    REASONING_BUDGET_TOO_LARGE_MESSAGE,
+)
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.startup import database_configured
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget.errors import (
@@ -70,13 +77,6 @@ from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.security.redaction import redact_text
 from framework.services import outbox_handlers  # noqa: F401 - registers the default outbox handlers in the API process
-from framework.services.agent_chat_error_classifier import (
-    PLATFORM_SECRET_RETRY_AFTER_SECONDS,
-    PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
-    PROMPT_CONFIG_RETRY_AFTER_SECONDS,
-    PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
-    REASONING_BUDGET_TOO_LARGE_MESSAGE,
-)
 from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable

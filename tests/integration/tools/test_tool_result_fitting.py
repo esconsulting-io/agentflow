@@ -29,6 +29,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.memory.store import MemoryStore
 from framework.models.executable import EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_chat_runtime import settle_conversation_run
@@ -246,19 +247,21 @@ async def test_bounded_memory_listing_pages_back_every_authorized_fact():
     contents = [f"Project Heronfield fact {index}: " + "reference " * 80 for index in range(12)]
     contents[0] = "Project Heronfield escaped fact: " + '\\"\n\t' * 780
     rows = (
-        await database.apply_memory_operations(
+        await MemoryStore(database).apply_memory_operations(
             owner, [MemoryMutationData(action="add", kind="archival", content=content) for content in contents]
         )
     ).rows
-    agent_row = (await database.create_memory(owner, "agent", agent.id, "core", "This agent's instruction")).memory
-    await database.create_memory(
+    agent_row = (
+        await MemoryStore(database).create_memory(owner, "agent", agent.id, "core", "This agent's instruction")
+    ).memory
+    await MemoryStore(database).create_memory(
         owner, "user", None, "archival", "Expired project fact", valid_until=utc_now_naive() - timedelta(days=1)
     )
-    await database.create_memory(owner, "agent", str(uuid4()), "core", "Other agent's private instruction")
-    await database.create_memory(
+    await MemoryStore(database).create_memory(owner, "agent", str(uuid4()), "core", "Other agent's private instruction")
+    await MemoryStore(database).create_memory(
         owner, "user", None, "core", "Other partition's fact", scope_partition_key="external:other"
     )
-    await database.create_memory(
+    await MemoryStore(database).create_memory(
         canonical_test_user_id("foreign-memory-reader"), "user", None, "core", "Other user fact"
     )
     fetched_rows = []

@@ -21,8 +21,8 @@ import pytest
 from framework.batch import internal_wake_jobs, wake_throttle
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
 from framework.cancellation import wait_for_call_inactive
+from framework.execution_contract import build_execution_part_id
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (

@@ -12,7 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import parse_database_url
-from framework.services.execution_contract import build_execution_part_id
+from framework.execution_contract import build_execution_part_id
 
 pytestmark = [
     pytest.mark.integration,

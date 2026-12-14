@@ -8,10 +8,10 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
+from framework.agents.catalog import get_active_agent_catalog_entry
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, TeamsBot, TeamsUserLink
 from framework.domain_errors import DomainOperationError
-from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.teams.models import TeamsBotSettings, TeamsBotView
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service

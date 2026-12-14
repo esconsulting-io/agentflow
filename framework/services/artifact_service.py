@@ -62,6 +62,7 @@ from framework.artifacts.specs import (
 )
 from framework.artifacts.summarizers import artifact_title, get_summarizer
 from framework.database.approval_artifact_store import list_pending_approval_artifacts
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactCatalogChangedError,
@@ -314,7 +315,7 @@ async def _validate_a2mdx_assets_for_content(
         return
     map_ids = a2mdx_map_artifact_references(source, data)
     if map_ids:
-        maps = await db.get_artifacts_by_ids(conversation_id, sorted(map_ids))
+        maps = await ArtifactReadStore(db).get_artifacts_by_ids(conversation_id, sorted(map_ids))
         if {str(item.id) for item in maps if item.artifact_type == "map"} != map_ids:
             raise ArtifactContentValidationError(
                 artifact_type,
@@ -652,7 +653,7 @@ async def _new_artifact_draft(conversation_id: str, artifact_type: str) -> Artif
 
 
 async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | None:
-    current = await db.get_artifact(artifact_id)
+    current = await ArtifactReadStore(db).get_artifact(artifact_id)
     if current is None or current.artifact_type in INTERNAL_ARTIFACT_TYPES:
         return current
     scope = _draft_write_scope(current.conversation_id)
@@ -662,7 +663,7 @@ async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | Non
         if current.draft.owner_call_id != scope.agent_call_id:
             raise ArtifactDraftAccessError(artifact_id)
         return current
-    revision = await db.get_artifact_draft_revision(artifact_id, scope.agent_call_id)
+    revision = await ArtifactReadStore(db).get_artifact_draft_revision(artifact_id, scope.agent_call_id)
     if revision is not None:
         return revision
     return await db.fork_artifact_draft_revision(
@@ -707,7 +708,7 @@ class ArtifactService:
         current: ArtifactData | None = None,
     ) -> tuple[Any, list[dict[str, Any]], ConversationMarkerData | None]:
         database = db or await get_database()
-        artifact = current or await database.get_artifact(artifact_id)
+        artifact = current or await ArtifactReadStore(database).get_artifact(artifact_id)
         if artifact is None:
             return not_found_result, [], None
         spec, summarizer = await _load_artifact_context_spec(database, artifact.artifact_type)
@@ -872,7 +873,7 @@ class ArtifactService:
         place of the published artifact it revises. Every other reader sees published artifacts only.
         """
         db = await get_database()
-        artifact = await db.get_artifact(artifact_id)
+        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if artifact is None:
             return None
         scope = current_artifact_authoring_scope()
@@ -880,7 +881,7 @@ class ArtifactService:
             owned = scope is not None and scope.agent_call_id == artifact.draft.owner_call_id
             return artifact if owned else None
         if scope is not None and scope.writes_drafts and scope.conversation_id == artifact.conversation_id:
-            revision = await db.get_artifact_draft_revision(artifact_id, scope.agent_call_id)
+            revision = await ArtifactReadStore(db).get_artifact_draft_revision(artifact_id, scope.agent_call_id)
             if revision is not None:
                 return revision
         return artifact
@@ -899,7 +900,7 @@ class ArtifactService:
         artifact_id: str, *, presenter: ArtifactAuthoringScope
     ) -> ArtifactData | None:
         db = await get_database()
-        artifact = await db.get_artifact(artifact_id)
+        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if artifact is None or artifact.conversation_id != presenter.conversation_id:
             return None
         artifact = artifact.model_copy(deep=True)
@@ -982,13 +983,13 @@ class ArtifactService:
     async def get_artifacts_by_conversation(conversation_id: str) -> list[ArtifactData]:
         """Get all artifacts for a conversation."""
         db = await get_database()
-        return await db.get_artifacts_by_conversation(conversation_id)
+        return await ArtifactReadStore(db).get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
     async def list_listed_conversation_artifacts(conversation_id: str, *, limit: int) -> list[ArtifactData]:
         """The first ``limit`` client-listed artifacts of a conversation in creation order; internal types excluded."""
         db = await get_database()
-        return await db.get_artifacts_by_conversation(
+        return await ArtifactReadStore(db).get_artifacts_by_conversation(
             conversation_id, exclude_artifact_types=sorted(INTERNAL_ARTIFACT_TYPES), limit=limit
         )
 
@@ -1002,7 +1003,8 @@ class ArtifactService:
             return []
         db = await get_database()
         artifacts_by_id = {
-            artifact.id: artifact for artifact in await db.get_artifacts_by_ids(conversation_id, artifact_ids)
+            artifact.id: artifact
+            for artifact in await ArtifactReadStore(db).get_artifacts_by_ids(conversation_id, artifact_ids)
         }
         descriptors: list[PresentedArtifactDescriptor] = []
         untitled_custom_types = sorted(
@@ -1046,7 +1048,7 @@ class ArtifactService:
     ) -> list[ArtifactData]:
         """Get artifacts filtered by type, optionally scoped to a conversation."""
         db = await get_database()
-        return await db.get_artifacts_by_type(artifact_type, conversation_id=conversation_id)
+        return await ArtifactReadStore(db).get_artifacts_by_type(artifact_type, conversation_id=conversation_id)
 
     @staticmethod
     async def list_artifacts_for_user(
@@ -1125,7 +1127,7 @@ class ArtifactService:
             Updated ArtifactData or None if artifact not found
         """
         db = await get_database()
-        current = await db.get_artifact(artifact_id)
+        current = await ArtifactReadStore(db).get_artifact(artifact_id)
         if current is None:
             return None
         return await db.update_artifact_state(
@@ -1241,7 +1243,7 @@ class ArtifactService:
     ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state only when selected current state values match."""
         db = await get_database()
-        current = await db.get_artifact(artifact_id)
+        current = await ArtifactReadStore(db).get_artifact(artifact_id)
         if current is None:
             return None, {}, False
         artifact, previous, updated = await db.update_artifact_state_if_matches(
@@ -1278,7 +1280,7 @@ class ArtifactService:
     ) -> tuple[ArtifactData | None, list[JsonObject], ConversationMarkerData | None]:
         """Update state and return its action events and review-marker projection."""
         db = await get_database()
-        artifact = await db.get_artifact(artifact_id)
+        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if not artifact or artifact.draft is not None:
             return None, [], None
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
@@ -1778,7 +1780,7 @@ class ArtifactService:
         Returns None when the artifact does not exist or is not accessible.
         """
         db = await get_database()
-        artifact = await db.get_artifact(artifact_id)
+        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if not artifact or artifact.draft is not None:
             return None
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
@@ -1916,7 +1918,7 @@ class ArtifactService:
         400/409.
         """
         db = await get_database()
-        artifact = await db.get_artifact(artifact_id)
+        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if not artifact or artifact.draft is not None:
             return None
         has_access = await db.verify_artifact_mutation_access(

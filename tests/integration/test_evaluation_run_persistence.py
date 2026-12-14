@@ -97,7 +97,7 @@ from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import ServiceRegistry, evaluation_run_service, outbox_service
+from framework.services import evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
@@ -108,6 +108,7 @@ from framework.services.evaluation_run_service import (
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils import redis_pool
+from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan

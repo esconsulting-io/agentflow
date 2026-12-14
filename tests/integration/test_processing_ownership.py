@@ -869,8 +869,8 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.execution_contract import build_execution_response_part_id
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_contract import build_execution_response_part_id
     from framework.services.execution_service import ExecutionService
     from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
     from framework.services.outbox_handlers import register_default_outbox_handlers
@@ -1244,9 +1244,9 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
     from framework.execution.root_turn_authority import bind_root_turn
     from framework.execution.runtime_context import RuntimeContext
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.models.agent_models import AgentConfig
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.services.execution_service import ExecutionService
     from framework.tools.runtime_context import ToolRuntimeSnapshot
 

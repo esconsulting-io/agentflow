@@ -17,7 +17,8 @@ from framework.context.tool_context import get_auth_principal, get_knowledge_bas
 from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.exceptions import ToolError
 from framework.execution.request_preparation import load_run_memory_capabilities
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
+from framework.execution.tool_runtime import build_tool_runtime_context
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetadata, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES
 from framework.security.redaction import redact_text
@@ -26,7 +27,6 @@ from framework.services.tool_service import ToolService
 from framework.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 

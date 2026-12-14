@@ -10,17 +10,17 @@ import pytest
 import sqlalchemy as sa
 
 from framework.budget import funder_runtime
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ensure_budget_policy_in_session
-from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
-from framework.extensions.budget_context import (
+from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
+from framework.budget.funder_delivery import fence_from_row
+from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.policy_store import ensure_budget_policy_in_session
+from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from tests.integration.test_funder_recovery import enroll, recovery_stack
 

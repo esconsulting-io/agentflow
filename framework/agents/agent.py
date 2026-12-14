@@ -24,6 +24,7 @@ from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     LLM_STREAM_RETRY_MAX_TOTAL,
 )
+from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import history_rebuilder
 from framework.agents._models import (
@@ -62,7 +63,6 @@ from framework.agents.hydration_retention import (
     evict_tool_results_for_compaction,
 )
 from framework.agents.latency_stages import build_latency_stage_summary_ms
-from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
@@ -124,6 +124,12 @@ from framework.execution.root_turn_authority import (
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
+    ExecutionType,
+    is_execution_request_part_type,
+    terminal_outcome_from_metadata,
+)
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -157,6 +163,7 @@ from framework.llm.litellm_service import (
     reasoning_replay_scope,
 )
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.llm.model_registry import (
     normalize_supported_model_id,
     supports_vision,
@@ -182,7 +189,6 @@ from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
     USER_TURN_STARTED_AT_KEY,
-    ExecutionType,
     MessageRole,
 )
 from framework.models.executable import (
@@ -208,7 +214,6 @@ from framework.observability.llmobs import (
 )
 from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_text
-from framework.services.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
 from framework.services.artifact_service import (
     ArtifactPresentationContractError,
@@ -222,11 +227,6 @@ from framework.services.child_notice_receipts import (
     record_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_BLOCKED,
-    is_execution_request_part_type,
-    terminal_outcome_from_metadata,
-)
 from framework.services.execution_service import ExecutionService
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_handler_names import (
@@ -1025,7 +1025,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         previous_agent_name = get_agent_name()
         self._bind_agent_context()
         try:
-            from framework.services.run_tool_catalog import run_tool_names
+            from framework.tools.run_tool_catalog import run_tool_names
 
             required_run_tools = run_tool_names(kwargs.get("request_context"))
             agent = (
@@ -1122,8 +1122,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             return self
         from copy import copy
 
-        from framework.services.run_tool_catalog import load_run_tool_catalog
         from framework.tools.registry import tool_registry
+        from framework.tools.run_tool_catalog import load_run_tool_catalog
 
         agent = copy(self)
         agent.tool_manager = self.tool_manager.fork()
@@ -1472,7 +1472,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
         else:
             tools = self.tool_definitions
-        from framework.services.run_tool_catalog import run_tool_names
+        from framework.tools.run_tool_catalog import run_tool_names
 
         forked = self._run_tool_candidates is not None
         candidates = self._run_tool_candidates or {}

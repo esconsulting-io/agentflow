@@ -18,6 +18,11 @@ from framework.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
+from framework.budget.contributions import (
+    get_budget_policy_template_default,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
+)
 from framework.extensions import (
     BudgetReportingEntitlement,
     register_budget_guardrail_identity_contributor,
@@ -25,11 +30,6 @@ from framework.extensions import (
     register_budget_primary_context_provider,
     register_budget_reporting_entitlement_provider,
     register_budget_reporting_subject_label_provider,
-)
-from framework.extensions.budget_context import (
-    get_budget_policy_template_default,
-    restore_budget_contributions,
-    snapshot_budget_contributions,
 )
 from framework.extensions.contributions import ExtensionContributionError
 from framework.plugins.contracts import AuthPrincipal, ScopeRef

@@ -14,9 +14,9 @@ from framework.agents.trace_phases import TracePhase, completed_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution_contract import ExecutionType
 from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
-from framework.models.enums import ExecutionType
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,

@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.database.wiki_store import WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalStatus
 from framework.wiki import WikiPageConflict, WikiPageExists, WikiPageNotFound, get_wiki_page
@@ -386,7 +387,7 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
     # The locked DB boundary also refuses an expired version after an earlier successful service read.
     async with tenant_context(tenant.name):
         db = await get_database()
-        assert await db.restore_wiki_page_version(
+        assert await WikiStore(db).restore_wiki_page_version(
             tenant.user_id, expired["id"], scope_partition_key=None, expected_updated_at=None
         ) == ("version_not_found", None)
     assert await tenant.page("notes/old.md") is None

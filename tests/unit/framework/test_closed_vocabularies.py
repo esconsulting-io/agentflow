@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from framework.connections.store import ConnectionOwnerKind
 from framework.database import closed_vocabularies as vocab
 from framework.database.migration_models import Base
+from framework.execution_contract import ExecutionType
 from framework.identity.principal import PrincipalKind
-from framework.models.enums import ExecutionType
 from framework.plugins.contracts import PrincipalType
 from framework.plugins.registry import SCOPED_RESOURCE_STRATEGIES
 

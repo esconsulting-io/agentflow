@@ -18,13 +18,13 @@ from sqlalchemy import text
 
 from framework.agents import history_rebuilder
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.message_seq import strip_seq_keys
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.llm.litellm_service import _strip_internal_message_keys
+from framework.llm.message_seq import strip_seq_keys
 from framework.models.enums import MessageRole, normalize_role
 from framework.models.executable import ExecutionContext
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships

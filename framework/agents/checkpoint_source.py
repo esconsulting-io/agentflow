@@ -24,10 +24,10 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.history_rebuilder import rebuild_in_session
 from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import json_values_equal
 from framework.citations.egress import expand_owned_citation_messages
 from framework.database._root_memory_checkpoint_source import is_message_list, match_summary_source_messages
+from framework.llm.message_seq import strip_seq_keys
 from framework.services.conversation_service import ConversationService
 
 _CURSOR = text("SELECT extra_metadata, structural_version, append_seq FROM conversations WHERE id = :conversation_id")

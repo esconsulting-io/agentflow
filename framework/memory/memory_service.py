@@ -24,6 +24,7 @@ from framework.memory.embedding import embed_memory_contents, embed_memory_query
 from framework.memory.listing import MemoryListPosition
 from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
+from framework.memory.store import MemoryStore
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_aware
@@ -40,6 +41,10 @@ MEMORY_SCOPES: frozenset[str] = frozenset(get_args(Scope))
 MAX_MEMORY_CONTENT_CHARS = 4000
 MAX_MEMORY_QUERY_CHARS = 500
 MAX_MEMORY_OPERATIONS = 20
+
+
+async def get_memory_store() -> MemoryStore:
+    return MemoryStore(await get_database())
 
 
 def validate_memory_expiry(value: str, *, field_name: str = "valid_until") -> datetime:
@@ -242,9 +247,9 @@ async def create_memory(
     stored_valid_until = as_utc_aware(valid_until) if valid_until is not None else None
     if checked_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
-    db = await get_database()
+    store = await get_memory_store()
     content_embedding, embedding_model = await _embed_archival_content(content, checked_kind)
-    result = await db.create_memory(
+    result = await store.create_memory(
         user_id,
         checked_scope,
         agent_id,
@@ -283,13 +288,13 @@ async def update_memory(
     if expected_updated_at is not None:
         expected_updated_at = as_utc_aware(expected_updated_at)
     stored_valid_until = as_utc_aware(valid_until) if valid_until is not None else None
-    db = await get_database()
+    store = await get_memory_store()
     partition_kwargs = _resolved_partition_kwargs(partition)
     if content is not None and checked_kind is not None and expected_updated_at is None and not enforce_agent_scope:
         # A full replacement with no version or ownership fence never reads the row first.
         final_content, final_kind = content, checked_kind
     else:
-        existing = await db.get_memory(user_id, checked_memory_id, **partition_kwargs)
+        existing = await store.get_memory(user_id, checked_memory_id, **partition_kwargs)
         if existing is None:
             return None
         if enforce_agent_scope and existing.scope == "agent" and existing.agent_id != requesting_agent_id:
@@ -310,7 +315,7 @@ async def update_memory(
         if content is not None or checked_kind is not None
         else (None, None)
     )
-    result = await db.update_memory(
+    result = await store.update_memory(
         user_id,
         checked_memory_id,
         content=content,
@@ -341,8 +346,8 @@ async def delete_memory(
 ) -> MemoryData | None:
     """Delete one memory row and its embedding; return it as it was, or None when no row matched."""
     checked_memory_id = validate_memory_id(memory_id)
-    db = await get_database()
-    deleted = await db.delete_memory(
+    store = await get_memory_store()
+    deleted = await store.delete_memory(
         user_id,
         checked_memory_id,
         requesting_agent_id=requesting_agent_id,
@@ -362,8 +367,8 @@ async def get_memory(
 ) -> MemoryData | None:
     """Return one memory row, or None when no row matches."""
     checked_memory_id = validate_memory_id(memory_id)
-    db = await get_database()
-    return await db.get_memory(user_id, checked_memory_id, **_resolved_partition_kwargs(partition))
+    store = await get_memory_store()
+    return await store.get_memory(user_id, checked_memory_id, **_resolved_partition_kwargs(partition))
 
 
 def _resolve_list_filters(
@@ -394,9 +399,9 @@ async def list_memories(
 ) -> list[MemoryData]:
     """List memories, expired archival rows included, under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
-    db = await get_database()
-    async with prompt_database_read(db):
-        return await db.list_memories(
+    store = await get_memory_store()
+    async with prompt_database_read(store.db):
+        return await store.list_memories(
             user_id,
             scope=db_scope,
             agent_id=agent_id,
@@ -417,8 +422,8 @@ async def count_memories(
 ) -> int:
     """Count memories, expired archival rows included, under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
-    db = await get_database()
-    return await db.count_memories(
+    store = await get_memory_store()
+    return await store.count_memories(
         user_id,
         scope=db_scope,
         agent_id=agent_id,
@@ -450,9 +455,9 @@ async def list_prompt_core_memories(
     if not include_user_core and not (include_agent_core and agent_id):
         return []
     partition_kwargs = _resolved_partition_kwargs(partition)
-    db = await get_database()
-    async with prompt_database_read(db):
-        return await db.list_prompt_core_memories(
+    store = await get_memory_store()
+    async with prompt_database_read(store.db):
+        return await store.list_prompt_core_memories(
             user_id,
             agent_id=agent_id,
             include_user_core=include_user_core,
@@ -478,8 +483,8 @@ async def select_archival_candidates(
     of every archival row the user owns.
     """
     checked_scope = _validate_scope(scope, agent_id)
-    db = await get_database()
-    return await db.select_archival_candidates(
+    store = await get_memory_store()
+    return await store.select_archival_candidates(
         user_id,
         scope=checked_scope,
         agent_id=agent_id,
@@ -517,9 +522,9 @@ async def apply_memory_operations(
             raise ValueError(f"duplicate memory operation for id {operation.id}")
         touched_ids.add(operation.id)
 
-    db = await get_database()
+    store = await get_memory_store()
     partition_kwargs = _resolved_partition_kwargs(partition)
-    existing_rows = await db.get_memories(user_id, sorted(touched_ids), **partition_kwargs) if touched_ids else []
+    existing_rows = await store.get_memories(user_id, sorted(touched_ids), **partition_kwargs) if touched_ids else []
     existing_by_id = {memory.id: memory for memory in existing_rows}
 
     # Validate every target against the single bulk-loaded snapshot and collect
@@ -589,7 +594,7 @@ async def apply_memory_operations(
             await record_maintenance_application_in_session(session, claim, outcome="updated")
 
         on_applied = record_application
-    result = await db.apply_memory_operations(user_id, mutations, on_applied=on_applied, **partition_kwargs)
+    result = await store.apply_memory_operations(user_id, mutations, on_applied=on_applied, **partition_kwargs)
     invalidate_user_prompt_block_cache(user_id=user_id)
     for rejected in result.rejected:
         operation = operations[rejected.operation_index]
@@ -627,9 +632,9 @@ async def recall_archival_matches(
     floor never discards a strong keyword-only hit. The returned ``score`` is the
     fused score in the hybrid path and 1.0 in the empty-query listing.
     """
-    db = await get_database()
+    store = await get_memory_store()
     partition_kwargs = _resolved_partition_kwargs(partition)
-    if not await db.has_recallable_archival_memories(user_id, agent_id=agent_id, **partition_kwargs):
+    if not await store.has_recallable_archival_memories(user_id, agent_id=agent_id, **partition_kwargs):
         return None
     search_text = query.strip()
     query_embedding: list[float] | None = None
@@ -647,7 +652,7 @@ async def recall_archival_matches(
                 data={"error_type": type(exc).__name__, "message": redact_text(str(exc))},
             )
             raise MemorySearchUnavailable(f"the memory embedding provider failed ({type(exc).__name__})") from exc
-    return await db.recall_archival_memories(
+    return await store.recall_archival_memories(
         user_id,
         search_text,
         agent_id=agent_id,
@@ -667,8 +672,8 @@ async def recall_core_matches(
     partition: MemoryScopePartition | None = None,
 ) -> CoreRecall:
     """Core memories (user scope plus optional agent scope) that keyword-match ``query``; all of them when empty."""
-    db = await get_database()
-    return await db.recall_core_memories(user_id, query, agent_id=agent_id, **_resolved_partition_kwargs(partition))
+    store = await get_memory_store()
+    return await store.recall_core_memories(user_id, query, agent_id=agent_id, **_resolved_partition_kwargs(partition))
 
 
 async def list_recallable_memories(
@@ -680,7 +685,7 @@ async def list_recallable_memories(
     partition: MemoryScopePartition | None = None,
 ) -> MemoryListingPage:
     """One bounded, live page across all active memories this agent can recall for its user, after ``after``."""
-    db = await get_database()
-    return await db.list_recallable_memories(
+    store = await get_memory_store()
+    return await store.list_recallable_memories(
         user_id, agent_id=agent_id, limit=limit, after=after, **_resolved_partition_kwargs(partition)
     )

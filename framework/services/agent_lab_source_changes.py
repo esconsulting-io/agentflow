@@ -17,6 +17,7 @@ from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
@@ -27,7 +28,9 @@ from framework.database.migration_models import (
     SkillModel,
 )
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
+from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import ASSIGNMENT_COLUMNS
+from framework.execution_contract import ExecutionType
 from framework.guardrails.catalog import (
     GuardrailInstanceSettings,
     GuardrailNotFoundError,
@@ -52,7 +55,6 @@ from framework.models.agent_lab_source_change import (
 )
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
-from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import (
     SOURCE_CHANGE_EVIDENCE,
     AgentLabPromotionEvidence,
@@ -68,7 +70,6 @@ from framework.services.agent_resource_tool_requirements import (
     lock_catalog_resource_assignments,
 )
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.services.evaluation_config_integrity import (
     capture_configuration,
     person_assignment_config,
@@ -638,7 +639,7 @@ async def apply_source_change(
             snapshots = prompt_block_snapshots(catalog, block_ids)
             if block_mutations or block_ids != before.block_ids:
                 mutated_names = {mutation["block_id"] for mutation in block_mutations}
-                await db.seed_agent_prompt_snapshot_in_session(
+                await PromptStore(db).seed_agent_prompt_snapshot_in_session(
                     write_session,
                     agent_id=agent_id,
                     block_ids=block_ids,
@@ -736,7 +737,7 @@ async def _restore_prompts(
     previous_by_name = {block.block_id: block for block in after.owned_prompt_blocks}
     restoring_blocks = [block for block in before.owned_prompt_blocks if previous_by_name.get(block.block_id) != block]
     snapshots = [cast(Any, block.model_dump(exclude={"available"}, exclude_none=False)) for block in restoring_blocks]
-    await db.seed_agent_prompt_snapshot_in_session(
+    await PromptStore(db).seed_agent_prompt_snapshot_in_session(
         write_session,
         agent_id=agent_id,
         block_ids=before.block_ids,

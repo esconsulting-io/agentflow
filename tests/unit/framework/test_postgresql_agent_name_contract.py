@@ -9,6 +9,7 @@ from framework.database._postgresql_helpers import (
     _validate_positive_query_limit,
 )
 from framework.database.base import DatabaseConfig
+from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.database.postgresql import PostgreSQLDatabase
 
 
@@ -36,5 +37,7 @@ def test_execution_metric_method_remains_bound_after_split() -> None:
         )
     )
 
-    assert not isinstance(PostgreSQLDatabase.__dict__["create_execution_metric"], staticmethod)
-    assert db.create_execution_metric.__self__ is db
+    store = ExecutionMetricStore(db)
+    assert store.db is db
+    assert not isinstance(ExecutionMetricStore.__dict__["create_execution_metric"], staticmethod)
+    assert store.create_execution_metric.__self__ is store

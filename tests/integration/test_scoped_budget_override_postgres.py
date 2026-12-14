@@ -11,14 +11,14 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.budget.context import BudgetSubject
-from framework.database.connection import tenant_context
-from framework.extensions.budget_context import (
+from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
+from framework.database.connection import tenant_context
 from framework.services.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,

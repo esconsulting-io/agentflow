@@ -866,7 +866,7 @@ async def test_shortened_authored_summary_pages_its_own_saved_view(notes, monkey
     import json
 
     from framework.agents.history_rebuilder import format_tool_response_content
-    from framework.models.enums import CACHED_TOOL_RESULT_KEY
+    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
     from framework.tools import result_bounding
     from framework.tools.result_serialization import tool_result_to_json_string
 

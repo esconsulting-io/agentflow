@@ -37,15 +37,15 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services import ServiceRegistry, executable_approval
+from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.argument_locks import (
     ModelArgumentUnavailableError,
@@ -53,6 +53,7 @@ from framework.tools.argument_locks import (
     resolve_chat_model_argument,
 )
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.internal_proxy import configure_test_internal_proxy

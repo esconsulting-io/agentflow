@@ -72,12 +72,12 @@ from framework.memory.memory_service import (
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
-from framework.services.service_registry import ServiceRegistry
 from framework.services.settings_service import SettingsService
 from framework.services.tenant_llm_service import resolve_task_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.redis_pool import get_shared_redis
+from framework.utils.service_registry import ServiceRegistry
 from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
 logger = get_logger()

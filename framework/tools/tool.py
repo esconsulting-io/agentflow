@@ -48,12 +48,17 @@ from framework.exceptions import (
 )
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.tool_concurrency import tool_operation_slot
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    ExecutionType,
+)
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
-from framework.models.enums import ExecutionType
 from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -72,11 +77,6 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
-)
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_APPROVAL_DENIED,
-    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.skills.validation import validate_required_skill_names
 from framework.tools.argument_locks import (

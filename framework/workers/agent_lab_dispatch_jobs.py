@@ -6,6 +6,7 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobOwnership,
     JobMetadata,
@@ -13,13 +14,17 @@ from framework.batch.job_store import (
     create_job_in_session,
     parse_job_metadata,
 )
-from framework.database.base import ConversationGrantData
+from framework.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
+from framework.database.base import ConversationData, ConversationGrantData
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 from framework.workers.batch_capacity import (
@@ -178,6 +183,69 @@ async def claim_lane_in_session(
     except BaseException:
         capacity.release()
         raise
+
+
+async def commit_agent_lab_recommendation_approval(
+    *,
+    session_id: str,
+    owner_user_id: str,
+    agent_id: str,
+    child_id: str,
+    child_title: str,
+    child_origin_id: str,
+    child_metadata: JsonObject,
+    session_metadata: JsonObject,
+    expected_agent_lab_metadata: JsonObject,
+    message_id: str,
+    message_responses: list[JsonObject],
+    lane_dispatch: JobMetadata | None = None,
+    request_claims: list[RequestLaneClaim] | None = None,
+) -> tuple[ConversationData, ConversationData] | None:
+    """Commit the approval, lane grant, durable job and optional request claim atomically."""
+    db = await get_database()
+    now = utc_now_aware()
+    async with write_scope(db, None) as session:
+        saved = await save_recommendation_approval(
+            session,
+            session_id=session_id,
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            child_id=child_id,
+            child_title=child_title,
+            child_origin_id=child_origin_id,
+            child_metadata=child_metadata,
+            session_metadata=session_metadata,
+            expected_agent_lab_metadata=expected_agent_lab_metadata,
+            message_id=message_id,
+            message_responses=message_responses,
+            now=now,
+        )
+        if not saved:
+            return None
+        if lane_dispatch is not None:
+            config = lane_dispatch.config
+            if config is None or not isinstance(config.get("requested_by_user_id"), str):
+                raise ValueError("Lab approval dispatch requires its actual actor")
+            actor = config["requested_by_user_id"]
+            if actor != owner_user_id:
+                grant_lane_editor(session, child_id, actor, now)
+            if lane_dispatch.idempotency_key is None:
+                raise ValueError("Lab approval dispatch requires its durable identity")
+            await job_store.create_job_in_session(
+                session, job_id=lane_dispatch.idempotency_key, user_id=actor, items=[], metadata=lane_dispatch
+            )
+            if request_claims is not None:
+                await claim_lane_in_session(
+                    session, job_id=lane_dispatch.idempotency_key, request_claims=request_claims
+                )
+
+    await notify_conversation_stream_changed(session_id)
+    await notify_conversation_stream_changed(child_id)
+    parent_data = await db.get_conversation(session_id)
+    child_data = await db.get_conversation(child_id)
+    if parent_data is None or child_data is None:
+        raise RuntimeError("Agent Lab approval committed but its conversation could not be reloaded")
+    return parent_data, child_data
 
 
 class LabLaneJobProcessor(Protocol):

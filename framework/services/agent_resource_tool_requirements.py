@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.domain_errors import DomainOperationError
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (

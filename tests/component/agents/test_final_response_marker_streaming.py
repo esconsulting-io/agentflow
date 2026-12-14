@@ -5,7 +5,7 @@ import pytest
 from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType
-from framework.services import ServiceRegistry
+from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 
 pytestmark = [

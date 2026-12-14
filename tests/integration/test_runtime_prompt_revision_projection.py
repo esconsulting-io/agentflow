@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import PromptBlock
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from framework.prompts import db_blocks
 
 
@@ -45,8 +46,8 @@ async def test_runtime_prompt_reads_omit_history_preserving_current_body(
         assert len(statements) == 2
         assert all("prompt_blocks.previous" not in statement.split("FROM")[0] for statement in statements)
         assert db.engine.pool.checkedout() == 0
-        detail = await db.get_prompt_block(name)
-        listed = next(row for row in await db.list_prompt_blocks() if row.name == name)
+        detail = await PromptStore(db).get_prompt_block(name)
+        listed = next(row for row in await PromptStore(db).list_prompt_blocks() if row.name == name)
         assert detail is not None
         assert detail.body == listed.body == body
         assert detail.previous == listed.previous == previous

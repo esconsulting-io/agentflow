@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
-from framework.models.enums import ExecutionType
+from framework.execution_contract import ExecutionType
 from framework.models.system_prompt_provenance import prompt_sha256
 from framework.prompts import PromptBuilder
 from framework.prompts.block_registry import prompt_block_registry, static_block

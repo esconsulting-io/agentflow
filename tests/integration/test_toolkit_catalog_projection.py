@@ -14,7 +14,8 @@ from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services import customer_toolkit_service as service, tool_service
+from framework.services import tool_service
+from framework.tools import customer_toolkit_service as service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

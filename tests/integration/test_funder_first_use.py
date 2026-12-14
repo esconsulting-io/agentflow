@@ -130,6 +130,11 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
     from alembic.operations import Operations
 
     from framework.budget import funder_first_use
+    from framework.budget.contributions import (
+        register_budget_policy_template_default,
+        restore_budget_contributions,
+        snapshot_budget_contributions,
+    )
     from framework.budget.funder_authority import FunderFence
     from framework.budget.identity import TenantShardIdentity
     from framework.budget.policy import BudgetPolicyDocument
@@ -139,11 +144,6 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
         BudgetPolicyNotProvisionedError,
         append_budget_policy_version_in_session,
         get_active_budget_policy_in_session,
-    )
-    from framework.extensions.budget_context import (
-        register_budget_policy_template_default,
-        restore_budget_contributions,
-        snapshot_budget_contributions,
     )
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")

@@ -29,6 +29,7 @@ import pytest
 
 from framework.billing import provider_usage_pricing
 from framework.billing.errors import ProviderCostReceiptMissingError
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     REASONING_PROVENANCE_KEY,
@@ -48,7 +49,7 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
     background_reasoning_for_model,
 )
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
+from framework.models.enums import USER_TURN_STARTED_AT_KEY
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
@@ -414,7 +415,8 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     from framework.llm.batch_service import BatchLLMService
     from framework.llm.provider_model_access import ProviderModelAccess
     from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
-    from framework.services import ServiceRegistry, tenant_llm_service
+    from framework.services import tenant_llm_service
+    from framework.utils.service_registry import ServiceRegistry
 
     checked_model, replacement_model = "openai/gpt-5.4-mini", "openai/gpt-5.4"
     policy = tenant_llm_service.TenantModelPolicy(

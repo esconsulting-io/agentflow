@@ -21,8 +21,8 @@ from framework.memory.maintenance_progress import OutcomeRecorder, WikiCurationO
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
 from framework.services import tenant_llm_service
-from framework.services.service_registry import ServiceRegistry
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
+from framework.utils.service_registry import ServiceRegistry
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,

@@ -9,6 +9,7 @@ import sqlalchemy as sa
 import app.endpoints.prompt_blocks as endpoint
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -28,7 +29,7 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
             statements.append(statement)
 
     try:
-        await db.create_prompt_block(
+        await PromptStore(db).create_prompt_block(
             name=name,
             description="Catalog guidance",
             message="system",
@@ -68,8 +69,8 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
         assert len(statements) == 1
         assert "prompt_blocks.body" not in statements[0].split("FROM")[0]
         statements.clear()
-        detail = await db.get_prompt_block(name)
-        runtime = next(block for block in await db.list_prompt_blocks() if block.name == name)
+        detail = await PromptStore(db).get_prompt_block(name)
+        runtime = next(block for block in await PromptStore(db).list_prompt_blocks() if block.name == name)
         assert detail is not None and detail.body == runtime.body == body
         assert detail.previous == runtime.previous == previous
     finally:

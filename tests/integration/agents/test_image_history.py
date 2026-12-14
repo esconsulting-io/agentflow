@@ -44,7 +44,6 @@ from framework.agents.conversation_memory import (
     conversation_summary_message,
 )
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.message_seq import strip_seq_keys
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, set_current_tenant
@@ -55,6 +54,7 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
+from framework.llm.message_seq import strip_seq_keys
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -70,9 +70,9 @@ from framework.services import llm_request_snapshot_service
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
 from framework.services.s3_service import get_s3_service
-from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.service_registry import ServiceRegistry
 from framework.vision import attachment_images, file_views
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import resolve_attachment_images

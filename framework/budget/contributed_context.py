@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
-from framework.budget.funder_authority import usd_units
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import registered_budget_policy_default
-from framework.budget.providers import tenant_budget_context
-from framework.extensions.budget_context import (
+from framework.budget.contributions import (
     BudgetReportingEntitlement,
     ScopedBudgetFundingDefinition,
     get_budget_guardrail_identity_contributor,
@@ -18,7 +14,11 @@ from framework.extensions.budget_context import (
     get_scoped_budget_definition_validator,
     get_scoped_budget_funding_resolver,
 )
-from framework.extensions.contributions import ExtensionContributionError
+from framework.budget.funder_authority import usd_units
+from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.policy_store import registered_budget_policy_default
+from framework.budget.providers import tenant_budget_context
+from framework.exceptions import ExtensionContributionError
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
 
 

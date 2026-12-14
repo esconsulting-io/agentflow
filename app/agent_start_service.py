@@ -82,6 +82,9 @@ from app.middleware.auth0_middleware import (
 )
 from app.sse_admission import acquire_sse_slot_or_503
 from config.settings import settings as config_settings
+from framework.agent_chat_error_classifier import (
+    enrich_error_info,
+)
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
@@ -139,6 +142,7 @@ from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
+from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.logging import runtime_events
@@ -146,9 +150,6 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.memory_policy import effective_memory_policy
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
-from framework.services.agent_chat_error_classifier import (
-    enrich_error_info,
-)
 from framework.services.agent_lab_conversations import is_agent_lab_candidate_conversation
 from framework.services.budget_warning_service import (
     BudgetWarningPreflight,
@@ -166,7 +167,6 @@ from framework.services.conversation_title_generation import (
     log_title_generation_error,
     refresh_title_background,
 )
-from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease

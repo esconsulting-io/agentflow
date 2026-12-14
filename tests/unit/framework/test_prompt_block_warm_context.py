@@ -148,6 +148,7 @@ async def test_load_db_prompt_blocks_loads_canonical_rows_and_filters_locally(mo
         return _FakeDB()
 
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
+    monkeypatch.setattr(db_blocks, "PromptStore", lambda db: db)
 
     rows = await db_blocks.load_db_prompt_blocks(
         "Agent",
@@ -174,6 +175,7 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
         return _FakeDB()
 
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
+    monkeypatch.setattr(db_blocks, "PromptStore", lambda db: db)
 
     rows = await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)
 
@@ -186,6 +188,7 @@ async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
+    monkeypatch.setattr(db_blocks, "PromptStore", lambda db: db)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
         await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)

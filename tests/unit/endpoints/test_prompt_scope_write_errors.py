@@ -12,8 +12,8 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_assignment_routes, agents, prompt_blocks, prompts
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -51,6 +51,7 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         get_agent=AsyncMock(return_value=SimpleNamespace(name="Guard", is_active=True, created_by_user_id=None)),
     )
     monkeypatch.setattr(prompt_blocks, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_blocks, "PromptStore", lambda db: db)
     monkeypatch.setattr(prompt_blocks, "record_catalog_mutation", followup)
     monkeypatch.setattr(prompt_blocks, "invalidate_prompt_block_cache", Mock())
     service = SimpleNamespace(

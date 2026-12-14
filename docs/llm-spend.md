@@ -28,7 +28,7 @@ over the ledger.
 | `persistence_outbox_llm_usage.usage_total_cost_usd` | in-flight copy | the usage outbox writer, before the ledger row lands | the pending-spend half of `conversation_info_service` | none needed: a row counts only while its `usage_event_key` has no ledger row |
 | `usage_summary_daily`, `usage_summary_hourly` | reporting projection | the reporting worker (`framework/billing/usage_summary.py`) | usage pages (`app/endpoints/usage.py`) | `scripts/backfill_usage_summary.py` replays the ledger per day/hour |
 | `conversations.total_cost_usd` | cache | `AFTER INSERT` trigger `llm_usage_events_conversation_cost` (revision 0164) | no request path today: the chat header recomputes from the ledger (`conversation_info_service`) | query below |
-| `execution_metrics.total_cost` | per-execution metric | `ExecutionService.log_execution_metrics`, from the in-process sum of the execution's LLM call costs | `get_metrics_summary` | not reconciled with the ledger; use the ledger for money |
+| `execution_metrics.total_cost` | per-execution metric | `ExecutionService.log_execution_metrics`, from the in-process sum of the execution's LLM call costs | `ExecutionService.get_conversation_metrics` | not reconciled with the ledger; use the ledger for money |
 
 `tenant_month_spend`, a trigger-maintained month-to-date counter added by revision 0208 for the per-call budget
 preflight, was dropped by revision 0472 once that preflight moved to the funder authority and nothing read it.

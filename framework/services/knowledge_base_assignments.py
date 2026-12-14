@@ -9,7 +9,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.context.tool_context import get_auth_principal, get_knowledge_bases
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
 from framework.identity.authorization import principal_can_administer_agent_resources

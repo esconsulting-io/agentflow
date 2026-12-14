@@ -13,8 +13,8 @@ from framework.agents.conversation_memory import (
     build_memory_checkpoint_fingerprint,
     checkpoint_extends_incrementally,
 )
-from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
+from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import (
     ReasoningConfig,
     background_reasoning_for_model,

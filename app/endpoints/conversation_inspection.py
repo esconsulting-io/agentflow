@@ -40,6 +40,7 @@ from framework.context_usage import (
 )
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 from framework.database.connection import get_database
+from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
@@ -231,7 +232,7 @@ async def get_conversation_context_usage_detail(
         )
 
     db = await get_database()
-    metrics = await db.get_execution_metrics(call_id)
+    metrics = await ExecutionMetricStore(db).get_execution_metrics(call_id)
     metric = next((item for item in metrics if item.conversation_id == conversation_id), None)
     if metric is None:
         raise ApiError(

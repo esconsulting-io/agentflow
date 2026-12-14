@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.message_seq import without_input_seq
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
@@ -20,6 +19,7 @@ from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.llm.message_seq import without_input_seq
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
 from framework.security.redaction import error_payload_from_exception

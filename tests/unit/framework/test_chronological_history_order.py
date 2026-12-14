@@ -11,7 +11,7 @@ clusters.
 import types
 
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
-from framework.agents.message_seq import SEQ_KEY
+from framework.llm.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 

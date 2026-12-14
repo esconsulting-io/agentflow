@@ -11,9 +11,6 @@ Availability bindings can narrow access; they never transfer ownership.
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from pydantic import ValidationError
-
-from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 
 
@@ -62,56 +59,3 @@ def catalog_owner_path(selected_path: tuple[ScopeRef, ...]) -> tuple[ScopeRef, .
     owned by its leaf.
     """
     return selected_path if len(selected_path) > 1 else ()
-
-
-def _catalog_principal(principal: AuthenticatedPrincipal | None) -> AuthenticatedPrincipal | None:
-    if principal is not None:
-        return principal
-    # Identity initialization imports artifact JSON contracts. Execution context
-    # is therefore resolved at lookup time, after that import graph is complete.
-    from framework.context.tool_context import get_auth_principal  # noqa: PLC0415  # LAYER-1: cycle with tool_context
-
-    return get_auth_principal()
-
-
-def selected_catalog_scope(principal: AuthenticatedPrincipal | None = None) -> tuple[ScopeRef, ...]:
-    principal = _catalog_principal(principal)
-    if principal is None:
-        return ()
-    path = scope_refs_from_runtime_path(principal.runtime_scope_path)
-    if path and principal.runtime_provider != path[0].provider:
-        return ()
-    return path
-
-
-def catalog_creation_owner(principal: AuthenticatedPrincipal | None = None) -> dict[str, str] | None:
-    """The stored ``owner_scope`` of a definition ``principal`` creates; a carried but invalid scope path is refused."""
-    principal = _catalog_principal(principal)
-    path = selected_catalog_scope(principal)
-    if principal is not None and principal.runtime_scope_path and not path:
-        raise ValueError("Creation requires a valid verified scope path")
-    owner_path = catalog_owner_path(path)
-    return owner_path[-1].model_dump() if owner_path else None
-
-
-def catalog_owner_ref(owner: object) -> ScopeRef | None:
-    return ScopeRef.model_validate(owner) if owner is not None else None
-
-
-def can_read_catalog_owner(owner: object, principal: AuthenticatedPrincipal | None = None) -> bool:
-    try:
-        ref = catalog_owner_ref(owner)
-    except ValidationError:
-        return False
-    return owner_is_readable(ref, selected_catalog_scope(principal))
-
-
-def can_manage_catalog_owner(owner: object, principal: AuthenticatedPrincipal | None = None) -> bool:
-    principal = _catalog_principal(principal)
-    path = selected_catalog_scope(principal)
-    if principal is not None and principal.runtime_scope_path and not path:
-        return False
-    try:
-        return owner_is_manageable(catalog_owner_ref(owner), path)
-    except ValidationError:
-        return False

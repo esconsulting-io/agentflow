@@ -48,10 +48,15 @@ from framework.cancellation import (
 )
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.conversation_part_statuses import read_part_statuses
 from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    is_execution_request_part_type,
+)
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.models.approval_models import ApprovalRequest
@@ -63,10 +68,6 @@ from framework.services.agent_chat_runtime import conversation_interaction_marke
 from framework.services.approval_manager import get_approval_manager
 from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_USER_STOPPED,
-    is_execution_request_part_type,
-)
 from framework.services.execution_service import ExecutionService
 from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
@@ -690,7 +691,7 @@ async def _single_conversation_parts_of_call(call_id: str) -> list[ConversationP
     to whichever row sorts first.
     """
     db = await get_database()
-    parts = await db.get_parts_by_call_id(call_id)
+    parts = await ConversationCallStore(db).get_parts_by_call_id(call_id)
     conversation_ids = sorted({part.conversation_id for part in parts})
     if len(conversation_ids) > 1:
         logger.warning(
@@ -885,7 +886,7 @@ async def cancel_all_executions(
     if cancelled_calls:
         try:
             db = await get_database()
-            targets = await db.get_cancelled_call_roots(cancelled_calls)
+            targets = await ConversationCallStore(db).get_cancelled_call_roots(cancelled_calls)
         except DatabaseError:
             logger.exception("Failed to resolve cancelled calls", event="cancelled_call_lookup_failed")
             all_events_written = False

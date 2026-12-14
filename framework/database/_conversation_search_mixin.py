@@ -27,8 +27,8 @@ from framework.database.migration_models import (
     visible_root_message_part_filter,
     visible_root_message_sql,
 )
+from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from framework.utils.db_session import session_scope
 
 logger = get_logger()

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 
 if TYPE_CHECKING:
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from framework.execution.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import text
 

@@ -9,6 +9,7 @@ from sqlalchemy import delete, event
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -85,12 +86,12 @@ async def test_prompt_config_defaults_and_user_overrides_use_one_select() -> Non
         event.listen(database.engine.sync_engine, "before_cursor_execute", count_prompt_config_selects)
         listener_registered = True
 
-        default_rows = await database.list_prompt_configs_with_defaults(None)
+        default_rows = await PromptStore(database).list_prompt_configs_with_defaults(None)
         assert all(row.user_id is None for row in default_rows)
         assert prompt_config_selects == 1
 
         prompt_config_selects = 0
-        rows = await database.list_prompt_configs_with_defaults(target_user_id)
+        rows = await PromptStore(database).list_prompt_configs_with_defaults(target_user_id)
 
         returned_configs = {(row.agent_id, row.user_id, tuple(row.block_ids)) for row in rows}
         assert {

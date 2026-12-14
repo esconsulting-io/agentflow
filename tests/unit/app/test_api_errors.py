@@ -397,7 +397,7 @@ def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatc
 def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
     from types import SimpleNamespace
 
-    from framework.services import agent_catalog_service
+    from framework.agents import catalog as agent_catalog_service
 
     database = AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None)))
     monkeypatch.setattr(agent_catalog_service, "get_database", database)

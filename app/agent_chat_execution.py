@@ -106,10 +106,10 @@ from app.middleware.auth0_middleware import (
 )
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.runtime_call_ids import ensure_runtime_call_id_available
+from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.cancellation import (
     OperationCancelled,
@@ -147,12 +147,12 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.services.budget_warning_service import (
     capture_preflight,
 )
-from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, check_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.agent_events import AgentDelivery
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
+from framework.tools.evaluation_tool_behavior_service import validate_saved_tool_mocks
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (

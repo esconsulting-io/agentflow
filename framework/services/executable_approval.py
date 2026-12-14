@@ -27,6 +27,15 @@ from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.root_turn_authority import current_root_turn
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    build_execution_part_id,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -39,15 +48,6 @@ from framework.models.approval_models import (
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_APPROVAL_DENIED,
-    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
-    TERMINAL_OUTCOME_USER_STOPPED,
-    build_execution_part_id,
-    execution_status_for_terminal_outcome,
-    validate_terminal_outcome,
-    validate_terminal_outcome_status,
-)
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject

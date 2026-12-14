@@ -21,8 +21,8 @@ from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
 )
+from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import ScopeRef
-from framework.services.catalog_scope_policy import scope_refs_from_runtime_path
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,

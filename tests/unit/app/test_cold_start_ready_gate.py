@@ -270,7 +270,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_rejects_constructed_agent_with_different_id(self, registry, monkeypatch):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
+        from framework.agent_registry_errors import AgentRegistryUnavailable
 
         db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -423,7 +423,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_propagates_database_lookup_errors(self, registry, monkeypatch):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
+        from framework.agent_registry_errors import AgentRegistryUnavailable
 
         async def broken_get_database():
             raise RuntimeError("tenant db unavailable")
@@ -465,7 +465,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_propagates_agent_build_invariant_errors(self, registry, monkeypatch):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
+        from framework.agent_registry_errors import AgentRegistryUnavailable
 
         db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -488,7 +488,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_name_propagates_missing_database(self, registry, monkeypatch):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
+        from framework.agent_registry_errors import AgentRegistryUnavailable
 
         async def fake_get_database():
             raise RuntimeError("database not configured")
@@ -519,7 +519,7 @@ class TestExplicitAgentCacheInvalidation:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("invalid_agent_id", [None, "", " agent-x "])
     async def test_get_agent_by_name_rejects_rows_without_exact_ids(self, registry, monkeypatch, invalid_agent_id):
-        from framework.agents.registry_errors import AgentRegistryUnavailable
+        from framework.agent_registry_errors import AgentRegistryUnavailable
 
         class _BadNameDB(_FakeDB):
             async def get_agent_by_name(self, name: str):  # noqa: ARG002

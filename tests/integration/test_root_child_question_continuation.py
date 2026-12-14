@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.database.connection import get_database
+from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
@@ -134,7 +135,7 @@ async def ask_parent(
         result = await message_parent(QUESTION, runtime=runtime)
         saved = [
             part
-            for part in await (await get_database()).get_parts_by_call_id(child_call_id)
+            for part in await ConversationCallStore(await get_database()).get_parts_by_call_id(child_call_id)
             if part.part_type == "agent_text" and part.extra_metadata.get("message_kind") == "child_agent_message"
         ]
     if saved:

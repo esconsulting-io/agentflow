@@ -19,7 +19,6 @@ import pytest
 from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, count_message_tokens
 from framework.agents.history_rebuilder import format_tool_response_content
-from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
     ToolExecutor,
@@ -56,7 +55,14 @@ from framework.context.tool_context import (
 )
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.enums import CACHED_TOOL_RESULT_KEY, ExecutionType, MessageRole
+from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    ExecutionType,
+    response_part_type_for_kind,
+)
+from framework.llm.message_seq import SEQ_KEY
+from framework.models.enums import MessageRole
 from framework.models.events import (
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
@@ -68,10 +74,6 @@ from framework.models.executable import (
     ExecutionContext,
 )
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_INCOMPLETE,
-    response_part_type_for_kind,
-)
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint

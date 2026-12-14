@@ -29,11 +29,11 @@ async def main() -> None:
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.approval_models import ApprovalConfig
     from framework.services import foreground_approvals, outbox_service
-    from framework.services.service_registry import ServiceRegistry
     from framework.tools.discovery import import_tool_modules
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
+    from framework.utils.service_registry import ServiceRegistry
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
 
     configure_test_internal_proxy(patch)

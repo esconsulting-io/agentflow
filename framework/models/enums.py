@@ -38,11 +38,6 @@ ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
 # history, summarized or replayed, and the LLM layer strips it before dispatch.
 PENDING_ARTIFACT_CORRECTION_KEY = "_pending_artifact_correction"
 
-# Internal sidecar on tool messages whose content is a compact cached-result
-# summary. Hydration retention must not replace the summary because it carries
-# the durable cache reference; the LLM layer strips this sidecar before dispatch.
-CACHED_TOOL_RESULT_KEY = "cached_tool_result"
-
 # Sidecar key stamped on the system message dict by the prompt mixin when the
 # system prompt has stable prefixes followed by per-user/session-volatile text.
 # Its value is an int offset, or a tuple of int offsets, into the joined
@@ -73,45 +68,6 @@ def normalize_role(role: Any) -> str:
     if hasattr(role, "value"):
         role = role.value
     return str(role)
-
-
-# === HEADLESS CONVERSATION ORIGINS ===
-
-# Conversation origin types for turns with no live human client: platform
-# background jobs (``system_chat``, e.g. day-at-a-glance) and headless agent
-# runs (``agent_chat``, an agent invoked by a scheduler or a service, owning a
-# conversation only so its parts, run row and artifacts persist). They are
-# separate types so a client can list one without the other.
-#
-# The rest of the origin-type vocabulary — the full set, the ``Literal`` and the
-# filter validators — lives in ``framework.database.base``. These two names and
-# their derived set live on this low, dependency-free module so
-# ``framework.context.tool_context`` can read them: importing
-# ``framework.database.base`` there re-enters the observability layer through
-# the database package and cycles back into a half-initialized tool_context.
-SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
-AGENT_CHAT_ORIGIN_TYPE = "agent_chat"
-
-# These turns cannot answer an approval or question prompt in-turn, their
-# kickoff message is machine-authored (so no memory write by default), and they
-# are excluded from conversation recall and past-conversation search.
-NON_INTERACTIVE_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, AGENT_CHAT_ORIGIN_TYPE})
-NON_INTERACTIVE_ORIGIN_TYPE_FILTER = ",".join(sorted(NON_INTERACTIVE_ORIGIN_TYPES))
-
-
-# === CALL TRACKING ===
-
-
-class ExecutionType(str, Enum):
-    """Simple call type identification."""
-
-    AGENT = "agent"  # Agent execution
-    SUB_AGENT = "sub_agent"  # Sub-agent execution
-    TOOL = "tool"  # Tool execution
-    SUB_TOOL = "sub_tool"  # Sub-tool execution
-
-
-# === LLM MODEL ENUMS ===
 
 
 # === VISUAL & UI ENUMS ===

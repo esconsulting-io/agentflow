@@ -30,23 +30,23 @@ from framework.database._grants_mixin import _GrantsMixin
 from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
+from framework.execution.delegation_event_contract import (
+    DelegatedExecutionTarget,
+    DelegationEventConflict,
+)
 from framework.execution.delegation_events import DelegationResumeUnavailable
 from framework.execution.root_turn_authority import check_current_root_turn
+from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import (
     bound_scope_partition,
     current_runtime_scope_partition,
     verified_scope_path,
 )
-from framework.extensions.delegation_events import (
-    DelegatedExecutionTarget,
-    DelegationEventConflict,
-)
+from framework.execution_contract import build_execution_part_id
 from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.services.execution_contract import build_execution_part_id
 from framework.services.scope_tenant_authorization import require_scope_tenant_mapping
-from framework.tools.runtime_context import ToolRuntimeContext
 
 
 def _admitted_identity(metadata: dict[str, Any], *, owner: str) -> AdmittedRuntimeIdentity:

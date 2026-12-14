@@ -22,6 +22,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
+from framework.database.prompt_store import PromptStore
 from framework.services.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -116,7 +117,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
                 {"id": created["id"]},
             )
         ).all()
-    before_prompt = await db.get_prompt_config(created["id"], None)
+    before_prompt = await PromptStore(db).get_prompt_config(created["id"], None)
     before = await db.get_agent(created["id"])
     changed = await client.patch(
         path,
@@ -173,7 +174,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
     assert {key: value for key, value in current.metadata.items() if key not in AGENT_PRESENTATION_FIELDS} == {
         key: value for key, value in before.metadata.items() if key not in AGENT_PRESENTATION_FIELDS
     }
-    prompt = await db.get_prompt_config(created["id"], None)
+    prompt = await PromptStore(db).get_prompt_config(created["id"], None)
     assert (prompt.block_ids, prompt.revision) == (before_prompt.block_ids, before_prompt.revision)
     assert [v["revision"] for v in (await client.get(path + "/versions?limit=1")).json()] == [2]
     async with db.async_session_factory() as session:
@@ -365,7 +366,7 @@ async def test_agent_restore_cannot_reenable_a_model_removed_from_current_worksp
 
 
 async def test_restored_context_is_exact_on_normal_detail_but_other_catalog_rows_stay_trimmed(history_api):
-    from framework.services.agent_catalog_service import list_agent_catalog
+    from framework.agents.catalog import list_agent_catalog
 
     client, _owner, _actor = history_api
     created, other = await create(client), await create(client)

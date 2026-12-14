@@ -11,10 +11,10 @@ from fastapi import HTTPException, Request
 import pytest
 
 import app.endpoints.conversations as conversations_endpoint
-from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agent_registry_errors import AgentRegistryUnavailable
+import framework.agents.catalog as catalog_service
 from framework.database.conversation_pages import ConversationPage
 from framework.models.agent_models import AgentConfig
-import framework.services.agent_catalog_service as catalog_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
 AGENT_ID = "11111111-1111-1111-1111-111111111111"

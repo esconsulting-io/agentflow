@@ -33,6 +33,7 @@ from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
 )
+from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
@@ -43,7 +44,6 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecall, MemoryRecallMatch
-from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS
 from framework.utils.settings_merge import merge_settings_objects

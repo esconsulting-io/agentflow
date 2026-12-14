@@ -21,12 +21,12 @@ from framework.exceptions import ToolError
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.child_notice_receipts import attach_child_notice_result, pending_root_child_notices
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context

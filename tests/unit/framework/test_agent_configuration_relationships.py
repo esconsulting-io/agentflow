@@ -627,6 +627,7 @@ def fake_database(monkeypatch):
         if configured.is_system_agent:
             monkeypatch.setitem(AgentFactory._implementations, configured.name, SubAgent)
     monkeypatch.setattr("framework.agents.configuration_service.get_database", _get_database)
+    monkeypatch.setattr("framework.agents.configuration_service.PromptStore", lambda db: db)
     set_current_tenant("tenant-a")
     try:
         yield db

@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
@@ -57,7 +58,7 @@ async def test_two_writers_of_the_same_snapshot_commit_exactly_one_revision():
     assert len(successes) == 1
     assert len(failures) == 1
     assert isinstance(failures[0], ArtifactContentConflict)
-    saved = await db.get_artifact(artifact_id)
+    saved = await ArtifactReadStore(db).get_artifact(artifact_id)
     assert saved.content == successes[0].content
     assert saved.content == {**original, "title": successes[0].content["title"]}
     assert saved.updated_by_part_id == f"part_{saved.content['title']}"

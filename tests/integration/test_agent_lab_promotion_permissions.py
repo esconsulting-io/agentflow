@@ -14,6 +14,7 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationRun
+from framework.database.prompt_store import PromptStore
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -183,7 +184,7 @@ async def test_fork_saves_a_replaced_prompt_block_without_changing_the_source(la
             agent_id=agent_id, user_id=owner.user_id
         )
         assert block in prompt["block_ids"]
-        rows = await db.list_prompt_blocks(agent_name=agent.name, owner_agent_id=agent_id)
+        rows = await PromptStore(db).list_prompt_blocks(agent_name=agent.name, owner_agent_id=agent_id)
         [row] = [row for row in rows if row.name == block and row.owner_agent_id == agent_id]
         return row.body
 

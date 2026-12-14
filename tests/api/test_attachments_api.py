@@ -17,8 +17,8 @@ from sqlalchemy.exc import OperationalError
 from app.asgi import app
 from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+import framework.agents.catalog as catalog_service
 from framework.models.agent_models import AgentConfig
-import framework.services.agent_catalog_service as catalog_service
 import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

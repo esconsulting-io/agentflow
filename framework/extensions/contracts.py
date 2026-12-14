@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
+from framework.exceptions import ExtensionContributionError
 from framework.utils.validation import is_exact_str
 
 EXTENSION_API_VERSION = 1
@@ -21,10 +22,6 @@ _VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
 
 class InvalidExtensionError(ValueError):
     """Raised when an extension descriptor violates the public contract."""
-
-
-class ExtensionContributionError(ValueError):
-    """Raised when an extension declares an invalid contribution."""
 
 
 @dataclass(frozen=True, slots=True)

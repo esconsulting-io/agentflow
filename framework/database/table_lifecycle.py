@@ -287,7 +287,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "mcp_registered_oauth_clients": Cascade(parent="mcp_servers"),
     "mcp_servers": Bounded(by="configured MCP servers; deleted explicitly"),  # framework/mcp/service.py:1238
     "mcp_user_tool_access": Cascade(parent="mcp_servers"),
-    # framework/database/_memory_mixin.py:986. Note: valid_until-expired rows are filtered, never purged
+    # framework/memory/store.py:986. Note: valid_until-expired rows are filtered, never purged
     "memories": Keep(reason="User/agent memories; deleted by the user or memory tools."),
     "mention_type_availability": Bounded(by="one row per mention type"),
     "mention_types": Bounded(by="mention type catalog entries"),
@@ -385,12 +385,12 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "usage_summary_state": Bounded(by="one row per tenant"),
     "user_budget_config": Bounded(by="one row per user"),
     "user_settings": Bounded(by="one row per user"),
-    # framework/database/_wiki_mixin.py:791; also capped at 5 edit versions per page (_wiki_mixin.py:124)
+    # framework/database/wiki_store.py:805; also capped at 5 edit versions per page (wiki_store.py:123)
     "wiki_page_versions": Retention(
         job_type="wiki_page_version_reaper",
         clock="recorded_at",
         window="WIKI_PAGE_VERSION_RETENTION_DAYS (30 days)",
     ),
-    # framework/database/_wiki_mixin.py:519
+    # framework/database/wiki_store.py:524
     "wiki_pages": Keep(reason="Personal wiki pages; user content deleted explicitly by the owner."),
 }

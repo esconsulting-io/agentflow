@@ -24,8 +24,8 @@ from framework.database.migration_models import Conversation
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.llm.reasoning import ReasoningConfig
-from framework.services import ServiceRegistry
 from framework.services.evaluation_run_service import EvaluationRunService
+from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

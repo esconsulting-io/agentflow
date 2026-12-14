@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.database import connection
-from framework.services import scheduled_job_service
+from framework.workers import scheduled_job_service
 from framework.workers.scheduled_job_handlers import DEFAULT_SCHEDULED_JOBS
 
 _ACTIVE_JOB = DEFAULT_SCHEDULED_JOBS[0]
@@ -217,7 +217,7 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
         lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
     )
     monkeypatch.setattr(
-        "framework.services.scheduled_job_service.find_catalog_drift",
+        "framework.workers.scheduled_job_service.find_catalog_drift",
         _find_catalog_drift,
     )
 

@@ -34,9 +34,9 @@ from framework.cancellation import (
     deregister_call,
     register_call,
 )
+from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
