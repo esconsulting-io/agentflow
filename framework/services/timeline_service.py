@@ -50,7 +50,6 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
-from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.live_content import get_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
@@ -69,6 +68,7 @@ from framework.stored_tool_results import tool_result_from_storage
 from framework.streaming.event_json import error_frame
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.json_types import JsonObject
+from framework.utils.retrieval_mode import RETRIEVAL_MODES
 
 logger = get_logger()
 

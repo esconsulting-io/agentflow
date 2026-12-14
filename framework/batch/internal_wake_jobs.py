@@ -25,7 +25,8 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call, register_call
+from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call
+from framework.context.call_registration import register_call
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome

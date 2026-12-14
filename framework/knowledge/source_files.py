@@ -17,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.batch.job_claim import lock_processing_claim_in_session
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import KBSourceFileModel
-from framework.knowledge.source_keys import validate_kb_source_object_key
+from framework.domain_errors import SourceGenerationConflict
 from framework.security.redaction import redact_text
+from framework.storage.source_keys import validate_kb_source_object_key
 from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
@@ -47,10 +48,6 @@ def _require_exact_document_id(value: str) -> str:
 
 
 ExactDocumentId = Annotated[StrictStr, Field(min_length=1, max_length=255), AfterValidator(_require_exact_document_id)]
-
-
-class SourceGenerationConflict(ValueError):
-    """An ingestion snapshot no longer owns the source it is trying to publish."""
 
 
 class SourceVersion(BaseModel):

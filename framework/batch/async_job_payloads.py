@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from framework.content_sources.registry import extension_registry
-from framework.tools.auth import require_connected_tool_account, validate_tool_execution_policy
+from framework.tool_auth import require_connected_tool_account, validate_tool_execution_policy
 from framework.utils.validation import require_trimmed_str
 
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0

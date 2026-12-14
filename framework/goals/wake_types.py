@@ -5,14 +5,8 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Mapping
 
-from framework.goals.models import (
-    GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
-    GOAL_ACTIVE_STATUSES,
-    GoalContinuationData,
-    GoalContinuationRequest,
-    GoalEventType,
-    GoalRunData,
-)
+from framework.database.goal_vocabulary import GOAL_ACTIVE_CONTINUATION_STATUS_VALUES, GoalEventType
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalContinuationData, GoalContinuationRequest, GoalRunData
 
 
 class WakeReason(StrEnum):

@@ -11,13 +11,14 @@ import uuid
 from pydantic import Field
 
 from framework import tool
-from framework.artifacts.runtime import list_runtime_artifacts
 from framework.context.tool_context import get_artifacts, get_skills, get_tools, is_goal_mode_active
 from framework.database.connection import get_database
 from framework.database.proposed_assignments import active_proposed_setup
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
+from framework.runtime_resources.artifacts import list_runtime_artifacts
+from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_value
 from framework.services.brand_profile_service import render_runtime_brand_skill, scoped_brand_template
 from framework.skills import (
@@ -28,7 +29,6 @@ from framework.skills import (
     list_skill_file_contents,
     list_skill_file_entries,
 )
-from framework.skills.runtime import list_runtime_skills
 from framework.skills.skill import (
     filter_skill_file_paths,
     format_skill_body_with_files,

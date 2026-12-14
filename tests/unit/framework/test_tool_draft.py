@@ -3,12 +3,8 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.tools.draft import (
-    ToolDraftContent,
-    ToolDraftGenerationError,
-    ToolDraftState,
-    validate_generated_tool_draft,
-)
+from framework.domain_errors import ToolDraftGenerationError
+from framework.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 

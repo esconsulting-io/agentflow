@@ -42,6 +42,7 @@ from app.schemas.conversation_stream import (
 )
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_access import verify_conversation_access
 from framework.conversations.conversation_tail_projection import incremental_tail_parts, tail_scope
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
@@ -69,7 +70,6 @@ from framework.guardrails.settlement import recover_stale_settlements, run_has_p
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import verify_conversation_access
 from framework.services.budget_warning_service import (
     BudgetWarningPayload,
     list_for_viewer as list_budget_warnings_for_viewer,

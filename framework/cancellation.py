@@ -27,7 +27,6 @@ from typing import TypeVar
 import uuid
 
 from config.settings import settings, settings as config_settings
-from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -182,17 +181,6 @@ async def await_with_cancellation(
             runner_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await runner_task
-
-
-def _current_owner() -> tuple[str | None, str | None]:
-    """Best-effort capture of (tenant, user) from the current request context.
-
-    Returns `(None, None)` if the ContextVars aren't set — e.g. background
-    workers running outside any request. Callers that need the owner must
-    pass it explicitly.
-    """
-
-    return get_tenant_id(), get_user_id()
 
 
 def _matches_owner(
@@ -534,31 +522,20 @@ async def _poll_distributed_cancellations() -> None:
             await _lose_activity_lease(call_id, active.token, "expired before renewal")
 
 
-async def register_call(
+async def register_owned_call(
     call_id: str,
     *,
-    tenant: str | None = None,
-    user_id: str | None = None,
+    tenant: str | None,
+    user_id: str | None,
     require_distributed: bool = False,
 ) -> asyncio.Event:
     """Register a new active call and return its cancellation token.
-
-    The owning (tenant, user_id) is recorded at registration. Each field is
-    auto-captured from the current request ContextVars independently if the
-    caller didn't pass it — so `register_call(cid, tenant=t)` still picks up
-    the caller's user identity, and vice versa.
 
     ``require_distributed`` is for background jobs that remote Stop must be
     able to settle. With REDIS_URL configured, a failed shared registration
     returns a token already set with the ``incomplete`` outcome; the job must
     not run invisibly to another replica's Stop.
     """
-    if tenant is None or user_id is None:
-        ctx_tenant, ctx_user = _current_owner()
-        if tenant is None:
-            tenant = ctx_tenant
-        if user_id is None:
-            user_id = ctx_user
     generation = uuid.uuid4().hex
     inserted = False
     try:

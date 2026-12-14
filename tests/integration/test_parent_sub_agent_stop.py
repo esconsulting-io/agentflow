@@ -12,7 +12,8 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import job_cancellation, job_store
-from framework.cancellation import _cancel_key, cancelled_outcome, deregister_call, register_call
+from framework.cancellation import _cancel_key, cancelled_outcome, deregister_call
+from framework.context.call_registration import register_call
 from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition

@@ -86,8 +86,8 @@ from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
+from framework.tool_auth import require_tool_runtime_policy
 from framework.tools.argument_locks import framework_filled_arguments
-from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather

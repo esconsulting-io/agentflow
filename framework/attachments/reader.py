@@ -22,7 +22,7 @@ from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_heade
 from framework.exceptions import ToolError
 from framework.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.logging.enhanced_logger import get_logger
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.startup_slot import StartupSlot

@@ -9,7 +9,6 @@ import pytest
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
-    LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
     TurnState,
@@ -20,6 +19,7 @@ from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.runtime_context import ToolRuntimeContext

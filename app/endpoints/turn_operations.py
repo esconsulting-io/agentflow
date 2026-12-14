@@ -24,10 +24,10 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import security
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.error_codes import ErrorCode
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
+from framework.utils.inline_prompt_block import InlinePromptBlock
 
 _TURN_RESPONSES: dict[int | str, dict[str, Any]] = {**AGENT_CHAT_RESPONSES}
 

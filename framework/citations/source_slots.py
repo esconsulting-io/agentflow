@@ -5,7 +5,7 @@ from copy import deepcopy
 from typing import Any, Literal
 
 from framework.citations.handles import citation_handle, citation_handle_ordinal
-from framework.tools.result_bounding import parse_result_path
+from framework.utils.result_paths import parse_result_path
 
 SourceKind = Literal["retrieval", "search_web"]
 SourcePath = tuple[str | int, ...]

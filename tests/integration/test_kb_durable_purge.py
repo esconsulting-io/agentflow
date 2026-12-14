@@ -18,11 +18,11 @@ from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, get_status
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity
 from framework.knowledge.kb_purge import process_kb_purge_job
 from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
-from framework.knowledge.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
-from framework.knowledge.source_files import SourceGenerationConflict
+from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -30,7 +30,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 @pytest.fixture
 def physical_store(monkeypatch):
     store = SimpleNamespace(purge_kb_files=AsyncMock())
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
@@ -146,7 +146,7 @@ async def test_process_crash_leaves_pending_receipt_until_exact_external_verific
     script = """
 import asyncio, os, sys
 from framework.database.connection import tenant_context
-from framework.knowledge.kb_storage_writes import begin_kb_storage_write
+from framework.storage.kb_storage_writes import begin_kb_storage_write
 async def run():
     async with tenant_context(sys.argv[1]):
         await begin_kb_storage_write(sys.argv[1], sys.argv[2])
@@ -207,7 +207,7 @@ async def test_cancelled_sdk_upload_settles_only_after_its_thread_cannot_write(
 ):
     import threading
 
-    from framework.services.s3_service import S3Service
+    from framework.storage.s3_service import S3Service
 
     kb, _ = source_kb
     entered, release = threading.Event(), threading.Event()

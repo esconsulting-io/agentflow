@@ -5,7 +5,7 @@ from typing import Any
 
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.knowledge.retrieval_mode import resolve_retrieval_mode
+from framework.utils.retrieval_mode import resolve_retrieval_mode
 
 
 def model_turn_inputs(

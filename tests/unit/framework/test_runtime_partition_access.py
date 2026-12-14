@@ -5,13 +5,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework import conversation_access
 from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services import access_control_service, artifact_service, conversation_service
+from framework.services import artifact_service, conversation_service
 from framework.utils.principal_ref import PrincipalRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 from tests.utils.principal_fakes import principal_namespace
@@ -46,14 +47,14 @@ async def test_conversation_access_passes_runtime_partition_into_owning_query(
     monkeypatch: pytest.MonkeyPatch,
 ):
     database = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
-    monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(conversation_access, "ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr(conversation_access, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
-        access_control_service,
+        conversation_access,
         "current_runtime_scope_partition",
         lambda: "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
     )
-    assert await access_control_service.verify_conversation_access("conv_existing", "auth0|alice")
+    assert await conversation_access.verify_conversation_access("conv_existing", "auth0|alice")
     database.verify_conversation_access.assert_awaited_once_with(
         "conv_existing",
         "auth0|alice",

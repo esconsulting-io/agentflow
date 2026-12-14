@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from config.settings import settings as config_settings
-from framework.agents._models import _RunState
 from framework.batch.job_cancellation import _mark_cancelled_with_cascade_in_session
 from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, current_job_claim
 from framework.batch.job_identity import SUBTREE_CANCELLATION_OPERATION
@@ -48,6 +47,7 @@ from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.logging.enhanced_logger import get_logger
+from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.observability.usage_context import get_agent_id
 from framework.services.response_write_fences import seal_job_writer_in_session
 from framework.utils.json_types import JsonObject
@@ -334,7 +334,7 @@ async def _require_completed_creator(session: AsyncSession, config: dict[str, An
 
 
 def _validated_turn_budget_checkpoint(checkpoint: Mapping[str, int | bool]) -> dict[str, int | bool]:
-    _RunState.parse_turn_budget_checkpoint(checkpoint)
+    parse_turn_budget_checkpoint(checkpoint)
     return dict(checkpoint)
 
 

@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -25,6 +24,7 @@ from framework.billing import usage_recording
 from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs

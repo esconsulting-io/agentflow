@@ -14,7 +14,7 @@ import pytest
 
 from framework.artifacts.child_drafts import ArtifactAuthoringScope
 from framework.database.base import ConversationPartData
-from framework.services.dataset_service import PublicCachedSource
+from framework.dataset_store import PublicCachedSource
 from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     ArtifactService,

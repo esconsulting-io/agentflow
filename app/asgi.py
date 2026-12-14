@@ -79,8 +79,8 @@ from framework.security.redaction import redact_text
 from framework.services import outbox_handlers  # noqa: F401 - registers the default outbox handlers in the API process
 from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
+from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.sandbox.probe import customer_sandbox_required
 from framework.utils.redis_pool import get_shared_redis

@@ -16,10 +16,10 @@ import sqlalchemy as sa
 from framework.batch.job_claim import current_job_claim
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.knowledge.source_files import SourceGenerationConflict
-from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
-from framework.knowledge.storage_errors import S3PurgeIncomplete
-from framework.services.response_write_fences import fence_active_job_claim_in_session
+from framework.domain_errors import SourceGenerationConflict
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session
+from framework.storage.errors import S3PurgeIncomplete
+from framework.storage.slide_asset_keys import slide_asset_original_key
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.db_session import session_scope
 

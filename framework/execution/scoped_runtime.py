@@ -7,6 +7,7 @@ context; it does not resolve providers or call scoped storage.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from typing import Any, TypeGuard
@@ -507,6 +508,22 @@ def runtime_configuration_document(
             continue
         document = merge_json_objects(document or {}, decision.binding_document)
     return document if document is not None else ({} if matched else None)
+
+
+def filter_runtime_resource_catalog(catalog: Sequence[Any], *, resource_type: str) -> list[Any]:
+    """Remove signed-policy denials before catalog content enters the model prompt."""
+
+    principal = tool_context.get_auth_principal()
+    return [
+        resource
+        for resource in catalog
+        if runtime_resource_is_enabled(
+            principal,
+            resource_type=resource_type,
+            resource_id=str(getattr(resource, "id", "")) or None,
+            resource_name=str(getattr(resource, "name", "")),
+        )
+    ]
 
 
 def runtime_resource_is_enabled(

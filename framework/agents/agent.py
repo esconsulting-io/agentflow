@@ -30,10 +30,8 @@ from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import history_rebuilder, standalone_writer
 from framework.agents._models import (
-    LLM_CALL_OVERRIDES_ADAPTER,
     ChatTurnPayload,
     ChatTurnResult,
-    LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
     TurnState,
@@ -78,7 +76,6 @@ from framework.agents.turn_steps import (
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
-from framework.artifacts.runtime import list_runtime_artifacts
 from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.batch.job_identity import sub_agent_async_job_id
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -151,7 +148,6 @@ from framework.guardrails.response_remediation import (
 from framework.guardrails.review import guardrail_replacement_metadata
 from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
-from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
 from framework.llm.context_snapshot import attach_context_usage_snapshot, build_context_usage_snapshot
@@ -193,6 +189,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentAccess, AgentConfig
+from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER, LLMCallOverrides
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     INJECTED_CONTINUATION_KEY,
@@ -231,6 +228,7 @@ from framework.models.trace_phases import (
     queue_trace_phase_persistence,
     trace_phase_events_from_exception,
 )
+from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
@@ -243,13 +241,17 @@ from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.resource_catalog import RuntimeResourceCatalog
+from framework.runtime_resources import composition as resource_composition
+from framework.runtime_resources.artifacts import list_runtime_artifacts
+from framework.runtime_resources.dependencies import ResourceGraph, resource_closure
+from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_text
 from framework.services import (
     agent_chat_runtime,
     foreground_approvals,
     foreground_continuations as continuations,
     response_write_fences,
-    runtime_resource_catalog as services_runtime_resource_catalog,
 )
 from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
@@ -277,13 +279,10 @@ from framework.services.foreground_approvals import (
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
-from framework.services.resource_dependencies import ResourceGraph, resource_closure
 from framework.services.response_write_fences import bind_response_root
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.system_events import persist_built_system_event
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
 from framework.skills import Skill
-from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
 from framework.tools import run_tool_catalog
@@ -300,6 +299,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
 from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.file_views import append_view_images
 from framework.vision.image_parts import count_attachment_images
@@ -1284,7 +1284,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         if not self._db_agent_id:
             resources = RuntimeResourceCatalog(skills=[], artifacts=[])
         else:
-            resources = await services_runtime_resource_catalog.runtime_resource_catalog(
+            resources = await resource_composition.runtime_resource_catalog(
                 db=await get_database(),
                 agent_id=self._db_agent_id,
                 skill_scope=request_context.skills,
@@ -4161,7 +4161,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             else resumed_foreground_turn_budget(context)
         )
         if resumed_turn_budget is not None:
-            admitted_budget, _state = _RunState.parse_turn_budget_checkpoint(resumed_turn_budget)
+            admitted_budget, _state = parse_turn_budget_checkpoint(resumed_turn_budget)
             resolved_max_turns = admitted_budget.base_max_turns
 
         resolved_tenant_model = None

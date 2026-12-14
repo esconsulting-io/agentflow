@@ -25,12 +25,13 @@ from framework.batch.job_store import (
 from framework.batch.processor import process_kb_index_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import BaseChunker
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import clear_shared_embedders_for_testing
-from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
+from framework.knowledge.source_files import SourceVersion, read_source_file_page
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
@@ -174,7 +175,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     async def forbid_model_call(*_args, **_kwargs):
         raise AssertionError("PowerPoint rebuild must not call an image or enrichment model")
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(source_text, "get_s3_service", lambda _tenant: store)
@@ -305,7 +306,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
             path.write_bytes(contents[source.document_id])
             return str(path)
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: Store())
     job_id = None
 
@@ -572,7 +573,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
         embeddings.extend(texts)
         return [[0.1] * 1536 for _ in texts]
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     save_results = refresh.save_results

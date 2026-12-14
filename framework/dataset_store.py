@@ -30,13 +30,13 @@ from framework.database.conversation_stream_notifications import (
 from framework.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
+from framework.result_cache.registry import DatasetDeclaration, dataset_declaration
+from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS, get_sources
 from framework.stored_tool_results import (
     complete_cached_result_value,
     historical_artifact_result_is_private,
     unique_active_result_source,
 )
-from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
-from framework.tools.result_summarizers import DatasetDeclaration, dataset_declaration
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -243,7 +243,7 @@ async def resolve_public_cached_sources(
                 else DatasetUnavailableError(f"{cache_id} {exc}", tool_name=parts[0].tool_name)
             )
     missing = [cache_id for cache_id in unique_ids if cache_id not in candidates]
-    pending = await get_result_cache().get_sources(conversation_id, missing) if missing else {}
+    pending = await get_sources(conversation_id, missing) if missing else {}
     if pending:
         # Capture before querying so an outbox commit between query and wait is not lost.
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)

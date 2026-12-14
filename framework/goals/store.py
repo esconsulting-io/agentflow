@@ -16,6 +16,14 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
 from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE, ConversationMarkerKind
+from framework.database.goal_vocabulary import (
+    GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
+    GOAL_OPEN_STATUS_VALUES,
+    GoalActorType,
+    GoalContinuationStatus,
+    GoalEventType,
+    GoalRunStatus,
+)
 from framework.database.migration_models import ConversationPart
 from framework.goals.conversation_markers import (
     goal_attention_marker_id,
@@ -35,20 +43,14 @@ from framework.goals.metadata import (
     GOAL_METADATA_LAST_VERSION_KEY,
 )
 from framework.goals.models import (
-    GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
-    GOAL_OPEN_STATUS_VALUES,
     GOAL_OPEN_STATUSES,
-    GoalActorType,
     GoalContinuationData,
-    GoalContinuationStatus,
     GoalCriterionData,
     GoalCriterionDraft,
     GoalCriterionUpdate,
     GoalEventData,
-    GoalEventType,
     GoalEvidence,
     GoalRunData,
-    GoalRunStatus,
     GoalSnapshot,
     merge_json_objects,
 )

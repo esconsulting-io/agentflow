@@ -32,12 +32,8 @@ from app.endpoints.detached_stream import (
     register_detached_run_watchdog,
 )
 from framework import cancellation as cancellation_module
-from framework.cancellation import (
-    active_calls,
-    deregister_call,
-    is_call_active,
-    register_call,
-)
+from framework.cancellation import active_calls, deregister_call, is_call_active
+from framework.context.call_registration import register_call
 from framework.execution import detached_run_state
 
 # Sub-second so abandoned-run paths expire inside the test without slowing

@@ -204,7 +204,7 @@ async def test_html_download_forces_attachment_disposition_and_nosniff():
 
     with (
         patch.object(attachments, "get_authorized_attachment_metadata", new=AsyncMock(return_value=metadata)),
-        patch("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service),
+        patch("framework.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
         patch("app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
     ):
         response = await attachments.download_universal_attachment(file_id="file-html", current_user=_user())
@@ -229,7 +229,7 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
 
     with (
         patch.object(attachments, "get_authorized_attachment_metadata", new=authorize),
-        patch("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service),
+        patch("framework.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
         patch("app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
     ):
         user = _user()

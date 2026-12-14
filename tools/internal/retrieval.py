@@ -23,11 +23,11 @@ import sqlalchemy as sa
 
 from framework import ToolRuntimeContext, tool
 from framework.citations.assignment import assign_kb_search_citations
+from framework.citations.citation_locator import parse_kb_document_locator
 from framework.context.tool_context import get_knowledge_bases
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
 from framework.exceptions import ToolError, ToolValidationError
-from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure, resolve_knowledge_base_records
 from framework.knowledge.knowledge_base import KnowledgeBase

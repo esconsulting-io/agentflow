@@ -105,7 +105,8 @@ async def test_delete_tail_rejects_a_live_root_owner_then_replaces_and_invalidat
 
 async def test_tail_retry_keeps_unsettled_child_after_its_root_finishes(monkeypatch):
     from framework.batch.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.cancellation import deregister_call, register_call
+    from framework.cancellation import deregister_call
+    from framework.context.call_registration import register_call
     from framework.database.base import ConversationTruncationBlocked
     from framework.database.migration_models import ConversationRun
 
@@ -197,7 +198,8 @@ async def test_padded_historical_root_never_cancels_another_live_identity():
     from fastapi import HTTPException
 
     from app.endpoints.cancellation import cancel_active_runs_for_conversation
-    from framework.cancellation import deregister_call, register_call
+    from framework.cancellation import deregister_call
+    from framework.context.call_registration import register_call
     from framework.database.migration_models import ConversationRun
 
     tenant = get_current_tenant()

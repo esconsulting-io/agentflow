@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
+from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

@@ -8,7 +8,7 @@ import pytest
 from framework.artifacts.catalog import Artifact
 from framework.context.tool_context import clear_context, get_runtime_artifact_types, set_runtime_resources, set_tools
 from framework.exceptions import ToolError
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.skills import filter_skills_for_runtime
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill

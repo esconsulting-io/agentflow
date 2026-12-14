@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from framework.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.batch.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
 from framework.batch.job_cancellation import mark_cancelled
-from framework.database import clock as database_clock
+from framework.database import clock as database_clock, goal_vocabulary
 from framework.database.base import GOAL_MARKER_SOURCE_TYPE
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -40,27 +40,20 @@ from framework.goals.metadata import (
     GOAL_JOURNAL_METADATA_KEY,
 )
 from framework.goals.models import (
-    GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
-    GOAL_ACTIVE_STATUS_VALUES,
     GOAL_ACTIVE_STATUSES,
     GOAL_JOURNAL_MAX_CHARS,
-    GOAL_OPEN_STATUS_VALUES,
     GOAL_TERMINAL_STATUSES,
-    GoalActorType,
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
     GoalContinuationRequest,
-    GoalContinuationStatus,
     GoalCreate,
     GoalCriterionDraft,
     GoalCriterionUpdate,
     GoalDetailsUpdate,
     GoalEventData,
-    GoalEventType,
     GoalEvidence,
     GoalRunData,
-    GoalRunStatus,
     GoalSnapshot,
     goal_status_for_checkpoint,
     merge_json_objects,
@@ -102,14 +95,14 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-_ACTIVE_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_STATUS_VALUES) + ")"
-_OPEN_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_OPEN_STATUS_VALUES) + ")"
+_ACTIVE_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in goal_vocabulary.GOAL_ACTIVE_STATUS_VALUES) + ")"
+_OPEN_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in goal_vocabulary.GOAL_OPEN_STATUS_VALUES) + ")"
 _ACTIVE_GOAL_WHERE_SQL = f"status IN {_ACTIVE_STATUS_SQL} AND archived_at IS NULL"
 _OPEN_GOAL_WHERE_SQL = f"status IN {_OPEN_STATUS_SQL} AND archived_at IS NULL"
 _GOAL_ID_PREFIX = "goal"
 _CONTINUATION_ID_PREFIX = "gcont"
 _ACTIVE_CONTINUATION_STATUS_SQL = (
-    "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES) + ")"
+    "(" + ", ".join(f"'{status}'" for status in goal_vocabulary.GOAL_ACTIVE_CONTINUATION_STATUS_VALUES) + ")"
 )
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
 _ATTENTION_EPISODE_MARKER_SQL = """
@@ -164,7 +157,7 @@ class GoalService:
                         WHERE conversation_id = :conversation_id
                           AND {_OPEN_GOAL_WHERE_SQL}
                         LIMIT 1
-                        """  # noqa: S608  # QRY-5[module-constant]: _OPEN_GOAL_WHERE_SQL is a module constant built from GOAL_OPEN_STATUS_VALUES
+                        """  # noqa: S608  # QRY-5[module-constant]: _OPEN_GOAL_WHERE_SQL is a module constant built from goal_vocabulary.GOAL_OPEN_STATUS_VALUES
                     ),
                     {"conversation_id": payload.conversation_id},
                 )
@@ -292,7 +285,7 @@ class GoalService:
                       AND {_ACTIVE_GOAL_WHERE_SQL}
                     ORDER BY updated_at DESC, created_at DESC
                     LIMIT 1
-                    """  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_GOAL_WHERE_SQL is a module constant built from GOAL_ACTIVE_STATUS_VALUES
+                    """  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_GOAL_WHERE_SQL is a module constant built from goal_vocabulary.GOAL_ACTIVE_STATUS_VALUES
                 ),
                 {"conversation_id": conversation_id},
             )
@@ -789,7 +782,7 @@ class GoalService:
                 goal = await GoalStore.fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
                     raise GoalServiceError("Archived goals cannot be updated")
-                if goal.status not in GOAL_OPEN_STATUS_VALUES:
+                if goal.status not in goal_vocabulary.GOAL_OPEN_STATUS_VALUES:
                     raise GoalServiceError(f"Cannot update details while goal {goal.id} is {goal.status}")
                 if payload.idempotency_key is not None and await GoalStore.has_event_idempotency_key(
                     session,
@@ -1025,8 +1018,8 @@ class GoalService:
         conversation_id: str,
         *,
         user_id: str,
-        event_type: GoalEventType,
-        to_status: GoalRunStatus,
+        event_type: goal_vocabulary.GoalEventType,
+        to_status: goal_vocabulary.GoalRunStatus,
         allowed_statuses: frozenset[str],
         status_message: str,
         close_active_continuations: bool,
@@ -1067,8 +1060,8 @@ class GoalService:
         conversation_id: str,
         *,
         user_id: str,
-        event_type: GoalEventType,
-        to_status: GoalRunStatus,
+        event_type: goal_vocabulary.GoalEventType,
+        to_status: goal_vocabulary.GoalRunStatus,
         allowed_statuses: frozenset[str],
         status_message: str,
         close_active_continuations: bool,
@@ -1180,7 +1173,7 @@ class GoalService:
                 idempotency_key=payload.idempotency_key,
             )
             if existing is not None:
-                if existing.status not in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES:
+                if existing.status not in goal_vocabulary.GOAL_ACTIVE_CONTINUATION_STATUS_VALUES:
                     raise GoalServiceError(f"Goal continuation {existing.id} already exists but is {existing.status}")
                 return _GoalContinuationMutation(existing, goal, None)
 
@@ -1328,7 +1321,7 @@ class GoalService:
         async with session_scope(db, session) as read_session:
             result = await read_session.execute(
                 sa.text(
-                    "SELECT EXISTS (SELECT FROM goal_continuations "  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
+                    "SELECT EXISTS (SELECT FROM goal_continuations "  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of goal_vocabulary.GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
                     f"WHERE goal_id = :goal_id AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL})"
                 ),
                 {"goal_id": goal_id},
@@ -1383,8 +1376,8 @@ class GoalService:
     async def close_continuation(
         continuation_id: str,
         *,
-        status: GoalContinuationStatus,
-        actor_type: GoalActorType,
+        status: goal_vocabulary.GoalContinuationStatus,
+        actor_type: goal_vocabulary.GoalActorType,
         actor_id: str,
     ) -> GoalContinuationData | None:
         """Close one active continuation after its external owner fails or is cancelled."""
@@ -1422,8 +1415,8 @@ class GoalService:
     async def _close_continuation_transaction(
         continuation_id: str,
         *,
-        status: GoalContinuationStatus,
-        actor_type: GoalActorType,
+        status: goal_vocabulary.GoalContinuationStatus,
+        actor_type: goal_vocabulary.GoalActorType,
         actor_id: str,
         session: AsyncSession | None = None,
     ) -> tuple[GoalContinuationData, GoalRunData, int, str] | None:
@@ -1500,7 +1493,7 @@ class GoalService:
                       AND (workflow_id IS NULL OR workflow_id = :workflow_id)
                       AND (workflow_run_id IS NULL OR workflow_run_id = :workflow_run_id)
                     RETURNING *
-                    """  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
+                    """  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of goal_vocabulary.GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
                 ),
                 {
                     "continuation_id": continuation_id,
@@ -1862,7 +1855,7 @@ class GoalService:
     async def complete_continuation(
         continuation_id: str,
         *,
-        actor_type: GoalActorType,
+        actor_type: goal_vocabulary.GoalActorType,
         actor_id: str,
     ) -> GoalContinuationData | None:
         """Mark an active continuation handled after its follow-up run checkpoints the goal."""
@@ -1892,7 +1885,11 @@ class GoalService:
 
     @staticmethod
     async def _complete_continuation_transaction(
-        continuation_id: str, *, actor_type: GoalActorType, actor_id: str, session: AsyncSession | None = None
+        continuation_id: str,
+        *,
+        actor_type: goal_vocabulary.GoalActorType,
+        actor_id: str,
+        session: AsyncSession | None = None,
     ) -> tuple[GoalContinuationData, GoalRunData, int, str] | None:
         db = await get_database()
         try:
@@ -2213,7 +2210,7 @@ class GoalService:
     async def _write_goal_transition_event(
         session: Any,
         *,
-        event_type: GoalEventType | None,
+        event_type: goal_vocabulary.GoalEventType | None,
         after: GoalTransitionState | None,
         event_sequence: int | None,
     ) -> None:
@@ -2363,7 +2360,7 @@ class GoalService:
         goal: GoalRunData,
         continuation: GoalContinuationData,
         *,
-        actor_type: GoalActorType,
+        actor_type: goal_vocabulary.GoalActorType,
         actor_id: str,
         now: Any,
     ) -> tuple[GoalContinuationData, int] | None:

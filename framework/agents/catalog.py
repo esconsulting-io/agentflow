@@ -22,7 +22,6 @@ from framework.domain_errors import DomainOperationError
 from framework.execution_contract import ExecutionType
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
-from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.agent_models import AgentConfig
@@ -38,6 +37,7 @@ from framework.security.redaction import redact_text
 from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.json_types import JsonObject
+from framework.utils.retrieval_mode import RetrievalMode
 
 logger = get_logger()
 

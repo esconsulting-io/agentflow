@@ -18,16 +18,17 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentU
 from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
+from framework.citations.document_source import FILE_SOURCE_TYPES
+from framework.domain_errors import SourceGenerationConflict
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.knowledge.document_source import FILE_SOURCE_TYPES
-from framework.knowledge.source_files import SourceFileInput, SourceGenerationConflict, SourceVersion
+from framework.knowledge.source_files import SourceFileInput, SourceVersion
 from framework.knowledge.source_jobs import submit_uploaded_source_job
 from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
-from framework.services.s3_service import build_s3_key, get_s3_service
+from framework.storage.s3_service import build_s3_key, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe
 
 

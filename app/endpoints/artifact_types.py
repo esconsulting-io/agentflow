@@ -97,6 +97,7 @@ from framework.icons.contracts import IconSelection
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -110,7 +111,6 @@ from framework.services.custom_artifact_service import (
     finalize_custom_artifact_draft,
 )
 from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
-from framework.services.resource_dependencies import ResourceGraph, required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope, write_scope

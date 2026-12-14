@@ -39,6 +39,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.attachments.extracted_text import file_sha256
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel
+from framework.domain_errors import SourceGenerationConflict
 
 # Import knowledge base components
 from framework.knowledge.base import (
@@ -75,14 +76,12 @@ import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.knowledge.source_files import (
     SourceFileRecord,
-    SourceGenerationConflict,
     SourceProcessingFailure,
     SourceVersion,
     document_id_for_source_identity,
     fail_source_processing,
     verify_local_source_file,
 )
-from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.source_text import persist_source_text
 from framework.knowledge.sources.file import FileKnowledgeSource
 
@@ -94,6 +93,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import exception_log_data, redact_value
 from framework.services.tenant_llm_service import resolve_tenant_model, validate_tenant_embedding_model
+from framework.storage.source_keys import validate_kb_source_object_key
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope, write_scope
 
@@ -101,7 +101,7 @@ if TYPE_CHECKING:
     from framework.batch.job_claim import BatchJobOwnership
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.image_text import file_image_text_config
-from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name
+from framework.storage.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
 logger = get_logger()
 

@@ -14,17 +14,12 @@ from framework.context.tool_context import (
 )
 from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
+from framework.execution.scoped_runtime import filter_runtime_resource_catalog
 from framework.knowledge import run_access
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import (
-    filter_runtime_resource_catalog,
-    make_scope_key,
-    make_tool_scope_key,
-    render_catalog_block,
-    tools_available,
-)
+from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
 from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 

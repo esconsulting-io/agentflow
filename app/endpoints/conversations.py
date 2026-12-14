@@ -122,6 +122,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.conversation_timeline_store import ConversationTimelineStore
+from framework.dataset_store import DatasetUnavailableError, resolve_dataset
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.execution import root_turn
@@ -143,7 +144,6 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.timeline_service import is_visible_feedback_assistant_part
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,

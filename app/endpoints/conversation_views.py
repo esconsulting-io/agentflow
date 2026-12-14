@@ -62,6 +62,7 @@ from framework.database.base import (
 )
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.conversation_title_store import validate_title_metadata
+from framework.database.goal_vocabulary import GoalRunStatus
 from framework.datasets import DatasetColumn
 from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
@@ -71,7 +72,7 @@ from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_VERSION_KEY,
     validate_goal_metadata_update,
 )
-from framework.goals.models import GOAL_OPEN_STATUSES, GoalRunStatus, GoalSnapshot
+from framework.goals.models import GOAL_OPEN_STATUSES, GoalSnapshot
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,

@@ -34,7 +34,6 @@ from framework.knowledge.sources.image_text_cache import ImageTextCache
 from framework.knowledge.sources.image_text_policy import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.pdf import read_pdf
 from framework.knowledge.sources.pptx import read_powerpoint
-from framework.knowledge.sources.slide_asset_keys import ASSET_VERSION
 from framework.knowledge.sources.slide_deck import prepare_slide_deck
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.sources.xlsx import read_excel
@@ -45,6 +44,7 @@ from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.storage.slide_asset_keys import ASSET_VERSION
 from framework.utils.async_tasks import await_cancellation_safe
 
 if TYPE_CHECKING:

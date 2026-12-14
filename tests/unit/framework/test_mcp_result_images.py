@@ -7,7 +7,7 @@ import json
 from PIL import Image
 
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-from framework.mcp.result_view import mcp_result_images
+from framework.mcp_result_view import mcp_result_images
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.vision.file_views import MAX_TURN_IMAGES, ViewedFile, append_view_images
 

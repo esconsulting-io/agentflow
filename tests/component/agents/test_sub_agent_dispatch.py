@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict
 import pytest
 
 from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
@@ -23,9 +22,11 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.usage_context import get_agent_id
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,
@@ -35,7 +36,6 @@ from framework.services.agent_tool_assignment_service import (
     require_active_agent_tools,
 )
 from framework.services.approval_manager import get_approval_manager
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -1216,7 +1216,7 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
     # The in-memory delegator carries a DB id but no catalog: it has no artifact assignments,
     # and its tool rows are completed through the outbox, which has no database here.
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))

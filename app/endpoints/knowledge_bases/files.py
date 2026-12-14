@@ -15,15 +15,15 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseDocumentViewerLocator,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.citations.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+    resolve_document_source_type,
+)
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
-)
-from framework.knowledge.document_source import (
-    build_knowledge_base_viewer_locator,
-    document_viewer_is_addressable,
-    resolve_document_source_type,
 )
 
 

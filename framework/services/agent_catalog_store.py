@@ -39,6 +39,7 @@ from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
+from framework.runtime_resources.dependencies import tool_companions
 from framework.services.agent_resource_tool_requirements import (
     AgentResourceType,
     InvalidToolAssignmentsError,
@@ -53,7 +54,6 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.services.resource_dependencies import tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.assignment import (
     ASSIGNMENT_OVERRIDE_KEYS,

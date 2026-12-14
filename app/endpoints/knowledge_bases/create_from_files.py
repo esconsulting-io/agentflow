@@ -74,7 +74,7 @@ from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.resource_drafts import ResourceDraftAlreadyCreated
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 

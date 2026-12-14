@@ -96,7 +96,6 @@ from framework.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_change_owned_resource,
 )
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
     validate_llm_config_update,
@@ -129,6 +128,7 @@ from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_validation import validate_prompt_block_ids
+from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 router = APIRouter(tags=["agents"])
 

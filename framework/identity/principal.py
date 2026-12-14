@@ -11,6 +11,7 @@ valid equal subjects from colliding across trusted issuers or principal kinds.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
@@ -161,6 +162,9 @@ class AuthenticatedPrincipal(BaseModel):
     @property
     def principal_kind(self) -> PrincipalKind:
         return self.identity.kind
+
+
+current_auth_principal: ContextVar[AuthenticatedPrincipal | None] = ContextVar("current_auth_principal", default=None)
 
 
 # Owns every evaluation candidate and judge conversation. It never executes or funds a turn: the run owner still

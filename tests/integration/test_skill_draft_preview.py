@@ -28,8 +28,8 @@ from framework.models.skill_preview import SkillPreviewDefinition, skill_definit
 from framework.observability.usage_context import set_agent_id
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
+from framework.runtime_resources.composition import ResourceCompositionError, runtime_resource_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.runtime_resource_catalog import ResourceCompositionError, runtime_resource_catalog
 from framework.skills.draft import SkillDraftContent
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

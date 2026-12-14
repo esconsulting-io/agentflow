@@ -123,8 +123,8 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     from framework.artifacts import authored_content
     from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
     from framework.artifacts.specs import normalize_artifact_content
+    from framework.dataset_store import ResolvedDataset
     from framework.datasets import Dataset, DatasetColumn
-    from framework.services.dataset_service import ResolvedDataset
 
     rows = [{"date": "2026-11-01", "actual": 2, "forecast": 2, "lo80": 1, "hi80": 4}]
     dataset = ResolvedDataset(
@@ -268,8 +268,8 @@ async def test_ref_bound_line_members_snapshot_their_columns_and_keep_the_row_li
     from framework.artifacts import authored_content
     from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
     from framework.artifacts.specs import normalize_artifact_content
+    from framework.dataset_store import ResolvedDataset
     from framework.datasets import Dataset, DatasetColumn
-    from framework.services.dataset_service import ResolvedDataset
 
     def source(cache_id: str, rows: list[dict]) -> ResolvedDataset:
         return ResolvedDataset(

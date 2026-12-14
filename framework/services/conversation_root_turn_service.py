@@ -25,6 +25,7 @@ from framework.database.connection import resolved_tenant_name, tenant_write_sco
 from framework.database.conversation_run_store import ConversationRunStore
 from framework.database.memory_checkpoint_store import MemoryCheckpointStore
 from framework.database.migration_models import ConversationRootTurnLease
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityLost,
@@ -36,7 +37,6 @@ from framework.execution.root_turn_authority import (
     root_turn_authority_errors,
 )
 from framework.services.response_write_fences import (
-    fence_active_job_claim_in_session,
     fence_generated_writer_in_session,
     fence_run_admission_in_session,
     fence_run_owner_in_session,

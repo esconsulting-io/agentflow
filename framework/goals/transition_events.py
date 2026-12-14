@@ -27,16 +27,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 
+from framework.database.goal_vocabulary import GoalEventType, GoalRunStatus
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
-from framework.goals.models import (
-    GoalContinuationData,
-    GoalCriterionData,
-    GoalEventType,
-    GoalEvidence,
-    GoalRunData,
-    GoalRunStatus,
-    GoalSnapshot,
-)
+from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalRunData, GoalSnapshot
 
 GOAL_TRANSITION_BLOCK_NAME = "goal_transition"
 

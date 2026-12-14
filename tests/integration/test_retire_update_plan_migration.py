@@ -13,8 +13,8 @@ from sqlalchemy import func, text
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, SkillModel
+from framework.runtime_resources.skills import list_runtime_skills
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.skills.runtime import list_runtime_skills
 from framework.tools.retired import retired_tool_error
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

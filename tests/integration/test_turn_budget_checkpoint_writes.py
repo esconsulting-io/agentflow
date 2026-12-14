@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents._models import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget, TurnState
+from framework.agents._models import TurnState
 from framework.agents.delegated_turn_checkpoint_service import (
     prepare_delegated_turn_resume,
     save_delegated_turn_checkpoint,
@@ -14,6 +14,7 @@ from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import JobMetadata, create_job, mark_processing
 from framework.database.connection import get_async_session
+from framework.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget
 from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

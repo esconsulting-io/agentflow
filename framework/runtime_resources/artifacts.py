@@ -2,7 +2,7 @@
 
 from framework.artifacts.catalog import Artifact
 from framework.context.tool_context import get_runtime_resources, get_skills, get_tools, is_goal_mode_active
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
+from framework.runtime_resources.composition import runtime_resource_catalog
 
 
 async def list_runtime_artifacts(

@@ -1,17 +1,19 @@
 """Goal-mode domain contracts."""
 
-from framework.goals.models import (
+from framework.database.goal_vocabulary import (
     GOAL_ACTOR_TYPE_VALUES,
     GOAL_CHECKPOINT_OUTCOME_VALUES,
     GOAL_CRITERION_STATUS_VALUES,
     GOAL_EVENT_TYPE_VALUES,
     GOAL_OPEN_STATUS_VALUES,
-    GOAL_OPEN_STATUSES,
     GOAL_STATUS_VALUES,
     GOAL_TERMINAL_STATUS_VALUES,
+    GoalCheckpointOutcome,
+)
+from framework.goals.models import (
+    GOAL_OPEN_STATUSES,
     GOAL_TERMINAL_STATUSES,
     GoalCheckpoint,
-    GoalCheckpointOutcome,
     GoalContinuationRequest,
     GoalCreate,
     GoalCriterionData,

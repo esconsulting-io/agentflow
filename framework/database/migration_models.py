@@ -55,19 +55,19 @@ from framework.database.closed_vocabularies import (
     USAGE_PRINCIPAL_TYPE_VALUES,
     in_check,
 )
-from framework.database.nul_characters import replace_nul_characters_in_row
-from framework.database.sql_managed_schema import declare_sql_managed_tables
-from framework.goals.models import (
+from framework.database.goal_vocabulary import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTOR_TYPE_VALUES,
-    GOAL_CONTINUATION_STATUS_VALUES,
-    GOAL_CONTINUATION_WAIT_KIND_VALUES,
     GOAL_CRITERION_STATUS_VALUES,
     GOAL_EVENT_TYPE_VALUES,
     GOAL_OPEN_STATUS_VALUES,
     GOAL_STATUS_VALUES,
+    GoalContinuationStatus,
+    GoalContinuationWaitKind,
 )
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
+from framework.database.nul_characters import replace_nul_characters_in_row
+from framework.database.sql_managed_schema import declare_sql_managed_tables
+from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 Base = declarative_base()
 declare_sql_managed_tables(Base.metadata)
@@ -1189,12 +1189,12 @@ class GoalContinuation(Base):
     __table_args__ = (
         CheckConstraint("goal_version >= 1", name="check_goal_continuations_goal_version_positive"),
         CheckConstraint(
-            f"status IN ({_sql_string_values(GOAL_CONTINUATION_STATUS_VALUES)})",
+            f"status IN ({_sql_string_values(get_args(GoalContinuationStatus))})",
             name="check_goal_continuations_status",
         ),
         CheckConstraint("btrim(summary) <> ''", name="check_goal_continuations_summary_nonempty"),
         CheckConstraint(
-            f"wait_kind IS NULL OR wait_kind IN ({_sql_string_values(GOAL_CONTINUATION_WAIT_KIND_VALUES)})",
+            f"wait_kind IS NULL OR wait_kind IN ({_sql_string_values(get_args(GoalContinuationWaitKind))})",
             name="check_goal_continuations_wait_kind",
         ),
         CheckConstraint("jsonb_typeof(expected_event) = 'object'", name="check_goal_continuations_event_object"),

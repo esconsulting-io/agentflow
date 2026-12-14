@@ -39,7 +39,7 @@ from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstra
 from framework.database import tenant_provisioning as tenant_provisioning_module
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.s3_service import (
+from framework.storage.s3_service import (
     S3Service,
     get_tenant_s3_bucket_name,
 )

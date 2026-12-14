@@ -46,7 +46,6 @@ from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
 )
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
@@ -92,6 +91,7 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 # Workspace-created agents compose their prompt in the sub-agent role, whatever agent they were cloned from.
 CREATED_AGENT_PROMPT_ROLE = ExecutionType.SUB_AGENT

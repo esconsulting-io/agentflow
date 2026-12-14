@@ -30,7 +30,6 @@ from framework.llm.model_registry import SupportedModelId
 from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.security.redaction import redact_text
 from framework.services.evaluation_config_integrity import agent_in_use
 from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
@@ -38,6 +37,7 @@ from framework.tools.content_trust import untrusted_content_label
 from framework.tools.datasets import profile_dataset
 from framework.tools.result_summarizers import register_cached_tool
 from framework.tools.tool_service import ToolService
+from framework.utils.inline_prompt_block import InlinePromptBlock
 
 ApiPath = Annotated[str, Field(min_length=9, max_length=512, pattern=r"^/api/v1/\S+$")]
 Query = dict[str, QueryValue]

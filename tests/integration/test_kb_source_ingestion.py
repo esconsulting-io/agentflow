@@ -24,12 +24,12 @@ from framework.batch.job_store import (
 from framework.batch.processor import process_kb_ingest_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.source_files import (
     SourceFileInput,
-    SourceGenerationConflict,
     SourceIngestItem,
     SourceProcessingFailure,
     advance_source_generations_in_session,

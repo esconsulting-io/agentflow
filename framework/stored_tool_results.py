@@ -10,6 +10,7 @@ from framework.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_mark
 from framework.artifacts.result_preview import is_client_bounded_preview
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_result import CitationSourceResult, CitationSourceText
+from framework.domain_errors import ToolResultContractError
 from framework.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
@@ -54,10 +55,6 @@ def historical_artifact_result_is_private(value: Any, part: ConversationPartData
     return part.part_type in {"sub_agent_request", "sub_agent_response"} and (
         withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value
     )
-
-
-class ToolResultContractError(ValueError):
-    """Raised when a reserved tool-result field violates its exact contract."""
 
 
 def tool_result_artifact_ids(result: Any) -> list[str] | None:

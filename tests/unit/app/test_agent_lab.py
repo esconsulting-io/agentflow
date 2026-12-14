@@ -726,7 +726,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -800,7 +800,7 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -1739,7 +1739,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
 
 
 def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+    from framework.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
         "app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
@@ -1751,7 +1751,7 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
     )
     monkeypatch.setattr("app.endpoints.agent_lab_evidence.ToolService.list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(

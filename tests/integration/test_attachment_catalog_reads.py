@@ -211,7 +211,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     assert detail.metadata.file_id == row.id and detail.content.text_preview == "Fixture text"
     view = await document_viewer.get_attachment_document_view(agent_id=agent_id, file_id=row.id, current_user=user)
     assert view.content == "Fixture text"
-    from framework.services import s3_service
+    from framework.storage import s3_service
 
     class ContentStore:
         async def download_file(self, key, *, return_content):
@@ -431,7 +431,7 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
     from app.middleware.auth0_middleware import get_current_principal, get_current_user
     from framework.database.base import ATTACHMENT_REFERENCE_IDS_METADATA_KEY
     from framework.database.migration_models import ConversationPart
-    from framework.services import s3_service
+    from framework.storage import s3_service
 
     db, agent_id, conversation_id, suffix, user = attachment_catalog
     row = attachment_row(agent_id, suffix, "another-uploader")

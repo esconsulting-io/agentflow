@@ -17,10 +17,11 @@ from framework.artifacts.progress import artifact_result_delta_payload, terminal
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.domain_errors import ToolDraftGenerationError
 from framework.exceptions import ToolError
-from framework.prompts.catalog_block import filter_runtime_resource_catalog
+from framework.execution.scoped_runtime import filter_runtime_resource_catalog
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
-from framework.tools.draft import ToolDraftGenerationError, ToolDraftValidationUnavailableError
+from framework.tools.draft import ToolDraftValidationUnavailableError
 
 
 @tool(

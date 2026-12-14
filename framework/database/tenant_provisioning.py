@@ -49,7 +49,7 @@ from framework.extensions.migrations import build_migration_plan
 from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.s3_service import get_s3_service
+from framework.services.s3_service import deprovision_s3_bucket, provision_s3_bucket
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
@@ -382,19 +382,11 @@ class TenantProvisioner:
 
     async def provision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
         """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
-        tenant = validate_tenant_name(tenant)
-
-        s3_service = get_s3_service(tenant)
-        bucket_created = await s3_service.ensure_bucket_provisioned()
-        return s3_service.bucket_name, bucket_created
+        return await provision_s3_bucket(tenant)
 
     async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
         """Permanently delete the tenant-scoped S3 bucket and its contents."""
-        tenant = validate_tenant_name(tenant)
-
-        s3_service = get_s3_service(tenant)
-        bucket_deleted = await s3_service.delete_bucket_and_all_objects()
-        return s3_service.bucket_name, bucket_deleted
+        return await deprovision_s3_bucket(tenant)
 
     async def provision_tenant(
         self,

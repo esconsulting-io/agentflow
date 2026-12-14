@@ -13,8 +13,9 @@ from framework.artifacts.report_charts import (
     restore_chart_rows,
     validate_report_charts,
 )
+from framework.artifacts.report_markdown import render_markdown_to_html
 from framework.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
-from framework.services.markdown_render import render_markdown_to_html, render_markdown_to_text
+from framework.services.markdown_render import render_markdown_to_text
 
 
 class ReportContent(BaseModel):

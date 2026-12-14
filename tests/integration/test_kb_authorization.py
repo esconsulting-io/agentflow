@@ -325,7 +325,7 @@ async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_cac
 
     monkeypatch.setattr(KnowledgeBase, "initialize", forbidden)
     monkeypatch.setattr(
-        "framework.services.s3_service.get_s3_service",
+        "framework.storage.s3_service.get_s3_service",
         lambda _tenant: SimpleNamespace(delete_kb_files=AsyncMock(return_value=0)),
     )
     invalidations: list[dict] = []

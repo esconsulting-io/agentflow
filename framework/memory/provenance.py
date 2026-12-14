@@ -4,8 +4,8 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import get_database
-from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.utils.db_session import session_scope
 
 

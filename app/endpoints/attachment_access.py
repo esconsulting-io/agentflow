@@ -21,10 +21,10 @@ from framework.attachments import (
 )
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.attachments.metadata import attachment_belongs_to_conversation, metadata_conversation_id
+from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
-from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope

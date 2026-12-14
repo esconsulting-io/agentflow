@@ -9,8 +9,8 @@ from framework.tool_catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     SKILL_LOADER_TOOL_NAME,
     TOOL_COMPANIONS,
+    tool_resource_declarations,
 )
-from framework.tools.registry import tool_registry
 
 ResourceKind = Literal["tool", "skill", "artifact"]
 ResourceRef = tuple[ResourceKind, str]
@@ -36,7 +36,7 @@ def tool_companions() -> dict[str, tuple[str, ...]]:
     """
     # Discovery is complete before tenant convergence or request processing.
     companions = dict(TOOL_COMPANIONS)
-    for tool in tool_registry.list_all_tools():
+    for tool in tool_resource_declarations():
         if tool.required_skills:
             companions[tool.name] = (*companions.get(tool.name, ()), SKILL_LOADER_TOOL_NAME)
     return companions
@@ -60,7 +60,7 @@ def resource_dependencies() -> ResourceGraph:
 
     for tool, names in tool_companions().items():
         add(("tool", tool), {("tool", name) for name in names})
-    for tool in tool_registry.list_all_tools():
+    for tool in tool_resource_declarations():
         if tool.required_artifacts:
             add(("tool", tool.name), {("artifact", name) for name in tool.required_artifacts})
         if tool.required_skills:

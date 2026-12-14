@@ -48,7 +48,6 @@ from framework.memory import memory_service, prompt_memory
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
@@ -65,6 +64,7 @@ from framework.services.conversation_system_prompts import (
 from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
+from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.knowledge_bases import make_knowledge_base

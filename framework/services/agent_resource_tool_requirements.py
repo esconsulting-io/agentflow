@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.domain_errors import DomainOperationError
-from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
+from framework.runtime_resources.dependencies import ResourceRef, resource_closure, resource_dependencies
 from framework.skills.validation import (
     validate_skill_required_artifacts,
     validate_skill_required_skills,

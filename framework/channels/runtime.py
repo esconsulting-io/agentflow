@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.utils.inline_prompt_block import InlinePromptBlock
 
 
 class ChannelRuntimeRequest(BaseModel):

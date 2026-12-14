@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
 from framework.database.connection import get_current_tenant, tenant_write_scope
+from framework.domain_errors import SourceGenerationConflict
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.source_files import (
     SourceFileInput,
-    SourceGenerationConflict,
     SourceIngestItem,
     SourceVersion,
     advance_source_generations_in_session,

@@ -18,7 +18,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.execution_locks import acquire_locks, tool_lock_key
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.tool_catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,

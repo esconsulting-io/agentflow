@@ -22,7 +22,6 @@ from app import agent_chat_execution
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild
@@ -42,6 +41,7 @@ from framework.execution_contract import build_execution_part_id, build_executio
 from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import executable_approval
 from framework.services.agent_catalog_store import AgentCatalogStore

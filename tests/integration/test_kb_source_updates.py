@@ -17,7 +17,7 @@ from framework.batch.processor import process_kb_ingest_job
 from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.source_files import read_source_file_page
-from framework.services.s3_service import build_s3_key
+from framework.storage.s3_service import build_s3_key
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import document_chunks
@@ -60,7 +60,7 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     for module in (
         "app.endpoints.knowledge_bases.documents",
-        "framework.services.s3_service",
+        "framework.storage.s3_service",
         "framework.knowledge.knowledge_base",
         "framework.knowledge.refresh",
         "framework.knowledge.kb_object_purge",

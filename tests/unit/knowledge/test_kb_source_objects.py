@@ -13,7 +13,7 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
+from framework.storage.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
 
 
 class _SourceStore:

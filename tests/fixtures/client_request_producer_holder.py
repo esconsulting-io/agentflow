@@ -7,6 +7,7 @@ import sys
 from uuid import uuid4
 
 from framework import cancellation
+from framework.context.call_registration import register_call
 from framework.database.connection import set_current_tenant
 from framework.execution import root_turn, root_turn_authority
 from framework.services import client_request_cancellation, conversation_root_turn_service
@@ -29,7 +30,7 @@ async def hold(tenant: str, owner: str, conversation_id: str, agent_id: str) -> 
             agent_id=agent_id,
         )
         resources.push_async_callback(client_request_cancellation.record_client_request_producer_drained, admission)
-        token = await cancellation.register_call(root_call_id, tenant=tenant, user_id=owner, require_distributed=True)
+        token = await register_call(root_call_id, tenant=tenant, user_id=owner, require_distributed=True)
         resources.push_async_callback(cancellation.deregister_call, root_call_id)
         assert not token.is_set()
         run = await ConversationService.create_run(

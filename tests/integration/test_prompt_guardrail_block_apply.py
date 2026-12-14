@@ -17,7 +17,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.cancellation import cancelled_outcome, deregister_call, register_call
+from framework.cancellation import cancelled_outcome, deregister_call
+from framework.context.call_registration import register_call
 from framework.database.connection import get_database
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.guardrails import llm_evaluator, prompt_block, settlement

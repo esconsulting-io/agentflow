@@ -23,8 +23,8 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.conversation_service import ConversationService
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -594,7 +594,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     agent._db_agent_id = "agent-db-id"
     monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     prompt_context = RuntimeContext(

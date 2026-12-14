@@ -794,10 +794,10 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
 async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(
     monkeypatch, format_type, target_model
 ):
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+    from framework.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -880,10 +880,10 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
 
 
 async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+    from framework.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -939,10 +939,10 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
 
 
 async def test_prompt_block_resolution_preserves_optional_fields_for_change_contract(monkeypatch):
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+    from framework.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(

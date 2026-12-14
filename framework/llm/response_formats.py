@@ -12,7 +12,7 @@ from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 from typing_extensions import TypedDict
 
-from framework.artifacts.json_contract import reject_non_json_constant
+from framework.utils.json_types import reject_non_json_constant
 
 _RESPONSE_FORMAT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _OBJECT_SCHEMA_KEYWORDS = ("properties", "required", "additionalProperties")

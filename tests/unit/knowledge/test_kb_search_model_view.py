@@ -359,12 +359,12 @@ def test_retrieval_outcomes_that_are_not_searches_reach_the_model_as_they_are() 
 
 def test_a_search_the_view_cannot_project_falls_back_to_the_raw_result(monkeypatch) -> None:
     """The model never reads a serialization failure for a search; live and replay fall back alike."""
-    import framework.tools.result_serialization as result_serialization
+    from framework.citations import model_view
 
     def _broken_view(_result: Any) -> dict[str, Any]:
         raise ValueError("unprojectable")
 
-    monkeypatch.setattr(result_serialization, "build_kb_search_model_view", _broken_view)
+    monkeypatch.setattr(model_view, "build_kb_search_model_view", _broken_view)
 
     live = tool_result_to_json_string(RetrievalResult(**_search_result()), tool_name="retrieval")
     persisted = _jsonb_key_order(RetrievalResult(**_search_result()).model_dump(mode="json"))

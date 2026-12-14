@@ -20,6 +20,16 @@ PromptMode = Literal["cached", "real_time"]
 PromptScope = Literal["conversation", "turn"]
 
 
+def default_prompt_block_message(scope: PromptScope) -> PromptMessage:
+    """Return the default message placement for a validated prompt-block scope."""
+    return "user" if scope == "turn" else "system"
+
+
+def default_prompt_block_mode(scope: PromptScope) -> PromptMode:
+    """Return the default freshness mode for a validated prompt-block scope."""
+    return "real_time" if scope == "turn" else "cached"
+
+
 _VALID_MESSAGES: frozenset[str] = frozenset(get_args(PromptMessage))
 
 

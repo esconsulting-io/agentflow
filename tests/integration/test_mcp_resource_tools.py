@@ -399,7 +399,7 @@ async def test_connected_server_lists_resources_and_templates_and_reads_exact_ur
     [blob] = binary["contents"]
     assert blob["blob"]
     assert blob["mimeType"] == "image/png"
-    from framework.tools.result_serialization import model_visible_tool_result
+    from framework.citations.model_view import model_visible_tool_result
 
     [text_view] = model_visible_tool_result(text, tool_name="read_mcp_resource")["contents"]
     assert text_view == {"uri": "notion://docs/memory", "mimeType": "text/markdown", "text": MEMORY_DOC}
@@ -669,7 +669,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
         assert result["type"] == "mcp_tool_result"
         assert result["result"]["structuredContent"] == {"document": "handbook"}
         assert json.loads(result["result"]["content"][0]["text"]) == {"document": "handbook"}
-        from framework.tools.result_serialization import model_visible_tool_result
+        from framework.citations.model_view import model_visible_tool_result
 
         model_view = model_visible_tool_result(result, tool_name=tool.name)
         assert model_view["type"] == "mcp_tool_result"

@@ -288,7 +288,8 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from framework.batch import job_cancellation, job_store
         from framework.batch.subtree_cancellation import read_subtree_cancellation_results
         from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
-        from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
+        from framework.cancellation import cancel_call, deregister_call, is_call_active
+        from framework.context.call_registration import register_call
         from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
         from framework.execution.recording import ExecutionService
         from framework.execution.root_turn import hold_root_turn

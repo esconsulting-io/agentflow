@@ -31,6 +31,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.citations.authority import admitted_citation_authority
+from framework.citations.citation_locator import build_kb_document_locator
 from framework.citations.egress import expand_owned_citation_messages, prepare_citation_invocation
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import clear_context
@@ -38,7 +39,6 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
-from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.line_pages import READ_PAGE_CHARS

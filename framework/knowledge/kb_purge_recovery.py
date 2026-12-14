@@ -16,7 +16,7 @@ from framework.database.migration_models import (
     KnowledgeBaseStorageWrite,
 )
 from framework.knowledge.kb_purge import lock_kb_identity
-from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.storage.slide_asset_keys import slide_asset_original_key
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:

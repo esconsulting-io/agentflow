@@ -37,19 +37,19 @@ from framework.agents.hydration_retention import (
 )
 from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from framework.citations.citation_locator import build_kb_document_locator
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.document_parsing import slide_archive
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
-from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.sources import slide_deck
 from framework.llm.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.vision import file_views
 from tests.fixtures.knowledge_bases import make_knowledge_base

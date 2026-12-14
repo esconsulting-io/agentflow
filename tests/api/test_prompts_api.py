@@ -50,8 +50,8 @@ from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.settings_service import DEFAULT_SETTINGS
 from framework.utils.prompt_validation import (
     validate_prompt_block_ids,
@@ -348,7 +348,7 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
             return RuntimeResourceCatalog(skills=[], artifacts=[])
         return selected
 
-    monkeypatch.setattr("framework.services.runtime_resource_catalog.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr("framework.runtime_resources.composition.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr("app.endpoints.prompts.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr("app.candidate_config.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_names", AsyncMock(return_value=[]))

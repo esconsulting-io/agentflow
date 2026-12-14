@@ -24,8 +24,6 @@ from framework.database.prompt_store import PromptAudit, PromptStore
 from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.prompts.block_registry import (
-    default_prompt_block_message,
-    default_prompt_block_mode,
     invalidate_prompt_block_cache,
     prompt_block_registry,
     resolve_prompt_block_placement,
@@ -34,6 +32,8 @@ from framework.prompts.catalog import build_agent_prompt_block_catalog, project_
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.prompt_validation import (
+    default_prompt_block_message,
+    default_prompt_block_mode,
     validate_prompt_block_ids,
 )
 

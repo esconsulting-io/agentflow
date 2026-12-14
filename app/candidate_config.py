@@ -49,16 +49,16 @@ from framework.models.candidate_config_overrides import (
     candidate_resource_overrides,
     recorded_setup,
 )
-from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.services.agent_lab_resource_reads import get_agent_lab_available_resource_ids
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.evaluation_run_service import EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
+from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.validation import validation_error_summary
 
 

@@ -14,7 +14,8 @@ from framework.database.proposed_assignments import UnsavedSkill, active_propose
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.goals import GOAL_SKILL_NAME
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.resource_dependencies import (
+from framework.resource_catalog import RuntimeResourceCatalog
+from framework.runtime_resources.dependencies import (
     ResourceGraph,
     ResourceRef,
     resource_closure,
@@ -27,14 +28,6 @@ from framework.utils.db_session import session_scope
 
 class ResourceCompositionError(ValueError):
     """A run's resource selection cannot compose; the caller must change it, so retrying cannot help."""
-
-
-@dataclass(frozen=True)
-class RuntimeResourceCatalog:
-    skills: list[Skill]
-    artifacts: list[Artifact]
-    tool_names: frozenset[str] = frozenset()
-    unavailable_tool_names: frozenset[str] = frozenset()
 
 
 async def _independent_tools(session: AsyncSession, agent_id: str, names: Collection[str]) -> set[str]:

@@ -20,7 +20,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.sub_agent import SubAgent
@@ -31,6 +30,7 @@ from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.llm.reasoning import ReasoningConfig
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id

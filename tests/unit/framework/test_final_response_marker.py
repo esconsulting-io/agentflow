@@ -16,16 +16,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.agents._models import (
-    ChatTurnResult,
-    LLMCallOverrides,
-    RuntimeContextInvariants,
-    TurnState,
-    _RunState,
-)
+from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 

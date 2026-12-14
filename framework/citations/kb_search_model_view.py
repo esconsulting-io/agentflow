@@ -22,9 +22,9 @@ from datetime import datetime
 import re
 from typing import Any
 
+from framework.citations.document_source import WEB_SOURCE_TYPES
 from framework.citations.handles import CitationHandleContractError, citation_handle_ordinal
 from framework.content_provenance import UNTRUSTED_REFERENCE
-from framework.knowledge.document_source import WEB_SOURCE_TYPES
 
 KB_SEARCH_TOOL_NAME = "retrieval"
 

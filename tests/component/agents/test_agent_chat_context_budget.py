@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
 from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
@@ -30,6 +29,7 @@ from framework.llm.litellm_service import (
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens

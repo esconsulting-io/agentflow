@@ -8,13 +8,31 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.services import s3_service as module
+from framework.services import s3_service as lifecycle
+from framework.storage import s3_service as module
+
+
+async def test_tenant_bucket_lifecycle_uses_the_extension_storage_factory(monkeypatch):
+    assert lifecycle.S3Service is module.S3Service
+    assert lifecycle.get_s3_service is module.get_s3_service
+    service = Mock(bucket_name="acme-bucket")
+    service.ensure_bucket_provisioned = AsyncMock(return_value=True)
+    service.delete_bucket_and_all_objects = AsyncMock(return_value=False)
+    factory = Mock(return_value=service)
+    monkeypatch.setattr(lifecycle, "get_s3_service", factory)
+
+    assert await lifecycle.provision_s3_bucket("acme") == ("acme-bucket", True)
+    assert await lifecycle.deprovision_s3_bucket("acme") == ("acme-bucket", False)
+    assert factory.call_count == 2
+    factory.assert_called_with("acme")
+    service.ensure_bucket_provisioned.assert_awaited_once_with()
+    service.delete_bucket_and_all_objects.assert_awaited_once_with()
 
 
 @pytest.fixture(autouse=True)
 def storage_control_plane(monkeypatch):
     # This layer proves executor cancellation; real intent persistence is covered with PostgreSQL.
-    monkeypatch.setattr("framework.services.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("original_filename", [None, "_Supplier résumé [final].txt"])

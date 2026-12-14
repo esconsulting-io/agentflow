@@ -14,7 +14,6 @@ from framework.evals.tool_behavior import EvaluationToolMock
 from framework.execution.mcp_runtime_cache import McpRuntimeCache
 from framework.execution_contract import ToolOperation
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
-from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
@@ -22,6 +21,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.plugins.budget_context import BudgetContext
+from framework.utils.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
 

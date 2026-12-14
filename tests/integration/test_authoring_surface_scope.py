@@ -18,8 +18,8 @@ from framework.context.tool_context import (
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
+from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills.defaults import skill_id_for
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.principals import authenticated_principal_fixture

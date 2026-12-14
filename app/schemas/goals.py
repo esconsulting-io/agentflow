@@ -12,6 +12,16 @@ from framework.database.base import (
     ConversationMarkerData,
     ConversationMarkerKind,
 )
+from framework.database.goal_vocabulary import (
+    GoalActorType,
+    GoalCheckpointOutcome,
+    GoalContinuationStatus,
+    GoalContinuationWaitKind,
+    GoalCriterionStatus,
+    GoalEventType,
+    GoalEvidenceSourceType,
+    GoalRunStatus,
+)
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
@@ -19,21 +29,13 @@ from framework.goals.models import (
     GOAL_CHECKPOINT_OUTCOMES,
     OBJECTIVE_MAX_CHARS,
     SUMMARY_MAX_CHARS,
-    GoalActorType,
-    GoalCheckpointOutcome,
     GoalContinuationData,
     GoalContinuationRequest,
-    GoalContinuationStatus,
-    GoalContinuationWaitKind,
     GoalCreate,
     GoalCriterionDraft,
-    GoalCriterionStatus,
     GoalDetailsUpdate,
     GoalEventData,
-    GoalEventType,
     GoalEvidence,
-    GoalEvidenceSourceType,
-    GoalRunStatus,
     GoalSnapshot,
     StrictBool,
     StrictPositiveInt,

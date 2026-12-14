@@ -7,10 +7,11 @@ import asyncio
 import sys
 
 from framework import cancellation
+from framework.context.call_registration import register_call
 
 
 async def _hold(call_id: str, tenant: str, user_id: str) -> None:
-    token = await cancellation.register_call(call_id, tenant=tenant, user_id=user_id, require_distributed=True)
+    token = await register_call(call_id, tenant=tenant, user_id=user_id, require_distributed=True)
     if token.is_set():
         raise SystemExit("registration failed closed")
     print("registered", flush=True)

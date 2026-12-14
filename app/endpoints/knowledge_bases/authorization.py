@@ -26,6 +26,7 @@ from app.middleware.auth0_middleware import (
     selected_scope_from_headers,
 )
 from framework.budget.contributed_context import resolve_budget_context
+from framework.conversation_access import verify_conversation_access
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.identity.plugin_adapter import to_plugin_auth_principal
@@ -43,7 +44,6 @@ from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
 from framework.plugins.registry import PluginProviderNotFoundError
-from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 

@@ -18,13 +18,13 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.personalization import extract_personalization
 from framework.plugins.request_profiles import RequestUserProfile, request_user_profile_provider_registry
 from framework.prompts.catalog import append_prompt_block_ids, build_agent_prompt_block_catalog
 from framework.services.conversation_service import ConversationService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
+from framework.utils.inline_prompt_block import InlinePromptBlock
 
 logger = get_logger()
 

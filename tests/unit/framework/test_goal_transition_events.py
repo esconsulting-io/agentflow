@@ -5,14 +5,8 @@ from typing import Any
 
 import pytest
 
-from framework.goals.models import (
-    GoalContinuationData,
-    GoalCriterionData,
-    GoalEventType,
-    GoalEvidence,
-    GoalRunData,
-    GoalSnapshot,
-)
+from framework.database.goal_vocabulary import GoalEventType
+from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalRunData, GoalSnapshot
 from framework.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,

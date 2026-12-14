@@ -505,7 +505,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
 
 
 def test_generated_instruction_schema_routes_durable_behavior_and_runtime_accepts_it():
-    from framework.models.inline_prompt_block import InlinePromptBlock
+    from framework.utils.inline_prompt_block import InlinePromptBlock
 
     schema = recommendation_response_format()["json_schema"]["schema"]
     block_schema = schema["properties"]["proposals"]["items"]["properties"]["effective_config"]["properties"][

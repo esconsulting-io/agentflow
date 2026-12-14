@@ -14,7 +14,6 @@ from pydantic import BaseModel, ValidationError
 
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
 from framework import stored_tool_results
-from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
@@ -92,7 +91,7 @@ from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.result_view import mcp_result_images
+from framework.mcp_result_view import mcp_result_images
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -102,6 +101,7 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
+from framework.models.call_overrides import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.models.enums import MessageRole
 from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
@@ -149,8 +149,8 @@ from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
+from framework.tool_auth import require_tool_runtime_policy
 from framework.tools.argument_locks import framework_filled_arguments
-from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,

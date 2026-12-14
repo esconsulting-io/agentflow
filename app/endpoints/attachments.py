@@ -57,7 +57,7 @@ from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_c
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.conversation_service import ConversationService
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")

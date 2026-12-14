@@ -69,7 +69,6 @@ import pytest
 from app.endpoints.chat_message_persistence import _build_persisted_turn_input
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import history_rebuilder as history_rebuilder_module
-from framework.agents._models import TurnBudget
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._turn_budget_note import build_turn_budget_note
 from framework.agents.conversation_memory import ConversationMemoryManager
@@ -113,6 +112,7 @@ from framework.models.enums import (
     normalize_role,
 )
 from framework.models.system_events import SystemEventKind, build_system_event
+from framework.models.turn_budget import TurnBudget
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,

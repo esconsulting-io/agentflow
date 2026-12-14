@@ -92,6 +92,7 @@ from framework.models.approval_models import (
     validate_approval_timeout_seconds,
 )
 from framework.models.tool_data import ToolData
+from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
@@ -106,8 +107,8 @@ from framework.services.catalog_draft_service import (
     require_catalog_draft,
 )
 from framework.services.execution_locks import acquire_locks, tool_lock_key
-from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -130,7 +131,6 @@ from framework.tools.argument_locks import (
     lockable_arguments,
     resolve_workspace_models,
 )
-from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, TOOL_DEFINITION_FIELDS, ToolDefinitionDocument
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,

@@ -68,8 +68,8 @@ from framework.services import llm_request_snapshot_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
-from framework.services.s3_service import get_s3_service
 from framework.services.tenant_llm_service import resolve_vision_model
+from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
 from framework.vision import attachment_images, file_views

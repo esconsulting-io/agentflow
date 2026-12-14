@@ -32,7 +32,7 @@ async def local_kb_storage(monkeypatch, cleanup_created_knowledge_bases):
     # These DB tests insert source-object keys but never upload objects. Keep
     # database cleanup real and model the empty external storage boundary.
     storage = SimpleNamespace(delete_kb_files=AsyncMock(return_value=0))
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
     yield
     # Run while this boundary is installed; the global cleanup then has no rows.
     await cleanup_created_knowledge_bases()

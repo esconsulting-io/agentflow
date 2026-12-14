@@ -27,7 +27,6 @@ from config.settings import settings
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import goal_continuation_runner, goal_start_follow_up, shared_registry
-from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
@@ -143,16 +142,17 @@ from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATI
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
 from framework.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
-from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
+from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call
+from framework.context.call_registration import register_call
 from framework.context.tool_context import (
     apply_tool_approval_policy,
     build_internal_proxy_principal,
     clear_context,
-    current_auth_principal,
     get_user_id,
     set_full_context,
     set_tenant_context,
 )
+from framework.conversation_access import verify_conversation_access
 from framework.database.base import ConversationData
 from framework.database.connection import (
     get_current_tenant,
@@ -194,7 +194,7 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.goals.wake_types import WakeReason
-from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -207,6 +207,7 @@ from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
+from framework.models.call_overrides import resolve_sub_agent_tool_overrides
 from framework.models.events import USER_INTERACTION_WAIT_START_EVENTS, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -222,7 +223,6 @@ from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
-from framework.services.access_control_service import verify_conversation_access
 from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.background_follow_up_jobs import (

@@ -56,6 +56,7 @@ from framework.budget.funder_runtime import close_funder_runtime, runtime_author
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
 from framework.citations.handles import build_kb_citation, citation_handle_ordinal
+from framework.citations.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.context.tool_context import clear_context
 from framework.database.connection import (
     _build_tenant_database_url,
@@ -70,7 +71,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_persistence import kb_cache_fingerprint
-from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
@@ -80,7 +80,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
@@ -1279,7 +1279,7 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
 
 async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded) -> None:
     """A copied kb:// locator must exclude competing documents and assigned KBs."""
-    from framework.knowledge.citation_locator import build_kb_document_locator
+    from framework.citations.citation_locator import build_kb_document_locator
 
     document_id = "original/原本"
     async with tenant_context(seeded.tenant):

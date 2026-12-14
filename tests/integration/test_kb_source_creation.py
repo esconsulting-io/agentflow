@@ -30,18 +30,18 @@ from framework.database.connection import (
     tenant_asyncpg_connection,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import (
     SourceFileInput,
-    SourceGenerationConflict,
     admit_initial_source_files_in_session,
     document_id_for_source_identity,
     read_source_file_page,
 )
-from framework.services.s3_service import build_s3_key
+from framework.storage.s3_service import build_s3_key
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -166,7 +166,7 @@ def pipeline(monkeypatch):
         purge_kb_files=delete_kb_files,
         download_kb_file=download_kb_file,
     )
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)

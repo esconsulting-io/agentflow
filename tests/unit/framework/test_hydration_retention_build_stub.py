@@ -20,11 +20,11 @@ from framework.agents.hydration_retention import (
     replay_tool_result_evictions,
     stale_tool_results,
 )
+from framework.domain_errors import ToolResultContractError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
 from framework.services.conversation_service import ConversationService
-from framework.stored_tool_results import ToolResultContractError
 from framework.tools.registry import tool_registry
 
 _RESULT_SEQ = 2

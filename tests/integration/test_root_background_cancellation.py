@@ -29,7 +29,8 @@ from framework import cancellation
 from framework.agents import message_queue
 from framework.batch import job_cancellation, job_identity, job_store
 from framework.budget.providers import tenant_budget_context
-from framework.cancellation import cancelled_outcome, deregister_call, register_call
+from framework.cancellation import cancelled_outcome, deregister_call
+from framework.context.call_registration import register_call
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context

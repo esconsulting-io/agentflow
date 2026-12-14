@@ -9,10 +9,26 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
-from typing import Annotated, Any, Literal, TypeAlias, get_args
+from typing import Annotated, Any, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.database.goal_vocabulary import (
+    GOAL_ACTIVE_STATUS_VALUES,
+    GOAL_CHECKPOINT_OUTCOME_VALUES,
+    GOAL_OPEN_STATUS_VALUES,
+    GOAL_STATUS_VALUES,
+    GOAL_TERMINAL_STATUS_VALUES,
+    GoalActorType,
+    GoalAttentionMarkerKind,
+    GoalCheckpointOutcome,
+    GoalContinuationStatus,
+    GoalContinuationWaitKind,
+    GoalCriterionStatus,
+    GoalEventType,
+    GoalEvidenceSourceType,
+    GoalRunStatus,
+)
 from framework.utils.validation import require_exact_str
 
 GOAL_BUDGET_CONTEXT_METADATA_KEY = "agentflow_budget_context"
@@ -23,49 +39,6 @@ StrictPositiveInt: TypeAlias = Annotated[int, Field(strict=True, ge=1)]
 StrictNonNegativeInt: TypeAlias = Annotated[int, Field(strict=True, ge=0)]
 StrictBool: TypeAlias = Annotated[bool, Field(strict=True)]
 
-GoalRunStatus: TypeAlias = Literal["in_progress", "waiting", "blocked", "paused", "completed", "cancelled"]
-GoalCriterionStatus: TypeAlias = Literal["pending", "in_progress", "satisfied", "failed", "skipped"]
-GoalContinuationStatus: TypeAlias = Literal["active", "completed", "cancelled", "failed"]
-GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any", "system_recheck"]
-GoalEventType: TypeAlias = Literal[
-    "created",
-    "checkpointed",
-    "paused",
-    "resumed",
-    "reopened",
-    "archived",
-    "criteria_updated",
-    "details_updated",
-    "journal_updated",
-    "continuation_started",
-    "continuation_closed",
-    "continuation_requested",
-    "continuation_ignored",
-    "drift_flagged",
-]
-GoalActorType: TypeAlias = Literal["user", "agent", "system", "workflow"]
-GoalCheckpointOutcome: TypeAlias = Literal["continue", "ask_user", "wait", "block", "complete", "cancel"]
-GoalAttentionMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
-GoalEvidenceSourceType: TypeAlias = Literal[
-    "conversation_part",
-    "tool_result",
-    "workflow_event",
-    "external_system",
-    "user_confirmation",
-    "system_check",
-]
-
-GOAL_ACTIVE_STATUS_VALUES = ("in_progress", "waiting", "blocked")
-GOAL_OPEN_STATUS_VALUES = (*GOAL_ACTIVE_STATUS_VALUES, "paused")
-GOAL_TERMINAL_STATUS_VALUES = ("completed", "cancelled")
-GOAL_STATUS_VALUES = (*GOAL_OPEN_STATUS_VALUES, *GOAL_TERMINAL_STATUS_VALUES)
-GOAL_ACTOR_TYPE_VALUES = get_args(GoalActorType)
-GOAL_CHECKPOINT_OUTCOME_VALUES = get_args(GoalCheckpointOutcome)
-GOAL_CONTINUATION_STATUS_VALUES = get_args(GoalContinuationStatus)
-GOAL_CONTINUATION_WAIT_KIND_VALUES = get_args(GoalContinuationWaitKind)
-GOAL_CRITERION_STATUS_VALUES = get_args(GoalCriterionStatus)
-GOAL_EVENT_TYPE_VALUES = get_args(GoalEventType)
-GOAL_ACTIVE_CONTINUATION_STATUS_VALUES = ("active",)
 GOAL_OPEN_STATUSES = frozenset(GOAL_OPEN_STATUS_VALUES)
 GOAL_ACTIVE_STATUSES = frozenset(GOAL_ACTIVE_STATUS_VALUES)
 GOAL_TERMINAL_STATUSES = frozenset(GOAL_TERMINAL_STATUS_VALUES)

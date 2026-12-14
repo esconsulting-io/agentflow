@@ -7,20 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import (
-    ChatTurnResult,
-    LLMCallOverrides,
-    RuntimeContextInvariants,
-    TurnOutcome,
-    TurnState,
-    _RunState,
-)
+from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.turn_steps import ModelTurnRequest
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel
 from framework.tenant_model_policy import TenantModelPolicy

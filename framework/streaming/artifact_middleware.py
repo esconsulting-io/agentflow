@@ -70,6 +70,15 @@ from framework.citations.handles import CitationHandleContractError
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.database.connection import resolved_tenant_name
+from framework.dataset_store import (
+    DatasetNotDeclaredError,
+    DatasetUnavailableError,
+    PublicCachedSource,
+    ResolvedDataset,
+    resolve_dataset,
+    resolve_public_cached_sources,
+)
+from framework.domain_errors import ToolDraftGenerationError
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -77,14 +86,6 @@ from framework.services.artifact_service import (
     ArtifactContentPermissionError,
     ArtifactPresentationContractError,
     ArtifactService,
-)
-from framework.services.dataset_service import (
-    DatasetNotDeclaredError,
-    DatasetUnavailableError,
-    PublicCachedSource,
-    ResolvedDataset,
-    resolve_dataset,
-    resolve_public_cached_sources,
 )
 from framework.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
@@ -97,7 +98,6 @@ from framework.streaming.artifact_parsers import (
     parse_artifact_xml,
     primed_artifact_tenant,
 )
-from framework.tools.draft import ToolDraftGenerationError
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 
 logger = get_logger()

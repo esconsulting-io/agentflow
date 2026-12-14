@@ -1,11 +1,11 @@
 import pytest
 
-from framework.knowledge.base import Document
-from framework.knowledge.citation_locator import (
+from framework.citations.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     parse_kb_document_locator,
 )
+from framework.knowledge.base import Document
 from framework.knowledge.multi_kb_search import _format_search_results
 from framework.knowledge.search_contract import (
     build_search_contract_metadata,

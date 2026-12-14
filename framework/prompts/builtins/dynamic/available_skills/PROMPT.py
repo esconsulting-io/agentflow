@@ -21,8 +21,8 @@ from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
 from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_skill_catalog
+from framework.runtime_resources.skills import list_runtime_skills
 from framework.skills import filter_skills_for_runtime
-from framework.skills.runtime import list_runtime_skills
 
 _skills_resource_scope_key = make_scope_key(get_skills, get_tools)
 _artifact_scope_key = make_scope_key(get_artifacts)

@@ -70,7 +70,6 @@ from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.model_registry import (
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
@@ -90,11 +89,6 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.models.agent_runtime_settings import AgentRuntimeSettings
-from framework.models.inline_prompt_block import (
-    PROMPT_BLOCK_BODY_MAX_CHARS,
-    PROMPT_BLOCK_NAME_MAX_CHARS,
-    InlinePromptBlock,
-)
 from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
@@ -110,6 +104,11 @@ from framework.tools.integration_dependencies import (
 )
 from framework.tools.registry import tool_registry
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from framework.utils.inline_prompt_block import (
+    PROMPT_BLOCK_BODY_MAX_CHARS,
+    PROMPT_BLOCK_NAME_MAX_CHARS,
+    InlinePromptBlock,
+)
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_validation import (
     validate_prompt_block_ids,
@@ -117,6 +116,7 @@ from framework.utils.prompt_validation import (
     validate_prompt_block_placement,
     validate_prompt_tags,
 )
+from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 logger = get_logger()
 

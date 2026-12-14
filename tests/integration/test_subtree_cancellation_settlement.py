@@ -29,9 +29,9 @@ from framework.cancellation import (
     cancelled_outcome,
     deregister_call,
     is_call_active,
-    register_call,
     wait_for_call_inactive,
 )
+from framework.context.call_registration import register_call
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED

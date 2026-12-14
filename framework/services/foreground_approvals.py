@@ -13,7 +13,6 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
-from framework.agents._models import LLM_CALL_OVERRIDES_ADAPTER, _RunState
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session
@@ -38,8 +37,10 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.models.approval_models import ApprovalRequest
+from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.outbox_contract import WriterIntentTarget
 from framework.services.approval_manager import (
     DurableDispatchApproval,
@@ -90,7 +91,7 @@ class AgentApprovalContinuation(BaseModel):
     @model_validator(mode="after")
     def validate_accepted_policy(self):
 
-        _RunState.parse_turn_budget_checkpoint(self.turn_budget)
+        parse_turn_budget_checkpoint(self.turn_budget)
         parameters = LLM_CALL_OVERRIDES_ADAPTER.validate_python(self.parameters)
         if not isinstance(parameters.model, str) or not parameters.model:
             raise ValueError("An approval continuation requires its accepted effective model")

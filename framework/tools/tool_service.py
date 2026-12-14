@@ -24,6 +24,7 @@ from framework.models.approval_models import ApprovalConfig, validate_approval_t
 from framework.models.tool_data import ToolData
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, tool_lock_key
+from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -39,7 +40,6 @@ from framework.tools.argument_locks import (
     validate_bound_arguments,
     validate_locked_arguments,
 )
-from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,

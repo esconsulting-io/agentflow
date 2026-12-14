@@ -50,6 +50,7 @@ from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT, validate_html_canvas_document
 from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.report_charts import ReportChartError, validate_report_charts
+from framework.artifacts.report_markdown import render_markdown_to_html
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
@@ -58,21 +59,18 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
+from framework.dataset_store import resolve_dataset
+from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
-from framework.services.dataset_service import resolve_dataset
 from framework.services.docx_export import markdown_to_docx, render_report_docx
-from framework.services.markdown_render import (
-    CHART_PLACEHOLDER_TEXT,
-    extract_chart_file_id,
-    render_markdown_to_html,
-)
+from framework.services.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
 from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
-from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
+from framework.tools.result_cache import get_result_cache
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool_service import ToolService
 from framework.utils import pdf_pages
@@ -890,7 +888,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(dat
     # either dataset reader, even when a contradictory live cache copy survives.
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
-    from framework.services.dataset_service import DatasetUnavailableError, resolve_datasets
+    from framework.dataset_store import DatasetUnavailableError, resolve_datasets
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
@@ -1097,7 +1095,7 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(data_view_harn
     from framework.database.base import ConversationPartData
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
-    sources = await cache.get_sources(conversation_id, [undeclared, broken])
+    sources = await get_sources(conversation_id, [undeclared, broken])
     await insert_historical_conversation_parts(
         *[
             ConversationPartData(
@@ -1563,10 +1561,10 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
         lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
         "came from get_sales_timeseries",
     )
+    from framework import dataset_store as dataset_service
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.database.base import ConversationPartData
     from framework.database.migration_models import ConversationPart
-    from framework.services import dataset_service
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     db = await get_database()
@@ -4315,8 +4313,8 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     from copy import deepcopy
 
     from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from framework.dataset_store import resolve_datasets
     from framework.services.artifact_service import ArtifactContentPermissionError
-    from framework.services.dataset_service import resolve_datasets
 
     conversation_id = await data_view_harness.new_conversation()
     set_tenant_context(os.environ["TENANT"])
@@ -4346,14 +4344,14 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
         cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is not None
         cache_ids.append(cache_id)
+    from framework import dataset_store as dataset_service
     from framework.database.base import ConversationPartData
     from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
     from framework.database.migration_models import ConversationPart
-    from framework.services import dataset_service
-    from framework.services.dataset_service import DatasetUnavailableError
+    from framework.dataset_store import DatasetUnavailableError
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
-    sources = await get_result_cache().get_sources(conversation_id, cache_ids)
+    sources = await get_sources(conversation_id, cache_ids)
     requests = [
         ConversationPartData(
             id="map_request_" + uuid4().hex,

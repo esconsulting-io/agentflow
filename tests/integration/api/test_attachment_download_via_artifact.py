@@ -64,7 +64,7 @@ async def _null_attachment_conversation(file_id: str) -> None:
 
 def _forbid_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail if authorization reaches storage for a rejected attachment."""
-    from framework.services import s3_service as s3_service_module
+    from framework.storage import s3_service as s3_service_module
 
     class _UnexpectedS3:
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
@@ -109,7 +109,7 @@ async def test_stored_episode_from_before_authoring_still_loads_and_downloads(
     viewer_client,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from framework.services import s3_service as s3_service_module
+    from framework.storage import s3_service as s3_service_module
 
     class _Storage:
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002

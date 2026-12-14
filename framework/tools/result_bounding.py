@@ -32,6 +32,7 @@ from framework.execution_contract import CACHED_TOOL_RESULT_KEY, TRUNCATED_TOOL_
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from framework.utils.result_paths import child_path, parse_result_path
 from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
@@ -51,8 +52,6 @@ SEARCH_MATCHED_VALUES_CHARS = 500
 ResultPathIndex = Annotated[int, Field(strict=True, ge=0)] | Literal["key"]
 
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 2
-_IDENTIFIER_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_PATH_TOKEN = re.compile(r'\.?([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]')
 
 
 class ToolResultBudgetUnavailable(ValueError):
@@ -73,33 +72,6 @@ def count_tool_message_tokens(message: dict[str, Any], *, model: str) -> int:
     tokens = _count_message_tokens([message], model)
     if tokens <= 0:
         raise ToolResultBudgetUnavailable(f"Token counting is unavailable for tool-result model {model!r}")
-    return tokens
-
-
-def child_path(base: str, key: str | int) -> str:
-    if isinstance(key, int):
-        return f"{base}[{key}]"
-    if _IDENTIFIER_KEY.fullmatch(key):
-        return f"{base}.{key}" if base else key
-    return f"{base}[{json.dumps(key, ensure_ascii=False)}]"
-
-
-def parse_result_path(path: str) -> list[str | int]:
-    """Parse ``items[3].text`` / ``["odd key"]`` paths emitted by ``child_path``."""
-    tokens: list[str | int] = []
-    position = 0
-    while position < len(path):
-        match = _PATH_TOKEN.match(path, position)
-        if match is None or (position == 0 and match.group(0).startswith(".")):
-            raise ValueError(f"Invalid result path {path!r} at character {position}")
-        name, index, quoted = match.groups()
-        if name is not None:
-            tokens.append(name)
-        elif index is not None:
-            tokens.append(int(index))
-        else:
-            tokens.append(json.loads(quoted))
-        position = match.end()
     return tokens
 
 

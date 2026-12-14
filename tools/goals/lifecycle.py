@@ -9,6 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework import ToolRuntimeContext
 from framework.context.tool_context import get_tenant_id
+from framework.database.goal_vocabulary import (
+    GoalAttentionMarkerKind,
+    GoalCheckpointOutcome,
+    GoalCriterionStatus,
+    GoalEvidenceSourceType,
+)
 from framework.decorators.tool import tool
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -21,16 +27,12 @@ from framework.goals.models import (
     GOAL_JOURNAL_MAX_CHARS,
     OBJECTIVE_MAX_CHARS,
     SUMMARY_MAX_CHARS,
-    GoalAttentionMarkerKind,
     GoalCheckpoint,
-    GoalCheckpointOutcome,
     GoalCreate,
     GoalCriterionDraft,
-    GoalCriterionStatus,
     GoalCriterionUpdate,
     GoalDetailsUpdate,
     GoalEvidence,
-    GoalEvidenceSourceType,
     StrictBool,
 )
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY

@@ -1,4 +1,4 @@
-"""Storage cleanup errors shared by the S3 client and write tracking."""
+"""Storage errors shared by the S3 client and write tracking."""
 
 
 class S3PurgeIncomplete(RuntimeError):

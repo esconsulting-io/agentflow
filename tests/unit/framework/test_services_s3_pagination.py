@@ -13,7 +13,7 @@ import tempfile
 
 import pytest
 
-from framework.services import s3_service as module
+from framework.storage import s3_service as module
 
 
 def _fake_object(key: str) -> dict:

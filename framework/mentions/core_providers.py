@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.attachments import search_attachment_files
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
+from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.principal import AuthenticatedPrincipal
@@ -20,7 +21,6 @@ from framework.mentions.models import (
     MentionSearchContext,
 )
 from framework.mentions.provider_contract import MentionSearchProvider
-from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.utils.db_session import session_scope
 from framework.utils.validation import exact_str_or_none
 

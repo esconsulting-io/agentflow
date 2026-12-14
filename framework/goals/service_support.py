@@ -11,17 +11,14 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import (
+from framework.database.goal_vocabulary import (
     GOAL_ACTOR_TYPE_VALUES,
     GoalActorType,
-    GoalContinuationData,
     GoalContinuationStatus,
-    GoalCriterionUpdate,
     GoalEventType,
-    GoalRunData,
-    GoalSnapshot,
 )
+from framework.goals.errors import GoalServiceError
+from framework.goals.models import GoalContinuationData, GoalCriterionUpdate, GoalRunData, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.validation import is_exact_str
 

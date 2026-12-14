@@ -6,8 +6,8 @@ import boto3
 from botocore.stub import Stubber
 import pytest
 
-from framework.knowledge.storage_errors import S3PurgeIncomplete
-from framework.services.s3_service import S3Service
+from framework.storage.errors import S3PurgeIncomplete
+from framework.storage.s3_service import S3Service
 
 KB_ID = str(UUID("11111111-1111-1111-1111-111111111111"))
 
@@ -52,7 +52,7 @@ async def test_purge_includes_versions_markers_and_aborted_multipart_and_verifie
 
 
 async def test_exact_object_purge_removes_original_revisions_and_derivatives_but_preserves_live_neighbors():
-    from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX
+    from framework.storage.slide_asset_keys import ASSET_SUFFIX
 
     client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="fixture", aws_secret_access_key="fixture")
     service = S3Service("fixture")

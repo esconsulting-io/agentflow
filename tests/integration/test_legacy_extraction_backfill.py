@@ -396,8 +396,8 @@ async def test_unverified_inventory_refuses_work_and_uncertain_upload_requires_c
     source_kb, processing_tenant, monkeypatch
 ):
     from framework.knowledge.kb_purge_recovery import inventory_kb_purge
-    from framework.knowledge.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
-    from framework.services.s3_service import get_s3_service
+    from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+    from framework.storage.s3_service import get_s3_service
 
     kb, _database = source_kb
     payload, key = await _legacy(kb)

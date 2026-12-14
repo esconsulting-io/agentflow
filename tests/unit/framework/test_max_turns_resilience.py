@@ -14,9 +14,7 @@ from framework.agents import agent as agent_module
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
-    LLMCallOverrides,
     RuntimeContextInvariants,
-    TurnBudget,
     TurnOutcome,
     TurnState,
     _RunState,
@@ -34,10 +32,12 @@ from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.providers.errors import ProviderRateLimitError
 from framework.llm.response_formats import strict_json_schema
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.trace_phases import TracePhase, is_trace_phase_event
+from framework.models.turn_budget import TurnBudget
 from framework.services.llm_request_snapshot_service import _sends_a_window_no_root_rebuild_reproduces
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps

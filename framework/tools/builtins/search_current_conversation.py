@@ -8,6 +8,7 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
+from framework.conversation_access import verify_conversation_access
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.memory.conversation_records import (
@@ -15,7 +16,6 @@ from framework.memory.conversation_records import (
     log_recall_failure,
     render_current_conversation_recall,
 )
-from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 
 _MAX_QUERY_CHARS = 500

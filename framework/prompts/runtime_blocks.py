@@ -25,7 +25,7 @@ from framework.utils.prompt_errors import PromptBlockContractError
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
-    from framework.models.inline_prompt_block import InlinePromptBlock
+    from framework.utils.inline_prompt_block import InlinePromptBlock
 
 logger = get_logger()
 

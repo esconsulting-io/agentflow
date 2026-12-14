@@ -43,8 +43,8 @@ from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
+from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.tenant_model_policy import TenantModelPolicyError
 from main import app
 

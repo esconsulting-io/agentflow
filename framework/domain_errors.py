@@ -11,6 +11,22 @@ DomainFailureReason = Literal[
 ]
 
 
+class ToolResultContractError(ValueError):
+    """Raised when a reserved tool-result field violates its exact contract."""
+
+
+class ToolDraftGenerationError(ValueError):
+    """Safe, user-facing explanation for a generated draft that cannot be reviewed."""
+
+    def __init__(self, message: str, *, failure_code: str = "invalid_draft") -> None:
+        super().__init__(message)
+        self.failure_code = failure_code
+
+
+class SourceGenerationConflict(ValueError):
+    """An ingestion snapshot no longer owns the source it is trying to publish."""
+
+
 class DomainOperationError(FrameworkError):
     """A closed semantic failure; transports own status codes and response envelopes."""
 

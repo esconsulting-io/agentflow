@@ -22,7 +22,8 @@ from framework.agent_chat_error_classifier import (
     classify_agent_chat_error,
     error_part_extra_metadata,
 )
-from framework.cancellation import OperationCancelled, deregister_call, register_call
+from framework.cancellation import OperationCancelled, deregister_call
+from framework.context.call_registration import register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError

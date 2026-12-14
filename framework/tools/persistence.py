@@ -11,6 +11,7 @@ from framework.integrations.custom_api_models import parse_custom_api_tool_confi
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.tool_data import ToolData
+from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -22,7 +23,6 @@ from framework.tools.argument_locks import (
     BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,
 )
-from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject

@@ -10,12 +10,12 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import func, text
 
-from framework.artifacts.runtime import list_runtime_artifacts
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillFile, SkillModel
+from framework.runtime_resources.artifacts import list_runtime_artifacts
+from framework.runtime_resources.skills import list_runtime_skills
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.skills.runtime import list_runtime_skills
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -24,11 +24,8 @@ from app.runtime_call_ids import ensure_runtime_call_id_available
 from framework.agent_chat_error_classifier import (
     enrich_error_info,
 )
-from framework.cancellation import (
-    cancel_call,
-    deregister_call,
-    register_call,
-)
+from framework.cancellation import cancel_call, deregister_call
+from framework.context.call_registration import register_call
 from framework.database.base import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     compare_variant_group,

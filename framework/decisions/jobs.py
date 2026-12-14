@@ -14,7 +14,8 @@ from framework import cancellation
 from framework.batch import job_cancellation, job_store as store
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.budget import budget_context_scope
-from framework.cancellation import deregister_call, register_call
+from framework.cancellation import deregister_call
+from framework.context.call_registration import register_call
 from framework.context.tool_context import current_auth_principal
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database, tenant_context

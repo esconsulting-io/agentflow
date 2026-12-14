@@ -13,12 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.agents._models import _RunState
 from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_identity import sub_agent_async_job_id
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.delegation_events import DelegationResumeState
+from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.observability.usage_context import get_agent_id
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ def _saved_checkpoint(value: Any) -> tuple[str, Mapping[str, int | bool]]:
     if not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip():
         raise ValueError("Invalid delegated checkpoint agent identity")
     budget = value["budget"]
-    _RunState.parse_turn_budget_checkpoint(budget)
+    parse_turn_budget_checkpoint(budget)
     return agent_id, budget
 
 

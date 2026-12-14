@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_async_session, get_database, tenant_asyncpg_connection
 from framework.database.migration_models import KBSourceFileModel
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.kb_lookup import (
@@ -34,7 +35,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, write_processing_status
 from framework.knowledge.source_files import (
     SourceFileInput,
-    SourceGenerationConflict,
     SourceVersion,
     admit_initial_source_files_in_session,
     advance_source_generations_in_session,
@@ -278,7 +278,7 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     from tests.integration.test_kb_object_purge import _run
 
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)

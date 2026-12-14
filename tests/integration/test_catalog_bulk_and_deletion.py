@@ -60,8 +60,8 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     parent, child, other, part = [str(uuid4()) for _ in range(4)]
     owner = canonical_test_user_id(str(uuid4()))
     from framework.agents import history_rebuilder
+    from framework.result_cache.sources import CACHED_RESULTS_TABLE
     from framework.tenant_scope import current_tenant_id
-    from framework.tools.result_cache import CACHED_RESULTS_TABLE
 
     cached_id, unrelated_cached_id = ["cr_" + uuid4().hex[:12] for _ in range(2)]
     async with db.async_session_factory() as session, session.begin():
@@ -294,7 +294,7 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
 
 @pytest.mark.parametrize("count", [1, 20])
 async def test_deleted_conversation_cache_rows_go_with_the_conversation(processing_tenant, cleanup_database, count):
-    from framework.tools.result_cache import CACHED_RESULTS_TABLE
+    from framework.result_cache.sources import CACHED_RESULTS_TABLE
 
     db = cleanup_database
     ids = [str(uuid4()) for _ in range(count)]

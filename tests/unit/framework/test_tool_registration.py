@@ -19,6 +19,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT, ExecutionType
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType, Executable, ExecutionContext
+from framework.runtime_resources.dependencies import resource_dependencies
 from framework.services.approval_manager import ApprovalManager
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
@@ -545,6 +546,20 @@ class TestGlobalToolRegistry:
 
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
+
+    def test_resource_dependencies_track_global_registration_and_restore(self):
+        tool = Tool(name="declaration_probe", description="probe", func=lambda: "probe", required_skills=["research"])
+        key = ("tool", tool.name)
+        private = GlobalToolRegistry()
+        private.register_tool(tool)
+        assert key not in resource_dependencies()
+        snapshot = tool_registry.snapshot()
+        try:
+            tool_registry.register_tool(tool)
+            assert resource_dependencies()[key] == {("tool", "load_skill"), ("skill", "research")}
+        finally:
+            tool_registry.restore(snapshot)
+        assert key not in resource_dependencies()
 
     def test_registry_registers_definitions_without_consumer_arguments(self):
         registry = GlobalToolRegistry()

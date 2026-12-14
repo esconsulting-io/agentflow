@@ -38,12 +38,12 @@ from framework.models.candidate_config_overrides import RecordedSetup, ResourceC
 from framework.models.proposed_setup import AssignmentChange, ProposedSetup
 from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
+from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.services.agent_lab_source_changes import saved_then_rolled_back
 from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.tools.registry import tool_registry
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope

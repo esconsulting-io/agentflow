@@ -36,6 +36,7 @@ RULE = Rule(
             "framework/slack/user_links.py",
             "framework/teams/**",
             "framework/services/s3_service.py",
+            "framework/storage/s3_service.py",
         )
     ),
     fix=(
@@ -43,7 +44,7 @@ RULE = Rule(
         "Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., "
         "_executor=get_s3_executor())` (framework.utils.executors)."
     ),
-    example="framework/services/s3_service.py",
+    example="framework/storage/s3_service.py",
     rationale=(
         "The default executor is one small pool shared by the whole process. A burst of long S3 transfers queued "
         "there used to stall JWKS lookups, so every authenticated request waited behind uploads."

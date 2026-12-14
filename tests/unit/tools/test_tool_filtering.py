@@ -12,7 +12,6 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import set_auth_principal
@@ -27,6 +26,7 @@ from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager

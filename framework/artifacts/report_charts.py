@@ -19,13 +19,13 @@ from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
-from framework.services.dataset_service import (
+from framework.artifacts.report_markdown import chart_fences
+from framework.dataset_store import (
     DatasetNotDeclaredError,
     DatasetUnavailableError,
     ResolvedDataset,
     resolve_dataset,
 )
-from framework.services.markdown_render import chart_fences
 
 REPORT_CHART_VIEWS: dict[str, str] = {
     "line": "line_chart",

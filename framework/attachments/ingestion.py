@@ -58,7 +58,7 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
 
 logger = get_logger()

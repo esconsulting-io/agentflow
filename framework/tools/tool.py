@@ -113,6 +113,7 @@ from framework.tool_arguments import (
     typed_call_arguments,
     validate_parameters_clean,
 )
+from framework.tool_auth import ToolAuth, validate_tool_execution_policy
 from framework.tool_catalog import validate_tool_source
 from framework.tools.argument_locks import (
     SystemValueBinding,
@@ -122,7 +123,6 @@ from framework.tools.argument_locks import (
     framework_filled_arguments,
     shown_locked_arguments,
 )
-from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
 from framework.tools.datasets import canonical_dataset_result
 from framework.tools.execution_safety import (

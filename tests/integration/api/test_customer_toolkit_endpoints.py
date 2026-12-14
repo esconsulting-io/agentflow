@@ -72,7 +72,7 @@ _TEST_MODULE_PREFIX = "itk-"
 @pytest.fixture(autouse=True)
 def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     """Archive imports in an in-process object store instead of real S3 (CI has no AWS credentials)."""
-    from framework.services import s3_service as s3_service_module
+    from framework.storage import s3_service as s3_service_module
     from framework.tools import customer_toolkit_service as toolkit_service_module
 
     objects: dict[str, bytes] = {}

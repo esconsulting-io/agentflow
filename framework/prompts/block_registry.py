@@ -63,6 +63,8 @@ from framework.utils.prompt_validation import (
     PromptMessage,
     PromptMode,
     PromptScope,
+    default_prompt_block_message,
+    default_prompt_block_mode,
     validate_prompt_block_agents,
     validate_prompt_block_name,
     validate_prompt_block_placement,
@@ -130,16 +132,6 @@ class PromptContext:
             personalization=get_personalization(),
             available_tool_names=get_tools(),
         )
-
-
-def default_prompt_block_message(scope: PromptScope) -> PromptMessage:
-    """Return the default message placement for a validated prompt-block scope."""
-    return "user" if scope == "turn" else "system"
-
-
-def default_prompt_block_mode(scope: PromptScope) -> PromptMode:
-    """Return the default freshness mode for a validated prompt-block scope."""
-    return "real_time" if scope == "turn" else "cached"
 
 
 @dataclass(frozen=True, slots=True)

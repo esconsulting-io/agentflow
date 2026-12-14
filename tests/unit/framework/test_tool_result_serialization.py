@@ -2,9 +2,9 @@ import json
 
 import pytest
 
+from framework.domain_errors import ToolResultContractError
 from framework.exceptions import ErrorInfo
 from framework.models.core_models import ToolResponse
-from framework.stored_tool_results import ToolResultContractError
 from framework.tools import result_serialization
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 from framework.tools.result_serialization import (

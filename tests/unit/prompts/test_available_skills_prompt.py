@@ -12,7 +12,7 @@ from framework.observability.usage_context import set_agent_id
 from framework.prompts import catalog_block
 from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill

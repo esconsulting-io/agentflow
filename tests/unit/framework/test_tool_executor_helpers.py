@@ -17,7 +17,6 @@ from pydantic import BaseModel
 import pytest
 
 from framework import stored_tool_results
-from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import ConversationMemoryManager, count_message_tokens
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
@@ -61,6 +60,7 @@ from framework.execution_contract import (
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import MessageRole
 from framework.models.events import (
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -74,10 +74,10 @@ from framework.models.executable import (
 )
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.result_cache.sources import CachedResultSource
 from framework.stored_tool_results import sub_agent_result_for_parent
 from framework.tools import result_serialization
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
-from framework.tools.result_cache import CachedResultSource
 from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 

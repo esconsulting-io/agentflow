@@ -13,12 +13,13 @@ import time
 from aiohttp import web
 import pytest
 
-from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
+from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.tenant_llm_service import get_tenant_llm_service

@@ -9,7 +9,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.s3_service import S3Service
+from framework.storage.s3_service import S3Service
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture

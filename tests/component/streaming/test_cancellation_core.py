@@ -23,9 +23,9 @@ from framework.cancellation import (
     deregister_call,
     get_active_calls,
     queue_call_cancellation,
-    register_call,
     wait_for_call_inactive,
 )
+from framework.context.call_registration import register_call
 from framework.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_INCOMPLETE,
@@ -112,6 +112,24 @@ class _FakeRedis(RegisteredScriptRedis):
 
 class TestCancellationCore:
     """Unit tests for core cancellation functionality."""
+
+    @pytest.mark.parametrize(
+        ("explicit", "expected"),
+        [
+            ({}, ("bound", "owner")),
+            ({"tenant": "tenant-a"}, ("tenant-a", "owner")),
+            ({"user_id": "caller"}, ("bound", "caller")),
+            ({"tenant": "tenant-a", "user_id": "caller"}, ("tenant-a", "caller")),
+        ],
+    )
+    async def test_registration_fills_only_missing_owner_fields(self, monkeypatch, explicit, expected):
+        monkeypatch.setattr("framework.context.call_registration.get_tenant_context", lambda: ("bound", "owner"))
+        await register_call("context-owner", **explicit)
+        try:
+            call = active_calls.calls["context-owner"]
+            assert (call.tenant, call.user_id) == expected
+        finally:
+            await deregister_call("context-owner")
 
     @pytest.mark.asyncio
     async def test_queued_cancellation_reports_delivery_failure(self, monkeypatch):

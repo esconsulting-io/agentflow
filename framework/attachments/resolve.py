@@ -17,11 +17,11 @@ from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
+from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import tenant_session_scope
 from framework.exceptions import ToolError
 from framework.identity.authorization import principal_is_tenant_admin
-from framework.services.access_control_service import get_accessible_conversation_ids
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import bounded_gather
 
 if TYPE_CHECKING:

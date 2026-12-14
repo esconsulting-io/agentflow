@@ -70,15 +70,9 @@ def sorted_json_sha256(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def reject_non_json_constant(_: str) -> None:
-    """``json.loads(..., parse_constant=...)`` hook: ``NaN`` and ``Infinity`` are not JSON."""
-    raise ValueError
-
-
 __all__ = [
     "canonical_json_bytes",
     "canonical_json_hash",
     "json_values_equal",
-    "reject_non_json_constant",
     "sorted_json_sha256",
 ]

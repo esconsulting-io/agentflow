@@ -11,6 +11,16 @@ from dataclasses import dataclass
 import time
 from typing import Any, Literal, cast
 
+from framework.citations.citation_locator import (
+    build_kb_chunk_locator,
+    build_kb_document_locator,
+    explicit_chunk_index,
+)
+from framework.citations.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+)
+from framework.citations.kb_search_model_view import chunk_section
 from framework.context.tool_context import get_auth_principal
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -19,18 +29,8 @@ from framework.execution.scoped_runtime import (
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.base import Document
-from framework.knowledge.citation_locator import (
-    build_kb_chunk_locator,
-    build_kb_document_locator,
-    explicit_chunk_index,
-)
 from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
-from framework.knowledge.document_source import (
-    build_knowledge_base_viewer_locator,
-    document_viewer_is_addressable,
-)
 from framework.knowledge.exceptions import SearchError
-from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.context_expansion import expand_final_results
 from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion

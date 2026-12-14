@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 from framework.budget.providers import tenant_budget_context
 from framework.context.service_tier import clear_tenant_service_tier
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, current_auth_principal
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -31,7 +31,7 @@ from framework.utils.principal_ref import PrincipalKind, PrincipalRef, parse_can
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
+    from framework.resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
 
@@ -40,7 +40,6 @@ _TOOL_APPROVAL_POLICIES: frozenset[str] = frozenset(get_args(ToolApprovalPolicy)
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
-current_auth_principal: ContextVar[AuthenticatedPrincipal | None] = ContextVar("current_auth_principal", default=None)
 current_conversation_id: ContextVar[str | None] = ContextVar("current_conversation_id", default=None)
 current_conversation_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
     "current_conversation_metadata", default=None

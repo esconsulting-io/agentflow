@@ -34,8 +34,8 @@ from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.models.memory_policy import MemoryPolicy
+from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout
-from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -250,7 +250,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
     # prompt blocks; the in-memory sub-agents here carry fake DB ids and no
     # catalog, so they compose no skills or artifacts.
     monkeypatch.setattr(
-        "framework.services.runtime_resource_catalog.runtime_resource_catalog",
+        "framework.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)

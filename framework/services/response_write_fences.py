@@ -45,7 +45,7 @@ from framework.database.migration_models import (
 )
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.execution.job_claim_fence import require_claim_row
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session, lock_job_claim_row, require_claim_row
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityLost,
@@ -385,7 +385,7 @@ async def resume_root_writer_for_approval_in_session(session: Any, authority: An
     if claim is None or claim.job_id != job_id:
         raise _lost("Foreground approval resume requires its exact processing claim")
     await job_claim.lock_processing_claim_in_session(session, claim)
-    job = await _job_row(session, job_id)
+    job = await lock_job_claim_row(session, job_id)
     row, fence = await _run_fence(session, run_id, exclusive=True)
     saved = await session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
     wait = await session.get(ApprovalDispatchWait, job_id, with_for_update=True)
@@ -496,7 +496,7 @@ async def resume_root_writer_for_continuation_in_session(session: Any, authority
     if claim is None or claim.job_id != job_id or claim.operation != "foreground_continuation":
         raise _lost("Foreground continuation requires its exact recovery claim")
     await job_claim.lock_processing_claim_in_session(session, claim)
-    job = await _job_row(session, job_id)
+    job = await lock_job_claim_row(session, job_id)
     row, fence = await _run_fence(session, run_id, exclusive=True)
     saved = await session.get(ForegroundContinuation, run_id, with_for_update=True)
     config = job["metadata"].get("config", {})
@@ -627,27 +627,6 @@ async def _target_hint(session: Any, target: WriterIntentTarget) -> WriterIntent
     return resolved
 
 
-async def _job_row(session: Any, job_id: str) -> Any:
-    row = (
-        (
-            await session.execute(
-                sa.text("""
-        SELECT id, created_by_user_id, status, claim_token, claim_generation, claim_owner_id,
-               lease_expires_at, metadata, abandonment_reason,
-               lease_expires_at > clock_timestamp() AS live
-        FROM batch_jobs WHERE id=:job_id FOR UPDATE
-    """),
-                {"job_id": job_id},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if row is None:
-        raise _lost("Claimed conversation writer is unavailable")
-    return row
-
-
 def _claim_matches(row: Any, issuer: WriterIssuer) -> bool:
     return (
         row["status"] == "processing"
@@ -726,7 +705,7 @@ async def capture_current_writer_in_session(session: Any, target: WriterIntentTa
         raise _lost("Replaying an admitted intent cannot issue a new protected intent")
     lease = current_root_turn()
     claim = job_claim.current_job_claim()
-    job = await _job_row(session, claim.job_id) if claim is not None else None
+    job = await lock_job_claim_row(session, claim.job_id) if claim is not None else None
     if claim is not None and lease is not None:
         if job is None:
             raise _lost("Claimed conversation writer is unavailable")
@@ -925,7 +904,7 @@ async def register_writer_intent_in_session(session: Any, issuer: WriterIssuer, 
     _identity(outbox_id)
     if issuer.job_id is None:
         return
-    job = await _job_row(session, issuer.job_id)
+    job = await lock_job_claim_row(session, issuer.job_id)
     if not _claim_matches(job, issuer):
         raise _lost("Only the current producer may register a durable intent")
     groups = dict(_intent_groups(job["metadata"]))
@@ -956,7 +935,7 @@ async def register_writer_intent_in_session(session: Any, issuer: WriterIssuer, 
 async def release_writer_intent_in_session(session: Any, issuer: WriterIssuer, outbox_id: str) -> None:
     if issuer.job_id is None:
         return
-    job = await _job_row(session, issuer.job_id)
+    job = await lock_job_claim_row(session, issuer.job_id)
     groups = dict(_intent_groups(job["metadata"]))
     key = issuer.claim_key()
     group = groups.get(key)
@@ -974,7 +953,7 @@ async def seal_job_writer_in_session(session: Any, ownership: Any, *, outcome: s
     """Called only after actual producer close/drain, before its fenced normal phase transition."""
     if outcome not in {"completed", "failed", "parked", "deferred"}:
         raise ValueError("Only a normal producer phase can seal its admitted intents")
-    job = await _job_row(session, ownership.job_id)
+    job = await lock_job_claim_row(session, ownership.job_id)
     if (
         job["status"] != "processing"
         or job["claim_token"] != ownership.token
@@ -1009,7 +988,7 @@ async def guard_saved_writer_in_session(
     if issuer.target.kind == "scope":
         raise _lost("A general owner fence is not a saved mutation intent")
     _identity(outbox_id)
-    job = await _job_row(session, issuer.job_id) if issuer.job_id is not None else None
+    job = await lock_job_claim_row(session, issuer.job_id) if issuer.job_id is not None else None
     # A root replay checks the lease before the run row to retain the global lock order.
     # A normally sealed root no longer holds its lease; the immutable run record is its proof.
     live_failure = None
@@ -1717,7 +1696,7 @@ async def fence_generated_writer_in_session(
         return True
     lease, claim = current_root_turn(), job_claim.current_job_claim()
     if lease is None and claim is not None:
-        job = await _job_row(session, claim.job_id)
+        job = await lock_job_claim_row(session, claim.job_id)
         metadata = job["metadata"]
         if isinstance(metadata, dict) and is_internal_wake_operation(metadata.get("operation")):
             _require_scheduling_claim(job, claim, conversation_id)
@@ -2205,11 +2184,6 @@ async def fence_part_writer_in_session(session: Any, part: Any) -> None:
         parent_call_id=part.parent_call_id,
         required=generated,
     )
-
-
-async def fence_active_job_claim_in_session(session: Any, ownership: Any) -> None:
-    row = await _job_row(session, ownership.job_id)
-    require_claim_row(row, ownership, "The actual producer claim is expired or replaced")
 
 
 def require_non_replay_writer() -> None:

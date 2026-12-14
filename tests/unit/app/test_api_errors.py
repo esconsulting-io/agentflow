@@ -144,7 +144,7 @@ def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
 
 def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch):
     """A missing tenant bucket is an operator problem without leaking its identifier."""
-    from framework.services.s3_service import TenantStorageNotProvisioned
+    from framework.storage.s3_service import TenantStorageNotProvisioned
 
     route_path = "/_test/storage-unprovisioned"
 
@@ -165,7 +165,7 @@ def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch)
 
 
 def test_tenant_storage_policy_failure_maps_to_actionable_503(monkeypatch):
-    from framework.services.s3_service import TenantStorageUnavailable
+    from framework.storage.s3_service import TenantStorageUnavailable
 
     route_path = "/_test/storage-unavailable"
 
@@ -362,13 +362,14 @@ def test_platform_credential_failure_maps_to_safe_retryable_503(caplog):
 def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatch):
     from types import SimpleNamespace
 
+    from framework import conversation_access
     from framework.services import access_control_service
 
-    monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr(conversation_access, "ConversationGrantStore", lambda owner: owner)
     from tests.fixtures.principals import canonical_test_user_id
 
     monkeypatch.setattr(
-        access_control_service,
+        conversation_access,
         "get_database",
         AsyncMock(
             return_value=SimpleNamespace(

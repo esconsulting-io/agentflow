@@ -25,7 +25,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from framework.agents._models import ChatTurnResult, LLMCallOverrides, RuntimeContextInvariants
+from framework.agents._models import ChatTurnResult, RuntimeContextInvariants
+from framework.models.call_overrides import LLMCallOverrides
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext

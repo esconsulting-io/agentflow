@@ -38,7 +38,7 @@ from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.result_view import mcp_result_images
+from framework.mcp_result_view import mcp_result_images
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.models.system_events import SystemEventTriggerType
 from framework.services.child_notice_receipts import attach_child_notice_result

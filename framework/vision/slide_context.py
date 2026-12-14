@@ -3,7 +3,7 @@
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from framework.attachments.policy import validate_attachment_file_id
-from framework.knowledge.citation_locator import parse_kb_document_locator
+from framework.citations.citation_locator import parse_kb_document_locator
 
 MAX_AUTOMATIC_SOURCES = 4
 MAX_AUTOMATIC_SLIDES = 8

@@ -10,11 +10,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from framework.knowledge.source_keys import (
+from framework.storage.s3_service import get_s3_service, is_s3_object_missing_error
+from framework.storage.source_keys import (
     InvalidKBSourceObjectKeyError,
     validate_kb_source_object_key,
 )
-from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 

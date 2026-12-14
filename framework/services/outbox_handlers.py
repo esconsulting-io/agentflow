@@ -78,6 +78,7 @@ from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     drain_stale_provider_dispatch_attempt,
 )
+from framework.conversation_access import conversation_exists
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -104,7 +105,6 @@ from framework.outbox_contract import (
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     TerminalOutboxError,
 )
-from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.services.llm_request_snapshot_service import (

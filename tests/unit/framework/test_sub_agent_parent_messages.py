@@ -4,18 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import (
-    ChatTurnResult,
-    LLMCallOverrides,
-    RuntimeContextInvariants,
-    TurnOutcome,
-    TurnState,
-    _RunState,
-)
+from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import message_seq, strip_seq_keys
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import INJECTED_CONTINUATION_KEY
 from framework.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering

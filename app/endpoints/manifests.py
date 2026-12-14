@@ -44,7 +44,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.prompts.block_registry import Category, prompt_block_registry
 from framework.services.tool_pre_authorization import approval_contract
 from framework.skills import list_skills
-from framework.tools.auth import ToolAuth
+from framework.tool_auth import ToolAuth
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 router = APIRouter(tags=["manifests"])

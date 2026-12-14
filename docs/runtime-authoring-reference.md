@@ -79,7 +79,7 @@ their agent capability setting. API `tool_count` fields count active direct assi
 capabilities and related sub-agents. Resources converge their required tools: KBs require `read_kb_document` and
 `retrieval`, skills require `load_skill` plus declared skill tool requirements, artifacts require
 `load_artifact_spec`, and any assigned MCP-server tool requires `list_mcp_resources` and `read_mcp_resource`.
-Tool, skill, artifact and KB selections are roots of one dependency graph (`framework/services/resource_dependencies.py`):
+Tool, skill, artifact and KB selections are roots of one dependency graph (`framework/runtime_resources/dependencies.py`):
 tools include the artifact types they produce and the skills that teach them (`@tool(required_artifacts=...,
 required_skills=...)`), skills include their `required_tools`, `required_artifacts:` and `required_skills:` frontmatter,
 and artifacts include their `@artifact(required_tools=...,

@@ -16,12 +16,13 @@ from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, recover_stale_batch_jobs
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
+from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge.base import Document
 from framework.knowledge.kb_object_purge import process_kb_object_purge_job
 from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
-from framework.knowledge.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
-from framework.knowledge.source_files import SourceFileInput, SourceGenerationConflict, register_source_files_in_session
+from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -86,7 +87,7 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
             side_effect=ClientError({"Error": {"Code": "AccessDenied", "Message": "Fixture"}}, "DeleteObjects")
         )
     )
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(removal.deletion_id, processing_tenant)
     assert (await _receipt(removal.deletion_id)).completed_at is None
@@ -189,7 +190,7 @@ asyncio.run(run())
         await session.commit()
     await recover_stale_batch_jobs()
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(receipt.id, processing_tenant)
     storage.purge_kb_object_keys.assert_not_awaited()

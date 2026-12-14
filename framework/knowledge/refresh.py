@@ -37,6 +37,7 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_write_scope,
 )
+from framework.domain_errors import SourceGenerationConflict
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
 from framework.knowledge.kb_persistence import (
@@ -50,7 +51,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.knowledge.source_files import (
     SourceFileRecord,
-    SourceGenerationConflict,
     SourceProcessingFailure,
     SourceVersion,
     begin_source_processing,
@@ -60,7 +60,7 @@ from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

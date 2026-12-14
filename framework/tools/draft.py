@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
+from framework.domain_errors import ToolDraftGenerationError
 from framework.icons.contracts import IconSelection
 from framework.security.redaction import redact_text
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
@@ -67,14 +68,6 @@ class ToolDraftState(BaseModel):
     discarded_at: str | None = None
 
 
-class ToolDraftGenerationError(ValueError):
-    """Safe, user-facing explanation for a generated draft that cannot be reviewed."""
-
-    def __init__(self, message: str, *, failure_code: str = "invalid_draft") -> None:
-        super().__init__(message)
-        self.failure_code = failure_code
-
-
 class ToolDraftValidationUnavailableError(RuntimeError):
     """Draft checking infrastructure is unavailable; changing generated code cannot fix it."""
 
@@ -114,6 +107,5 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
 __all__ = [
     "ToolDraftContent",
     "ToolDraftState",
-    "ToolDraftGenerationError",
     "validate_generated_tool_draft",
 ]

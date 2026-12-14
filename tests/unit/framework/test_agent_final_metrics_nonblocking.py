@@ -14,11 +14,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
+from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent, _record_request_context_custom_metrics
 from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks

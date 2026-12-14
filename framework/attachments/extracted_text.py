@@ -26,7 +26,7 @@ from framework.attachments.parsers import (
     get_parser,
     preview_full_document,
 )
-from framework.services.s3_service import S3Service, is_s3_object_missing_error
+from framework.storage.s3_service import S3Service, is_s3_object_missing_error
 
 EXTRACTED_TEXT_VERSION = "text-v1"
 EXTRACTED_TEXT_SUFFIX = f".{EXTRACTED_TEXT_VERSION}.json"

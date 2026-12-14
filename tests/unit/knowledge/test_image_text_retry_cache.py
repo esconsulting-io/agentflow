@@ -23,7 +23,7 @@ from framework.knowledge.sources.image_text_policy import (
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
-from framework.services.s3_service import S3Service
+from framework.storage.s3_service import S3Service
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.pdf_documents import Page, Picture, build_pdf
 
@@ -72,7 +72,7 @@ class StorageClient:
 def storage(monkeypatch):
     client = StorageClient()
     # These cache contracts own S3 conditional writes; PostgreSQL fencing has real integration coverage.
-    monkeypatch.setattr("framework.services.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
     def service(tenant):
         store = S3Service(tenant)

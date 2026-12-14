@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session
 from framework.knowledge.base import Document
-from framework.services.s3_service import S3Service
+from framework.storage.s3_service import S3Service
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy

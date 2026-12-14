@@ -32,17 +32,16 @@ from bs4 import BeautifulSoup, Comment, Tag  # pyright: ignore[reportPrivateImpo
 from PIL import Image
 from xhtml2pdf import pisa
 
+from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
-    CHART_SENTINEL_TAG,
     collect_referenced_file_ids,
     extract_attachment_file_id,
     extract_chart_file_id,
     fetch_image_bytes_concurrent,
     get_string_attr,
-    render_markdown_to_html,
 )
 from framework.utils.json_types import JsonObject
 

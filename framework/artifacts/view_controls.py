@@ -13,7 +13,7 @@ from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.execution.runtime_context import ToolRuntimeContext
-from framework.prompts.catalog_block import filter_runtime_resource_catalog
+from framework.execution.scoped_runtime import filter_runtime_resource_catalog
 
 VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
 

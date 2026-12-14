@@ -252,7 +252,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "knowledge_base_object_deletions": Keep(
         reason="Physical KB object purge receipt, one per purge; retained by design.",
     ),
-    # framework/knowledge/kb_storage_writes.py:151
+    # framework/storage/kb_storage_writes.py:151
     "knowledge_base_storage_writes": Bounded(by="in-flight KB object write intents; deleted when the write settles"),
     # framework/knowledge/kb_lifecycle.py:118
     "knowledge_bases": Keep(reason="User/system knowledge bases; deleted explicitly, chunks and sources cascade."),

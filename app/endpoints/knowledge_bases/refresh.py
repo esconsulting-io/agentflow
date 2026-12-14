@@ -28,6 +28,7 @@ from app.endpoints.knowledge_bases.response_models import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import get_results, get_status, parse_job_metadata
+from framework.domain_errors import SourceGenerationConflict
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -41,7 +42,6 @@ from framework.knowledge.refresh import (
     submit_refresh_job,
     submit_reindex_job,
 )
-from framework.knowledge.source_files import SourceGenerationConflict
 from framework.security.redaction import redact_text
 
 MAX_REFRESH_ERROR_LENGTH = 1000

@@ -13,20 +13,14 @@ import json
 import re
 from typing import Any
 
-from framework.citations.handles import CitationHandleContractError
-from framework.citations.web_model_view import build_web_search_model_view
-from framework.knowledge.kb_search_model_view import (
-    KB_SEARCH_TOOL_NAME,
-    build_kb_search_model_view,
-    is_kb_search_result,
-)
+from framework.citations.model_view import model_visible_tool_result
+from framework.domain_errors import ToolResultContractError
 from framework.llm.model_registry import get_model_context_window
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.result_view import model_facing_mcp_result, model_facing_resource_result
 from framework.models.core_models import ToolResponse
-from framework.security.redaction import exception_log_data, redact_text
-from framework.stored_tool_results import ToolResultContractError, tool_result_artifact_ids
+from framework.security.redaction import redact_text
+from framework.stored_tool_results import tool_result_artifact_ids
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     bound_result,
@@ -34,7 +28,6 @@ from framework.tools.result_bounding import (
     fit_tool_message_content,
     truncated_envelope,
 )
-from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 
@@ -90,56 +83,6 @@ def _is_compact_error_result(result: Any) -> bool:
         and "error_type" in result
         and set(result).issubset(_COMPACT_ERROR_RESULT_KEYS)
     )
-
-
-def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
-    """Return the part of a successful tool result the model reads.
-
-    The streamed and persisted tool output stays the full result for the UI.
-    Knowledge-base search, web search and MCP results project onto a model view;
-    other tool results are already what the model reads. A retrieval outcome that is not a
-    search result -- the completed-without-output marker, a cancellation, a
-    denial, a size-capped preview -- passes through unchanged, as does a search
-    result the view cannot project, so the model reads the raw bounded result
-    rather than a serialization failure. Both
-    decisions depend only on the result, so a live turn and its replay render
-    the same bytes. Callers pass only successful results: a failed call's error
-    payload reaches the model as the error it is.
-    """
-    if tool_name == "read_mcp_resource" and isinstance(result, dict) and "contents" in result:
-        return model_facing_resource_result(result)
-    if isinstance(result, dict) and result.get("type") == "mcp_tool_result":
-        payload = result["result"]
-        if not isinstance(payload, dict):
-            raise ToolResultContractError("mcp_tool_result.result must be an object")
-        return model_facing_mcp_result(result)
-    if tool_name not in (KB_SEARCH_TOOL_NAME, "search_web"):
-        return result
-    # The JSON form is what persists and replays; rendering from it keeps the
-    # live message and the rebuilt one on the same path.
-    jsonable = safe_json_serialize(result)
-    if tool_name == "search_web":
-        if not (
-            isinstance(jsonable, dict)
-            and jsonable.get("type") == "search_web_result"
-            and isinstance(jsonable.get("sources"), list)
-        ):
-            return jsonable
-        return build_web_search_model_view(jsonable)
-    if not is_kb_search_result(jsonable):
-        return jsonable
-    try:
-        return build_kb_search_model_view(jsonable)
-    except CitationHandleContractError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - the raw result is always a valid rendering
-        logger.warning(
-            "KB search model view failed; rendering the raw result",
-            event="tool_result.kb_model_view_failed",
-            data={"tool_name": tool_name, **exception_log_data(exc)},
-            exc_info=True,
-        )
-        return jsonable
 
 
 def _bound_payload_for_history(

@@ -22,16 +22,16 @@ from framework.batch.job_store import (
     save_results_in_session,
 )
 from framework.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session
 from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError, read_kb_source_object
 from framework.knowledge.source_files import ExactDocumentId
-from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.source_text import SourceTextReference, validate_source_text
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
-from framework.services.response_write_fences import fence_active_job_claim_in_session
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
+from framework.storage.source_keys import validate_kb_source_object_key
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

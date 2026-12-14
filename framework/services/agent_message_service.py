@@ -18,6 +18,7 @@ from framework.batch.wake_throttle import (
     interim_wake_slot,
 )
 from framework.context.system_context import data_provenance_disclosure, named_context_block
+from framework.conversation_access import verify_conversation_access
 from framework.conversations.agent_reply_service import await_delegated_reply
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_write_scope
@@ -28,7 +29,6 @@ from framework.exceptions import ToolError
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, ToolRuntimeContext
 from framework.security.redaction import redact_text
-from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.sub_agent_messaging_service import (

@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from framework.citations.kb_search_model_view import build_kb_chunk_model_view
 from framework.context.document_rendering import (
     DOCUMENT_HEAD_CHARS,
     DOCUMENT_TAIL_CHARS,
@@ -33,7 +34,6 @@ from framework.context.system_context import (
     named_context_block,
     wrap_turn_context,
 )
-from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data

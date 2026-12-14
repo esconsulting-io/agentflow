@@ -20,13 +20,13 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
-from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
-from framework.knowledge.source_keys import validate_kb_source_object_key
-from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 from framework.logging.enhanced_logger import get_logger
-from framework.services.response_write_fences import fence_active_job_claim_in_session
-from framework.services.s3_service import get_s3_service
+from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from framework.storage.s3_service import get_s3_service
+from framework.storage.slide_asset_keys import slide_asset_original_key
+from framework.storage.source_keys import validate_kb_source_object_key
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:

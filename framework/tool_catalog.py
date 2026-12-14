@@ -1,11 +1,36 @@
 """Canonical tool catalog classification and new-agent defaults."""
 
-from collections.abc import Mapping
-from typing import Literal, cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, Protocol, cast
 
 from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.utils.startup_slot import StartupSlot
+
+
+class ToolResources(Protocol):
+    """Only the declared dependencies are needed to compose a run's resource graph."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def required_skills(self) -> frozenset[str]: ...
+
+    @property
+    def required_artifacts(self) -> frozenset[str]: ...
+
+
+registered_tool_resources: StartupSlot[Callable[[], Sequence[ToolResources]]] = StartupSlot(
+    missing="The global tool registry has not been loaded"
+)
+
+
+def tool_resource_declarations() -> Sequence[ToolResources]:
+    """Before the registry exists there are no code tools. Read fresh declarations after each registration."""
+    reader = registered_tool_resources.value
+    return reader() if reader is not None else ()
+
 
 ToolSource = Literal["system", "mcp_server", "toolkit", "custom"]
 

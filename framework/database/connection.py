@@ -23,7 +23,6 @@ from config import environment as envvars
 from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
 from config.env_types import env_bool
 from config.settings import settings
-from framework.context.tool_context import get_auth_principal, get_tenant_id
 import framework.database as database
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
@@ -35,9 +34,10 @@ from framework.database.schema_readiness import (
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
+from framework.identity.principal import current_auth_principal
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.tenant_scope import CURRENT_TENANT
+from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
 from framework.utils.db_session import require_open_transaction, session_scope
 from framework.utils.startup_slot import StartupSlot
 
@@ -287,9 +287,9 @@ def require_matching_tenant_identity(tenant_name: str) -> str:
     if task_tenant is None and settings.AGENTFLOW_TENANT_ROUTING_MODE == "context":
         raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Bind tenant_context before business cache access.")
 
-    principal = get_auth_principal()
+    principal = current_auth_principal.get()
     principal_tenant = principal.tenant_name if principal is not None else None
-    for bound_tenant in (task_tenant, get_tenant_id(), principal_tenant):
+    for bound_tenant in (task_tenant, current_tenant_id.get(), principal_tenant):
         if bound_tenant is not None and validate_tenant_name(bound_tenant) != tenant_name:
             raise RuntimeError("Tenant routing context does not match the bound execution identity")
     return tenant_name

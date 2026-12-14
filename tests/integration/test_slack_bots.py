@@ -848,7 +848,7 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     from framework.slack.identity import slack_bot_identity, slack_member_identity
     from framework.slack.turn_handler import SlackAgentTurnHandler
     from framework.slack.workspace_access import SlackWorkspaceAccessService
-    from framework.tools.auth import require_tool_runtime_policy
+    from framework.tool_auth import require_tool_runtime_policy
     from tests.fixtures.principals import authenticated_principal_fixture
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

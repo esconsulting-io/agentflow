@@ -20,11 +20,11 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from framework.execution.job_claim_fence import fence_active_job_claim_in_session
 from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
 from framework.logging.enhanced_logger import get_logger
-from framework.services.response_write_fences import fence_active_job_claim_in_session
-from framework.services.s3_service import get_s3_service
+from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from framework.storage.s3_service import get_s3_service
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

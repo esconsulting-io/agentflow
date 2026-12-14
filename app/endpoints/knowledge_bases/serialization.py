@@ -10,12 +10,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.knowledge.citation_locator import (
+from framework.citations.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     explicit_chunk_index,
 )
-from framework.knowledge.document_source import (
+from framework.citations.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )

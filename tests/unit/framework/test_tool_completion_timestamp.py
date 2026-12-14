@@ -14,10 +14,10 @@ from datetime import datetime, timedelta
 import json
 from typing import Any
 
-from framework.agents._models import LLMCallOverrides
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution_contract import ExecutionType
 from framework.llm.message_seq import SEQ_KEY
+from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 

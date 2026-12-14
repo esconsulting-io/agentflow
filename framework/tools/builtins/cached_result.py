@@ -29,6 +29,7 @@ from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASY
 from framework.citations.authority import search_source_hint
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.citations.model_view import model_visible_tool_result
 from framework.citations.source_result import CitationSourceResult
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.context.tool_context import get_tenant_id
@@ -45,8 +46,9 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.result_view import mcp_retrieval_view
+from framework.mcp_result_view import mcp_retrieval_view
 from framework.observability.metrics import safe_increment
+from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
@@ -66,8 +68,7 @@ from framework.tools.result_bounding import (
     result_page,
     result_search,
 )
-from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
-from framework.tools.result_serialization import model_visible_tool_result
+from framework.tools.result_cache import get_result_cache
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

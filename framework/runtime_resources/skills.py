@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from framework.context.tool_context import get_artifacts, get_auth_principal, get_runtime_resources
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
+from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.skills.skill import Skill
 
 if TYPE_CHECKING:

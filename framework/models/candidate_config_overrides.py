@@ -19,9 +19,9 @@ from pydantic import (
 
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_runtime_settings import AgentRuntimeSettings
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.proposed_setup import ProposedSetup
 from framework.skills.draft import SkillDraftContent
+from framework.utils.inline_prompt_block import InlinePromptBlock
 
 CANDIDATE_RESOURCE_FIELDS = ("selected_tools", "skills", "artifacts", "prompt_blocks", "prompt_block_removals")
 # The attempt override that is not a chat request setting: the candidate's ``RecordedSetup``.

@@ -1,6 +1,6 @@
 from pathlib import Path as PathLibPath
 
-from framework.knowledge.document_source import (
+from framework.citations.document_source import (
     WEB_SOURCE_TYPES,
     resolve_document_source_type,
 )

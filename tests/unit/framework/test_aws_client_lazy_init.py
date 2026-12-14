@@ -329,7 +329,7 @@ async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_reques
 
 
 def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     created_clients = []
 
@@ -346,7 +346,7 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
 
 @pytest.mark.parametrize("configured_prefix", [None, ""])
 def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configured_prefix):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     configure_process_settings(monkeypatch, ENVIRONMENT="dev")
     if configured_prefix is None:
@@ -358,7 +358,7 @@ def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configu
 
 
 def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     configure_process_settings(monkeypatch, ENVIRONMENT="dev")
     configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
@@ -378,7 +378,7 @@ def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(mon
 
 
 def test_s3_service_rejects_traversal_key_parts():
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     service = module.S3Service("tenant-a")
 
@@ -392,13 +392,13 @@ def test_s3_service_rejects_traversal_key_parts():
 
 
 def test_s3_service_sanitizes_unicode_metadata():
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     assert module._sanitize_s3_metadata({"café": "résumé", "plain": "ok"}) == {"cafe": "resume", "plain": "ok"}
 
 
 def test_s3_service_creates_client_on_first_use(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     # Clear any ambient AWS credentials from .env so the test exercises the
     # credential-less boto3.client(...) branch deterministically regardless
@@ -423,7 +423,7 @@ def test_s3_service_creates_client_on_first_use(monkeypatch):
 
 
 def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake-key")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake-secret")
@@ -452,7 +452,7 @@ def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
 
 
 def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     # Clear any ambient AWS / S3 endpoint config so this test exercises the
     # default branch deterministically regardless of the developer's .env.
@@ -479,7 +479,7 @@ def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
 
 
 def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -502,7 +502,7 @@ def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
 
 
 def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -525,7 +525,7 @@ def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
 
 
 def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -548,7 +548,7 @@ def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
 
 
 def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -579,7 +579,7 @@ def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
 
 
 def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
-    from framework.services import s3_service as module
+    from framework.storage import s3_service as module
 
     # Clear ambient credentials and set S3_ENDPOINT_URL to the empty string
     # (what `make s3-create-bucket TENANT=foo S3_ENDPOINT_URL=` produces).

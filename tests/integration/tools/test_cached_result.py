@@ -118,9 +118,9 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from framework.database.connection import get_async_session, tenant_context
     from framework.database.migration_models import ConversationPart
     from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+    from framework.result_cache.sources import CACHED_RESULTS_TABLE
     from framework.tools import result_summarizers
     from framework.tools.builtins import cached_result as cached_result_module
-    from framework.tools.result_cache import CACHED_RESULTS_TABLE
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
 

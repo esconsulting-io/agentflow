@@ -643,7 +643,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from framework.batch.job_identity import sub_agent_async_job_id
         from framework.batch.job_store import BatchJobDeletionConflict, JobMetadata, create_job, delete_job, get_job
         from framework.batch.processor import _execute_background_job
-        from framework.cancellation import register_call, wait_for_call_inactive
+        from framework.cancellation import wait_for_call_inactive
+        from framework.context.call_registration import register_call
         from framework.execution.recording import ExecutionService
         from framework.execution.root_turn_authority import current_root_turn
         from framework.models.executable import Event, EventType

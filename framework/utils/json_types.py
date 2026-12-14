@@ -21,4 +21,9 @@ def json_object_arg(value: JsonObject | None, field_name: str) -> JsonObject:
     return value
 
 
-__all__ = ["JsonObject", "json_object_arg"]
+def reject_non_json_constant(_: str) -> None:
+    """Reject non-JSON numeric constants such as NaN and Infinity while decoding."""
+    raise ValueError
+
+
+__all__ = ["JsonObject", "json_object_arg", "reject_non_json_constant"]

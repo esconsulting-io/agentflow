@@ -22,6 +22,7 @@ from starlette.requests import Request
 from app import agent_start_service as execution
 from app.endpoints import conversation_read_scope, conversations, execution_principal, scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import conversation_access
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.database.base import ConversationData
 from framework.database.connection import set_current_tenant
@@ -29,7 +30,7 @@ from framework.database.conversation_pages import ConversationPage
 from framework.execution import runtime_partition
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.services import access_control_service, conversation_service
+from framework.services import conversation_service
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -156,8 +157,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
     monkeypatch.setattr(conversation_service, "ConversationStore", lambda owner: owner)
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
-    monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=store))
+    monkeypatch.setattr(conversation_access, "ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr(conversation_access, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock())
     monkeypatch.setattr(conversations.ConversationService, "get_attention_status", AsyncMock(return_value=None))

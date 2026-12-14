@@ -76,7 +76,6 @@ from framework.goals.turn_context import (
 )
 from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
-from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.llm.message_seq import without_input_seq
 from framework.logging import runtime_events
@@ -87,7 +86,6 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import build_archival_recall_items
-from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
@@ -128,8 +126,10 @@ from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.file_status import is_ready_vision_file
 from framework.vision.image_parts import count_attachment_images

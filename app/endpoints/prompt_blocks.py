@@ -53,8 +53,6 @@ from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
-    default_prompt_block_message,
-    default_prompt_block_mode,
     invalidate_prompt_block_cache,
     prompt_block_registry,
     resolve_prompt_block_placement,
@@ -68,6 +66,8 @@ from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.db_session import write_scope
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import (
+    default_prompt_block_message,
+    default_prompt_block_mode,
     validate_prompt_block_name,
     validate_prompt_block_placement,
     validate_prompt_mode,

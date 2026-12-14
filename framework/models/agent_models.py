@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, fiel
 
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import MAIN_AGENT_NAME, is_main_agent_name
-from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -28,6 +27,7 @@ from framework.personalization import (
     normalize_voice,
 )
 from framework.utils.prompt_validation import validate_prompt_block_ids
+from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "

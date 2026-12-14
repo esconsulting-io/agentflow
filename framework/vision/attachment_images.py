@@ -40,7 +40,7 @@ from framework.document_parsing.native_parser import read_native_document
 from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
-from framework.services import s3_service
+from framework.storage import s3_service
 from framework.utils.async_tasks import bounded_gather
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 from framework.vision.file_status import is_ready_vision_file

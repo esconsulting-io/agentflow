@@ -51,6 +51,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import get_auth_principal, set_auth_principal
+from framework.conversation_access import verify_conversation_access
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_store import ConversationStore
@@ -59,9 +60,6 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_chat_runtime
-from framework.services.access_control_service import (
-    verify_conversation_access,
-)
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService

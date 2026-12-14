@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 
 from framework.database.connection import get_current_tenant
-from framework.services.s3_service import get_s3_service
+from framework.storage.s3_service import get_s3_service
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 

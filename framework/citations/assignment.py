@@ -3,8 +3,8 @@
 from typing import Any
 
 from framework.citations.handles import Citation, build_kb_citation, build_web_citation
+from framework.citations.kb_search_model_view import build_kb_chunk_model_view
 from framework.citations.store import assign_citation_handles, citation_source_key
-from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 
 
 async def assign_kb_search_citations(result: dict[str, Any], *, conversation_id: str) -> None:

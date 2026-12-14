@@ -287,7 +287,7 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
                 )
             await session.commit()
         monkeypatch.setattr(
-            "framework.services.s3_service.get_s3_service",
+            "framework.storage.s3_service.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
         monkeypatch.setattr(

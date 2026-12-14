@@ -17,7 +17,7 @@ from framework.database.base import (
     ConversationPartFeedback,
     ConversationRunStatus,
 )
-from framework.goals.models import GoalRunStatus
+from framework.database.goal_vocabulary import GoalRunStatus
 
 CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION = (
     "Bumped only by user-visible parts so the SPA's unread blue-dot ignores "

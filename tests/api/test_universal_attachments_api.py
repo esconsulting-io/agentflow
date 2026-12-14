@@ -21,7 +21,7 @@ from app.endpoints import (
     document_viewer as document_viewer_endpoints,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
-import framework.services.s3_service as s3_service_module
+import framework.storage.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
