@@ -7,7 +7,7 @@ from typing import Any
 from app.agent_lab.agent_lab_promotions import retain_promotion_evidence
 from app.api_errors import ApiError
 from app.candidate_config import resolve_candidate_overrides
-from app.candidate_setup import require_promotable_setup
+from app.candidate_setup import ResolvedSetup
 from app.endpoints.agent_lab_models import (
     AgentLabPromotedAgent,
 )
@@ -55,9 +55,10 @@ from framework.llm.llm_config import (
 )
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup, ResourceChanges
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.services.agent_lab_source_changes import (
+    PreparedChanges,
     SourceChangeConflict,
     apply_source_change,
     load_source_change_evidence,
@@ -203,7 +204,7 @@ async def _fork_agent(
     promotion_evidence: AgentLabPromotionEvidence | None,
     source_config_fingerprint: str,
     recorded_definition: JsonObject | None,
-    setup_changes: ResourceChanges | None,
+    setup_changes: PreparedChanges | None,
 ) -> AgentLabPromotedAgent:
     """Create the promoted agent as a clone of the unchanged source, with the source's knowledge bases.
 
@@ -300,15 +301,16 @@ async def create_improved_agent(
     recorded_definition: JsonObject | None = None,
     source_apply: AgentLabSourceApplyIntent | None = None,
     promotion_evidence: AgentLabPromotionEvidence | None = None,
-    setup: RecordedSetup | None = None,
+    setup: ResolvedSetup | None = None,
 ) -> AgentLabPromotedAgent:
     """Materialize a reviewed configuration through the canonical agent creation path.
 
     ``tested_user_id`` is the user whose view of the source was tested: its prompt composition is read, and the
     source's unchanged ``source_config_fingerprint`` (or ``recorded_definition``) is checked, under that user. A fork
     retains ``promotion_evidence`` immediately before the agent is created and records it as the agent's origin.
-    ``setup`` is what the candidate ran adding to and removing from the source; it must still resolve to the same
-    rows for ``current_user``, and is saved with the rest of the configuration in one transaction.
+    ``setup`` is what the candidate ran adding to and removing from the source, already resolved again for
+    ``current_user`` by ``require_promotable_setup``; it is saved with the rest of the configuration in one
+    transaction.
     """
     db = await get_database()
     source_agent = await db.get_agent(source_agent_id)
@@ -319,15 +321,24 @@ async def create_improved_agent(
             await require_configuration_fingerprint(source_agent_id, tested_user_id, source_config_fingerprint)
         except EvaluationConfigurationConflict as exc:
             raise ApiError(409, ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT, str(exc)) from exc
-    setup = await require_promotable_setup(
-        setup,
-        [block.name for block in (effective_config.prompt_blocks if effective_config is not None else None) or []],
-        agent_id=source_agent_id,
-        principal=current_user,
-        location="the candidate's setup",
-        saved_on="clone" if source_apply is None else "source",
-    )
-    setup_changes = None if setup is None else setup.requested
+    setup_changes = None if setup is None else setup.prepared
+    if effective_config is not None and setup is not None:
+        # The selections chose among the agent with the setup saved; the save selects among the agent's own rows,
+        # keeping what the setup removes, and then makes the setup's changes.
+        changes = setup.recorded.requested
+        run_only = {*present(setup.recorded.proposed, "a promotable setup proposes rows").skills}
+        effective_config = effective_config.model_copy(
+            update={
+                field: None
+                if selection is None
+                else [*(i for i in selection if i not in {*change.add, *run_only}), *change.remove]
+                for field, selection, change in (
+                    ("selected_tools", effective_config.selected_tools, changes.tools),
+                    ("skills", effective_config.skills, changes.skills),
+                    ("artifacts", effective_config.artifacts, changes.artifact_types),
+                )
+            }
+        )
     if effective_config is not None:
         effective_config = await resolve_candidate_overrides(
             effective_config,
@@ -357,7 +368,7 @@ async def create_improved_agent(
         role=prompt_role,
     )
     added_block_ids = (
-        [] if setup is None else present(setup.proposed, "a promotable setup proposes rows").prompt_block_ids
+        [] if setup is None else present(setup.recorded.proposed, "a promotable setup proposes rows").prompt_block_ids
     )
     if added_block_ids:
         if block_ids is None:
@@ -371,8 +382,8 @@ async def create_improved_agent(
         creation_metadata = {
             **creation_metadata,
             "candidate_setup": {
-                "fingerprint": setup.fingerprint,
-                "changes": setup.requested.model_dump(mode="json", exclude_defaults=True),
+                "fingerprint": setup.recorded.fingerprint,
+                "changes": setup.recorded.requested.model_dump(mode="json", exclude_defaults=True),
             },
         }
     skill_ids = (

@@ -525,7 +525,7 @@ async def resolve_setup(
 ) -> tuple[RecordedSetup | None, list[str] | None]:
     """The setup these changes resolve to for ``principal``, and the tool selection a setup that only removes tools
     runs as; launching, running again and rerunning all resolve through here."""
-    setup = await resolve_candidate_setup(
+    resolved = await resolve_candidate_setup(
         requested,
         added_block_ids,
         unsaved_block_names,
@@ -535,6 +535,7 @@ async def resolve_setup(
         location=location,
         saved_on="source",
     )
+    setup = None if resolved is None else resolved.recorded
     if setup is None or setup.proposed is not None:
         return setup, None
     assigned = (await load_candidate_resolution_context(db, agent_id)).tool_ids

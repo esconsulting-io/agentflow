@@ -66,7 +66,6 @@ from framework.models.agent_models import (
     TENANT_CONFIGURABLE_LLM_METADATA_KEY,
     AgentConfig,
 )
-from framework.models.candidate_config_overrides import ResourceChanges
 from framework.models.prompt_chips import PromptChip
 from framework.observability.enhanced_logger import get_logger
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
@@ -76,7 +75,7 @@ from framework.prompts.catalog import (
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
+from framework.services.agent_lab_source_changes import PreparedChanges, save_promoted_changes
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import relationship_lock_key
 from framework.services.prompt_config_service import (
@@ -575,7 +574,7 @@ class AgentConfigurationService:
         clone_source_config_fingerprint: str | None = None,
         clone_source_definition: JsonObject | None = None,
         clone_source_user_id: str | None = None,
-        clone_resource_changes: ResourceChanges | None = None,
+        clone_resource_changes: PreparedChanges | None = None,
         record_initial_configuration: bool = False,
         audit_principal: AuthenticatedPrincipal | None = None,
         draft_creation: ResourceDraftCreation | None = None,
@@ -589,7 +588,8 @@ class AgentConfigurationService:
         A clone's source must be unchanged: with ``clone_source_definition`` (an evaluation run's saved definition) in
         everything a person can edit, otherwise its complete configuration must hash to
         ``clone_source_config_fingerprint``. Both are read as ``clone_source_user_id`` sees the source, the user whose
-        view was tested. ``clone_resource_changes`` are then saved on the clone, as ``user_id``, in its transaction.
+        view was tested. ``clone_resource_changes``, prepared against the source, are then saved on the clone, as
+        ``audit_principal``, in its transaction.
         """
         _require_agent_audit_actor(audit_principal, user_id=user_id)
         tenant_name = require_prompt_cache_tenant_name()
@@ -601,14 +601,6 @@ class AgentConfigurationService:
             raise ValueError("A clone names both its source agent and the user whose view of it was tested")
         if clone_resource_changes is not None and clone_source_agent_id is None:
             raise ValueError("Resource changes are saved only on a clone")
-        try:
-            clone_guardrails = (
-                ()
-                if clone_resource_changes is None
-                else await prepare_guardrails(present(clone_source_agent_id, "checked above"), clone_resource_changes)
-            )
-        except ValueError as exc:
-            raise AgentConfigurationConflict(str(exc)) from exc
 
         if not name:
             raise AgentConfigurationConflict("Sub-agent name is required")
@@ -881,8 +873,12 @@ class AgentConfigurationService:
                 )
                 if clone_resource_changes is not None:
                     try:
-                        await save_changes(
-                            db, session, agent_id, clone_resource_changes, clone_guardrails, updated_by=user_id
+                        await save_promoted_changes(
+                            db,
+                            session,
+                            agent_id,
+                            clone_resource_changes,
+                            present(audit_principal, "an audited creation names its principal"),
                         )
                     except ValueError as exc:
                         raise AgentConfigurationConflict(str(exc)) from exc

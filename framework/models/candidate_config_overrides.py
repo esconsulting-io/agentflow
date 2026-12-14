@@ -103,8 +103,9 @@ class CandidateConfigOverrides(_CandidateResourceOverrides):
     runtime_overrides: CandidateRuntimeOverrides = Field(default_factory=CandidateRuntimeOverrides)
     resource_changes: ResourceChanges | None = Field(
         default=None,
-        description="What the draft adds to and removes from its agent. Not combined with selected_tools, skills or "
-        "artifacts when the draft is approved.",
+        description="What the draft adds to and removes from its agent. selected_tools, skills and artifacts then "
+        "choose among the agent's resources with these changes made, keeping every tool, saved skill and artifact "
+        "type they add and none they remove.",
     )
 
     def runtime_values(self) -> dict[str, Any]:
@@ -227,6 +228,60 @@ class ResourceChanges(BaseModel):
     artifact_types: ResourceChange = Field(default_factory=ResourceChange)
     knowledge_bases: ResourceChange = Field(default_factory=ResourceChange)
     guardrails: ProposedGuardrailChange = Field(default_factory=ProposedGuardrailChange)
+
+    def followed_by(self, later: ResourceChanges) -> ResourceChanges:
+        """These changes with ``later`` made after them, as one set of changes to the same agent.
+
+        ``later`` may add back what these remove and remove what these add, which cancels the earlier change; its
+        unsaved skills replace these unsaved skills of the same name, and its guardrail assignments replace these
+        assignments of the same guardrail. A ``ValueError`` names what ``later`` adds or removes again, and the
+        guardrails it removes that these assign, whose saved state these changes no longer show.
+        """
+        repeated: list[str] = []
+
+        def combined(label: str, earlier: ResourceChange, then: ResourceChange) -> dict[str, list[str]]:
+            if again := sorted({*earlier.add} & {*then.add} | {*earlier.remove} & {*then.remove}):
+                repeated.append(f"{label} {again}")
+            return {
+                "add": [
+                    *(i for i in earlier.add if i not in then.remove),
+                    *(i for i in then.add if i not in earlier.remove),
+                ],
+                "remove": [
+                    *(i for i in earlier.remove if i not in then.add),
+                    *(i for i in then.remove if i not in earlier.add),
+                ],
+            }
+
+        earlier_guardrails, then_guardrails = self.guardrails, later.guardrails
+        assigned = {guardrail.id for guardrail in earlier_guardrails.assign}
+        if again := sorted({*then_guardrails.remove} & (assigned | {*earlier_guardrails.remove})):
+            repeated.append(f"guardrails {again}")
+        reassigned = {guardrail.id for guardrail in then_guardrails.assign}
+        unsaved = {skill.name: skill for skill in [*self.skills.unsaved, *later.skills.unsaved]}
+        kinds = {
+            "tools": combined("tools", self.tools, later.tools),
+            "skills": {**combined("skills", self.skills, later.skills), "unsaved": list(unsaved.values())},
+            "artifact_types": combined("artifact types", self.artifact_types, later.artifact_types),
+            "knowledge_bases": combined("knowledge bases", self.knowledge_bases, later.knowledge_bases),
+        }
+        if repeated:
+            raise ValueError("The draft changes again what the setup it builds on changes: " + "; ".join(repeated))
+        return ResourceChanges.model_validate(
+            {
+                **kinds,
+                "guardrails": {
+                    "assign": [
+                        *(g for g in earlier_guardrails.assign if g.id not in reassigned),
+                        *then_guardrails.assign,
+                    ],
+                    "remove": [
+                        *(slug for slug in earlier_guardrails.remove if slug not in reassigned),
+                        *then_guardrails.remove,
+                    ],
+                },
+            }
+        )
 
 
 class EvaluationCandidateOverrides(ResourceChanges):

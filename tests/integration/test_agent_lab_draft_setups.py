@@ -20,7 +20,7 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
-from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
+from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
 from framework.guardrails.catalog import create_guardrail
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
@@ -110,9 +110,11 @@ def _calculating(run: _Lab):
     run.script = script
 
 
-async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, Any]) -> tuple[Any, Any, str]:
+async def _approve_draft(
+    agent_id: str, user: Any, resource_changes: dict[str, Any], *, selected_tools: list[str] | None = None
+) -> tuple[Any, Any, str]:
     """``user`` approves, in their own seeded Lab session of ``agent_id``, a recommendation making
-    ``resource_changes``; the approved draft's lane is queued."""
+    ``resource_changes`` and, when given, selecting ``selected_tools``; the approved draft's lane is queued."""
     session = await agent_lab.create_agent_lab_session(
         agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Draft setup"), user
     )
@@ -129,18 +131,6 @@ async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, A
         content="What is two plus two?",
         extra_metadata={"agent_lab_event": "message", "message_id": summary_id, "responses": [observed]},
     )
-    proposal = agent_lab_session_state.AgentLabProposal.model_validate(
-        {
-            "id": "proposal",
-            "title": "Calculate",
-            "hypothesis": "A calculator and an answer policy improve arithmetic answers.",
-            "changes": [
-                {"path": "resource_changes", "operation": "add", "value": resource_changes, "rationale": "Calculate"}
-            ],
-            "effective_config": {"resource_changes": resource_changes},
-            "expected_tradeoffs": "One more tool call",
-        }
-    )
     parent = await ConversationService.get_conversation(session.id)
     await ConversationService.update_conversation(
         session.id,
@@ -153,16 +143,50 @@ async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, A
                     "source_assistant_part_id": observed["message_id"],
                     "source_agent_id": agent_id,
                 },
+            }
+        },
+    )
+    effective_config: dict[str, Any] = {"resource_changes": resource_changes}
+    if selected_tools is not None:
+        effective_config["selected_tools"] = selected_tools
+    approved = await _approve(session.id, user, effective_config)
+    return approved, approved.candidates[-1], summary_id
+
+
+async def _approve(session_id: str, user: Any, effective_config: dict[str, Any]) -> Any:
+    """``user`` approves, in the seeded Lab session ``session_id``, a recommendation of ``effective_config``."""
+    proposal_id = "proposal_" + uuid4().hex
+    proposal = agent_lab_session_state.AgentLabProposal.model_validate(
+        {
+            "id": proposal_id,
+            "title": "Calculate",
+            "hypothesis": "A calculator and an answer policy improve arithmetic answers.",
+            "changes": [
+                {"path": path, "operation": "add", "value": value, "rationale": "Calculate"}
+                for path, value in {
+                    **effective_config.get("runtime_overrides", {}),
+                    **{key: value for key, value in effective_config.items() if key != "runtime_overrides"},
+                }.items()
+            ],
+            "effective_config": effective_config,
+            "expected_tradeoffs": "One more tool call",
+        }
+    )
+    parent = await ConversationService.get_conversation(session_id)
+    await ConversationService.update_conversation(
+        session_id,
+        metadata={
+            "agent_lab": {
+                **parent.metadata["agent_lab"],
                 "auto": agent_lab.AgentLabAutoState(
                     proposals=[agent_lab.AgentLabStoredProposal(proposal=proposal)]
                 ).model_dump(),
             }
         },
     )
-    approved = await agent_lab.approve_agent_lab_recommendation(
-        None, agent_lab.AgentLabProposalApprovalRequest(revision=0), session.id, "proposal", user
+    return await agent_lab.approve_agent_lab_recommendation(
+        None, agent_lab.AgentLabProposalApprovalRequest(revision=0), session_id, proposal_id, user
     )
-    return approved, approved.candidates[1], summary_id
 
 
 async def test_a_draft_lane_enforces_its_added_guardrail_on_that_lane_only(lab, monkeypatch) -> None:  # noqa: F811
@@ -315,7 +339,7 @@ async def test_anyone_forks_a_setup_with_what_they_may_assign_but_only_its_owner
 
     async def setup_response(tool_ids: list[str]) -> str:
         """A completed setup lane in the other member's session; only the owner could have drafted it."""
-        setup = await resolve_candidate_setup(
+        resolved = await resolve_candidate_setup(
             ResourceChanges(tools=ResourceChange(add=tool_ids)),
             [],
             [],
@@ -325,7 +349,8 @@ async def test_anyone_forks_a_setup_with_what_they_may_assign_but_only_its_owner
             location="resource_changes",
             saved_on="source",
         )
-        return await _completed_setup_response(other, agent_id, setup)
+        assert resolved is not None
+        return await _completed_setup_response(other, agent_id, resolved.recorded)
 
     saved = await _assignments(agent_id)
     shared_path, private_path = await setup_response([calculator]), await setup_response([owners_tool])
@@ -383,3 +408,212 @@ async def _completed_setup_response(principal: Any, agent_id: str, setup: Any) -
             )
         )
     return f"/api/v1/agent-lab/sessions/{session.id}/messages/{message_id}/responses/{candidate.id}/promote"
+
+
+def _drafted_skill() -> dict[str, Any]:
+    return {
+        "name": "arithmetic-" + uuid4().hex[:8],
+        "description": "Drafted arithmetic checks",
+        "body": "Add the numbers twice.",
+        "files": {"references/steps.md": "Carry the one."},
+    }
+
+
+async def _assigned_skills(agent_id: str) -> dict[str, tuple[str, str | None, list[Any]]]:
+    """The agent's live skills by name: id, creator and support files."""
+    rows = await _rows(
+        "SELECT s.name, s.id::text, s.created_by_user_id FROM agent_skills a JOIN skills s ON s.id = a.skill_id "
+        "WHERE a.agent_id = :agent AND a.archived_at IS NULL AND s.archived_at IS NULL",
+        agent=agent_id,
+    )
+    return {
+        name: (
+            skill_id,
+            creator,
+            await _rows("SELECT path, content FROM skill_files WHERE skill_id::text = :s", s=skill_id),
+        )
+        for name, skill_id, creator in rows
+    }
+
+
+async def test_promoting_a_setup_with_an_unsaved_skill_creates_the_skill_on_the_fork_and_the_source(
+    lab,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """Fails if a draft's or candidate's skill that exists only in its run is refused at promotion, or is not created
+    as the promoter's skill and assigned to the fork or the source in the promotion."""
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", GuardrailModel())
+    drafted = _drafted_skill()
+    session, draft, summary_id = await _approve_draft(lab.agent_id, lab.user, {"skills": {"unsaved": [drafted]}})
+    await drain_lane_worker(get_current_tenant())
+    assert await _rows("SELECT id FROM skills WHERE name = :name", name=drafted["name"]) == []
+
+    lab.app.include_router(agent_lab.router, prefix="/api/v1")
+    promote = f"/api/v1/agent-lab/sessions/{session.id}/messages/{summary_id}/responses/{draft.id}/promote"
+    forked = await lab.client.post(promote, json={"destination": "fork", "name": "Skilled" + uuid4().hex})
+    assert forked.status_code == 201, forked.text
+    skill_id, creator, files = (await _assigned_skills(forked.json()["agent_id"]))[drafted["name"]]
+    assert (creator, files) == (lab.user.user_id, [("references/steps.md", "Carry the one.")])
+    assert drafted["name"] not in await _assigned_skills(lab.agent_id)
+
+    # The same skill drafted again now has a namesake, so saving it is refused before anything changes.
+    again = await lab.client.post(promote, json={"destination": "fork", "name": "Again" + uuid4().hex})
+    assert (again.status_code, again.json()["code"]) == (409, "eval_candidate_setup_not_saveable"), again.text
+
+    applied_skill = _drafted_skill()
+    created = await lab.create(await lab.body({"skills": {"unsaved": [applied_skill]}}, mode="isolated"))
+    baseline, changed = await lab.execute(created["id"])
+    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
+    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    applied = await lab.client.post(
+        f"/api/v1/evals/runs/{created['id']}/configurations/1/apply",
+        json={"request_id": str(uuid4()), "expected_revision": revision},
+    )
+    assert applied.status_code == 200, applied.text
+    applied_id, creator, _ = (await _assigned_skills(lab.agent_id))[applied_skill["name"]]
+    assert creator == lab.user.user_id and applied_id != skill_id
+    assert applied_skill["name"] not in await _assigned_skills(forked.json()["agent_id"])
+
+
+async def _calculator_candidate(lab: _Lab) -> tuple[dict[str, Any], dict[str, Any], str]:  # noqa: F811
+    """A completed evaluation run whose second candidate adds the calculator; its attempt and the calculator's id."""
+    (calculator,) = await _tool_ids("calculator")
+    created = await lab.create(await lab.body({"tools": {"add": [calculator]}}, mode="isolated"))
+    baseline, changed = await lab.execute(created["id"])
+    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
+    return created, changed, calculator
+
+
+async def test_improving_a_setup_candidate_in_lab_starts_every_lane_from_its_setup(lab, monkeypatch) -> None:  # noqa: F811
+    """Fails if Improve in Lab refuses a candidate that changed its agent's rows, or if the session's baseline, its
+    drafts and its source candidate's lanes run the saved agent instead of that candidate's setup."""
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", GuardrailModel())
+    _calculating(lab)
+    saved = await _assignments(lab.agent_id)
+    created, changed, calculator = await _calculator_candidate(lab)
+    improved = await lab.client.post(f"/api/v1/evals/runs/{created['id']}/attempts/{changed['id']}/lab")
+    assert improved.status_code == 201, improved.text
+    session_id = improved.json()["id"]
+    (source,) = improved.json()["candidates"]
+    assert source["setup"]["requested"]["tools"]["add"] == [calculator]
+    conversation = await ConversationService.get_conversation(session_id)
+    assert conversation.metadata["agent_lab"]["evaluation_source"]["setup"] == source["setup"]
+
+    # A draft that changes only the output cap still runs the candidate's calculator.
+    approved = await _approve(session_id, lab.user, {"runtime_overrides": {"max_tokens": 2000}})
+    draft = approved.candidates[-1]
+    stored = next(r for r in approved.messages[0].responses if r.candidate_id == draft.id)
+    assert stored.setup is not None and stored.setup.requested.tools.add == [calculator]
+    calls = len(lab.calls)
+    await drain_lane_worker(get_current_tenant())
+    assert any("calculator" in _tool_names(call) for call in lab.calls[calls:])
+
+    # A new message runs the source candidate with the calculator too.
+    lab.app.include_router(agent_lab.router, prefix="/api/v1")
+    sent = await lab.client.post(
+        f"/api/v1/agent-lab/sessions/{session_id}/messages", json={"message": "And three plus three?"}
+    )
+    assert sent.status_code == 200, sent.text
+    (source_lane,) = [r for r in sent.json()["message"]["responses"] if r["candidate_id"] == source["id"]]
+    assert source_lane["setup"] == source["setup"]
+
+    # Its validation runs the candidate's setup as the paired baseline.
+    evaluated = await lab.client.post(
+        f"/api/v1/agent-lab/sessions/{session_id}/evaluations",
+        json={"candidate_ids": [draft.id], "scope": "attempt", "max_cost_usd": "5"},
+        headers={"Idempotency-Key": uuid4().hex},
+    )
+    assert evaluated.status_code == 202, evaluated.text
+    baseline = evaluated.json()["candidates"][-1]
+    assert (baseline["label"], baseline["overrides"]["tools"]["add"]) == ("Baseline", [calculator])
+    assert await _assignments(lab.agent_id) == saved
+
+
+async def test_a_draft_combines_resource_changes_with_selections_and_refuses_contradicting_ones(
+    lab,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """Fails if a draft cannot both add a tool and select a subset of tools, if its lane or its fork does not get
+    exactly that selection with the added tool, or if a selection leaving out the added tool is accepted."""
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", GuardrailModel())
+    _calculating(lab)
+    (calculator,) = await _tool_ids("calculator")
+    (other,) = await _tool_ids("create_artifact")
+    await AgentCatalogStore(await get_database()).assign_tool_to_agent(lab.agent_id, other)
+    source_tools, _ = await _live(lab.agent_id)
+
+    session, draft, summary_id = await _approve_draft(
+        lab.agent_id, lab.user, {"tools": {"add": [calculator]}}, selected_tools=[calculator]
+    )
+    stored = session.messages[0].responses[-1]
+    assert stored.effective_config.selected_tools == [calculator]
+    calls = len(lab.calls)
+    await drain_lane_worker(get_current_tenant())
+    offered = [_tool_names(call) for call in lab.calls[calls:]]
+    assert offered and all("calculator" in names and "create_artifact" not in names for names in offered)
+
+    with pytest.raises(ApiError) as contradicted:
+        await _approve(
+            session.id, lab.user, {"resource_changes": {"tools": {"add": [calculator]}}, "selected_tools": [other]}
+        )
+    assert (contradicted.value.status_code, contradicted.value.code) == (422, "agent_lab_draft_config_conflict")
+    assert calculator in contradicted.value.detail
+
+    lab.app.include_router(agent_lab.router, prefix="/api/v1")
+    promote = f"/api/v1/agent-lab/sessions/{session.id}/messages/{summary_id}/responses/{draft.id}/promote"
+    forked = await lab.client.post(promote, json={"destination": "fork", "name": "Selected" + uuid4().hex})
+    assert forked.status_code == 201, forked.text
+    fork_tools, _ = await _live(forked.json()["agent_id"])
+    assert calculator in fork_tools and other not in fork_tools
+    assert (await _live(lab.agent_id))[0] == source_tools
+
+
+async def test_a_reconfigured_guardrail_is_probed_once_per_approval_and_per_promotion(lab, monkeypatch) -> None:  # noqa: F811
+    """Fails if approving a draft, promoting it, or adopting or applying an evaluated candidate that changes a
+    guardrail's policy sends that policy to the guardrail model more than once."""
+    slug = await _response_guardrail(monkeypatch)
+    monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", model_probe.probe_guardrail_model)
+    probes = GuardrailModel()
+    monkeypatch.setattr(model_probe, "call_guardrail_model", probes)
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", GuardrailModel())
+    settings = {
+        "policy": "Never state the sum of two numbers.",
+        "replacement_message": _REPLACEMENT,
+        "model": (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"],
+        "config": {},
+        "cadence": "every_turn",
+        "check_every_n_messages": 1,
+        "on_violation": "replace",
+    }
+    changes = {"guardrails": {"assign": [{"id": slug, "settings": settings}]}}
+
+    session, draft, summary_id = await _approve_draft(lab.agent_id, lab.user, changes)
+    assert len(probes.requests) == 1
+    await drain_lane_worker(get_current_tenant())
+    lab.app.include_router(agent_lab.router, prefix="/api/v1")
+    promote = f"/api/v1/agent-lab/sessions/{session.id}/messages/{summary_id}/responses/{draft.id}/promote"
+    forked = await lab.client.post(promote, json={"destination": "fork", "name": "Guarded" + uuid4().hex})
+    assert forked.status_code == 201, forked.text
+    assert len(probes.requests) == 2
+
+    created = await lab.create(await lab.body(changes, mode="isolated"))
+    baseline, changed = await lab.execute(created["id"])
+    assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
+    run = f"/api/v1/evals/runs/{created['id']}"
+    probed = len(probes.requests)
+    adopted = await lab.client.post(f"{run}/configurations/1/adopt", json={"name": "GuardedCopy" + uuid4().hex})
+    assert adopted.status_code == 201, adopted.text
+    assert len(probes.requests) == probed + 1
+    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    applied = await lab.client.post(
+        f"{run}/configurations/1/apply", json={"request_id": str(uuid4()), "expected_revision": revision}
+    )
+    assert applied.status_code == 200, applied.text
+    assert len(probes.requests) == probed + 2
+    (policy,) = await _rows(
+        "SELECT a.policy FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id "
+        "WHERE a.agent_id = :agent AND g.slug = :slug AND a.archived_at IS NULL",
+        agent=lab.agent_id,
+        slug=slug,
+    )
+    assert policy == (settings["policy"],)

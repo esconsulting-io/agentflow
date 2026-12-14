@@ -368,14 +368,19 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
     unsaved_rows = await _rows("SELECT id::text FROM skills WHERE name = :name", name=_SKILL["name"])
     assert unsaved_rows == [(saved_skill,)]
 
+    # Saving the unsaved skill would replace the agent's saved namesake, so the candidate cannot be saved; Lab can
+    # still improve it, running the skill as the candidate did.
     run = f"/api/v1/evals/runs/{created['id']}"
     for path, payload in (
         (f"{run}/configurations/1/adopt", {"name": "Copy"}),
         (f"{run}/configurations/1/apply", {"request_id": str(uuid4()), "expected_revision": 1}),
-        (f"{run}/attempts/{changed['id']}/lab", None),
     ):
         refused = await lab.client.post(path, json=payload)
         assert (refused.status_code, refused.json()["code"]) == (409, "eval_candidate_setup_not_saveable"), refused.text
+    improved = await lab.client.post(f"{run}/attempts/{changed['id']}/lab")
+    assert improved.status_code == 201, improved.text
+    assert improved.json()["candidates"][0]["setup"]["requested"]["skills"]["unsaved"][0]["name"] == _SKILL["name"]
+    assert await _saved_setup(lab.agent_id) == saved
 
 
 @pytest.mark.parametrize("candidate_first", [True, False])
@@ -686,7 +691,7 @@ async def test_a_sub_agent_that_inherits_the_agents_tools_inherits_the_proposed_
 async def test_a_background_tool_job_runs_under_the_setup_it_was_dispatched_with(lab) -> None:
     """The queued job carries its run's setup, and the worker checks the tool against that setup."""
     (calculator,) = await _tool_ids("calculator")
-    setup = await resolve_candidate_setup(
+    resolved = await resolve_candidate_setup(
         ResourceChanges(tools=ResourceChange(add=[calculator])),
         [],
         [],
@@ -696,7 +701,9 @@ async def test_a_background_tool_job_runs_under_the_setup_it_was_dispatched_with
         location="candidates.1.overrides",
         saved_on="source",
     )
-    assert setup is not None and setup.proposed is not None
+    assert resolved is not None
+    setup = resolved.recorded
+    assert setup.proposed is not None
     with proposed_setup_scope(setup.proposed):
         dispatched, other_agent = proposed_setup_payload(lab.agent_id), proposed_setup_payload(lab.child_name)
     assert other_agent is None

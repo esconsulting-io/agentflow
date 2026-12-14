@@ -121,10 +121,8 @@ SKILL_ASSIGNMENT_WRITE_GATE = authorize(
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 # Skill definition writes: an agent-resource admin; a machine token also needs skills:write or a skills admin scope.
-SkillWriter = Annotated[
-    AuthenticatedPrincipal,
-    authorize(resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE),
-]
+SKILL_WRITE_GATE = authorize(resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE)
+SkillWriter = Annotated[AuthenticatedPrincipal, SKILL_WRITE_GATE]
 SkillIdPath = Annotated[UUID, Path(description="The skill id")]
 SkillFilePath = Annotated[
     str, Path(description="Relative path of a support file"), AfterValidator(validate_skill_file_path)

@@ -20097,32 +20097,6 @@ class EvaluationJudgeResponse(BaseModel):
     reasoning: ReasoningConfig
 
 
-class EvaluationLabSource(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    attempt_id: str = Field(..., title='Attempt Id')
-    baseline_configuration_verified: bool | None = Field(
-        False, title='Baseline Configuration Verified'
-    )
-    eval_environment: str | None = Field(..., title='Eval Environment')
-    judge_contract: EvaluationJudgeContract | None = None
-    judge_max_tokens: conint(ge=1) = Field(..., title='Judge Max Tokens')
-    judge_model_id: str = Field(..., title='Judge Model Id')
-    judge_reasoning: ReasoningConfig
-    question_id: str = Field(..., title='Question Id')
-    request_overrides: dict[str, Any] | None = Field(None, title='Request Overrides')
-    run_id: str = Field(..., title='Run Id')
-    runtime_overrides: dict[str, Any] = Field(..., title='Runtime Overrides')
-    source_config_fingerprint: str | None = Field(
-        None, title='Source Config Fingerprint'
-    )
-    tool_effects_mode: ToolEffectsMode | None = Field(None, title='Tool Effects Mode')
-    tool_mocks: list[dict[str, Any]] | None = Field(None, title='Tool Mocks')
-    turns: list[QuestionTurn] = Field(..., min_length=1, title='Turns')
-    verdict: dict[str, Any] | None = Field(..., title='Verdict')
-
-
 class EvaluationQuestionReportResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -23396,38 +23370,6 @@ class ApiV1ToolsGetResponse(RootModel[list[ToolSummary]]):
     )
 
 
-class AgentLabCandidate(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    agent_id: str = Field(..., title='Agent Id')
-    description: str | None = Field('', title='Description')
-    display_name: str = Field(..., title='Display Name')
-    icon: str | None = Field(None, title='Icon')
-    icon_color: str | None = Field(None, title='Icon Color')
-    icon_display: str | None = Field(None, title='Icon Display')
-    id: str = Field(..., title='Id')
-    is_available: bool | None = Field(True, title='Is Available')
-    kind: Kind2 = Field(..., title='Kind')
-    name: str = Field(..., title='Name')
-    parent_agent_id: str | None = Field(None, title='Parent Agent Id')
-    runtime_defaults: AgentRuntimeOverrides | None = None
-    runtime_overrides: AgentRuntimeOverrides | None = None
-    tool_count: int = Field(
-        ...,
-        description='Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.',
-        title='Tool Count',
-    )
-    unavailable_reason: str | None = Field(None, title='Unavailable Reason')
-
-
-class AgentLabCandidateListResponse(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    candidates: list[AgentLabCandidate] = Field(..., title='Candidates')
-
-
 class AgentLabEvaluatedOverrides(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -23485,32 +23427,6 @@ class AgentLabSeedAudit(BaseModel):
     source_conversation_id: str = Field(..., title='Source Conversation Id')
     source_runtime_defaults: AgentRuntimeOverrides | None = None
     source_user_part_id: str = Field(..., title='Source User Part Id')
-
-
-class AgentLabSessionCandidate(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    agent_id: str = Field(..., title='Agent Id')
-    conversation_id: str = Field(..., title='Conversation Id')
-    description: str | None = Field('', title='Description')
-    display_name: str = Field(..., title='Display Name')
-    icon: str | None = Field(None, title='Icon')
-    icon_color: str | None = Field(None, title='Icon Color')
-    icon_display: str | None = Field(None, title='Icon Display')
-    id: str = Field(..., title='Id')
-    is_available: bool | None = Field(True, title='Is Available')
-    kind: Kind2 = Field(..., title='Kind')
-    name: str = Field(..., title='Name')
-    parent_agent_id: str | None = Field(None, title='Parent Agent Id')
-    runtime_defaults: AgentRuntimeOverrides | None = None
-    runtime_overrides: AgentRuntimeOverrides | None = None
-    tool_count: int = Field(
-        ...,
-        description='Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.',
-        title='Tool Count',
-    )
-    unavailable_reason: str | None = Field(None, title='Unavailable Reason')
 
 
 class AgentLabUpdateCandidateOverridesRequest(BaseModel):
@@ -23645,7 +23561,7 @@ class CandidateConfigOverrides(BaseModel):
     prompt_blocks: PromptBlocks | None = Field(None, title='Prompt Blocks')
     resource_changes: ResourceChanges | None = Field(
         None,
-        description='What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved.',
+        description="What the draft adds to and removes from its agent. selected_tools, skills and artifacts then choose among the agent's resources with these changes made, keeping every tool, saved skill and artifact type they add and none they remove.",
     )
     runtime_overrides: CandidateRuntimeOverrides | None = None
     selected_tools: SelectedTools | None = Field(None, title='Selected Tools')
@@ -23869,6 +23785,42 @@ class ApiV1AgentsAgentIdToolsGetResponse(RootModel[list[AgentToolSummary]]):
     )
 
 
+class AgentLabCandidate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    agent_id: str = Field(..., title='Agent Id')
+    description: str | None = Field('', title='Description')
+    display_name: str = Field(..., title='Display Name')
+    icon: str | None = Field(None, title='Icon')
+    icon_color: str | None = Field(None, title='Icon Color')
+    icon_display: str | None = Field(None, title='Icon Display')
+    id: str = Field(..., title='Id')
+    is_available: bool | None = Field(True, title='Is Available')
+    kind: Kind2 = Field(..., title='Kind')
+    name: str = Field(..., title='Name')
+    parent_agent_id: str | None = Field(None, title='Parent Agent Id')
+    runtime_defaults: AgentRuntimeOverrides | None = None
+    runtime_overrides: AgentRuntimeOverrides | None = None
+    setup: RecordedSetup | None = Field(
+        None,
+        description="The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from.",
+    )
+    tool_count: int = Field(
+        ...,
+        description='Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.',
+        title='Tool Count',
+    )
+    unavailable_reason: str | None = Field(None, title='Unavailable Reason')
+
+
+class AgentLabCandidateListResponse(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    candidates: list[AgentLabCandidate] = Field(..., title='Candidates')
+
+
 class AgentLabMessageResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -23931,6 +23883,36 @@ class AgentLabRecommendationResult(BaseModel):
         None, max_length=2, title='Proposals'
     )
     provenance: AgentLabRecommendationProvenance | None = None
+
+
+class AgentLabSessionCandidate(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    agent_id: str = Field(..., title='Agent Id')
+    conversation_id: str = Field(..., title='Conversation Id')
+    description: str | None = Field('', title='Description')
+    display_name: str = Field(..., title='Display Name')
+    icon: str | None = Field(None, title='Icon')
+    icon_color: str | None = Field(None, title='Icon Color')
+    icon_display: str | None = Field(None, title='Icon Display')
+    id: str = Field(..., title='Id')
+    is_available: bool | None = Field(True, title='Is Available')
+    kind: Kind2 = Field(..., title='Kind')
+    name: str = Field(..., title='Name')
+    parent_agent_id: str | None = Field(None, title='Parent Agent Id')
+    runtime_defaults: AgentRuntimeOverrides | None = None
+    runtime_overrides: AgentRuntimeOverrides | None = None
+    setup: RecordedSetup | None = Field(
+        None,
+        description="The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from.",
+    )
+    tool_count: int = Field(
+        ...,
+        description='Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.',
+        title='Tool Count',
+    )
+    unavailable_reason: str | None = Field(None, title='Unavailable Reason')
 
 
 class AgentLabStoredMessageResponse(BaseModel):
@@ -24036,6 +24018,36 @@ class EvaluationCandidateCreateRequest(BaseModel):
     source_candidate_position: conint(ge=0) | None = Field(
         None, title='Source Candidate Position'
     )
+
+
+class EvaluationLabSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    attempt_id: str = Field(..., title='Attempt Id')
+    baseline_configuration_verified: bool | None = Field(
+        False, title='Baseline Configuration Verified'
+    )
+    eval_environment: str | None = Field(..., title='Eval Environment')
+    judge_contract: EvaluationJudgeContract | None = None
+    judge_max_tokens: conint(ge=1) = Field(..., title='Judge Max Tokens')
+    judge_model_id: str = Field(..., title='Judge Model Id')
+    judge_reasoning: ReasoningConfig
+    question_id: str = Field(..., title='Question Id')
+    request_overrides: dict[str, Any] | None = Field(None, title='Request Overrides')
+    run_id: str = Field(..., title='Run Id')
+    runtime_overrides: dict[str, Any] = Field(..., title='Runtime Overrides')
+    setup: RecordedSetup | None = Field(
+        None,
+        description="The rows the evaluated candidate ran in place of its agent's saved ones; the session's baseline runs them and its drafts change them.",
+    )
+    source_config_fingerprint: str | None = Field(
+        None, title='Source Config Fingerprint'
+    )
+    tool_effects_mode: ToolEffectsMode | None = Field(None, title='Tool Effects Mode')
+    tool_mocks: list[dict[str, Any]] | None = Field(None, title='Tool Mocks')
+    turns: list[QuestionTurn] = Field(..., min_length=1, title='Turns')
+    verdict: dict[str, Any] | None = Field(..., title='Verdict')
 
 
 class EvaluationQuestionResponse(BaseModel):

@@ -483,7 +483,7 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
         admin = authenticated_principal_fixture(
             user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=("agentflow:admin",)
         )
-        setup = await resolve_candidate_setup(
+        resolved = await resolve_candidate_setup(
             ResourceChanges(tools=ResourceChange(add=[calculator]), skills=SkillChange(add=[proposed_skill])),
             [],
             [],
@@ -493,7 +493,9 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
             location="candidates.1.overrides",
             saved_on="source",
         )
-        assert setup is not None and setup.proposed is not None
+        assert resolved is not None
+        setup = resolved.recorded
+        assert setup.proposed is not None
         with proposed_setup_scope(setup.proposed):
             assert {proposed_skill, saved_skill} <= set(await AgentAssignmentStore(db).get_skills(tenant.main_agent_id))
 

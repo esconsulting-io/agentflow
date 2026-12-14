@@ -13,7 +13,7 @@ from starlette.requests import Request
 from app import agent_lab_promotion as promotion
 from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
-from app.candidate_setup import SavedOn, require_promotable_setup
+from app.candidate_setup import ResolvedSetup, SavedOn, require_promotable_setup
 from app.endpoints import agent_lab as lab, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
@@ -33,7 +33,6 @@ from framework.evals.run_requests import EvaluationRunCreateRequest, exact_quest
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.candidate_config_overrides import (
-    RecordedSetup,
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
@@ -168,12 +167,11 @@ class EvaluationConfigurationApplyRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, description="The source agent revision the change replaces.")
 
 
-async def _promotable_setup(attempt: Any, principal: AuthenticatedPrincipal, saved_on: SavedOn) -> RecordedSetup | None:
+async def _promotable_setup(attempt: Any, principal: AuthenticatedPrincipal, saved_on: SavedOn) -> ResolvedSetup | None:
     """The attempt's recorded setup, resolved again for ``principal``; see ``require_promotable_setup``."""
-    unsaved = candidate_resource_overrides(request_settings(attempt.request_overrides)).prompt_blocks
     return await require_promotable_setup(
         recorded_setup(attempt.request_overrides),
-        [block.name for block in unsaved or []],
+        candidate_resource_overrides(request_settings(attempt.request_overrides)),
         agent_id=attempt.agent_id,
         principal=principal,
         location=f"candidate {attempt.candidate_position + 1}",
@@ -183,7 +181,7 @@ async def _promotable_setup(attempt: Any, principal: AuthenticatedPrincipal, sav
 
 async def check_run_candidate_adoption(
     run_id: str, candidate_position: int, *, principal: AuthenticatedPrincipal
-) -> tuple[Any, JsonObject, RecordedSetup | None]:
+) -> tuple[Any, JsonObject, ResolvedSetup | None]:
     """The attempt, saved agent configuration and candidate setup a new agent is created from, once every check
     passes.
 
@@ -242,7 +240,7 @@ async def adopt_run_candidate(
 
 async def check_run_candidate_apply(
     run_id: str, candidate_position: int, *, expected_revision: int, principal: AuthenticatedPrincipal
-) -> RecordedSetup | None:
+) -> ResolvedSetup | None:
     """Run every check ``apply_run_candidate_to_source`` makes, without changing anything.
 
     The candidate must exist with a recorded configuration, nothing a person can edit on the agent may have
@@ -379,7 +377,7 @@ async def _apply_run_candidate(
     run: Any,
     attempt: Any,
     configuration: dict[str, Any],
-    setup: RecordedSetup | None,
+    setup: ResolvedSetup | None,
     *,
     candidate_position: int,
     expected_revision: int,

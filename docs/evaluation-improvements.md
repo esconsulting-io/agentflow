@@ -102,9 +102,17 @@ agent's selected blocks of its slot, ahead of the dynamic context. Saved literal
 prompt, so a block with `message: "user"`, or with neither `message` nor `scope` (which means `user`), is rejected
 with 422.
 
-A candidate that adds tools, changes skills, artifact types or knowledge bases, or adds a saved prompt block, can be
-compared but not yet adopted, applied or improved in Lab (409 `eval_candidate_setup_not_saveable`). Any other
-candidate, including one that only removes tools, can be adopted or applied unless the agent was edited since the run. An edit is a change to anything a
+A candidate that changes its agent's tools, skills, artifact types, knowledge bases, guardrails or saved prompt blocks
+is resolved again for whoever adopts, applies or improves it, and refused with 409 when it no longer resolves to what
+ran. Adopting or applying it saves those changes; its unsaved skills are created as the promoter's own skills, which
+takes the skill creation permission, and a skill that already holds one of their names refuses the save (409
+`eval_candidate_setup_not_saveable`). **Improve in Lab** starts from the candidate's setup: the session's source
+candidate and its paired validation baseline run it, and each draft's resource changes are made after it. A draft
+that adds back what the setup removes, or removes what it adds, cancels that change; one that changes again what the
+setup changes is refused with 422 `agent_lab_draft_config_conflict`. A draft's `selected_tools`, `skills` and
+`artifacts` choose among the agent's resources with its resource changes made, and must keep every tool, saved skill
+and artifact type those changes add and none they remove (422 `agent_lab_draft_config_conflict`); unsaved skills run
+beside the selected skills. Any candidate can be adopted or applied unless the agent was edited since the run. An edit is a change to anything a
 person can edit on the agent or a sub-agent a person created: settings, assignments a person decided and their
 configuration, guardrails, prompt composition, and tenant-owned tools, skills, prompt blocks, artifacts and knowledge
 bases. Built-in sub-agents, revision counters, assignments with source `system_default`, and content a deploy owns

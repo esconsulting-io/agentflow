@@ -1255,6 +1255,11 @@ class ErrorCode(StrEnum):
         "agent_lab",
         "The accepted Lab dispatch no longer matches the current candidate state.",
     )
+    AGENT_LAB_DRAFT_CONFIG_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "A draft's selections or resource changes contradict its resource changes or the setup it builds on.",
+    )
     AGENT_LAB_EVALUATION_AGENT_MISMATCH = (auto(), "agent_lab", "Evaluation improvements must use the original agent.")
     AGENT_LAB_EVALUATION_ORIGIN_REQUIRED = (auto(), "agent_lab", "The Lab session must originate from an evaluation.")
     AGENT_LAB_EVALUATION_REQUEST_INVALID = (auto(), "agent_lab", "The Lab evaluation request is invalid.")

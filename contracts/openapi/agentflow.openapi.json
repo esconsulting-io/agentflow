@@ -2272,6 +2272,17 @@
               }
             ]
           },
+          "setup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from."
+          },
           "tool_count": {
             "description": "Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.",
             "title": "Tool Count",
@@ -4403,6 +4414,17 @@
                 "type": "null"
               }
             ]
+          },
+          "setup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from."
           },
           "tool_count": {
             "description": "Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.",
@@ -13806,7 +13828,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved."
+            "description": "What the draft adds to and removes from its agent. selected_tools, skills and artifacts then choose among the agent's resources with these changes made, keeping every tool, saved skill and artifact type they add and none they remove."
           },
           "runtime_overrides": {
             "$ref": "#/components/schemas/CandidateRuntimeOverrides"
@@ -23589,6 +23611,17 @@
             "additionalProperties": true,
             "title": "Runtime Overrides",
             "type": "object"
+          },
+          "setup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows the evaluated candidate ran in place of its agent's saved ones; the session's baseline runs them and its drafts change them."
           },
           "source_config_fingerprint": {
             "anyOf": [
@@ -99527,6 +99560,12 @@
     {
       "code": "agent_lab_dispatch_conflict",
       "description": "The accepted Lab dispatch no longer matches the current candidate state.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_draft_config_conflict",
+      "description": "A draft's selections or resource changes contradict its resource changes or the setup it builds on.",
       "owner": "agent_lab",
       "transitional": false
     },

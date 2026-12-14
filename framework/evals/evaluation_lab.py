@@ -9,6 +9,7 @@ from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.regression import ProductScoringReceipt
 from framework.evals.run_status import EvaluationRunStatus
 from framework.llm.reasoning import ReasoningConfig
+from framework.models.candidate_config_overrides import RecordedSetup
 
 
 class EvaluationLabSource(BaseModel):
@@ -30,6 +31,12 @@ class EvaluationLabSource(BaseModel):
     verdict: dict[str, Any] | None
     source_config_fingerprint: str | None = None
     baseline_configuration_verified: bool = False
+    setup: RecordedSetup | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The rows the evaluated candidate ran in place of its agent's saved ones; the session's baseline "
+        "runs them and its drafts change them.",
+    )
 
 
 class EvaluationLabRunLink(BaseModel):

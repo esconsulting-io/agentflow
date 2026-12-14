@@ -13,7 +13,7 @@ from app.agent_lab_winner import _execution_config, _selected_configuration
 from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
 from app.candidate_config import load_candidate_resolution_context, resolve_candidate_overrides
-from app.candidate_setup import require_saved_setup
+from app.candidate_setup import require_current_setup
 from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
@@ -31,6 +31,8 @@ from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.llm.llm_parameter_receipts import get_parameters
 from framework.model_requests.parameters import response_format_digest
 from framework.models.candidate_config_overrides import (
+    candidate_resource_overrides,
+    recorded_setup,
     request_settings,
 )
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
@@ -181,7 +183,14 @@ async def improve_evaluation_in_lab(
         raise ApiError(
             409, ErrorCode.AGENT_LAB_RESPONSE_NOT_COMPLETED, "Improve in Lab requires a completed candidate response"
         )
-    require_saved_setup(attempt.request_overrides)
+    setup = await require_current_setup(
+        recorded_setup(attempt.request_overrides),
+        candidate_resource_overrides(request_settings(attempt.request_overrides)),
+        agent_id=attempt.agent_id,
+        principal=current_user,
+        location="the candidate's setup",
+        saved_on="source",
+    )
     try:
         EvaluationQuestionInput(
             turns=question.turns,
@@ -264,13 +273,9 @@ async def improve_evaluation_in_lab(
     fingerprint = await configuration_fingerprint(attempt.agent_id, current_user.user_id)
     if saved_configuration is not None:
         saved = EvaluationAgentConfiguration.model_validate(saved_configuration)
-        if saved.agent_id != attempt.agent_id:
-            raise ApiError(
-                409,
-                ErrorCode.AGENT_LAB_SOURCE_AGENT_CHANGED,
-                "The agent changed since this run; run a new baseline before improving it",
-            )
         try:
+            if saved.agent_id != attempt.agent_id:
+                raise ValueError("The run recorded another agent's configuration")
             await require_configuration_fingerprint(
                 attempt.agent_id, current_user.user_id, saved.fingerprint, snapshot=True
             )
@@ -297,6 +302,7 @@ async def improve_evaluation_in_lab(
         verdict=judge.verdict,
         source_config_fingerprint=fingerprint,
         baseline_configuration_verified=saved_configuration is not None,
+        setup=None if setup is None else setup.recorded,
     )
     return await lab.start_agent_lab_session(
         request=agent_lab_session_state.AgentLabCreateSessionRequest(
@@ -418,7 +424,10 @@ async def evaluate_lab_configurations(
     # Run the preserved source configuration alongside drafts on the same questions,
     # environment and judge. Historical baseline scores are not a paired comparison.
     baseline_model, baseline_reasoning, baseline_overrides = _execution_config(
-        source, agent_lab_sessions.AgentLabStoredMessageResponse(candidate_id="baseline", message_id="baseline")
+        source,
+        agent_lab_sessions.AgentLabStoredMessageResponse(
+            candidate_id="baseline", message_id="baseline", setup=source.setup
+        ),
     )
     baseline_position = len(models)
     models.append(

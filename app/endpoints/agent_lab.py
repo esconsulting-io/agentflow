@@ -36,6 +36,7 @@ from app.agent_lab_winner import require_evaluated_lab_winner
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import AGENT_AUTHOR, CALLER_OWNED, RESOURCE_ACCESS, authorize
 from app.candidate_config import resolve_candidate_overrides
+from app.candidate_setup import ResolvedSetup, require_promotable_setup
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.agent_lab_evidence import _build_agent_lab_recommendation_evidence
@@ -168,6 +169,7 @@ from framework.models.agent_lab_recommendations import (
 )
 from framework.models.candidate_config_overrides import (
     CandidateConfigOverrides,
+    RecordedSetup,
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
@@ -738,6 +740,9 @@ async def approve_agent_lab_recommendation(
             principal=current_user,
             tested_user_id=conversation.owner_user_id,
             runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
+            base=EvaluationLabSource.model_validate(payload["evaluation_source"]).setup
+            if "evaluation_source" in payload
+            else None,
         )
         runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_values())
         next_candidate = next_candidate.model_copy(update={"runtime_overrides": runtime_overrides})
@@ -972,7 +977,9 @@ async def _promote_selected_response(
             source_config_fingerprint=response.source_config_fingerprint,
             runtime_defaults=None,
             creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
-            setup=response.setup,
+            setup=await _promotable_response_setup(
+                response.setup, response.effective_config, candidate.agent_id, current_user, request.destination
+            ),
         )
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
     # agent_lab_evaluations imports this module at load for its route models.
@@ -1026,7 +1033,31 @@ async def _promote_selected_response(
         ),
         runtime_defaults=source.runtime_overrides,
         creation_metadata={},
-        setup=recorded_setup(winner.overrides),
+        setup=await _promotable_response_setup(
+            recorded_setup(winner.overrides),
+            candidate_resource_overrides(winner.overrides),
+            candidate.agent_id,
+            current_user,
+            request.destination,
+        ),
+    )
+
+
+async def _promotable_response_setup(
+    setup: RecordedSetup | None,
+    effective_config: CandidateConfigOverrides | None,
+    agent_id: str,
+    principal: AuthenticatedPrincipal,
+    destination: Literal["fork", "source"],
+) -> ResolvedSetup | None:
+    """The setup a promoted Lab response saves; see ``require_promotable_setup``."""
+    return await require_promotable_setup(
+        setup,
+        effective_config,
+        agent_id=agent_id,
+        principal=principal,
+        location="the candidate's setup",
+        saved_on="clone" if destination == "fork" else "source",
     )
 
 
@@ -1164,7 +1195,9 @@ async def start_agent_lab_session(
         if seed is None:
             raise ValueError("Evaluation provenance requires a seeded experiment")
         candidates = [
-            candidate.model_copy(update={"runtime_overrides": seed.source_runtime_defaults}) for candidate in candidates
+            candidate.model_copy(update={"runtime_overrides": seed.source_runtime_defaults, "setup": source_setup})
+            for candidate in candidates
+            for source_setup in [evaluation_source.setup if candidate.agent_id == seed.source_agent_id else None]
         ]
     behavior = request.tool_behavior
     if behavior is None and seed is not None:
@@ -1635,6 +1668,7 @@ async def create_agent_lab_message(
                     if candidate.runtime_overrides is not None
                     else RecordedAgentRuntimeOverrides()
                 ),
+                setup=candidate.setup,
             )
             for index, candidate in enumerate(candidates)
         ]

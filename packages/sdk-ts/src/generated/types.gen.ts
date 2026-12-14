@@ -1320,6 +1320,10 @@ export type AgentLabCandidate = {
     runtime_defaults?: AgentRuntimeOverrides | null;
     runtime_overrides?: AgentRuntimeOverrides | null;
     /**
+     * The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from.
+     */
+    setup?: RecordedSetup | null;
+    /**
      * Tool Count
      *
      * Number of active direct agent_tools assignments that are visible in the client catalog; excludes policy-hidden tools, flag-only capabilities and related sub-agents.
@@ -2344,6 +2348,10 @@ export type AgentLabSessionCandidate = {
     parent_agent_id?: string | null;
     runtime_defaults?: AgentRuntimeOverrides | null;
     runtime_overrides?: AgentRuntimeOverrides | null;
+    /**
+     * The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated candidate's setup, for the candidate a Lab session improving it starts from.
+     */
+    setup?: RecordedSetup | null;
     /**
      * Tool Count
      *
@@ -7284,7 +7292,7 @@ export type CandidateConfigOverrides = {
      */
     prompt_blocks?: Array<InlinePromptBlock> | null;
     /**
-     * What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved.
+     * What the draft adds to and removes from its agent. selected_tools, skills and artifacts then choose among the agent's resources with these changes made, keeping every tool, saved skill and artifact type they add and none they remove.
      */
     resource_changes?: ResourceChanges | null;
     runtime_overrides?: CandidateRuntimeOverrides;
@@ -12432,6 +12440,10 @@ export type EvaluationLabSource = {
     runtime_overrides: {
         [key: string]: unknown;
     };
+    /**
+     * The rows the evaluated candidate ran in place of its agent's saved ones; the session's baseline runs them and its drafts change them.
+     */
+    setup?: RecordedSetup | null;
     /**
      * Source Config Fingerprint
      */

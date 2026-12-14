@@ -7,6 +7,7 @@ tools and refusals of a real save, and the run gets the rows that save would hav
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
 import sqlalchemy as sa
@@ -21,7 +22,7 @@ from app.endpoints.knowledge_bases.authorization import (
 )
 from app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE
 from app.endpoints.prompts import PROMPT_BLOCKS_WRITE_GATE
-from app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE
+from app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE, SKILL_WRITE_GATE
 from app.endpoints.tools import TOOL_WRITE_GATE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.configuration_service import validate_tool_ids
@@ -37,16 +38,23 @@ from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
 from framework.knowledge.knowledge_base_assignments import validate_knowledge_base_ids
-from framework.models.candidate_config_overrides import RecordedSetup, ResourceChange, ResourceChanges, recorded_setup
+from framework.models.candidate_config_overrides import (
+    CandidateConfigOverrides,
+    RecordedSetup,
+    ResourceChange,
+    ResourceChanges,
+    recorded_setup,
+)
 from framework.models.proposed_setup import AssignmentChange, ProposedSetup
 from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.agent_lab_source_changes import saved_then_rolled_back
+from framework.services.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.registry import tool_registry
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
+from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 
 
@@ -59,6 +67,14 @@ class AddedToolEffects(TypedDict):
 SavedOn = Literal["source", "clone"]
 
 
+@dataclass(frozen=True)
+class ResolvedSetup:
+    """The setup a candidate's changes resolve to, and the changes prepared for the save that stores it."""
+
+    recorded: RecordedSetup
+    prepared: PreparedChanges
+
+
 async def resolve_candidate_setup(
     requested: ResourceChanges,
     prompt_block_ids: list[str],
@@ -69,7 +85,7 @@ async def resolve_candidate_setup(
     principal: AuthenticatedPrincipal,
     location: str,
     saved_on: SavedOn,
-) -> RecordedSetup | None:
+) -> ResolvedSetup | None:
     """The setup a run of ``agent_id`` gets from these changes and the saved prompt blocks ``prompt_block_ids`` it
     composes after the agent's own and its unsaved blocks ``unsaved_block_names``; ``None`` when they change nothing.
 
@@ -98,8 +114,9 @@ async def resolve_candidate_setup(
         await get_authorized_kb_from_database(knowledge_base_id, principal, request=None, write=True)
     try:
         await _require_assignable(db, requested, principal)
+        prepared = await prepare_changes(agent_id, requested)
         changes = (
-            await saved_then_rolled_back(db, agent_id, requested, updated_by=principal.user_id)
+            await saved_then_rolled_back(db, agent_id, prepared, updated_by=principal.user_id)
             if changes_resources
             else {}
         )
@@ -109,7 +126,7 @@ async def resolve_candidate_setup(
             and changes == {"agent_tools": removes_tools}
             and requested == ResourceChanges(tools=ResourceChange(remove=requested.tools.remove))
         ):
-            return RecordedSetup(requested=requested, proposed=None, fingerprint=None)
+            return ResolvedSetup(RecordedSetup(requested=requested, proposed=None, fingerprint=None), prepared)
         proposed = ProposedSetup(
             agent_id=agent_id,
             changes=changes,
@@ -125,7 +142,7 @@ async def resolve_candidate_setup(
             fingerprint = (await capture_configuration(agent_id, principal.user_id)).fingerprint
     except (ValueError, PrivateToolAssignmentError) as exc:
         raise ApiError(422, ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID, f"{location}: {exc}") from exc
-    return RecordedSetup(requested=requested, proposed=proposed, fingerprint=fingerprint)
+    return ResolvedSetup(RecordedSetup(requested=requested, proposed=proposed, fingerprint=fingerprint), prepared)
 
 
 async def _require_change(
@@ -162,61 +179,80 @@ async def require_unchanged_setup(request_overrides: JsonObject | None, owner_us
         )
 
 
-def require_saved_setup(request_overrides: JsonObject | None) -> None:
-    """Refuse to start Agent Lab from a candidate that changed its agent's rows; Lab starts from the saved agent."""
-    setup = recorded_setup(request_overrides)
-    if setup is not None and setup.proposed is not None:
-        raise ApiError(
-            409,
-            ErrorCode.EVAL_CANDIDATE_SETUP_NOT_SAVEABLE,
-            "Improve in Lab starts from the agent as saved, and this candidate changed its tools, skills, artifact "
-            "types, knowledge bases, guardrails or prompt blocks. Save or adopt the candidate first",
-        )
-
-
-async def require_promotable_setup(
+async def require_current_setup(
     setup: RecordedSetup | None,
-    unsaved_block_names: Sequence[str],
+    config: CandidateConfigOverrides | None,
     *,
     agent_id: str,
     principal: AuthenticatedPrincipal,
     location: str,
     saved_on: SavedOn,
-) -> RecordedSetup | None:
-    """The recorded setup a save of the candidate stores, when it still resolves for ``principal`` to what ran.
+) -> ResolvedSetup | None:
+    """A candidate's recorded setup resolved again, as ``principal``, after the unsaved prompt blocks of its resource
+    ``config``, with the checks of a save ``saved_on`` the source or a new clone of it (see
+    ``resolve_candidate_setup``); ``None`` when the candidate changed no rows.
 
-    The changes are resolved again, as ``principal``, with the checks of a save ``saved_on`` the source or a new
-    clone of it (see ``resolve_candidate_setup``); a setup they no longer
-    resolve to is refused with 409, as is one with skills that exist only in its run, which a save would publish in
-    place of the tenant's namesakes.
+    A setup the changes no longer resolve to is refused with 409.
     """
     if setup is None or setup.proposed is None:
         return None
-    if setup.requested.skills.unsaved:
-        raise ApiError(
-            409,
-            ErrorCode.EVAL_CANDIDATE_SETUP_NOT_SAVEABLE,
-            "This candidate runs skills that exist only in its run. Save them as skills and compare again before "
-            "saving the candidate",
-        )
     current = await resolve_candidate_setup(
         setup.requested,
         setup.proposed.prompt_block_ids,
-        unsaved_block_names,
+        [block.name for block in (config.prompt_blocks if config is not None else None) or []],
         db=await get_database(),
         agent_id=agent_id,
         principal=principal,
         location=location,
         saved_on=saved_on,
     )
-    if current is None or current.proposed != setup.proposed:
+    if current is None or current.recorded.proposed != setup.proposed:
         raise ApiError(
             409,
             ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT,
             "A tool, skill, artifact type, knowledge base, guardrail or prompt block this candidate changes is "
             "different now; compare again before saving it",
         )
-    return setup
+    return current
+
+
+async def require_promotable_setup(
+    setup: RecordedSetup | None,
+    config: CandidateConfigOverrides | None,
+    *,
+    agent_id: str,
+    principal: AuthenticatedPrincipal,
+    location: str,
+    saved_on: SavedOn,
+) -> ResolvedSetup | None:
+    """The setup a save of the candidate stores, as it was recorded, when it still resolves for ``principal`` to what
+    ran (see ``require_current_setup``).
+
+    The save creates the setup's unsaved skills as ``principal``'s skills, which takes the skill creation permission;
+    it is refused with 409 while a skill holds the name of one of them.
+    """
+    if setup is not None and setup.proposed is not None and (names := [s.name for s in setup.requested.skills.unsaved]):
+        await SKILL_WRITE_GATE.dependency(principal)
+        async with session_scope(await get_database(), None) as session:
+            taken = sorted(
+                await session.scalars(sa.select(SkillModel.name).where(SkillModel.name.in_(names), SkillModel.live()))
+            )
+        if taken:
+            raise ApiError(
+                409,
+                ErrorCode.EVAL_CANDIDATE_SETUP_NOT_SAVEABLE,
+                f"Skills named {taken} already exist, so this candidate's skills of those names cannot be saved. "
+                "Rename them and compare again",
+            )
+    current = await require_current_setup(
+        setup,
+        config,
+        agent_id=agent_id,
+        principal=principal,
+        location=location,
+        saved_on=saved_on,
+    )
+    return None if current is None else ResolvedSetup(present(setup, "a resolved setup was recorded"), current.prepared)
 
 
 async def added_tool_effects(

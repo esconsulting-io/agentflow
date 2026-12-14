@@ -23,6 +23,7 @@ from framework.catalog.evaluation_config_integrity import (
     require_configuration_fingerprint,
 )
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
@@ -49,6 +50,11 @@ class AgentLabStoredCandidate(BaseModel):
     icon_color: str | None = None
     runtime_defaults: AgentRuntimeOverrides | None = None
     runtime_overrides: AgentRuntimeOverrides | None = None
+    setup: RecordedSetup | None = Field(
+        default=None,
+        description="The rows every lane of this candidate runs in place of its agent's saved ones: the evaluated "
+        "candidate's setup, for the candidate a Lab session improving it starts from.",
+    )
 
 
 class AgentLabExperimentCandidate(AgentLabStoredCandidate):
@@ -206,7 +212,9 @@ async def dispatched_source_fingerprints(
 
 
 async def require_source_unchanged(source: EvaluationLabSource, agent_id: str, user_id: str) -> None:
+    """Refuse when the saved source agent changed since the session started, also inside a lane's proposed setup."""
     try:
-        await require_configuration_fingerprint(agent_id, user_id, source.source_config_fingerprint)
+        with proposed_setup_scope(None):
+            await require_configuration_fingerprint(agent_id, user_id, source.source_config_fingerprint)
     except EvaluationConfigurationConflict as exc:
         raise ApiError(409, ErrorCode.AGENT_LAB_DISPATCH_CONFLICT, str(exc)) from exc

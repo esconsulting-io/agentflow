@@ -111,7 +111,10 @@ def _require_paired_improvement(
             "Re-evaluate with a paired baseline before promoting an improved agent",
         )
     model, reasoning, overrides = _execution_config(
-        source, agent_lab_sessions.AgentLabStoredMessageResponse(candidate_id="baseline", message_id="baseline")
+        source,
+        agent_lab_sessions.AgentLabStoredMessageResponse(
+            candidate_id="baseline", message_id="baseline", setup=source.setup
+        ),
     )
     if source.judge_contract is None:
         raise ApiError(
