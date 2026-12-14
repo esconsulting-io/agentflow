@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.batch.background_follow_up import (
     background_completion_prompt,
     background_follow_up_seed_part_id,
@@ -31,7 +32,6 @@ from framework.services.background_follow_up_jobs import (
 )
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str

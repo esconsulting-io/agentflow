@@ -1,8 +1,20 @@
-"""Map a provider batch chunk's results back to the job's original item indexes."""
+"""Build indexed job result records for single jobs and provider batch chunks."""
 
 from __future__ import annotations
 
 from typing import Any
+
+
+def _single_result(success: bool, result: Any, *, status: str | None = None) -> list[dict[str, Any]]:
+    record = {
+        "index": 0,
+        "success": success,
+        "result": result,
+        "error": None if success or status == "cancelled" else str(result),
+    }
+    if status is not None:
+        record["status"] = status
+    return [record]
 
 
 def _format_checkpoint_results(

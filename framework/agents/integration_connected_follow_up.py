@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.batch.job_store import JobMetadata, create_job
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant, get_database
@@ -25,7 +26,6 @@ from framework.integrations.oauth_continuation import _mint_oauth_continuation_a
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject

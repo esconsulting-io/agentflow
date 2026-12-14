@@ -12,6 +12,7 @@ from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SC
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 from framework.agents.goal_continuation_runner import goal_wake_follow_up_part_id
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.batch import internal_wake_jobs
 import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
@@ -25,7 +26,6 @@ from framework.services.goal_continuation_jobs import (
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_wake import WakeResult
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

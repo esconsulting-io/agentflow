@@ -143,7 +143,7 @@ agent is not chatted with, run, delegated to, or assignable as a sub-agent; Main
 | `app/mcp_server/` | Agent-as-MCP-server (`/mcp/x/{public_id}`, gated by `AGENT_MCP_SERVER_ENABLED`); read tools plus opt-in `ask_agent` run as the user via their stored Auth0 session (`delegation.py`); AgentFlow is the OAuth server (`oauth/`), Auth0 only the upstream login |
 | `framework/agents/artifact_follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
-| `framework/services/root_agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
+| `framework/agents/root_agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
 | `agents/__init__.py` | Discovery and factory registration of bundled agents |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |

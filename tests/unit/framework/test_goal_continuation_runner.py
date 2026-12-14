@@ -13,6 +13,7 @@ from framework.agents.goal_continuation_runner import (
     goal_wake_follow_up_part_id,
     run_goal_wake_follow_up,
 )
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError
 from framework.execution.background_errors import BackgroundTurnDeferred
@@ -23,7 +24,6 @@ from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 
 def _now() -> datetime:

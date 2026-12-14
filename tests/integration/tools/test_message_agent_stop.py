@@ -26,13 +26,12 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import agent as agent_module, message_delivery, message_queue
+from framework.agents import agent as agent_module, message_delivery, message_queue, root_agent_follow_up_service
 from framework.batch import subtree_cancellation
 from framework.batch.job_cancellation import cancel_processing_sub_agent
 from framework.cancellation import cancel_call
 from framework.database.connection import get_async_session
 from framework.models.executable import EventType
-from framework.services import root_agent_follow_up_service
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,

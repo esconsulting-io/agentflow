@@ -33,6 +33,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import shared_registry
+from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.job_store import JobMetadata, create_job, get_results, get_status, is_terminal_async_job_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -50,7 +51,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

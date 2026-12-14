@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.exceptions import ToolError
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSnapshot
@@ -20,7 +21,6 @@ from framework.services.goal_background_run_guard import (
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.validation import validate_exact_string
 
 logger = get_logger()

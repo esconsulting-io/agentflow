@@ -10,12 +10,12 @@ import pytest
 from framework.agents.goal_continuation_runner import (
     run_goal_wake_follow_up,
 )
+from framework.agents.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.agents.goal_start_follow_up import run_goal_start_follow_up
 from framework.database import clock as database_clock
 from framework.database.base import GoalBackgroundTurnCountsData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.goal_background_run_guard import enforce_goal_background_turn_budget
-from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalContinuationRequestRecord
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -228,7 +228,7 @@ async def test_queued_goal_start_rechecks_budget_before_triggering_turn(monkeypa
 
 
 async def test_goal_progress_budget_breach_stops_before_run_creation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_progress_follow_up
+    from framework.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)

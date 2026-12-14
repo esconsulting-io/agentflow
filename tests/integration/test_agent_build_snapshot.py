@@ -522,10 +522,10 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
 @pytest.mark.parametrize("caller", ["direct", "follow_up", "batch_fallback", "lazy_sub_agent"])
 async def test_all_build_callers_work_without_catalog_revision_selection(owned_tenant, monkeypatch, caller):
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
+    from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
     from framework.batch import processor
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.services.conversation_service import ConversationService
-    from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
     from tests.fixtures.principals import canonical_test_user_id
 
     db = await get_database()

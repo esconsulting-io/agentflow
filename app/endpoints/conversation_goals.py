@@ -28,6 +28,7 @@ from app.schemas.goals import (
     GoalUpdateRequest,
     goal_event_responses,
 )
+from framework.agents.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.agents.goal_start_follow_up import (
     create_and_enqueue_goal_start_follow_up,
     create_goal_start_follow_up_run,
@@ -50,7 +51,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.services.goal_service import (
     ActiveGoalConflictError,
     GoalDeadlineNotFutureError,

@@ -22,6 +22,7 @@ from framework.agents.nonblocking_questions import (
     question_answer_follow_up_seed_part_id,
     render_question_answer_body,
 )
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.batch.job_store import JobMetadata, create_job
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
@@ -37,7 +38,6 @@ from framework.services.goal_background_run_guard import (
     GoalBackgroundRunInFlightError,
     ensure_goal_background_run_slot,
 )
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()

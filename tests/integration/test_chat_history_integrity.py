@@ -21,8 +21,8 @@ async def test_chat_and_hidden_follow_up_refuse_unavailable_root_before_input_or
     fake_lab_provider,  # noqa: F811
     processing_tenant,
 ):
+    from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
     from framework.database.connection import get_database
-    from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
     from tests.fixtures.principals import set_full_context_fixture
     from tests.integration.test_chat_turn_admission import OWNER
 

@@ -5,16 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.budget.providers import tenant_budget_context
-from framework.database.base import ConversationData
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services import goal_check_now_jobs
-from framework.services.conversation_service import ConversationService
-from framework.services.goal_check_now_jobs import (
+from framework.agents import goal_check_now_jobs
+from framework.agents.goal_check_now_jobs import (
     GOAL_CHECK_NOW_OPERATION,
     GoalCheckNowAlreadyQueuedError,
     enqueue_goal_check_now,
 )
+from framework.budget.providers import tenant_budget_context
+from framework.database.base import ConversationData
+from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.services.conversation_service import ConversationService
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory

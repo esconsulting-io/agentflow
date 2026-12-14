@@ -9,6 +9,7 @@ from framework.agents.artifact_follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
+from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
@@ -29,7 +30,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.goal_follow_up_context import GoalFollowUpContext
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 
 def _kb_scope() -> KnowledgeBaseScopeProjection:

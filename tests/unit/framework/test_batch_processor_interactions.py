@@ -272,7 +272,7 @@ async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
 async def test_goal_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_progress_follow_up
+    from framework.agents import goal_progress_follow_up
     from framework.services.goal_service import GoalService
 
     conflict = _background_run_conflict()
@@ -409,8 +409,9 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
 
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_background_run_guard, goal_progress_follow_up
-    from framework.services.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
+    from framework.agents import goal_progress_follow_up
+    from framework.agents.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
+    from framework.services import goal_background_run_guard
     from framework.services.goal_service import GoalService
 
     snapshot = _goal_snapshot()
@@ -445,7 +446,7 @@ async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.
 
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_progress_follow_up
+    from framework.agents import goal_progress_follow_up
     from framework.services.goal_service import GoalService
 
     snapshot = _goal_snapshot()
@@ -472,7 +473,8 @@ async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.Monkey
 async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_background_run_guard, goal_progress_follow_up
+    from framework.agents import goal_progress_follow_up
+    from framework.services import goal_background_run_guard
     from framework.services.goal_service import GoalService
 
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")

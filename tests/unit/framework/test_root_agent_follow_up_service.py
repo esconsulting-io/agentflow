@@ -10,13 +10,13 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework import conversation_part_store
+from framework.agents import root_agent_follow_up_service
+from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
-from framework.services import root_agent_follow_up_service
 from framework.services.conversation_service import is_duplicate_conversation_part_error
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.root_turn import owned_root_turn, unbound_root_turn
 
@@ -100,7 +100,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -116,7 +116,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ) as add_user_mock,
         patch(
@@ -124,14 +124,14 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
             new=AsyncMock(return_value=fake_agent),
         ) as factory_mock,
         patch(
-            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            "framework.agents.root_agent_follow_up_service.get_tenant_context",
             return_value=("tenant-a", _USER),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
+            "framework.agents.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
             new=AsyncMock(),
         ) as prime_artifact_types_mock,
-        patch("framework.services.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
+        patch("framework.agents.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
     ):
         result = await trigger_agent_follow_up(
             conversation_id="conv_123",
@@ -202,7 +202,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -218,7 +218,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
@@ -226,14 +226,14 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             new=AsyncMock(return_value=fake_agent),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            "framework.agents.root_agent_follow_up_service.get_tenant_context",
             return_value=("tenant-a", None),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.record_conversation_run_event_markers",
+            "framework.agents.root_agent_follow_up_service.record_conversation_run_event_markers",
             new=AsyncMock(),
         ) as record_markers,
-        patch("framework.services.root_agent_follow_up_service.build_call_id", return_value="followup_call"),
+        patch("framework.agents.root_agent_follow_up_service.build_call_id", return_value="followup_call"),
     ):
         await trigger_agent_follow_up(
             conversation_id="conv_123",
@@ -261,7 +261,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -277,7 +277,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
@@ -314,7 +314,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -330,7 +330,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
@@ -338,14 +338,14 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
             new=AsyncMock(return_value=fake_agent),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            "framework.agents.root_agent_follow_up_service.get_tenant_context",
             return_value=("tenant-a", _USER),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.record_conversation_run_event_markers",
+            "framework.agents.root_agent_follow_up_service.record_conversation_run_event_markers",
             new=AsyncMock(),
         ) as record_markers,
-        patch("framework.services.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
+        patch("framework.agents.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
     ):
         result = await trigger_agent_follow_up(
             conversation_id="conv_123",
@@ -380,7 +380,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -396,14 +396,14 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=fake_agent),
         ),
-        patch("framework.services.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
+        patch("framework.agents.root_agent_follow_up_service.build_call_id", return_value="follow_up_call"),
     ):
         result = await trigger_agent_follow_up(
             conversation_id="conv_123",
@@ -491,7 +491,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -507,7 +507,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(side_effect=_duplicate_part_error("msg_seed")),
         ),
         patch(
@@ -534,7 +534,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
@@ -558,11 +558,11 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(side_effect=_duplicate_part_error("msg_seed")),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", seq=7, started_at=_SEED_STARTED_AT)),
         ),
         patch(
@@ -645,7 +645,7 @@ async def _serialization_patches(events: list[str]):
 
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 side_effect=lambda conversation_id: SimpleNamespace(
                     agent_id=f"agent_{conversation_id}", scope_partition_key=None, creation_scope=None, metadata={}
@@ -661,7 +661,7 @@ async def _serialization_patches(events: list[str]):
             new=_reserve,
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=_add_user_message_part,
         ),
         patch(
@@ -669,11 +669,11 @@ async def _serialization_patches(events: list[str]):
             new=_create_from_db,
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            "framework.agents.root_agent_follow_up_service.get_tenant_context",
             return_value=("tenant-a", _USER),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
+            "framework.agents.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
             new=AsyncMock(),
         ),
     ):
@@ -725,7 +725,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     with (
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            "framework.agents.root_agent_follow_up_service.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     agent_id="agent_123", scope_partition_key=partition, creation_scope=scope, metadata={}
@@ -738,7 +738,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            "framework.agents.root_agent_follow_up_service.ConversationService.add_user_message_part",
             new=AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
         ),
         patch(
@@ -746,11 +746,11 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
             new=AsyncMock(return_value=_PartitionObservingAgent()),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            "framework.agents.root_agent_follow_up_service.get_tenant_context",
             return_value=("tenant-a", _USER),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
+            "framework.agents.root_agent_follow_up_service.prime_tenant_artifact_types_best_effort",
             new=AsyncMock(),
         ),
     ):

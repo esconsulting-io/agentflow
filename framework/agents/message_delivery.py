@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.subtree_cancellation import (
     cancel_delivery_from_stopped_sender_in_session,
@@ -26,7 +27,6 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,
 )

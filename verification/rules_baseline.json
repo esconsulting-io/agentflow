@@ -17,7 +17,6 @@
       "framework.knowledge -> framework.services": 3,
       "framework.llm -> framework.services": 1,
       "framework.prompts -> framework.agents": 3,
-      "framework.services -> framework.agents": 1,
       "framework.wiki -> framework.services": 1
     },
     "LAYER-1/framework-mutual-pairs": {
@@ -26,7 +25,6 @@
       "framework.agents <-> framework.extensions": 1,
       "framework.agents <-> framework.integrations": 1,
       "framework.agents <-> framework.prompts": 1,
-      "framework.agents <-> framework.services": 1,
       "framework.artifacts <-> framework.attachments": 1,
       "framework.artifacts <-> framework.tools": 1,
       "framework.batch <-> framework.knowledge": 1,
@@ -116,7 +114,7 @@
       "framework/agents/agent.py": 6789,
       "framework/agents/tool_executor.py": 3897,
       "framework/batch/job_store.py": 2789,
-      "framework/batch/processor.py": 3784,
+      "framework/batch/processor.py": 3778,
       "framework/llm/litellm_service.py": 6081,
       "framework/mcp/service.py": 2384,
       "framework/services/evaluation_run_service.py": 2726,
@@ -126,7 +124,7 @@
       "framework/tools/tool.py": 2511
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 81
+      "framework/services/__init__.py": 78
     }
   }
 }

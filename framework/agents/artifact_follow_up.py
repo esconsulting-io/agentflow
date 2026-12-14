@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.agents.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
+from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
@@ -21,10 +23,8 @@ from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
-from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
-from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()

@@ -27,12 +27,19 @@ from config.settings import settings
 from framework import conversation_part_store
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import artifact_follow_up, goal_continuation_runner, goal_start_follow_up, shared_registry
+from framework.agents import (
+    artifact_follow_up,
+    goal_continuation_runner,
+    goal_progress_follow_up,
+    goal_start_follow_up,
+    shared_registry,
+)
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.background_delivery import process_background_follow_up_job
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
+from framework.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
 from framework.agents.question_answer_follow_up import (
@@ -69,7 +76,7 @@ from framework.batch.background_job_steps import (
     _enqueue_unfinished_manager_subtree_stop,
     _log_background_finalize_failure,
 )
-from framework.batch.checkpoint_results import _format_checkpoint_results
+from framework.batch.checkpoint_results import _format_checkpoint_results, _single_result
 from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION, goal_progress_follow_up_call_id
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import (
@@ -224,7 +231,7 @@ from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
+from framework.services import goal_background_run_guard, goal_wake
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.background_follow_up_jobs import (
     BackgroundCompletion,
@@ -237,7 +244,6 @@ from framework.services.executable_approval import (
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.services.goal_service import GoalService
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
@@ -2297,18 +2303,6 @@ async def process_artifact_goal_follow_up_job(
         defer_seconds=30,
         max_attempts=1,
     )
-
-
-def _single_result(success: bool, result: Any, *, status: str | None = None) -> list[dict[str, Any]]:
-    record = {
-        "index": 0,
-        "success": success,
-        "result": result,
-        "error": None if success or status == "cancelled" else str(result),
-    }
-    if status is not None:
-        record["status"] = status
-    return [record]
 
 
 async def _persist_background_interaction_event(
