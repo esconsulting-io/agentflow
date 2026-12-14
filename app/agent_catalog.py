@@ -21,5 +21,5 @@ async def require_main_agent(*, detail: str = "MainAgent not available") -> Agen
     """Resolve the installation's root agent for a trusted HTTP adapter."""
     agent = await get_agent_registry().get_agent_by_name(MAIN_AGENT_NAME)
     if agent is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, detail)
+        raise ApiError(503, ErrorCode.MAIN_AGENT_UNAVAILABLE, detail)
     return agent

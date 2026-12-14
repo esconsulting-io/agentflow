@@ -3664,7 +3664,7 @@ async def test_chat_refuses_corrupt_history_before_provider_dispatch(test_regist
 
     assert resp.status_code == 500
     assert resp.json() == {
-        "code": "server_error",
+        "code": "agent_chat_failed",
         "message": "Internal error",
         "detail": "Internal error",
         "details": None,
@@ -4148,7 +4148,7 @@ async def test_direct_tool_http_rejects_installation_policy_before_side_effect(t
         assert calls == []
         assert response.status_code == 403
         body = response.json()
-        assert body["code"] == "permission_denied"
+        assert body["code"] == "tool_runtime_disabled"
         assert body["detail"] == {
             "error_type": "TOOL_DISABLED_BY_POLICY",
             "message": "Tool 'restricted_tool' is disabled by installation policy.",

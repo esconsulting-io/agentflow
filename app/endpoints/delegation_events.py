@@ -75,9 +75,11 @@ async def inspect_event_binding(
     try:
         return await inspect_delegation_event_target(target)
     except PermissionError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.DELEGATION_BINDING_NOT_FOUND, "Delegation event binding was not found.") from exc
     except (DelegationEventConflict, OperationCancelled) as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "Delegation event binding is no longer available.") from exc
+        raise ApiError(
+            409, ErrorCode.DELEGATION_BINDING_CONFLICT, "Delegation event binding is no longer available."
+        ) from exc
     except (
         DatabaseError,
         ConnectionError,
@@ -86,7 +88,7 @@ async def inspect_event_binding(
         PluginProviderUnavailableError,
         PluginProviderNotFoundError,
     ) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event state is unavailable.") from exc
+        raise ApiError(503, ErrorCode.DELEGATION_STATE_UNAVAILABLE, "Delegation event state is unavailable.") from exc
 
 
 @router.post("/deliver", response_model=DelegationEventReceipt)
@@ -100,11 +102,11 @@ async def deliver_event(
             target=request.target, delivery_id=request.delivery_id, event=request.event
         )
     except PermissionError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.DELEGATION_BINDING_NOT_FOUND, "Delegation event binding was not found.") from exc
     except DelegationEventConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.DELEGATION_BINDING_CONFLICT, str(exc)) from exc
     except OperationCancelled as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "Cancellation was requested for this execution.") from exc
+        raise ApiError(409, ErrorCode.EXECUTION_STOPPING, "Cancellation was requested for this execution.") from exc
     except (
         DatabaseError,
         ConnectionError,
@@ -113,7 +115,9 @@ async def deliver_event(
         PluginProviderUnavailableError,
         PluginProviderNotFoundError,
     ) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event delivery is unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.DELEGATION_DELIVERY_UNAVAILABLE, "Delegation event delivery is unavailable."
+        ) from exc
 
 
 @router.post("/cancel", response_model=DelegationCancellationReceipt)
@@ -126,8 +130,10 @@ async def cancel_event_binding(
     try:
         return await cancel_delegation_event_target(target, authority=authority)
     except PermissionError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.DELEGATION_BINDING_NOT_FOUND, "Delegation event binding was not found.") from exc
     except DelegationEventConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.DELEGATION_BINDING_CONFLICT, str(exc)) from exc
     except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event cancellation is unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.DELEGATION_CANCEL_UNAVAILABLE, "Delegation event cancellation is unavailable."
+        ) from exc

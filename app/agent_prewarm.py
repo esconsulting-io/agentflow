@@ -181,7 +181,7 @@ async def _prewarm_agent_cache_impl(
         # parameterization for would either error opaquely or warm nothing.
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.PREWARM_UNSUPPORTED,
             f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
         )
 

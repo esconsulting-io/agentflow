@@ -1190,4 +1190,4 @@ async def execute_agent_chat(
         if retryable_registry_error or isinstance(e, ReasoningNotSupportedError):
             # Preserve expected admission errors after rightful failure cleanup.
             raise
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Internal error") from e
+        raise ApiError(500, ErrorCode.AGENT_CHAT_FAILED, "Internal error") from e

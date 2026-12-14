@@ -4,6 +4,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import agent_lab_sessions
 from app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
@@ -58,14 +59,16 @@ async def write_response(
             .with_for_update()
         )
         if part is None or part.extra_metadata.get("agent_lab_event") != "message":
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab message not found")
+            raise ApiError(404, ErrorCode.AGENT_LAB_MESSAGE_NOT_FOUND, "Agent Lab message not found")
         if not isinstance(part.content, str):
-            raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab prompt is unavailable. Refresh the experiment.")
+            raise ApiError(
+                409, ErrorCode.AGENT_LAB_PROMPT_UNAVAILABLE, "Agent Lab prompt is unavailable. Refresh the experiment."
+            )
         metadata = cast(dict[str, Any], part.extra_metadata)
         responses = [agent_lab_sessions.AgentLabStoredMessageResponse.model_validate(r) for r in metadata["responses"]]
         matching = [r for r in responses if r.candidate_id == candidate_id]
         if len(matching) != 1:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab response not found")
+            raise ApiError(404, ErrorCode.AGENT_LAB_RESPONSE_NOT_FOUND, "Agent Lab response not found")
         response = matching[0]
         receipts = dict(metadata.get("retry_receipts", {}))
         if response.message_id != expected_message_id:
@@ -74,22 +77,32 @@ async def write_response(
                 "message_id": response.message_id,
             }:
                 return response
-            raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab response changed. Refresh the experiment.")
+            raise ApiError(
+                409, ErrorCode.AGENT_LAB_RESPONSE_CHANGED, "Agent Lab response changed. Refresh the experiment."
+            )
         if retry or start:
             if execution_principal is None:
                 raise ValueError("Lab dispatch requires its authenticated execution principal")
             if response.observed:
-                raise ApiError(409, ErrorCode.CONFLICT, "The original Agent Lab response content is read-only")
+                raise ApiError(
+                    409,
+                    ErrorCode.AGENT_LAB_ORIGINAL_RESPONSE_READONLY,
+                    "The original Agent Lab response content is read-only",
+                )
             candidates = [c for c in agent_lab_sessions.stored_candidates(conversation) if c.id == candidate_id]
             if len(candidates) != 1:
-                raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab candidate changed. Refresh the experiment.")
+                raise ApiError(
+                    409, ErrorCode.AGENT_LAB_CANDIDATE_CONFLICT, "Agent Lab candidate changed. Refresh the experiment."
+                )
             candidate = candidates[0]
             child = await lock_candidate_child(
                 session, conversation, candidate_id=candidate_id, conversation_id=candidate.conversation_id
             )
             if child.agent_id != candidate.agent_id:
                 raise ApiError(
-                    409, ErrorCode.CONFLICT, "Agent Lab candidate conversation changed. Refresh the experiment."
+                    409,
+                    ErrorCode.AGENT_LAB_CONVERSATION_CHANGED,
+                    "Agent Lab candidate conversation changed. Refresh the experiment.",
                 )
             job = await session.scalar(
                 select(BatchJob)
@@ -109,18 +122,7 @@ async def write_response(
                         request_claims=request_claims,
                     )
                 return response
-            active = await session.scalar(
-                select(ConversationRun.id)
-                .where(
-                    ConversationRun.conversation_id == candidate.conversation_id,
-                    ConversationRun.status.in_(("queued", "running", "waiting_for_user")),
-                )
-                .limit(1)
-            )
-            if active is not None:
-                raise ApiError(
-                    409, ErrorCode.CONFLICT, "Agent Lab candidate is still running. Wait or stop it before retrying."
-                )
+            await _require_idle_candidate(session, candidate.conversation_id)
             terminal = await session.scalar(
                 select(ConversationRun.id)
                 .where(
@@ -185,3 +187,20 @@ async def write_response(
         )
     await notify_conversation_stream_changed(conversation.id)
     return response
+
+
+async def _require_idle_candidate(session: AsyncSession, conversation_id: str) -> None:
+    active = await session.scalar(
+        select(ConversationRun.id)
+        .where(
+            ConversationRun.conversation_id == conversation_id,
+            ConversationRun.status.in_(("queued", "running", "waiting_for_user")),
+        )
+        .limit(1)
+    )
+    if active is not None:
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_CANDIDATE_RUNNING,
+            "Agent Lab candidate is still running. Wait or stop it before retrying.",
+        )

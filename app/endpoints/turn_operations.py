@@ -133,10 +133,10 @@ async def start_conversation_turn(
     await require_conversation_access(conversation_id, current_user.user_id, required_access_level="editor")
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation not found")
     agent_id = request.agent_id if request.agent_id is not None else conversation.agent_id
     if agent_id is None:
-        raise ApiError(409, ErrorCode.CONFLICT, "The existing conversation has no root agent")
+        raise ApiError(409, ErrorCode.CONVERSATION_AGENT_MISSING, "The existing conversation has no root agent")
     return await agent_chat_execution.start_agent_chat(
         request=request.to_chat_request(conversation_id),
         id=agent_id,
@@ -163,7 +163,7 @@ async def regenerate_conversation_turn(
     """Answer accepted input afresh; current authority and tail-settlement rules still apply."""
     await require_conversation_access(conversation_id, current_user.user_id, required_access_level="editor")
     if request.message_id == message_id:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Regeneration requires a fresh message_id")
+        raise ApiError(422, ErrorCode.REGENERATION_ID_REUSED, "Regeneration requires a fresh message_id")
     part = await validate_regenerate_target(message_id, conversation_id=conversation_id, is_new_conversation=False)
     try:
         target = await load_accepted_chat_turn_target(

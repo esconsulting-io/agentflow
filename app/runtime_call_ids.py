@@ -7,4 +7,4 @@ from framework.error_codes import ErrorCode
 
 async def ensure_runtime_call_id_available(call_id: str) -> None:
     if await is_call_active(call_id):
-        raise ApiError(409, ErrorCode.CONFLICT, f"Active call_id already exists: {call_id}")
+        raise ApiError(409, ErrorCode.CALL_ID_IN_USE, f"Active call_id already exists: {call_id}")

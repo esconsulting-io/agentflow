@@ -170,7 +170,7 @@ def test_streams_over_the_per_user_capacity_are_refused_until_a_slot_frees(
         refused, _ = stream_chat(api, MAIN_AGENT_ID, f"STACK_E2E_ECHO {token}", headers=user)
         assert refused.status_code == 503, refused.text
         refusal = refused.json()
-        assert refusal["code"] == "service_unavailable", refusal
+        assert refusal["code"] == "stream_capacity_exhausted", refusal
         assert refusal["message"] == refusal["detail"] == "Server at streaming capacity", refusal
         assert refused.headers["retry-after"] == "1"
         after = {row["id"] for row in api.get("/conversations", headers=user).json()["conversations"]}

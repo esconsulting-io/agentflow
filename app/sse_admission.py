@@ -19,5 +19,7 @@ async def acquire_sse_slot_or_503(
 ) -> SseSlotLease:
     lease = await capacity.try_acquire_sse_slot(tenant_id=tenant_id, user_id=user_id)
     if lease is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Server at streaming capacity", headers={"Retry-After": "1"})
+        raise ApiError(
+            503, ErrorCode.STREAM_CAPACITY_EXHAUSTED, "Server at streaming capacity", headers={"Retry-After": "1"}
+        )
     return lease

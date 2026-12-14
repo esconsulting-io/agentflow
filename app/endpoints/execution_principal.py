@@ -33,7 +33,9 @@ async def get_execution_principal(
         return current_user
     if current_user.is_runtime_session:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+            403,
+            ErrorCode.RUNTIME_SCOPE_OVERRIDE_DENIED,
+            "Runtime session scope cannot be overridden by request headers.",
         )
     if request is None:
         raise RuntimeError("scope selection headers require a request")
@@ -54,7 +56,9 @@ async def get_execution_principal(
         if detail is None:
             raise ValueError("Selected runtime policy is missing")
     except Exception as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Selected runtime policy could not be resolved.") from exc
+        raise ApiError(
+            503, ErrorCode.RUNTIME_POLICY_UNAVAILABLE, "Selected runtime policy could not be resolved."
+        ) from exc
     return selected.model_copy(
         update={
             "runtime_effective_config": detail["config"],
@@ -72,7 +76,9 @@ async def get_scoped_personal_principal(
         return current_user
     if current_user.is_runtime_session:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+            403,
+            ErrorCode.RUNTIME_SCOPE_OVERRIDE_DENIED,
+            "Runtime session scope cannot be overridden by request headers.",
         )
     if request is None:
         raise RuntimeError("scope selection headers require a request")

@@ -73,7 +73,9 @@ def decode_conversation_cursor(cursor: str, *, context: str) -> ConversationPage
     try:
         updated_at, row_id = decode_timestamp_cursor(cursor, context=context, field="updated_at")
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched conversation cursor.") from exc
+        raise ApiError(
+            400, ErrorCode.CONVERSATION_CURSOR_INVALID, "Invalid or mismatched conversation cursor."
+        ) from exc
     # conversations.updated_at is timestamptz: compare against the aware UTC instant.
     return ConversationPagePosition(as_utc_aware(updated_at), row_id)
 

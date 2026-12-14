@@ -44,7 +44,7 @@ def _resolve_selected_tools_for_request(
     try:
         return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.TOOL_SELECTION_INVALID, str(exc)) from exc
 
 
 def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
@@ -122,13 +122,13 @@ def _validate_tool_choice_for_request(
     if request.tool_choice is None or request.tool_choice == "auto":
         return
     if not available_tool_names:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice requires at least one enabled tool")
+        raise ApiError(422, ErrorCode.TOOL_CHOICE_EMPTY, "tool_choice requires at least one enabled tool")
     if request.tool_choice == "required":
         return
 
     function_name = _tool_choice_function_name(request.tool_choice)
     if function_name is None:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice function choice is malformed")
+        raise ApiError(422, ErrorCode.TOOL_CHOICE_INVALID, "tool_choice function choice is malformed")
     try:
         resolved_tool_names = tool_catalog.resolve_selected_tool_names(
             [function_name],
@@ -137,10 +137,12 @@ def _validate_tool_choice_for_request(
     except ValueError:
         resolved_tool_names = set()
     if not resolved_tool_names:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"tool_choice references unknown tool: {function_name}")
+        raise ApiError(422, ErrorCode.TOOL_CHOICE_UNKNOWN, f"tool_choice references unknown tool: {function_name}")
     if not resolved_tool_names <= available_tool_names:
         raise ApiError(
-            422, ErrorCode.REQUEST_INVALID, f"tool_choice references a tool excluded by selected_tools: {function_name}"
+            422,
+            ErrorCode.TOOL_CHOICE_EXCLUDED,
+            f"tool_choice references a tool excluded by selected_tools: {function_name}",
         )
 
 
@@ -162,7 +164,9 @@ def _resolve_policy_tool_names(
             unresolved.append(tool_name)
         resolved.update(names)
     if unresolved:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} contains unknown tools: {sorted(unresolved)}")
+        raise ApiError(
+            400, ErrorCode.TOOL_REFERENCE_UNKNOWN, f"{field_name} contains unknown tools: {sorted(unresolved)}"
+        )
     return resolved
 
 
@@ -181,7 +185,9 @@ def _bind_tool_approval_policies(
     # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
     if not current_user.is_machine and current_user.delegated_actor is None:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "tool_approval_policies can only be set by trusted workflow execution."
+            403,
+            ErrorCode.APPROVAL_POLICY_FORBIDDEN,
+            "tool_approval_policies can only be set by trusted workflow execution.",
         )
     if isinstance(policy, str):
         set_tool_approval_policies(policy)
@@ -202,13 +208,15 @@ def _bind_tool_approval_policies(
     conflict = always_require_approval & never_require_approval
     if conflict:
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, f"tool_approval_policies contains conflicting tools: {sorted(conflict)}"
+            400,
+            ErrorCode.APPROVAL_POLICY_CONFLICT,
+            f"tool_approval_policies contains conflicting tools: {sorted(conflict)}",
         )
     unavailable_tools = (always_require_approval | never_require_approval) - selected_tool_names
     if unavailable_tools:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.APPROVAL_TOOL_DISABLED,
             f"tool_approval_policies can only reference enabled tools: {sorted(unavailable_tools)}",
         )
 
@@ -228,7 +236,9 @@ def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: Authe
         return None
     if not current_user.is_machine and current_user.delegated_actor is None:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "tool_pre_authorizations can only be set by trusted workflow execution."
+            403,
+            ErrorCode.PREAUTHORIZATION_FORBIDDEN,
+            "tool_pre_authorizations can only be set by trusted workflow execution.",
         )
     declared: dict[str, ApprovalConfig | None] = {}
     for grant in grants:

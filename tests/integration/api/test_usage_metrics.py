@@ -506,7 +506,7 @@ async def test_usage_metrics_rejects_incomplete_selection_instead_of_returning_t
     async with authed_client as client:
         response = await client.get(f"/api/v1/admin/usage{path}", headers={"x-agentflow-scope-type": "hq"})
     assert response.status_code == 403
-    assert response.json()["code"] == "permission_denied"
+    assert response.json()["code"] == "scope_headers_incomplete"
     assert response.json()["detail"] == "Budget scope headers must identify one complete selected scope."
 
 

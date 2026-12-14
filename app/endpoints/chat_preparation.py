@@ -229,7 +229,9 @@ async def _with_required_timeout(coro, timeout_sec: float, label: str):
         return await asyncio.wait_for(coro, timeout=timeout_sec)
     except asyncio.TimeoutError as exc:
         runtime_events.log_chat_preparation_required_task_timeout(logger, label, timeout_sec)
-        raise ApiError(504, ErrorCode.SERVER_ERROR, f"Required preparation step timed out: {label}") from exc
+        raise ApiError(
+            504, ErrorCode.CHAT_PREPARATION_TIMEOUT, f"Required preparation step timed out: {label}"
+        ) from exc
 
 
 async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
@@ -857,7 +859,7 @@ async def admit_agent_chat_input(
         else await gather_authorized_attachment_contents(request.attachment_ids, current_user)
     )
     if request.attachment_ids and not file_contents:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
+        raise ApiError(400, ErrorCode.CHAT_ATTACHMENTS_INVALID, "No valid attachments found")
     # Admission persists the turn before history is rebuilt; preparation resolves again with the history.
     await _use_vision_model_for_images(request, file_contents, [], current_user)
     replay_text, user_turn_metadata = _prepare_enriched_llm_input(
@@ -940,7 +942,7 @@ async def admit_failed_chat_turn_retry(
         retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, request.retrieval_mode)
         file_contents = await gather_authorized_attachment_contents(request.attachment_ids, current_user)
         if request.attachment_ids and not file_contents:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
+            raise ApiError(400, ErrorCode.CHAT_ATTACHMENTS_INVALID, "No valid attachments found")
         if admission.user_seq is None:
             admitted = await admit_agent_chat_input(
                 request=request,
@@ -977,15 +979,19 @@ async def validate_regenerate_target(
 ) -> ConversationPartData:
     if is_new_conversation:
         raise ApiError(
-            404, ErrorCode.NOT_FOUND, "Cannot regenerate in a new conversation: the target user message does not exist."
+            404,
+            ErrorCode.CONVERSATION_PART_NOT_FOUND,
+            "Cannot regenerate in a new conversation: the target user message does not exist.",
         )
     target_part = await ConversationService.get_conversation_part(target_part_id)
     if target_part is None or target_part.conversation_id != conversation_id:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Regenerate target part not found: {target_part_id}")
+        raise ApiError(
+            404, ErrorCode.CONVERSATION_PART_NOT_FOUND, f"Regenerate target part not found: {target_part_id}"
+        )
     if target_part.part_type != "user":
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Regenerate target must be a user message.")
+        raise ApiError(400, ErrorCode.REGENERATION_TARGET_INVALID, "Regenerate target must be a user message.")
     if target_part.replaced_at is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, "Regenerate target has already been replaced.")
+        raise ApiError(409, ErrorCode.CONVERSATION_MESSAGE_REPLACED, "Regenerate target has already been replaced.")
     return target_part
 
 
@@ -1051,7 +1057,7 @@ async def _rebuild_chat_history_for_request(
                 preserve_part_id=admitted_input.message_id if admitted_input is not None else None,
             )
         except ConversationTruncationBlocked as exc:
-            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONVERSATION_TRUNCATION_BLOCKED, str(exc)) from exc
         logger.info(
             "Regenerate marked conversation parts replaced",
             data={
@@ -1070,7 +1076,7 @@ async def _rebuild_chat_history_for_request(
                 await ConversationService.mark_conversation_part_replaced(conversation_id, admitted_input.message_id)
             raise ApiError(
                 409,
-                ErrorCode.CONFLICT,
+                ErrorCode.CONVERSATION_MESSAGE_REPLACED,
                 "Regenerate target was concurrently replaced by another request; reload the conversation and retry.",
             )
 
@@ -1282,7 +1288,7 @@ async def prepare_agent_chat_run(
                 ),
             )
         except ValueError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+            raise ApiError(400, ErrorCode.TOOL_SELECTION_INVALID, str(exc)) from exc
     defer_kb_search_until_history = bool(allowed_kb_ids and retrieval_options.enable_query_rewrite)
 
     async def _reserve_input_seq() -> int:
@@ -1674,7 +1680,7 @@ async def prepare_agent_chat_run(
             )
         )
     if request.attachment_ids and not file_contents:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid attachments found")
+        raise ApiError(400, ErrorCode.CHAT_ATTACHMENTS_INVALID, "No valid attachments found")
 
     await _use_vision_model_for_images(request, file_contents, conversation_history or [], current_user)
     llm_input, user_turn_metadata = _prepare_enriched_llm_input(

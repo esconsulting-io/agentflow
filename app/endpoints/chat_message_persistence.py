@@ -135,7 +135,9 @@ async def _persist_user_message(
             if not isinstance(existing_reference_ids, list) or not all(
                 isinstance(attachment_id, str) for attachment_id in existing_reference_ids
             ):
-                raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid attachment reference metadata") from None
+                raise ApiError(
+                    400, ErrorCode.ATTACHMENT_REFERENCE_INVALID, "Invalid attachment reference metadata"
+                ) from None
             reference_id_set = {*existing_reference_ids, *already_linked_ids}
             reference_metadata[ATTACHMENT_REFERENCE_IDS_METADATA_KEY] = [
                 attachment_id for attachment_id in snapshot_ids if attachment_id in reference_id_set
@@ -164,7 +166,7 @@ async def _persist_user_message(
             )
 
         runtime_events.log_chat_attachment_link_failed(logger, conversation_id, message_id, list(e.attachment_ids))
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.ATTACHMENT_LINK_FAILED, str(e)) from e
     except HTTPException:
         raise
     except Exception as e:

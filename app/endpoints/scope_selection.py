@@ -93,10 +93,12 @@ async def resolve_verified_scope_selection(
         scope = selected_scope_ref_from_headers(request)
     except IncompleteSelectedScopeHeaders as exc:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope headers must identify one complete selected scope."
+            403,
+            ErrorCode.SCOPE_HEADERS_INCOMPLETE,
+            f"{scope_label} scope headers must identify one complete selected scope.",
         ) from exc
     except InvalidSelectedScopeHeaders as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope headers are invalid.") from exc
+        raise ApiError(403, ErrorCode.SCOPE_HEADERS_INVALID, f"{scope_label} scope headers are invalid.") from exc
     if scope is None:
         return None
     provider_id = scope.provider
@@ -104,14 +106,16 @@ async def resolve_verified_scope_selection(
     scope_id = scope.scope_id
     if allowed_scope_types is not None and scope_type not in allowed_scope_types:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope type is not supported for personal resources."
+            403, ErrorCode.PERSONAL_SCOPE_REQUIRED, f"{scope_label} scope type is not supported for personal resources."
         )
     if expected_scope_id is not None and scope_id != expected_scope_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope does not match the authenticated account.")
+        raise ApiError(
+            403, ErrorCode.SCOPE_ACCOUNT_MISMATCH, "Selected scope does not match the authenticated account."
+        )
     configured_provider = config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip()
     if provider_id != configured_provider:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope provider is not configured for this tenant."
+            403, ErrorCode.SCOPE_PROVIDER_NOT_FOUND, f"{scope_label} scope provider is not configured for this tenant."
         )
 
     plugin_principal = to_plugin_auth_principal(current_user)
@@ -142,11 +146,11 @@ async def resolve_verified_scope_selection(
         )
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, f"{scope_label} scope resolution is temporarily unavailable."
+            503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, f"{scope_label} scope resolution is temporarily unavailable."
         ) from exc
     except (TypeError, ValueError) as exc:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope is invalid or no longer authorized."
+            403, ErrorCode.SELECTED_SCOPE_DENIED, f"{scope_label} scope is invalid or no longer authorized."
         ) from exc
 
     return provider_id, scope_path
@@ -183,7 +187,7 @@ async def resolve_scoped_personal_principal(
         allowed_scope_types = _PERSONAL_MEMBER_SCOPE_TYPES
         expected_scope_id = current_user.account_id
         if expected_scope_id is None:
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope requires a signed account claim.")
+            raise ApiError(403, ErrorCode.SCOPE_ACCOUNT_REQUIRED, "Selected scope requires a signed account claim.")
     selection = await resolve_verified_scope_selection(
         request,
         current_user,
@@ -220,10 +224,10 @@ async def resolve_scoped_budget_principal(
         )
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Budget scope resolution is temporarily unavailable."
+            503, ErrorCode.BUDGET_SCOPE_UNAVAILABLE, "Budget scope resolution is temporarily unavailable."
         ) from exc
     except (TypeError, ValueError) as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Budget scope is invalid or no longer authorized.") from exc
+        raise ApiError(403, ErrorCode.BUDGET_SCOPE_DENIED, "Budget scope is invalid or no longer authorized.") from exc
 
     return principal_with_verified_scope(
         current_user,

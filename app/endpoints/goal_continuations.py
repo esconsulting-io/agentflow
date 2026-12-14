@@ -56,9 +56,9 @@ async def request_goal_continuation(
             raise GoalServiceError("Event wake did not record a continuation request")
         callback_record = wake.record
     except GoalNotFoundError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.GOAL_NOT_FOUND, str(exc)) from exc
     except GoalServiceError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.GOAL_STATE_CONFLICT, str(exc)) from exc
     except GoalContinuationFollowUpEnqueueError as exc:
         logger.error(
             "Goal continuation callback could not be queued",
@@ -70,7 +70,9 @@ async def request_goal_continuation(
             },
             exc_info=True,
         )
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Goal continuation callback could not be queued.") from exc
+        raise ApiError(
+            503, ErrorCode.GOAL_CALLBACK_UNAVAILABLE, "Goal continuation callback could not be queued."
+        ) from exc
 
     snapshot = callback_record.snapshot
     events, continuations = await asyncio.gather(

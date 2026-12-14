@@ -93,7 +93,11 @@ def agent_lab_payload(conversation: ConversationData) -> JsonObject:
     if AGENT_LAB_METADATA_KEY not in conversation.metadata:
         return {}
     if not isinstance(payload, dict):
-        raise ApiError(409, ErrorCode.CONFLICT, f"Conversation '{conversation.id}' has malformed Agent Lab metadata")
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_METADATA_INVALID,
+            f"Conversation '{conversation.id}' has malformed Agent Lab metadata",
+        )
     return payload
 
 
@@ -158,7 +162,7 @@ async def require_writable_agent_lab_session(conversation: ConversationData) -> 
     if unavailable_candidates:
         raise ApiError(
             409,
-            ErrorCode.CONFLICT,
+            ErrorCode.AGENT_LAB_CANDIDATE_UNAVAILABLE,
             "Agent Lab session is read-only because these candidates are no longer available: "
             f"{', '.join(unavailable_candidates)}",
         )
@@ -175,13 +179,15 @@ async def require_writable_agent_lab_conversation(conversation: ConversationData
         if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE:
             raise ApiError(
                 409,
-                ErrorCode.CONFLICT,
+                ErrorCode.AGENT_LAB_RECORD_INVALID,
                 f"Conversation '{getattr(conversation, 'id', 'unknown')}' is not a valid Agent Lab record",
             )
         return
     parent = await ConversationService.get_conversation(experiment_id)
     if parent is None or not is_agent_lab_session_conversation(parent):
-        raise ApiError(409, ErrorCode.CONFLICT, f"Agent Lab experiment '{experiment_id}' is no longer available")
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_SESSION_NOT_FOUND, f"Agent Lab experiment '{experiment_id}' is no longer available"
+        )
     await require_writable_agent_lab_session(parent)
 
 
@@ -203,4 +209,4 @@ async def require_source_unchanged(source: EvaluationLabSource, agent_id: str, u
     try:
         await require_configuration_fingerprint(agent_id, user_id, source.source_config_fingerprint)
     except EvaluationConfigurationConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.AGENT_LAB_DISPATCH_CONFLICT, str(exc)) from exc

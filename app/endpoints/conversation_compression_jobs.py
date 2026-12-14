@@ -159,7 +159,7 @@ def _manual_compression_running_error(job_id: str, *, message: str | None = None
     detail = _manual_compression_running_detail(job_id)
     if message is not None:
         detail["message"] = message
-    return ApiError(409, ErrorCode.CONFLICT, legacy_detail_message(detail), detail, legacy_detail=detail)
+    return ApiError(409, ErrorCode.COMPRESSION_IN_PROGRESS, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 async def prepare_manual_compression_job(

@@ -29,15 +29,19 @@ async def resolve_conversation_read_visibility(
         return None
     if current_user.is_runtime_session:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+            403,
+            ErrorCode.RUNTIME_SCOPE_OVERRIDE_DENIED,
+            "Runtime session scope cannot be overridden by request headers.",
         )
     if get_current_tenant() != current_user.tenant_name:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Conversation scope does not match the authenticated tenant.")
+        raise ApiError(
+            403, ErrorCode.CONVERSATION_TENANT_MISMATCH, "Conversation scope does not match the authenticated tenant."
+        )
     try:
         selection = await resolve_verified_scope_selection(request, current_user, scope_label="Conversation")
     except ScopeDirectoryError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Conversation scope resolution is temporarily unavailable."
+            503, ErrorCode.SCOPE_RESOLVER_UNAVAILABLE, "Conversation scope resolution is temporarily unavailable."
         ) from exc
     if selection is None:
         raise RuntimeError("scope selection headers were present")
@@ -67,13 +71,13 @@ async def resolve_conversation_read_visibility(
             paths = (path, *(ScopePath(segments=(*path.segments, child)) for child in children))
         except (PluginProviderNotFoundError, PluginProviderUnavailableError, ScopeDirectoryError) as exc:
             raise ApiError(
-                503, ErrorCode.SERVICE_UNAVAILABLE, "Conversation scope directory is temporarily unavailable."
+                503, ErrorCode.SCOPE_DIRECTORY_UNAVAILABLE, "Conversation scope directory is temporarily unavailable."
             ) from exc
         except (TypeError, ValueError) as exc:
             raise ApiError(
-                403, ErrorCode.PERMISSION_DENIED, "Conversation scope is invalid or no longer authorized."
+                403, ErrorCode.SELECTED_SCOPE_DENIED, "Conversation scope is invalid or no longer authorized."
             ) from exc
     else:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Conversation scope type is not supported.")
+        raise ApiError(403, ErrorCode.CONVERSATION_SCOPE_UNSUPPORTED, "Conversation scope type is not supported.")
     keys = tuple(sorted({canonical_scope_partition(current_user.tenant_name, scope_path_payload(p)) for p in paths}))
     return ConversationReadVisibility(current_user.tenant_name, keys)

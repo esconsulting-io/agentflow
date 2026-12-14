@@ -79,7 +79,11 @@ def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
 def _invalid_chat_configuration_change(message: str) -> ApiError:
     error_detail = {"error_code": "invalid_chat_configuration_change", "message": message}
     return ApiError(
-        400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+        400,
+        ErrorCode.INVALID_CHAT_CONFIGURATION_CHANGE,
+        legacy_detail_message(error_detail),
+        error_detail,
+        legacy_detail=error_detail,
     )
 
 
@@ -97,7 +101,11 @@ def validate_applied_chat_configuration_changes(
             "message": "The existing conversation has no root agent to transition from.",
         }
         raise ApiError(
-            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            409,
+            ErrorCode.CONVERSATION_AGENT_MISSING,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         )
 
     root_change = _root_agent_change(request)

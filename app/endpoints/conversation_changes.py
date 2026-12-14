@@ -27,7 +27,7 @@ async def conversation_revision(conversation_id: str) -> str:
     db = await get_database()
     token = await ConversationStreamStore(db).get_conversation_stream_change_token(conversation_id)
     if token is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation not found")
     # Includes persisted part revisions and run/marker changes, not just max(seq).
     encoded = json.dumps(token, sort_keys=True, default=str, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()

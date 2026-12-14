@@ -274,11 +274,11 @@ async def _load_authenticated_agent(
         ),
     )
     if not agent.config.available:
-        raise ApiError(409, ErrorCode.CONFLICT, f"Agent '{agent.name}' is not available in this workspace.")
+        raise ApiError(409, ErrorCode.AGENT_UNAVAILABLE, f"Agent '{agent.name}' is not available in this workspace.")
     if not executable_is_enabled_by_runtime_decisions(
         runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
     ):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{agent_id}' not found")
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent with ID '{agent_id}' not found")
     return agent, is_tenant_admin
 
 
@@ -558,7 +558,9 @@ async def _resolve_origin_conversation_before_sync(
 ) -> ConversationResolveResult:
     """Resolve an origin row without mutating an existing conversation before staged sync."""
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent Lab conversations must be created through Agent Lab")
+        raise ApiError(
+            400, ErrorCode.AGENT_LAB_CREATION_REQUIRED, "Agent Lab conversations must be created through Agent Lab"
+        )
     existing = await ConversationService.find_conversation_by_origin(
         owner_user_id=owner_user_id,
         origin_type=origin_type,
@@ -623,7 +625,9 @@ async def resolve_or_create_conversation(
             user_id=current_user.user_id,
         )
         if existing is None or not conversation_access_satisfies(existing.access_level, "editor"):
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {requested_conversation_id} not found.")
+            raise ApiError(
+                404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {requested_conversation_id} not found."
+            )
         if not _conversation_allows_root_agent_switch(
             existing,
             allow_root_agent_switch=allow_root_agent_switch,
@@ -644,7 +648,7 @@ async def resolve_or_create_conversation(
         ):
             raise ApiError(
                 400,
-                ErrorCode.BAD_REQUEST,
+                ErrorCode.AGENT_LAB_CANDIDATE_CHAT_REQUIRED,
                 f"Conversation {requested_conversation_id} is not an Agent Lab candidate conversation.",
             )
         if is_agent_lab_candidate_conversation(existing):
@@ -652,7 +656,9 @@ async def resolve_or_create_conversation(
         return ConversationResolveResult(was_created=False, conversation=existing)
 
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent Lab conversations must be created through Agent Lab")
+        raise ApiError(
+            400, ErrorCode.AGENT_LAB_CREATION_REQUIRED, "Agent Lab conversations must be created through Agent Lab"
+        )
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
@@ -708,7 +714,11 @@ async def _switch_conversation_agent_for_turn(
             "message": f"Agent {agent_name} cannot be selected as a chat root.",
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.AGENT_NOT_CHAT_ROOT,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         )
     if conversation.agent_id == agent_id:
         return conversation
@@ -718,7 +728,7 @@ async def _switch_conversation_agent_for_turn(
         agent_id=agent_id,
     )
     if updated is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation.id} not found.")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {conversation.id} not found.")
     return updated
 
 
@@ -1186,7 +1196,7 @@ async def _acquire_request_lock_and_slot(
             )
         if duplicate_error_code is not None:
             raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
-        raise ApiError(409, ErrorCode.CONFLICT, duplicate_detail)
+        raise ApiError(409, ErrorCode.DUPLICATE_IN_FLIGHT, duplicate_detail)
 
     if isinstance(slot_outcome, BaseException):
         await lifecycle.release_lock_if_unhanded()
@@ -1238,7 +1248,7 @@ def _reject_response_variants_without_stream(request: BaseAgentRequest) -> None:
     billing) every variant and returning one.
     """
     if request.response_variants is not None and not request.stream:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "response_variants requires stream=true.")
+        raise ApiError(422, ErrorCode.VARIANTS_REQUIRE_STREAMING, "response_variants requires stream=true.")
 
 
 async def _serialized_chat_run(
@@ -1312,7 +1322,9 @@ async def _register_owned_chat_root(
     if request.durable_cancellation:
         if not config_settings.REDIS_URL:
             raise ApiError(
-                503, ErrorCode.SERVICE_UNAVAILABLE, "Durable cancellation activity visibility is unavailable."
+                503,
+                ErrorCode.CANCELLATION_VISIBILITY_UNAVAILABLE,
+                "Durable cancellation activity visibility is unavailable.",
             )
         # The request validator requires the exact caller correlation in this
         # mode; it remains unrelated to the server-generated execution handle.
@@ -1327,7 +1339,9 @@ async def _register_owned_chat_root(
                 agent_id=agent_id,
             )
         except PermissionError as exc:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation was not found in the selected scope.") from exc
+            raise ApiError(
+                404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation was not found in the selected scope."
+            ) from exc
         resources.push_async_callback(record_client_request_producer_drained, admission)
         token = await register_call(
             root_call_id,
@@ -1341,7 +1355,9 @@ async def _register_owned_chat_root(
     if admission is not None and token.is_set():
         if cancelled_outcome(token) == TERMINAL_OUTCOME_INCOMPLETE:
             raise ApiError(
-                503, ErrorCode.SERVICE_UNAVAILABLE, "Durable cancellation activity registration is unavailable."
+                503,
+                ErrorCode.CANCELLATION_REGISTRATION_FAILED,
+                "Durable cancellation activity registration is unavailable.",
             )
         raise OperationCancelled(root_call_id, cancellation_token=token)
     return token, admission
@@ -1356,7 +1372,7 @@ async def reload_chat_conversation_for_turn(
     """Read mutable history checkpoints only after acquiring root-turn ownership."""
     conversation = await ConversationService.get_conversation(conversation_id, user_id=current_user.user_id)
     if conversation is None or not conversation_access_satisfies(conversation.access_level, "editor"):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found.")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {conversation_id} not found.")
     require_conversation_agent_scope(conversation, agent_id)
     return conversation
 
@@ -1595,10 +1611,14 @@ def _require_experiment_conversation_origin(
         conversation.origin_metadata is None
         or conversation.origin_metadata.get("skill_preview_draft_id") != skill_preview_draft_id
     ):
-        raise ApiError(409, ErrorCode.CONFLICT, "Skill previews require their private draft conversation.")
+        raise ApiError(
+            409, ErrorCode.SKILL_PREVIEW_CHAT_REQUIRED, "Skill previews require their private draft conversation."
+        )
     if experiment_id is None or conversation.origin_type == EXPERIMENT_ORIGIN_TYPE:
         return
-    raise ApiError(409, ErrorCode.CONFLICT, "Internal experiment turns require an experiment-owned conversation.")
+    raise ApiError(
+        409, ErrorCode.EXPERIMENT_CHAT_REQUIRED, "Internal experiment turns require an experiment-owned conversation."
+    )
 
 
 def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:

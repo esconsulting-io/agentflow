@@ -30,13 +30,13 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     if not run_id:
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.CALLBACK_RUN_UNAVAILABLE,
             "Completion callback unavailable: the run could not be recorded; retry the request",
         )
     if not await register_run_callback(run_id, url=request.callback_url, secret=request.callback_secret):
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.CALLBACK_REGISTRATION_FAILED,
             "Completion callback unavailable: the callback could not be registered; retry the request",
         )
     return True
