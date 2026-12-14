@@ -39,7 +39,7 @@ RULE = Rule(
     id="ORG-2/re-export-shim",
     title="re-export shim outside the public API",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=PRODUCTION.but(exclude=EXEMPT),
     fix=(
         "Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch "

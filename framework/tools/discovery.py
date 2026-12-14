@@ -60,8 +60,8 @@ def _load_tool_registration_hooks() -> None:
     # Import for registration side effects: cached-result descriptions are
     # attached before code tools register during discovery. Enabled connection
     # providers then register their manifests and tools.
-    from framework.connections.providers import load_enabled_connection_providers
     from framework.tools import result_summarizers as _result_summarizers  # noqa: F401
+    from framework.tools.connection_providers import load_enabled_connection_providers
 
     load_enabled_connection_providers()
 

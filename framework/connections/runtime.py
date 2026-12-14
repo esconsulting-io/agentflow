@@ -22,7 +22,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -63,7 +63,6 @@ from framework.utils.http_headers import parse_retry_after
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 
@@ -469,8 +468,21 @@ async def _bind_workspace_keys(
     return keys
 
 
+class _ConnectionIdentity(Protocol):
+    @property
+    def tenant_id(self) -> str | None: ...
+
+    @property
+    def account_user_id(self) -> str | None: ...
+
+
+class _ConnectionRuntime(Protocol):
+    @property
+    def identity(self) -> _ConnectionIdentity: ...
+
+
 async def bind_tool_connections(
-    *, tool_name: str, requirements: tuple[Connection, ...], runtime: ToolRuntimeContext
+    *, tool_name: str, requirements: tuple[Connection, ...], runtime: _ConnectionRuntime
 ) -> ToolConnections:
     """Resolve every requirement: the invoking member's default account for each ``owner="user"`` one, or raise
     ``ConnectionRequiredError``; then the workspace key for each ``owner="workspace"`` one, or raise a
@@ -495,7 +507,7 @@ async def bind_tool_connections(
 async def _bind_member_accounts(
     tool_name: str,
     requirements: tuple[Connection, ...],
-    runtime: ToolRuntimeContext,
+    runtime: _ConnectionRuntime,
     *,
     session: AsyncSession | None = None,
 ) -> dict[str, _Binding]:

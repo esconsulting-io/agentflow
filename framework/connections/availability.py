@@ -10,16 +10,21 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.requirements import MissingConnectionOwner, MissingConnectionReason
+from framework.connections.requirements import Connection, MissingConnectionOwner, MissingConnectionReason
 from framework.connections.store import ConnectionRecord, default_user_connections
 from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 
-if TYPE_CHECKING:
-    from framework.tools.tool import Tool
+
+class _ConnectionTool(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def connection_requirements(self) -> tuple[Connection, ...]: ...
 
 
 def unmet_reason(
@@ -67,7 +72,7 @@ class _ProviderNeed:
     tool_names: set[str]
 
 
-def _needs_by_provider(tools: Iterable[Tool]) -> dict[str, _ProviderNeed]:
+def _needs_by_provider(tools: Iterable[_ConnectionTool]) -> dict[str, _ProviderNeed]:
     needs: dict[str, _ProviderNeed] = {}
     for tool in tools:
         for requirement in tool.connection_requirements:
@@ -90,7 +95,7 @@ def _capability_order(provider_id: str, capabilities: set[str]) -> tuple[str, ..
 
 
 async def agent_connection_availability(
-    session: AsyncSession, *, owner_user_id: str, tools: Iterable[Tool]
+    session: AsyncSession, *, owner_user_id: str, tools: Iterable[_ConnectionTool]
 ) -> list[ConnectionAvailability]:
     """Availability of every member account ``tools`` require, ordered by provider id.
 

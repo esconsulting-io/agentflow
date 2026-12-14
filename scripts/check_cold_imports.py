@@ -52,7 +52,7 @@ _IMPORT_TIMEOUT_SECONDS = 300
 HOST_RUN_MODULES: dict[str, str] = {
     "framework.extensions.alembic.env": "Alembic's env script: runs only under alembic, which provides context.config",
     "connection_providers.*.tools": (
-        "framework.connections.providers imports a provider's tools only after registering its manifest, "
+        "framework.tools.connection_providers imports a provider's tools only after registering its manifest, "
         "which their Connection(...) requirements look up at import time"
     ),
 }

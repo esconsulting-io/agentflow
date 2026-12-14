@@ -19,11 +19,7 @@ import pkgutil
 
 from config import environment as envvars
 from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
-from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
-from framework.logging.enhanced_logger import get_logger
-from framework.registry import tool_registry
-
-logger = get_logger()
+from framework.integrations.manifests import IntegrationManifest
 
 BUNDLED_CONNECTION_PROVIDERS_PACKAGE = "connection_providers"
 
@@ -89,49 +85,6 @@ def connection_provider_public_settings(manifest: IntegrationManifest) -> dict[s
     return values
 
 
-def _validate_tool_bindings(manifest: IntegrationManifest) -> None:
-
-    for binding in manifest.tool_bindings:
-        registered = tool_registry.get_tool(binding.tool_name)
-        if registered is None:
-            raise ConnectionProviderConfigurationError(
-                f"Connection provider {manifest.provider_id!r} binds unknown tool {binding.tool_name!r}"
-            )
-        if manifest.provider_id not in {requirement.provider for requirement in registered.connection_requirements}:
-            raise ConnectionProviderConfigurationError(
-                f"Connection provider {manifest.provider_id!r} binds tool {binding.tool_name!r}, which does not "
-                "require a connection to it"
-            )
-
-
-def load_connection_providers(provider_ids: tuple[str, ...]) -> None:
-    """Register each named bundled provider and import its tools. Idempotent per provider."""
-    for provider_id in provider_ids:
-        manifest = bundled_connection_provider(provider_id)
-        missing = [name for name in connection_provider_setting_names(manifest) if not envvars.read_env(name)]
-        if missing:
-            raise ConnectionProviderConfigurationError(
-                f"Connection provider {provider_id!r} is enabled but not configured; set: {', '.join(missing)}"
-            )
-        registered = CONNECTION_PROVIDERS.get(provider_id)
-        if registered is None:
-            register_connection_provider(manifest)
-        elif registered is not manifest:
-            raise ConnectionProviderConfigurationError(f"Connection provider {provider_id!r} is already registered")
-        importlib.import_module(f"{BUNDLED_CONNECTION_PROVIDERS_PACKAGE}.{provider_id}.tools")
-        _validate_tool_bindings(manifest)
-        logger.info(
-            "Loaded connection provider",
-            event="connections.provider_loaded",
-            data={"provider_id": provider_id, "tools": [binding.tool_name for binding in manifest.tool_bindings]},
-        )
-
-
-def load_enabled_connection_providers() -> None:
-    """Load the providers ``AGENTFLOW_CONNECTION_PROVIDERS`` enables."""
-    load_connection_providers(AGENTFLOW_CONNECTION_PROVIDERS)
-
-
 def enabled_connection_provider_agent_tools() -> dict[str, frozenset[str]]:
     """Default tool assignments of the enabled providers, by agent name, from their manifests' tool bindings."""
     assignments: dict[str, set[str]] = {}
@@ -150,6 +103,4 @@ __all__ = [
     "connection_provider_public_settings",
     "connection_provider_setting_names",
     "enabled_connection_provider_agent_tools",
-    "load_connection_providers",
-    "load_enabled_connection_providers",
 ]

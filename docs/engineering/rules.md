@@ -96,7 +96,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
 | [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | block | visitor |
-| [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | ratchet | visitor |
+| [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | block | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
 | [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | block | visitor |
@@ -4514,10 +4514,10 @@ def summarize(rows: list[str]) -> str:
 
 ## ORG-2/re-export-shim: re-export shim outside the public API
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/org_2_re_export_shim.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
-- Waiver: `# allow[ORG-2/re-export-shim:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ORG-2/re-export-shim:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A shim gives one name two import paths. Patches aimed at the shim miss the code that runs, moving the definition silently keeps dead paths alive, and readers cannot tell which module owns the name.
 - Fix: Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch targets included) at that module, then delete the re-export. A name an extension needs belongs in the public API: `framework/extensions/**`, `app/extension_api.py` or `app/extension_artifacts.py`.
 - Good example in the tree: `framework/knowledge/sources/slide_deck.py:21`

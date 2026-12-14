@@ -351,7 +351,6 @@
       "framework.citations -> framework.tools": 3,
       "framework.connections -> framework.integrations": 6,
       "framework.connections -> framework.services": 3,
-      "framework.connections -> framework.tools": 2,
       "framework.content_paths -> framework.extensions": 1,
       "framework.content_paths -> framework.first_party": 1,
       "framework.context -> framework.services": 2,
@@ -411,7 +410,6 @@
       "framework.prompts -> framework.agents": 4,
       "framework.prompts -> framework.integrations": 1,
       "framework.prompts -> framework.services": 2,
-      "framework.registry -> framework.tools": 1,
       "framework.services -> framework.agents": 15,
       "framework.services -> framework.extensions": 11,
       "framework.services -> framework.first_party": 2,
@@ -484,7 +482,6 @@
       "framework.citations <-> framework.wiki": 1,
       "framework.connections <-> framework.integrations": 1,
       "framework.connections <-> framework.services": 1,
-      "framework.connections <-> framework.tools": 1,
       "framework.context <-> framework.database": 1,
       "framework.context <-> framework.execution": 1,
       "framework.context <-> framework.knowledge": 1,
@@ -653,10 +650,6 @@
       "framework/streaming/artifact_middleware.py": 2709,
       "framework/tools/tool.py": 2641
     },
-    "ORG-2/re-export-shim": {
-      "framework/registry.py": 1
-    },
-    "ORG-2/re-export-shim-waived": {},
     "ORG-2/services-files": {
       "framework/services/__init__.py": 163
     }
