@@ -343,6 +343,13 @@ ci_step = "Check the registered suites still collect"
 scope = "code"
 services = "none"
 command = "scripts/run_registered_suite.sh --check"
+[checks.env]
+OPENAI_API_KEY = "dummy-openai-key-for-testing"
+DATABASE_URL = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow"
+REDIS_URL = "redis://localhost:6379/0"
+TENANT = "agentflow"
+DEV_AUTH_BYPASS = "true"
+PLATFORM_LLM_API_KEY_SOURCE = "environment"
 
 [[checks]]
 name = "cold-imports"

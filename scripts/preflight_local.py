@@ -138,8 +138,6 @@ class LocalRun(ExitStack):
                 )
             )
             env["LOAD_STATSD_PORT"] = self.statsd_port()
-        elif name == "collect":
-            env.update(TEST_ENV, SERVICE_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
         elif name == "cold-imports" and platform.system() == "Darwin":
             # macOS strips DYLD_* when launching uv. Let uv set the search
             # path in its Python child so WeasyPrint can load Homebrew Pango.
