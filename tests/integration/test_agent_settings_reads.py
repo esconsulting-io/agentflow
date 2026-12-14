@@ -208,14 +208,14 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
     async with db.async_session_factory() as session:
         await session.execute(
-            text("UPDATE agent_skills SET is_active=false WHERE agent_id=:agent AND skill_id=:skill"),
+            text("UPDATE agent_skills SET archived_at = now() WHERE agent_id=:agent AND skill_id=:skill"),
             {"agent": ids[0], "skill": resource_ids[-1]},
         )
         await session.commit()
     remaining = await _agent_skills(ids[0], user)
     assert {item.id for item in remaining} == {str(id) for id in resource_ids[:-1]}
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
+        await session.execute(text("UPDATE agents SET archived_at = now() WHERE id=:id"), {"id": ids[0]})
         await session.commit()
     with pytest.raises(ApiError) as error:
         await _agent_skills(ids[0], user)
@@ -228,7 +228,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
 @pytest.mark.parametrize("size", [1])
 async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_restores_the_row(
-    settings_rows, processing_tool_catalog, size
+    _legacy_lifecycle_database, settings_rows, processing_tool_catalog, size
 ):
     """Fails when a skill or artifact link archived through ``archived_at`` still reaches a reader, when assigning
     the resource again does not restore the same row, or when the legacy ``is_active`` stops following

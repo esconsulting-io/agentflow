@@ -39,9 +39,9 @@ async def probe(tenant: str, artifact_id: str, expected_digest: str, enabled: bo
                     archived, source, active = (
                         await session.execute(
                             text(
-                                "SELECT t.archived_at, at.assignment_source, at.is_active FROM tools t "
-                                "JOIN agent_tools at ON at.tool_id=t.id JOIN agents a ON a.id=at.agent_id "
-                                "WHERE t.name='model_council' AND a.name='MainAgent'"
+                                "SELECT t.archived_at, at.assignment_source, (at.archived_at IS NULL) AS "
+                                "is_active FROM tools t JOIN agent_tools at ON at.tool_id=t.id JOIN agents a ON "
+                                "a.id=at.agent_id WHERE t.name='model_council' AND a.name='MainAgent'"
                             )
                         )
                     ).one()

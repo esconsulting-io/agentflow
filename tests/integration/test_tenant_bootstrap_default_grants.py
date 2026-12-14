@@ -60,8 +60,8 @@ async def test_grants_for_an_agent_without_a_tenant_row_are_skipped_and_the_rest
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO agents (id, name, description, is_system_agent, is_active) "
-                "VALUES (:id, 'ResearchAgent', 'Tenant research agent', false, true)"
+                "INSERT INTO agents (id, name, description, is_system_agent, archived_at) VALUES (:id, "
+                "'ResearchAgent', 'Tenant research agent', false, NULL)"
             ),
             {"id": str(uuid.uuid4())},
         )
@@ -81,9 +81,9 @@ async def test_grants_for_an_agent_without_a_tenant_row_are_skipped_and_the_rest
         granted = (
             await session.execute(
                 sa.text(
-                    "SELECT agents.name, agent_artifacts.is_active FROM agent_artifacts "
-                    "JOIN agents ON agents.id = agent_artifacts.agent_id WHERE agent_artifacts.artifact_id = ANY("
-                    "CAST(:ids AS uuid[]))"
+                    "SELECT agents.name, (agent_artifacts.archived_at IS NULL) AS is_active FROM agent_artifacts "
+                    "JOIN agents ON agents.id = agent_artifacts.agent_id WHERE agent_artifacts.artifact_id = "
+                    "ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"ids": [artifact_id_for("saved_file"), artifact_id_for("python_execution_result")]},
             )

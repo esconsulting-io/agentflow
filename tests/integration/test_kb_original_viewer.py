@@ -178,7 +178,7 @@ async def test_removed_document_in_managed_kb_cannot_use_stale_chunks(source_kb,
             sa.text("UPDATE kb_source_files SET state='removed' WHERE kb_id=:kb_id"), {"kb_id": UUID(kb.id)}
         )
         await session.execute(
-            sa.text("UPDATE knowledge_bases SET is_active=true WHERE id=:kb_id"), {"kb_id": UUID(kb.id)}
+            sa.text("UPDATE knowledge_bases SET published_at = now() WHERE id=:kb_id"), {"kb_id": UUID(kb.id)}
         )
         await session.commit()
     response = await _request(original_owner, kb.id, source.document_id)

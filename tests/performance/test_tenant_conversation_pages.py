@@ -38,7 +38,7 @@ from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.services.conversation_service import ConversationService
 from tests.integration.conftest import (
-    disposable_processing_tenant as disposable_processing_tenant,
+    owned_tenant as owned_tenant,
     processing_tenant as processing_tenant,
 )
 
@@ -211,11 +211,10 @@ async def _generic_summary_plan(db, statement):
 def _assert_bounded(plans, partitions):
     page = plans[0]
     nodes = list(_nodes(page["plan"]["Plan"]))
-    expected_index = "idx_conversations_cursor" if partitions is None else "idx_conversations_partition_cursor"
-    eligible_indexes = {expected_index}
-    if partitions is None:
-        eligible_indexes.add("idx_conversations_active_updated_at")
-    assert any(n.get("Index Name") in eligible_indexes for n in nodes)
+    expected_index = (
+        "idx_conversations_live_cursor" if partitions is None else "idx_conversations_live_partition_cursor"
+    )
+    assert any(n.get("Index Name") == expected_index for n in nodes)
     assert not any(n["Node Type"] == "Seq Scan" and n.get("Relation Name") == "conversations" for n in nodes)
     maximum_candidates = (1 if partitions is None else len(partitions)) * (_LIMIT + 1)
     assert page["rows_visited"] <= maximum_candidates + _LIMIT + 1

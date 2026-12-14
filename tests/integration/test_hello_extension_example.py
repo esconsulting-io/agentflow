@@ -83,7 +83,9 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
             parents = (
                 (
                     await session.execute(
-                        text("SELECT parent_id::text FROM agent_subagents WHERE child_id = :id AND is_active"),
+                        text(
+                            "SELECT parent_id::text FROM agent_subagents WHERE child_id = :id AND archived_at IS NULL"
+                        ),
                         {"id": _HELLO_AGENT_ID},
                     )
                 )
@@ -94,8 +96,8 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
                 (
                     await session.execute(
                         text(
-                            "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
-                            "WHERE at.agent_id = :id AND at.is_active"
+                            "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id WHERE "
+                            "at.agent_id = :id AND at.archived_at IS NULL"
                         ),
                         {"id": _HELLO_AGENT_ID},
                     )
@@ -107,8 +109,8 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
                 (
                     await session.execute(
                         text(
-                            "SELECT s.name FROM agent_skills ag JOIN skills s ON s.id = ag.skill_id "
-                            "WHERE ag.agent_id = :id AND ag.is_active"
+                            "SELECT s.name FROM agent_skills ag JOIN skills s ON s.id = ag.skill_id WHERE "
+                            "ag.agent_id = :id AND ag.archived_at IS NULL"
                         ),
                         {"id": _HELLO_AGENT_ID},
                     )

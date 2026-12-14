@@ -64,8 +64,8 @@ async def insert_legacy_kb(
         await session.execute(
             sa.text(
                 "INSERT INTO knowledge_bases (id, name, description, is_public, config, s3_bucket, s3_prefix, "
-                "extra_metadata, is_active, created_at, updated_at) VALUES (:id, :name, 'Legacy fixture', false, "
-                "CAST(:config AS jsonb), 'bucket', :prefix, CAST(:metadata AS jsonb), true, now(), now())"
+                "extra_metadata, published_at, created_at, updated_at) VALUES (:id, :name, 'Legacy fixture', "
+                "false, CAST(:config AS jsonb), 'bucket', :prefix, CAST(:metadata AS jsonb), now(), now(), now())"
             ),
             {
                 "id": kb_id,

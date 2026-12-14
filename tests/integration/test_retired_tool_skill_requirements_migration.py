@@ -21,7 +21,7 @@ _MIGRATION = importlib.import_module("migrations.versions.0384_drop_retired_tool
 
 
 async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_converges(
-    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A selected skill naming a retired tool fails tenant bootstrap; after the upgrade every retired name is
     replaced by its successor or removed, authored data and unrelated rows are untouched, a repeat upgrade

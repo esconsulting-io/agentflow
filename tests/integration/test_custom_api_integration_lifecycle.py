@@ -139,7 +139,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
                 await session.execute(
                     text(
                         """
-                        SELECT at.agent_id, at.is_active
+                        SELECT at.agent_id, (at.archived_at IS NULL) AS is_active
                         FROM agent_tools at JOIN tools t ON t.id = at.tool_id
                         WHERE t.name = :tool_name ORDER BY at.agent_id
                         """
@@ -162,7 +162,8 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
                     text(
                         """
                         SELECT (t.available AND t.archived_at IS NULL) AS tool_active,
-                               bool_or(at.is_active) AS any_assignment_active
+                               bool_or(at.archived_at IS NULL) FILTER (WHERE at.agent_id IS NOT NULL)
+                                   AS any_assignment_active
                         FROM tools t LEFT JOIN agent_tools at ON at.tool_id = t.id
                         WHERE t.name = :tool_name GROUP BY t.id
                         """
@@ -274,7 +275,8 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
                 await session.execute(
                     text(
                         """
-                        SELECT (t.available AND t.archived_at IS NULL) AS tool_active, at.is_active AS assignment_active
+                        SELECT (t.available AND t.archived_at IS NULL) AS tool_active,
+                            (at.archived_at IS NULL) AS assignment_active
                         FROM tools t JOIN agent_tools at ON at.tool_id = t.id
                         WHERE t.name = :tool_name AND at.agent_id = :agent_id
                         """

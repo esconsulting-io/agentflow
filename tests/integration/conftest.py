@@ -30,6 +30,7 @@ from framework.tenant_discovery import build_tenant_database_url
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
+from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.tools.background_children import background_children
@@ -230,6 +231,14 @@ async def owned_tenant(cleanup_created_knowledge_bases) -> AsyncIterator[str]:
                 await cleanup_created_knowledge_bases(tenant)
     finally:
         await _drop_tenant_database(provisioner, tenant)
+
+
+@pytest_asyncio.fixture
+async def _legacy_lifecycle_database(processing_tenant):
+    """Only compatibility tests need the columns removed after 0509."""
+    db = await get_database()
+    async with legacy_lifecycle_schema(db):
+        yield db
 
 
 @pytest_asyncio.fixture
@@ -528,7 +537,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     )
     async with db.async_session_factory() as session:
         await session.execute(
-            sa.text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            sa.text("INSERT INTO agent_subagents (parent_id, child_id, archived_at) VALUES (:parent, :child, NULL)"),
             {"parent": agent_id, "child": child_id},
         )
         await session.commit()

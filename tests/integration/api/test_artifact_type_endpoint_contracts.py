@@ -593,13 +593,14 @@ async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_
         async with db.async_session_factory() as session:
             catalog = (
                 await session.execute(
-                    text("SELECT label, is_active FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
+                    text("SELECT label, (archived_at IS NULL) AS is_active FROM artifacts WHERE id=CAST(:id AS uuid)"),
+                    {"id": resource_id},
                 )
             ).one()
             assigned = await session.scalar(
                 text(
-                    "SELECT count(*) FROM agent_artifacts WHERE artifact_id=CAST(:id AS uuid) "
-                    "AND agent_id=:agent AND is_active=true"
+                    "SELECT count(*) FROM agent_artifacts WHERE artifact_id=CAST(:id AS uuid) AND "
+                    "agent_id=:agent AND archived_at IS NULL"
                 ),
                 {"id": resource_id, "agent": agent_id},
             )

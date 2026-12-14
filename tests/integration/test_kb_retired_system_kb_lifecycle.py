@@ -82,7 +82,7 @@ async def _assert_retired(kb_id: str) -> None:
     assert await KnowledgeBase.load_from_database(kb_id, include_unavailable=True, include_empty=True) is None
 
 
-async def test_publishing_a_retired_system_kb_leaves_it_archived(processing_tenant):  # noqa: ARG001
+async def test_publishing_a_retired_system_kb_leaves_it_archived(_legacy_lifecycle_database, processing_tenant):  # noqa: ARG001
     """Fails when a creation publishing on a retired system KB clears archived_at or makes it loadable."""
     kb_id = await _queued_system_kb(processing_tenant)
     await _retire_only(kb_id)
@@ -97,7 +97,7 @@ async def test_publishing_a_retired_system_kb_leaves_it_archived(processing_tena
     await _assert_retired(kb_id)
 
 
-async def test_reindexing_a_retired_system_kb_leaves_it_archived(processing_tenant):  # noqa: ARG001
+async def test_reindexing_a_retired_system_kb_leaves_it_archived(_legacy_lifecycle_database, processing_tenant):  # noqa: ARG001
     """Fails when index reconciliation republishing a retired empty system KB clears archived_at."""
     kb_id = await _queued_system_kb(processing_tenant)
     async with get_async_session() as session:
@@ -113,7 +113,9 @@ async def test_reindexing_a_retired_system_kb_leaves_it_archived(processing_tena
     await _assert_retired(kb_id)
 
 
-async def test_retirement_keeps_publication_and_previous_release_writes_map_onto_it(processing_tenant):  # noqa: ARG001
+async def test_retirement_keeps_publication_and_previous_release_writes_map_onto_it(
+    _legacy_lifecycle_database, processing_tenant
+):  # noqa: ARG001
     """Fails when retirement clears publication, or the expand trigger mis-maps a previous release's is_active write.
 
     The previous release retired a system KB with ``is_active = false`` and restored a returning one with

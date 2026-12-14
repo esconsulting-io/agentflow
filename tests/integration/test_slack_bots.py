@@ -137,7 +137,9 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
         get_encryption_service.cache_clear()
 
 
-async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(processing_tenant):
+async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(
+    _legacy_lifecycle_database, processing_tenant
+):
     from datetime import datetime, timezone
 
     import sqlalchemy as sa
@@ -273,7 +275,9 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
             await session.commit()
 
 
-async def test_unlinked_user_link_is_hidden_from_readers_and_relinking_makes_the_user_live(processing_tenant):
+async def test_unlinked_user_link_is_hidden_from_readers_and_relinking_makes_the_user_live(
+    _legacy_lifecycle_database, processing_tenant
+):
     """Fails when an unlinked Slack user link still reaches a reader (bot lookup, admin list, the principal's own
     links, email matching), when the slack_admin response stops computing ``is_active`` from ``archived_at``, when the
     legacy ``is_active`` column stops following ``archived_at``, or when linking again does not make the user live

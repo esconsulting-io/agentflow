@@ -97,7 +97,7 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
         for table in ("agent_skills", "agent_artifacts"):
             assert (
                 await session.execute(
-                    text(f"SELECT DISTINCT assignment_source FROM {table} WHERE agent_id=:id AND is_active"),
+                    text(f"SELECT DISTINCT assignment_source FROM {table} WHERE agent_id=:id AND archived_at IS NULL"),
                     {"id": main.id},
                 )
             ).scalars().all() == ["user"]
@@ -134,7 +134,9 @@ async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(pro
         assert rows == [("old", True, "user"), ("old-writer", True, "user"), ("opted-out", False, "user")]
 
 
-async def test_populated_author_cutover_preserves_user_grants_and_old_history(processing_tenant, monkeypatch):
+async def test_populated_author_cutover_preserves_user_grants_and_old_history(
+    _legacy_lifecycle_database, processing_tenant, monkeypatch
+):
     from framework.database.migration_models import Agent
     from framework.services.conversation_service import ConversationService
 

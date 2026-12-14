@@ -23,7 +23,7 @@ _MIGRATION = importlib.import_module("migrations.versions.0436_retire_update_pla
 
 
 async def test_update_plan_requirements_and_selections_move_to_the_artifact_editor(
-    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Saved skills requiring ``update_plan`` (including a tenant-owned ``planning`` skill) fail tenant bootstrap;
     after the upgrade each requires ``read_artifact`` and ``update_artifact`` once, authored data and unrelated rows
@@ -173,7 +173,7 @@ async def test_update_plan_requirements_and_selections_move_to_the_artifact_edit
 
 
 async def test_upgrade_names_a_skill_the_replacement_would_push_past_the_requirement_limit(
-    processing_tenant: str, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = await get_database()
     name = f"full-plan-{uuid4().hex[:12]}"

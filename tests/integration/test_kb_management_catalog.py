@@ -301,7 +301,8 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
             row = (
                 await session.execute(
                     sa.text(
-                        "SELECT is_active, source_index_empty, available, description FROM knowledge_bases WHERE id=:id"
+                        "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                        "source_index_empty, available, description FROM knowledge_bases WHERE id=:id"
                     ),
                     {"id": UUID(kb.id)},
                 )
@@ -315,7 +316,9 @@ async def test_provisional_kb_is_absent_from_management_reads_and_mutations(sour
     kb, _database = source_kb
     await _set_access(kb, catalog_owner)
     async with get_async_session() as session:
-        await session.execute(sa.text("UPDATE knowledge_bases SET is_active=false WHERE id=:id"), {"id": UUID(kb.id)})
+        await session.execute(
+            sa.text("UPDATE knowledge_bases SET published_at = NULL WHERE id=:id"), {"id": UUID(kb.id)}
+        )
         await session.commit()
     catalog = await _request(catalog_owner, "GET", params={"management_view": True})
     assert catalog.status_code == 200 and catalog.json() == []

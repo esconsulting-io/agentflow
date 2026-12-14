@@ -168,7 +168,7 @@ asyncio.run(run())
             assert "First retained line" in first and "Last retained line" in last
             async with get_async_session() as session, session.begin():
                 await session.execute(
-                    sa.text("UPDATE agent_knowledge_bases SET is_active=false WHERE agent_id=:id"), {"id": agent_id}
+                    sa.text("UPDATE agent_knowledge_bases SET archived_at = now() WHERE agent_id=:id"), {"id": agent_id}
                 )
             reads = storage.reads()
             with pytest.raises(ToolError) as error:

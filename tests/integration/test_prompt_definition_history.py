@@ -293,7 +293,9 @@ async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_co
     assert counts[1] == counts[8], counts
 
 
-async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on_failure(prompt_history_api):
+async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on_failure(
+    _legacy_lifecycle_database, prompt_history_api
+):
     import hashlib
 
     from framework.database.migration_models import PromptBlock

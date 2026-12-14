@@ -555,9 +555,9 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
             states = (
                 await session.execute(
                     text(
-                        "SELECT g.is_active, a.is_active FROM guardrails g "
-                        "JOIN agent_guardrails a ON a.guardrail_id = g.id "
-                        "WHERE g.slug = :slug AND a.agent_id = :agent_id"
+                        "SELECT (g.archived_at IS NULL), (a.archived_at IS NULL) FROM "
+                        "guardrails g JOIN agent_guardrails a ON a.guardrail_id = g.id WHERE g.slug = :slug AND "
+                        "a.agent_id = :agent_id"
                     ),
                     {"slug": by_creator, "agent_id": guardrail_agent[0]},
                 )

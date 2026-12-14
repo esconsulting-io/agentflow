@@ -114,8 +114,8 @@ async def _ensure_main_agent(requires_database) -> None:
         await session.execute(
             sa.text(
                 """
-                INSERT INTO agents (id, name, is_system_agent, is_active)
-                VALUES (:agent_id, :agent_name, true, true)
+                INSERT INTO agents (id, name, is_system_agent, archived_at)
+                VALUES (:agent_id, :agent_name, true, NULL)
                 """
             ),
             {"agent_id": f"{_TEST_MODULE_PREFIX}main-agent", "agent_name": MAIN_AGENT_NAME},
@@ -162,8 +162,8 @@ async def test_agent() -> str:
     db = await get_database()
     sql = sa.text(
         """
-        INSERT INTO agents (id, name, is_system_agent, is_active)
-        VALUES (:agent_id, :agent_name, false, true)
+        INSERT INTO agents (id, name, is_system_agent, archived_at)
+        VALUES (:agent_id, :agent_name, false, NULL)
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
         """
     )
@@ -301,7 +301,7 @@ async def _agent_tool_rows(tool_name: str) -> list[dict[str, Any]]:
         result = await session.execute(
             sa.text(
                 """
-                SELECT agent_tools.agent_id, agent_tools.is_active
+                SELECT agent_tools.agent_id, (agent_tools.archived_at IS NULL) AS is_active
                 FROM agent_tools
                 JOIN tools ON tools.id = agent_tools.tool_id
                 WHERE tools.name = :tool_name
@@ -739,7 +739,7 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
             result = await session.execute(
                 sa.text(
                     """
-                    SELECT at.is_active, t.configuration->>'sandbox_mode' AS sandbox_mode,
+                    SELECT (at.archived_at IS NULL) AS is_active, t.configuration->>'sandbox_mode' AS sandbox_mode,
                            t.configuration->>'export_name' AS export_name
                     FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id

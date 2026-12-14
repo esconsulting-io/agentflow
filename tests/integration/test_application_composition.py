@@ -185,7 +185,7 @@ async def run():
                 from sqlalchemy import text
                 sources = (await session.execute(text(
                     'SELECT t.name, t.source, a.assignment_source FROM agent_tools a '
-                    'JOIN tools t ON t.id = a.tool_id WHERE a.agent_id = :agent_id AND a.is_active'
+                    'JOIN tools t ON t.id = a.tool_id WHERE a.agent_id = :agent_id AND a.archived_at IS NULL'
                 ), {'agent_id': config.id})).all()
                 assert {tuple(row) for row in sources} == {
                     (name, 'system', 'system_default') for name in expected}

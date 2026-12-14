@@ -63,7 +63,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
         session.add(Agent(id=user_agent_id, name="bootstrap-lock-user", is_system_agent=False, sub_agent_count=77))
         await session.flush()
         await session.execute(
-            text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            text("INSERT INTO agent_subagents (parent_id, child_id, archived_at) VALUES (:parent, :child, NULL)"),
             {"parent": agent_ids[0], "child": agent_ids[-1]},
         )
         await session.commit()
@@ -463,8 +463,8 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "UPDATE agent_tools SET is_active = false, assignment_source = 'user' "
-                    "WHERE agent_id = :id AND tool_id = (SELECT id FROM tools WHERE name = :name)"
+                    "UPDATE agent_tools SET archived_at = now(), assignment_source = 'user' WHERE agent_id = :id "
+                    "AND tool_id = (SELECT id FROM tools WHERE name = :name)"
                 ),
                 {"id": agent_id, "name": "bulk-tool-0"},
             )

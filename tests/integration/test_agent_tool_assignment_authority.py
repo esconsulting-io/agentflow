@@ -241,7 +241,7 @@ async def _assignment(database: PostgreSQLDatabase, agent_id: str, tool_name: st
         row = (
             await session.execute(
                 text("""
-                    SELECT at.is_active, at.assignment_source
+                    SELECT (at.archived_at IS NULL) AS is_active, at.assignment_source
                     FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id
                     WHERE at.agent_id = :agent_id AND t.name = :tool_name
@@ -271,7 +271,7 @@ async def _artifact_assignment(
         row = (
             await session.execute(
                 text("""
-                    SELECT is_active, assignment_source
+                    SELECT (archived_at IS NULL) AS is_active, assignment_source
                     FROM agent_artifacts
                     WHERE agent_id = :agent_id
                       AND artifact_id = CAST(:artifact_id AS uuid)
@@ -545,10 +545,10 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         await session.execute(
             text("""
                 INSERT INTO agent_tools (
-                    agent_id, tool_id, config, is_active, assignment_source
+                    agent_id, tool_id, config, archived_at, assignment_source
                 )
                 VALUES (
-                    :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
+                    :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, NULL, :assignment_source
                 )
             """),
             {
@@ -680,9 +680,9 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
                 await session.execute(
                     text("""
                         INSERT INTO agent_tools (
-                            agent_id, tool_id, config, is_active, assignment_source
+                            agent_id, tool_id, config, archived_at, assignment_source
                         )
-                        VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, 'user')
+                        VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, NULL, 'user')
                     """),
                     {"agent_id": agent_id, "tool_id": str(missing_tool_id)},
                 )
@@ -770,8 +770,9 @@ async def _seed_assignment(
     async with database.async_session_factory() as session:
         await session.execute(
             text("""
-                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, :is_active, :assignment_source)
+                INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source)
+                VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb,
+                    CASE WHEN :is_active THEN NULL ELSE now() END, :assignment_source)
             """),
             {
                 "agent_id": agent_id,
@@ -970,11 +971,13 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
         await database.close()
 
 
-async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row() -> None:
+async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row(
+    _legacy_lifecycle_database, processing_tool_catalog
+) -> None:
     """Fails when a tool link removed through the catalog (which sets ``archived_at``) still reaches a reader, when
     assigning the tool again does not restore the same row with its overrides, or when the legacy ``is_active`` stops
     following ``archived_at`` (CQ-093)."""
-    database = await _make_database()
+    database = _legacy_lifecycle_database
     suffix = uuid4().hex
     agent_id = f"archived-tool-link-{suffix}"
     tool_id = uuid4()
@@ -1028,4 +1031,3 @@ async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row() -
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
             await session.commit()
-        await database.close()

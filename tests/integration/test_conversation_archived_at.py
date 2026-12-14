@@ -43,7 +43,9 @@ async def _listed_ids() -> set[str]:
     return {conversation.id for conversation in await db.list_conversations(user_id=_OWNER, limit=200)}
 
 
-async def test_archived_conversation_is_hidden_and_restorable(processing_tenant: str) -> None:
+async def test_archived_conversation_is_hidden_and_restorable(
+    _legacy_lifecycle_database, processing_tenant: str
+) -> None:
     """Fails when archiving no longer hides a conversation from the list, unarchiving does not bring it back, a second
     archive moves the first archive time, or the legacy is_active flag stops following archived_at (ES-1021)."""
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, title="Archive me")
@@ -94,7 +96,9 @@ async def test_archived_conversation_is_hidden_and_restorable(processing_tenant:
     assert await _flags(legacy_id) == (False, False)
 
 
-async def test_migration_backfills_archived_at_from_the_flag(processing_tenant: str) -> None:
+async def test_migration_backfills_archived_at_from_the_flag(
+    _legacy_lifecycle_database, processing_tenant: str
+) -> None:
     """Fails when the expand migrations lose an archived conversation or archive a live one on upgrade, or the
     downgrade does not leave is_active as the record of which conversations are archived (ES-1021)."""
     migrations = [

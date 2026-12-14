@@ -161,14 +161,13 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
         await database.close()
 
 
-async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(monkeypatch):
+async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(_legacy_lifecycle_database, monkeypatch):
     """Fails when a block deleted through ``archived_at`` still reaches a reader (get, list, impact, owner scope,
     prompt preparation) or an update, when the legacy ``is_active`` stops following ``archived_at``, or when creating
     the same name again does not yield a live row (CQ-093)."""
     from framework.database.catalog_origins import read_active_prompt_block_owner_scope
 
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
+    database = _legacy_lifecycle_database
     name = f"archived_{uuid4().hex}"
     token = current_auth_principal.set(None)
 
@@ -232,4 +231,3 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(mo
         async with database.async_session_factory() as session:
             await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
             await session.commit()
-        await database.close()

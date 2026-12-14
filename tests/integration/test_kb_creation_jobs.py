@@ -87,9 +87,10 @@ async def _kb_row(kb_id: str):
             (
                 await session.execute(
                     sa.text(
-                        "SELECT is_active, source_index_empty, config->'source_config' AS source_config, "
-                        "(SELECT count(*) FROM agent_knowledge_bases a WHERE a.knowledge_base_id = k.id) AS agents "
-                        "FROM knowledge_bases k WHERE id = :id"
+                        "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                        "source_index_empty, config->'source_config' AS source_config, (SELECT count(*) FROM "
+                        "agent_knowledge_bases a WHERE a.knowledge_base_id = k.id) AS agents FROM "
+                        "knowledge_bases k WHERE id = :id"
                     ),
                     {"id": UUID(kb_id)},
                 )
@@ -397,7 +398,9 @@ async def test_worker_crash_mid_creation_is_recovered_by_the_batch_store(cleanup
     assert len(pipeline.embeddings) == embedded  # Recovery replays checkpoints without repeating provider work.
 
 
-async def test_migration_finishes_inflight_web_process_creations(source_kb, processing_tenant, monkeypatch):
+async def test_migration_finishes_inflight_web_process_creations(
+    source_kb, processing_tenant, monkeypatch, _legacy_lifecycle_database
+):
     """Rows stranded by the previous web-process creation paths are published or kept as visible failures."""
     path = Path(__file__).parents[2] / "migrations/versions/0357_finish_inflight_kb_creations.py"
     spec = importlib.util.spec_from_file_location("finish_inflight_kb_creations", path)
@@ -405,7 +408,6 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     statements = []
-    monkeypatch.setattr(migration.op, "execute", statements.append)
     _kb, database = source_kb
     cases = {
         "published-website": ("website", "processing", "atomic-v1", True),
@@ -441,7 +443,9 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
                         f"doc-{name}",
                         SEED,
                     )
-        migration.upgrade()
+        with monkeypatch.context() as patch:
+            patch.setattr(migration.op, "execute", statements.append)
+            migration.upgrade()
         async with get_async_session() as session:
             for statement in statements:
                 await session.execute(statement)

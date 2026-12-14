@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
-from sqlalchemy import delete, event, select, text
+from sqlalchemy import delete, event, func, select, text
 
 from app.endpoints import artifact_types, knowledge_bases, skills
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -98,7 +98,7 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
                 if kind == "artifact_type":
                     values.update(label="Owned fixture", body="Fixture instructions")
                 elif kind == "knowledge_base":
-                    values.update(config=kb_config, is_public=True)
+                    values.update(config=kb_config, is_public=True, published_at=func.now())
                 session.add(models[kind](**values))
             await session.flush()
             for index, resource_id in enumerate(resource_ids):
@@ -141,7 +141,8 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
                     async with db.async_session_factory() as session:
                         await session.execute(
                             text(
-                                f"UPDATE {tables[kind]} SET is_active = (id = ANY(CAST(:ids AS uuid[]))) "
+                                f"UPDATE {tables[kind]} SET archived_at = CASE WHEN id = "
+                                "ANY(CAST(:ids AS uuid[])) THEN NULL ELSE now() END "
                                 "WHERE id = ANY(CAST(:owned_ids AS uuid[]))"
                             ),
                             {

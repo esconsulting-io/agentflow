@@ -189,11 +189,11 @@ def test_drift_gate_fails_for_genuine_metadata_coverage_gap(monkeypatch, capsys)
     assert "table migration_only_events has no metadata mapping" in capsys.readouterr().out
 
 
-def test_retired_legacy_lifecycle_columns_stay_unmapped_and_hidden_from_autogenerate() -> None:
+def test_dropped_lifecycle_columns_stay_unmapped_and_unexpected_reappearance_is_visible() -> None:
     metadata = schema_contract.load_target_metadata()
     retired = [entry for entry in schema_contract.EXTERNALLY_OWNED_OBJECTS if entry.owner == "retired"]
 
-    assert {(entry.table_name, entry.name) for entry in retired if entry.kind == "column"} == {
+    dropped = {
         ("agent_artifacts", "is_active"),
         ("agent_guardrails", "is_active"),
         ("agent_knowledge_bases", "is_active"),
@@ -217,12 +217,13 @@ def test_retired_legacy_lifecycle_columns_stay_unmapped_and_hidden_from_autogene
         ("slack_installations", "is_enabled"),
         ("slack_installations", "disabled_at"),
     }
+    assert not retired
     assert schema_contract.validate_contract(metadata) == []
     assert schema_contract.metadata_coverage_gaps(metadata) == []
-    reflected = Table("llm_configurations", MetaData(), Column("is_active", Text))
-    assert not schema_contract.include_object(
-        reflected.c.is_active, "is_active", "column", reflected=True, compare_to=None
-    )
+    for table, name in dropped:
+        assert name not in metadata.tables[table].c
+        reflected = Table(table, MetaData(), Column(name, Text))
+        assert schema_contract.include_object(reflected.c[name], name, "column", reflected=True, compare_to=None)
 
 
 def test_a_retired_column_that_is_mapped_again_fails_the_contract(monkeypatch) -> None:

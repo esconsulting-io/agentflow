@@ -282,7 +282,10 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
         async with db.async_session_factory() as session:
             assignment = (
                 await session.execute(
-                    sa.text("SELECT is_active, config, assignment_source FROM agent_tools WHERE agent_id = :id"),
+                    sa.text(
+                        "SELECT (archived_at IS NULL) AS is_active, config, assignment_source FROM "
+                        "agent_tools WHERE agent_id = :id"
+                    ),
                     {"id": agent_id},
                 )
             ).one()
@@ -680,12 +683,13 @@ async def test_assigned_definition_change_stays_unapproved_until_exact_digest_is
     agent_id = str(uuid.uuid4())
     async with db.async_session_factory() as session:
         await session.execute(
-            sa.text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,false,true)"),
+            sa.text("INSERT INTO agents(id,name,is_system_agent,archived_at) VALUES(:id,:name,false,NULL)"),
             {"id": agent_id, "name": f"Review{suffix}"},
         )
         await session.execute(
             sa.text(
-                "INSERT INTO agent_tools(agent_id,tool_id,is_active,assignment_source) VALUES(:agent,:tool,true,'user')"
+                "INSERT INTO agent_tools(agent_id,tool_id,archived_at,assignment_source) "
+                "VALUES(:agent,:tool,NULL,'user')"
             ),
             {"agent": agent_id, "tool": changed.id},
         )
@@ -828,13 +832,13 @@ async def test_legacy_approved_catalog_upgrades_unchanged_hash_but_requires_revi
             async with db.async_session_factory() as session:
                 if tool.remote_tool_name == "unchanged":
                     await session.execute(
-                        sa.text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,false,true)"),
+                        sa.text("INSERT INTO agents(id,name,is_system_agent,archived_at) VALUES(:id,:name,false,NULL)"),
                         {"id": agent_id, "name": f"Legacy{suffix}"},
                     )
                 await session.execute(
                     sa.text(
-                        "INSERT INTO agent_tools(agent_id,tool_id,is_active,assignment_source) "
-                        "VALUES(:agent,:tool,true,'user')"
+                        "INSERT INTO agent_tools(agent_id,tool_id,archived_at,assignment_source) "
+                        "VALUES(:agent,:tool,NULL,'user')"
                     ),
                     {"agent": agent_id, "tool": imported.id},
                 )

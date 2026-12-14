@@ -126,7 +126,7 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
             owned_names = set(
                 (
                     await session.execute(
-                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND is_active = true"),
+                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND archived_at IS NULL"),
                         {"agent_id": created.id},
                     )
                 )
@@ -167,7 +167,7 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
             owned_names = set(
                 (
                     await session.execute(
-                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND is_active = true"),
+                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND archived_at IS NULL"),
                         {"agent_id": created.id},
                     )
                 )

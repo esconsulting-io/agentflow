@@ -51,8 +51,8 @@ async def test_bootstrap_makes_available_an_unavailable_tool_a_bundled_skill_req
         main_agent_id = await session.scalar(sa.text("SELECT id FROM agents WHERE name = 'MainAgent'"))
         assert await session.scalar(
             sa.text(
-                "SELECT ags.is_active FROM agent_skills ags JOIN skills s ON s.id = ags.skill_id "
-                "WHERE ags.agent_id = :agent AND s.name = 'podcast-production'"
+                "SELECT (ags.archived_at IS NULL) AS is_active FROM agent_skills ags JOIN skills s ON s.id = "
+                "ags.skill_id WHERE ags.agent_id = :agent AND s.name = 'podcast-production'"
             ),
             {"agent": main_agent_id},
         )
@@ -71,7 +71,10 @@ async def test_bootstrap_makes_available_an_unavailable_tool_a_bundled_skill_req
     async with db.async_session_factory() as session:
         grant = (
             await session.execute(
-                sa.text("SELECT is_active, config FROM agent_tools WHERE agent_id = :agent AND tool_id = :tool"),
+                sa.text(
+                    "SELECT (archived_at IS NULL) AS is_active, config FROM agent_tools WHERE "
+                    "agent_id = :agent AND tool_id = :tool"
+                ),
                 {"agent": main_agent_id, "tool": row.id},
             )
         ).one()

@@ -66,11 +66,11 @@ async def _insert_decorator_default(db, state) -> None:
     async with db.async_session_factory() as session:
         await session.execute(
             text("""
-                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                VALUES (:agent_id, CAST(:tool_id AS uuid), '{"decorator":"default"}'::jsonb, true, 'system_default')
+                INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source)
+                VALUES (:agent_id, CAST(:tool_id AS uuid), '{"decorator":"default"}'::jsonb, NULL, 'system_default')
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                     config = EXCLUDED.config,
-                    is_active = true,
+                    archived_at = NULL,
                     assignment_source = 'system_default'
             """),
             {"agent_id": state.agent_id, "tool_id": state.retrieval_id},
@@ -156,7 +156,7 @@ async def _assignment_rows(db, agent_id: str):
         return (
             await session.execute(
                 text("""
-                    SELECT t.name, at.is_active, at.assignment_source, at.config
+                    SELECT t.name, (at.archived_at IS NULL) AS is_active, at.assignment_source, at.config
                     FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id
                     WHERE at.agent_id = :agent_id AND t.name = ANY(:tool_names)
@@ -518,7 +518,7 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
         await session.execute(
             text("""
                 UPDATE agent_tools
-                SET is_active = false,
+                SET archived_at = now(),
                     assignment_source = 'user',
                     config = '{"disabled_reason":"user choice"}'::jsonb
                 WHERE agent_id = :agent_id
@@ -575,7 +575,7 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
             row.tool_id
             for row in (
                 await session.execute(
-                    text("SELECT tool_id::text AS tool_id FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                    text("SELECT tool_id::text AS tool_id FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL"),
                     {"id": state.agent_id},
                 )
             ).all()
@@ -683,9 +683,9 @@ async def test_real_owner_convergence_rolls_back_with_kb_assignment(lifecycle_st
             async with session.begin():
                 await session.execute(
                     text("""
-                        INSERT INTO agent_knowledge_bases (agent_id, knowledge_base_id, is_active)
-                        VALUES (:agent_id, CAST(:kb_id AS uuid), true)
-                        ON CONFLICT (agent_id, knowledge_base_id) DO UPDATE SET is_active = true
+                        INSERT INTO agent_knowledge_bases (agent_id, knowledge_base_id, archived_at)
+                        VALUES (:agent_id, CAST(:kb_id AS uuid), NULL)
+                        ON CONFLICT (agent_id, knowledge_base_id) DO UPDATE SET archived_at = NULL
                     """),
                     {"agent_id": state.agent_id, "kb_id": state.kb_id},
                 )
@@ -704,7 +704,7 @@ async def test_real_owner_convergence_rolls_back_with_kb_assignment(lifecycle_st
                     FROM agent_knowledge_bases
                     WHERE agent_id = :agent_id
                       AND knowledge_base_id = CAST(:kb_id AS uuid)
-                      AND is_active = true
+                      AND archived_at IS NULL
                 """),
                 {"agent_id": state.agent_id, "kb_id": state.kb_id},
             )

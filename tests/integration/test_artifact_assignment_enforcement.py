@@ -76,7 +76,7 @@ async def _delete(db, *, agent_id: str, skill_id: str | None = None) -> None:
 async def _assigned_artifact_ids(db, agent_id: str) -> set[str]:
     async with db.async_session_factory() as session:
         rows = await session.execute(
-            text("SELECT artifact_id::text FROM agent_artifacts WHERE agent_id = :agent_id AND is_active = true"),
+            text("SELECT artifact_id::text FROM agent_artifacts WHERE agent_id = :agent_id AND archived_at IS NULL"),
             {"agent_id": agent_id},
         )
     return {row[0] for row in rows}

@@ -110,8 +110,8 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
         before_tools = (
             await session.execute(
                 text(
-                    "SELECT tool_id::text, config, is_active, assignment_source "
-                    "FROM agent_tools WHERE agent_id=:id ORDER BY tool_id"
+                    "SELECT tool_id::text, config, (archived_at IS NULL) AS is_active, assignment_source FROM "
+                    "agent_tools WHERE agent_id=:id ORDER BY tool_id"
                 ),
                 {"id": created["id"]},
             )
@@ -188,8 +188,8 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
         after_tools = (
             await session.execute(
                 text(
-                    "SELECT tool_id::text, config, is_active, assignment_source "
-                    "FROM agent_tools WHERE agent_id=:id ORDER BY tool_id"
+                    "SELECT tool_id::text, config, (archived_at IS NULL) AS is_active, assignment_source FROM "
+                    "agent_tools WHERE agent_id=:id ORDER BY tool_id"
                 ),
                 {"id": created["id"]},
             )

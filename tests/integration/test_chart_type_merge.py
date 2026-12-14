@@ -136,7 +136,7 @@ def _seed_then_migrate(connection: sa.Connection, world: dict[str, Any], monkeyp
 
 
 async def test_saved_per_type_charts_become_chart_kinds_with_their_markers_grants_and_requirements(
-    processing_tenant: str, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a saved bar chart or a combined chart without ``kind`` is not a valid ``chart`` afterwards, a
     marker or tool result still names the retired type, an agent's grant is lost or overrides its existing chart

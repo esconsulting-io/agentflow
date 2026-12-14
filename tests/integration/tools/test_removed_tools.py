@@ -88,8 +88,8 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
         ):
             await session.execute(
                 text("""
-                    INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                    VALUES (:agent_id, :tool_id, '{}'::jsonb, true, :source)
+                    INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source)
+                    VALUES (:agent_id, :tool_id, '{}'::jsonb, NULL, :source)
                 """),
                 {"agent_id": agent_id, "tool_id": tool_id, "source": source},
             )
@@ -106,7 +106,10 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
         ).one()
         assignment_rows = (
             await session.execute(
-                text("SELECT agent_id, is_active, assignment_source FROM agent_tools WHERE tool_id = :id"),
+                text(
+                    "SELECT agent_id, (archived_at IS NULL) AS is_active, assignment_source FROM "
+                    "agent_tools WHERE tool_id = :id"
+                ),
                 {"id": tool_id},
             )
         ).all()

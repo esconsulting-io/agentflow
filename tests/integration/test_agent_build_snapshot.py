@@ -90,7 +90,10 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         for count in (1, 10, 50):
             async with db.async_session_factory() as session:
                 await session.execute(
-                    text("UPDATE agents SET is_active = (id = ANY(:ids)) WHERE id = ANY(:owned)"),
+                    text(
+                        "UPDATE agents SET archived_at = CASE WHEN id = ANY(:ids) THEN NULL ELSE "
+                        "now() END WHERE id = ANY(:owned)"
+                    ),
                     {"ids": ids[:count], "owned": ids},
                 )
                 await session.commit()
@@ -654,7 +657,9 @@ async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_b
             await session.commit()
 
 
-async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_row(processing_tool_catalog):
+async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_row(
+    _legacy_lifecycle_database, processing_tool_catalog
+):
     """Fails when a sub-agent link removed through the configuration service (which sets ``archived_at``) still
     reaches a reader, including the handoff authority and the parent's build snapshot (composition), when assigning
     the sub-agent again does not restore the same row, or when the legacy ``is_active`` stops following

@@ -46,7 +46,7 @@ async def _grants(session, agent_id: str) -> dict[str, tuple[bool, str]]:
 
 
 async def test_saved_skill_canvas_requirements_migrate_without_losing_content_or_bootstrap(
-    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Saved canvas skills must bootstrap and compose both artifact playbooks after retirement, preserving
     authored data, unrelated dependencies, inactive state and optimistic revisions across repeat upgrades."""
@@ -149,7 +149,7 @@ async def test_saved_skill_canvas_requirements_migrate_without_losing_content_or
 
 
 async def test_retired_canvas_tool_assignments_become_artifact_grants_with_their_source(
-    processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
+    _legacy_lifecycle_database, processing_tenant: str, processing_tool_catalog: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an agent with an active retired canvas tool loses the canvas type and its playbook, when the grant
     does not keep the assignment's source, when an inactive assignment grants anything, or when an existing grant

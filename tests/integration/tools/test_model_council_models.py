@@ -743,9 +743,8 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
             sa.text(
-                "UPDATE agent_tools SET assignment_source='user', is_active=true "
-                "WHERE agent_id=(SELECT id FROM agents WHERE name='MainAgent') "
-                "AND tool_id=(SELECT id FROM tools WHERE name='model_council')"
+                "UPDATE agent_tools SET assignment_source='user', archived_at = NULL WHERE agent_id=(SELECT id "
+                "FROM agents WHERE name='MainAgent') AND tool_id=(SELECT id FROM tools WHERE name='model_council')"
             )
         )
     environment = {

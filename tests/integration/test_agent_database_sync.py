@@ -154,7 +154,7 @@ class TestAgentDatabaseSync:
                 active = (
                     (
                         await session.execute(
-                            text(f"SELECT {column}::text FROM {table} WHERE agent_id=:agent AND is_active=true"),
+                            text(f"SELECT {column}::text FROM {table} WHERE agent_id=:agent AND archived_at IS NULL"),
                             {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"]},
                         )
                     )
@@ -163,7 +163,9 @@ class TestAgentDatabaseSync:
                 )
                 assert set(ids) <= set(active)
                 await session.execute(
-                    text(f"UPDATE {table} SET is_active=false WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
+                    text(
+                        f"UPDATE {table} SET archived_at = now() WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"
+                    ),
                     {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"], "id": ids[0]},
                 )
             await session.commit()
@@ -183,8 +185,9 @@ class TestAgentDatabaseSync:
             actual = (
                 await session.execute(
                     text(
-                        "SELECT a.name,a.display_mode,aa.is_active FROM artifacts a JOIN agent_artifacts aa "
-                        "ON aa.artifact_id=a.id WHERE aa.agent_id=:agent AND a.name=ANY(:names)"
+                        "SELECT a.name,a.display_mode,(aa.archived_at IS NULL) AS is_active FROM artifacts a "
+                        "JOIN agent_artifacts aa ON aa.artifact_id=a.id WHERE aa.agent_id=:agent AND "
+                        "a.name=ANY(:names)"
                     ),
                     {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "names": sorted(visual_names)},
                 )
@@ -192,7 +195,7 @@ class TestAgentDatabaseSync:
             assert {row.name for row in actual} == visual_names
             assert {(row.display_mode, row.is_active) for row in actual} == {("inline", True)}
             await session.execute(
-                text("UPDATE agent_artifacts SET is_active=false WHERE agent_id=:agent AND artifact_id=:artifact"),
+                text("UPDATE agent_artifacts SET archived_at = now() WHERE agent_id=:agent AND artifact_id=:artifact"),
                 {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("chart")},
             )
         for _ in range(2):
@@ -200,7 +203,10 @@ class TestAgentDatabaseSync:
         async with db.async_session_factory() as session:
             assert (
                 await session.execute(
-                    text("SELECT is_active FROM agent_artifacts WHERE agent_id=:agent AND artifact_id=:artifact"),
+                    text(
+                        "SELECT (archived_at IS NULL) AS is_active FROM agent_artifacts WHERE "
+                        "agent_id=:agent AND artifact_id=:artifact"
+                    ),
                     {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("chart")},
                 )
             ).scalar_one() is False
@@ -215,7 +221,10 @@ class TestAgentDatabaseSync:
             ):
                 assert (
                     await session.execute(
-                        text(f"SELECT is_active FROM {table} WHERE agent_id=:agent AND {column}=CAST(:id AS uuid)"),
+                        text(
+                            f"SELECT (archived_at IS NULL) AS is_active FROM {table} WHERE "
+                            f"agent_id=:agent AND {column}=CAST(:id AS uuid)"
+                        ),
                         {"agent": EXPECTED_CORE_AGENTS["ResourceAuthorAgent"], "id": ident},
                     )
                 ).scalar_one() is False
@@ -259,7 +268,10 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
     async with db.async_session_factory() as session, session.begin():
         for name in names:
             await session.execute(
-                text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,:system,:active)"),
+                text(
+                    "INSERT INTO agents(id,name,is_system_agent,archived_at) "
+                    "VALUES(:id,:name,:system,CASE WHEN :active THEN NULL ELSE now() END)"
+                ),
                 {
                     "id": ids[name],
                     "name": name,
@@ -275,7 +287,10 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
             ("MainAgent", "CustomChild", True),
         ):
             await session.execute(
-                text("INSERT INTO agent_subagents(parent_id,child_id,is_active) VALUES(:parent,:child,:active)"),
+                text(
+                    "INSERT INTO agent_subagents(parent_id,child_id,archived_at) "
+                    "VALUES(:parent,:child,CASE WHEN :active THEN NULL ELSE now() END)"
+                ),
                 {"parent": ids[parent], "child": ids[child], "active": active},
             )
 
@@ -284,7 +299,10 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
             return {
                 (row.parent_id, row.child_id): row.is_active
                 for row in await session.execute(
-                    text("SELECT parent_id,child_id,is_active FROM agent_subagents WHERE parent_id=ANY(:ids)"),
+                    text(
+                        "SELECT parent_id,child_id,(archived_at IS NULL) AS is_active FROM "
+                        "agent_subagents WHERE parent_id=ANY(:ids)"
+                    ),
                     {"ids": list(ids.values())},
                 )
             }

@@ -39,6 +39,7 @@ from framework.guardrails.execution import evaluate_guardrails, resolve_guardrai
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
+from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 
 pytestmark = [
     pytest.mark.integration,
@@ -137,7 +138,7 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
                 await session.execute(
                     text(
                         """
-                        SELECT g.is_active AS guardrail_active, a.is_active AS instance_active
+                        SELECT (g.archived_at IS NULL) AS guardrail_active, (a.archived_at IS NULL) AS instance_active
                         FROM guardrails g JOIN agent_guardrails a ON a.guardrail_id = g.id
                         WHERE g.slug = :slug AND a.agent_id = :agent_id
                         """
@@ -163,7 +164,7 @@ async def test_archived_catalog_guardrail_is_hidden_from_readers_until_the_catal
     """Fails when a catalog guardrail with ``archived_at`` set still reaches a reader or can be assigned, when the
     tenant catalog sync does not bring a built-in back, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
-    async with disposable_guardrail_tenant("archived") as (tenant, db):
+    async with disposable_guardrail_tenant("archived") as (tenant, db), legacy_lifecycle_schema(db):
         agent = await db.upsert_agent({"name": f"Guardrail Archived {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
 
@@ -255,7 +256,7 @@ async def test_an_assignment_racing_a_delete_never_leaves_an_active_instance(mon
         async with db.async_session_factory() as session:
             active = (
                 await session.execute(
-                    text("SELECT count(*) FROM agent_guardrails WHERE agent_id = :agent_id AND is_active"),
+                    text("SELECT count(*) FROM agent_guardrails WHERE agent_id = :agent_id AND archived_at IS NULL"),
                     {"agent_id": agent.id},
                 )
             ).scalar_one()

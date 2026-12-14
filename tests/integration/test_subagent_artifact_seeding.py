@@ -24,7 +24,7 @@ _DEFAULT_ARTIFACT_IDS = set(default_artifact_ids_for_new_agents())
 async def _first_active_parent_agent_id(db) -> str:
     async with db.async_session_factory() as session:
         row = (
-            await session.execute(text("SELECT id FROM agents WHERE is_active = true ORDER BY created_at LIMIT 1"))
+            await session.execute(text("SELECT id FROM agents WHERE archived_at IS NULL ORDER BY created_at LIMIT 1"))
         ).first()
     if row is None:
         pytest.skip("tenant has no active agent to use as sub-agent parent")
@@ -65,8 +65,8 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
                     (
                         await session.execute(
                             text(
-                                "SELECT assignment_source FROM agent_artifacts "
-                                "WHERE agent_id = :agent_id AND is_active = true"
+                                "SELECT assignment_source FROM agent_artifacts WHERE agent_id = :agent_id AND "
+                                "archived_at IS NULL"
                             ),
                             {"agent_id": created.id},
                         )

@@ -109,7 +109,8 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
         for count in (1, 10, 50):
             async with db.async_session_factory() as session:
                 await session.execute(
-                    text("UPDATE agents SET is_active = (id = ANY(:ids))"), {"ids": agent_ids[:count]}
+                    text("UPDATE agents SET archived_at = CASE WHEN id = ANY(:ids) THEN NULL ELSE now() END"),
+                    {"ids": agent_ids[:count]},
                 )
                 await session.commit()
             statements.clear()
@@ -249,7 +250,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
                 await session.commit()
             assert agent_ids[-1] not in {agent["id"] for agent in await _list_agents(principal)}
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE agents SET is_active = false WHERE id = :id"), {"id": agent_ids[0]})
+            await session.execute(text("UPDATE agents SET archived_at = now() WHERE id = :id"), {"id": agent_ids[0]})
             await session.commit()
         with pytest.raises(AgentRegistryUnavailable, match="missing or inactive"):
             await _list_agents(principal)
@@ -269,7 +270,7 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
     db = await get_database()
     main_id, healthy_id, broken_id, tool_id = (str(uuid4()) for _ in range(4))
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add_all(
             [
                 Agent(id=main_id, name="MainAgent", is_system_agent=True, description="main"),
@@ -340,7 +341,7 @@ async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monke
     db = await get_database()
     main_id, broken_id = (str(uuid4()) for _ in range(2))
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add_all(
             [
                 Agent(id=main_id, name="MainAgent", is_system_agent=True),
@@ -384,7 +385,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
         }
     }
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True))
         session.add_all(
             [
@@ -427,7 +428,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
         assert [(x["id"], x["tool_count"]) for x in await _list_agents(principal)] == [(main_id, 2)]
         async with db.async_session_factory() as session:
             await session.execute(
-                text("UPDATE agent_tools SET is_active = false WHERE agent_id = :agent AND tool_id = :tool"),
+                text("UPDATE agent_tools SET archived_at = now() WHERE agent_id = :agent AND tool_id = :tool"),
                 {"agent": main_id, "tool": tool_ids[0]},
             )
             await session.commit()
@@ -459,7 +460,7 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
     db = await get_database()
     main_id = str(uuid4())
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True, retrieval_mode="automatic"))
         await session.commit()
     await set_agent_display_name_override("MainAgent", "Before snapshot", updated_by="catalog-snapshot-fixture")
@@ -515,7 +516,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     child_ids = [str(uuid4()) for _ in range(count)]
     child_names = [f"IntegrationCatalogChild{i}" for i in range(count)]
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True))
         session.add_all(
             [

@@ -33,9 +33,8 @@ async def _agent_tool_names(db, agent_id: str) -> set[str]:
         rows = (
             await session.execute(
                 text(
-                    "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
-                    "WHERE at.agent_id = :agent_id AND at.is_active = true "
-                    "AND t.available = true AND t.archived_at IS NULL"
+                    "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id WHERE at.agent_id = "
+                    ":agent_id AND at.archived_at IS NULL AND t.available = true AND t.archived_at IS NULL"
                 ),
                 {"agent_id": agent_id},
             )

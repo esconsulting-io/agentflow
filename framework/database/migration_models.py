@@ -3134,8 +3134,6 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
-        # The database still checks the trigger-maintained flag until the contract migration.
-        CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
         CheckConstraint(
             "NOT (source_index_empty AND published_at IS NOT NULL)", name="ck_knowledge_bases_empty_index_unpublished"
         ),
@@ -4362,8 +4360,6 @@ class LLMConfigurationModel(Base):
 
     # Indexes
     __table_args__ = (
-        # Migration 0468 keeps the legacy is_active/deleted_at columns derived from archived_at until the contract
-        # revision drops them.
         CheckConstraint(
             "key_source::text = ANY (ARRAY['platform'::character varying, 'tenant'::character varying]::text[])",
             name="check_llm_key_source",

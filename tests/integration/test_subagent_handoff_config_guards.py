@@ -203,7 +203,7 @@ async def _active_tool_ids(db, agent_id: str) -> list[str]:
             text(
                 """
                 SELECT tool_id::text FROM agent_tools
-                WHERE agent_id = :agent_id AND is_active = true
+                WHERE agent_id = :agent_id AND archived_at IS NULL
                 ORDER BY tool_id
                 """
             ),
@@ -239,7 +239,7 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
         await update_agent_configuration(db, agent_id, {}, tool_ids=[str(hidden_tool_id)])
         async with db.async_session_factory() as session:
             await session.execute(
-                text("UPDATE agent_tools SET is_active = false WHERE agent_id = :agent_id AND tool_id = :tool_id"),
+                text("UPDATE agent_tools SET archived_at = now() WHERE agent_id = :agent_id AND tool_id = :tool_id"),
                 {"agent_id": agent_id, "tool_id": hidden_tool_id},
             )
             await session.commit()
@@ -353,7 +353,7 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
             )
             await session.flush()
             await session.execute(
-                text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:p, :c, true)"),
+                text("INSERT INTO agent_subagents (parent_id, child_id, archived_at) VALUES (:p, :c, NULL)"),
                 {"p": parent_a_id, "c": child_id},
             )
             await session.commit()
@@ -544,7 +544,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 await session.execute(
                     text(
                         "SELECT t.id::text,a.config,t.name FROM agent_tools a JOIN tools t ON t.id=a.tool_id "
-                        "WHERE a.agent_id=:id AND a.is_active=true"
+                        "WHERE a.agent_id=:id AND a.archived_at IS NULL"
                     ),
                     {"id": created_id},
                 )
@@ -554,7 +554,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             }
             assert str(excluded_tool_id) not in {row[0] for row in tools}
             artifacts = await session.execute(
-                text("SELECT artifact_id::text FROM agent_artifacts WHERE agent_id=:id AND is_active=true"),
+                text("SELECT artifact_id::text FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL"),
                 {"id": created_id},
             )
             assert set(artifacts.scalars()) == {str(artifact_id)}
@@ -574,7 +574,10 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             }
             relations = (
                 await session.execute(
-                    text("SELECT parent_id,child_id FROM agent_subagents WHERE parent_id=ANY(:ids) AND is_active=true"),
+                    text(
+                        "SELECT parent_id,child_id FROM agent_subagents WHERE parent_id=ANY(:ids) "
+                        "AND archived_at IS NULL"
+                    ),
                     {"ids": [parent_id, created_id]},
                 )
             ).all()
@@ -582,8 +585,8 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             blocks = (
                 await session.execute(
                     text(
-                        "SELECT owner_agent_id,body FROM prompt_blocks "
-                        "WHERE owner_agent_id=ANY(:ids) AND name=:name AND is_active=true"
+                        "SELECT owner_agent_id,body FROM prompt_blocks WHERE owner_agent_id=ANY(:ids) AND "
+                        "name=:name AND archived_at IS NULL"
                     ),
                     {"ids": [parent_id, created_id], "name": block_name},
                 )

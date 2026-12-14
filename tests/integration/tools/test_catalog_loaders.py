@@ -361,10 +361,10 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
             await harness.execute(
                 """
                 SELECT a.name FROM artifacts a JOIN agent_artifacts aa ON aa.artifact_id = a.id
-                WHERE aa.agent_id = :main AND aa.is_active
+                WHERE aa.agent_id = :main AND aa.archived_at IS NULL
                 EXCEPT
                 SELECT a.name FROM artifacts a JOIN agent_artifacts aa ON aa.artifact_id = a.id
-                WHERE aa.agent_id = :research AND aa.is_active
+                WHERE aa.agent_id = :research AND aa.archived_at IS NULL
                 ORDER BY 1
                 """,
                 {"main": harness.agent_ids["MainAgent"], "research": harness.agent_ids["ResearchAgent"]},

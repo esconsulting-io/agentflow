@@ -230,7 +230,9 @@ async def test_paused_assigned_kb_metadata_is_admin_only_and_still_obeys_signed_
             await session.commit()
 
 
-async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_the_row(owned_count_kb):
+async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_the_row(
+    _legacy_lifecycle_database, processing_tool_catalog, owned_count_kb
+):
     """Fails when a knowledge base link removed through the catalog (which sets ``archived_at``) still reaches a
     reader, including the agent's KB search scope, when assigning the knowledge base again does not restore the same
     row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""

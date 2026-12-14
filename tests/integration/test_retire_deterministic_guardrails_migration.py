@@ -23,6 +23,7 @@ from framework.guardrails.execution import GuardrailEvaluation, resolve_guardrai
 from framework.guardrails.review import build_guardrail_evaluation_record, guardrail_review_from_run_metadata
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
+from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 
 pytestmark = [
     pytest.mark.integration,
@@ -47,7 +48,7 @@ async def test_a_tenant_holding_the_retired_guardrails_lists_resolves_and_review
     the upgrade, when the upgrade touches a guardrail that still ships, or when a stored evaluation naming a retired
     guardrail stops rendering."""
     migration = importlib.import_module("migrations.versions.0371_retire_deterministic_guardrails")
-    async with disposable_guardrail_tenant("retire-builtins") as (_tenant, db):
+    async with disposable_guardrail_tenant("retire-builtins") as (_tenant, db), legacy_lifecycle_schema(db):
         agent = await db.upsert_agent({"name": f"Retired Guardrails {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="retire-test")
         async with db.async_session_factory() as session:

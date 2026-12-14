@@ -246,7 +246,7 @@ def _seed_then_migrate(
 
 
 @pytest_asyncio.fixture
-async def election_world(request, processing_tenant, monkeypatch) -> AsyncIterator[_World]:
+async def election_world(_legacy_lifecycle_database, request, processing_tenant, monkeypatch) -> AsyncIterator[_World]:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)

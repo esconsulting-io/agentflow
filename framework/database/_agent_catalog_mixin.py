@@ -1,7 +1,6 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 from typing import Any, cast
 import uuid
@@ -103,57 +102,6 @@ def _assignment_identifiers(table: str, resource_column: str) -> tuple[str, str]
     if _ASSIGNMENT_RESOURCE_COLUMNS.get(table) != resource_column:
         raise ValueError(f"Unknown assignment table/column {table!r}.{resource_column!r}")
     return table, resource_column
-
-
-@dataclass(frozen=True)
-class _LinkLifecycle:
-    """How one assignment table spells a live link, as SQL fragments.
-
-    ``archived_at`` tables (CQ-093 expand: NULL = linked, set = removed; the row stays) and the legacy ``is_active``
-    tables share the assign/unassign/read helpers below; each table's fragments come from here so a helper never
-    spells liveness itself.
-    """
-
-    archived: bool
-
-    def live(self, alias: str = "") -> str:
-        """Predicate: the link row (optionally qualified by ``alias``) is live."""
-        prefix = f"{alias}." if alias else ""
-        return f"{prefix}archived_at IS NULL" if self.archived else f"{prefix}is_active = true"
-
-    @property
-    def archive(self) -> str:
-        """SET fragment that removes the link; an already-removed link keeps its removal time."""
-        return "archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP)" if self.archived else "is_active = false"
-
-    @property
-    def restore(self) -> str:
-        """SET fragment that makes the link live again on the existing row."""
-        return "archived_at = NULL" if self.archived else "is_active = true"
-
-    def live_when(self, condition: str) -> str:
-        """SET fragment that leaves the link live exactly when ``condition`` holds."""
-        if self.archived:
-            return f"archived_at = CASE WHEN {condition} THEN NULL ELSE COALESCE(archived_at, CURRENT_TIMESTAMP) END"
-        return f"is_active = ({condition})"
-
-    @property
-    def insert_column(self) -> str:
-        """Extra INSERT column for a new live link (an ``archived_at`` row is live by default)."""
-        return "" if self.archived else ", is_active"
-
-    @property
-    def insert_value(self) -> str:
-        return "" if self.archived else ", true"
-
-
-# agent_skills and agent_artifacts carry archived_at (migration 0484), agent_tools (migration 0485) and
-# agent_knowledge_bases (migration 0487) too: every assignment table now does.
-_ARCHIVED_AT_ASSIGNMENT_TABLES = frozenset({"agent_skills", "agent_artifacts", "agent_tools", "agent_knowledge_bases"})
-
-
-def _link_lifecycle(table: str) -> _LinkLifecycle:
-    return _LinkLifecycle(archived=table in _ARCHIVED_AT_ASSIGNMENT_TABLES)
 
 
 class _AgentCatalogMixin(AgentCatalogHost):
@@ -386,13 +334,13 @@ class _AgentCatalogMixin(AgentCatalogHost):
         assignment_source: ToolAssignmentSource | None = None,
     ) -> None:
         table, resource_column = _assignment_identifiers(table, resource_column)
-        lifecycle = _link_lifecycle(table)
         selected = f"({resource_column} = ANY(CAST(:resource_ids AS uuid[])))"
         await session.execute(
             text(
-                f"UPDATE {table} SET {lifecycle.live_when(selected)}, "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
+                f"UPDATE {table} SET archived_at = CASE WHEN {selected} THEN NULL "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
+                "ELSE COALESCE(archived_at, CURRENT_TIMESTAMP) END, "
                 "updated_at = CURRENT_TIMESTAMP WHERE agent_id = :agent_id "
-                f"AND ({lifecycle.live()}) IS DISTINCT FROM {selected}"
+                f"AND (archived_at IS NULL) IS DISTINCT FROM {selected}"
             ),
             {"agent_id": agent_id, "resource_ids": resource_ids},
         )
@@ -413,12 +361,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
         )
         await session.execute(
             text(
-                f"INSERT INTO {table} (agent_id, {resource_column}{lifecycle.insert_column}{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
-                f"SELECT :agent_id, desired.resource_id{lifecycle.insert_value}{source_value} "
+                f"INSERT INTO {table} (agent_id, {resource_column}{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
+                f"SELECT :agent_id, desired.resource_id{source_value} "
                 f"FROM unnest(CAST(:resource_ids AS uuid[])) AS desired(resource_id) "
                 f"ON CONFLICT (agent_id, {resource_column}) DO UPDATE SET "
-                f"{lifecycle.restore}{source_update}, updated_at = CURRENT_TIMESTAMP "
-                f"WHERE NOT ({lifecycle.live(table)}){source_changed}"
+                f"archived_at = NULL{source_update}, updated_at = CURRENT_TIMESTAMP "
+                f"WHERE {table}.archived_at IS NOT NULL{source_changed}"
             ),
             {
                 "agent_id": agent_id,
@@ -1499,7 +1447,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
         session: AsyncSession | None = None,
     ) -> bool:
         table, resource_col = _assignment_identifiers(table, resource_col)
-        lifecycle = _link_lifecycle(table)
         source_column = ", assignment_source" if assignment_source is not None else ""
         source_value = ", :assignment_source" if assignment_source is not None else ""
         source_update = ", assignment_source = EXCLUDED.assignment_source" if assignment_source is not None else ""
@@ -1514,11 +1461,11 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
                 await session.execute(
                     text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}{lifecycle.insert_column}{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
-                        f"SELECT agent_id, CAST(:resource_id AS uuid){lifecycle.insert_value}{source_value} "
+                        f"INSERT INTO {table} (agent_id, {resource_col}{source_column}) "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
+                        f"SELECT agent_id, CAST(:resource_id AS uuid){source_value} "
                         "FROM unnest(CAST(:agent_ids AS text[])) AS agent_id "
                         f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
-                        f"{lifecycle.restore}{source_update}, updated_at = CURRENT_TIMESTAMP"
+                        f"archived_at = NULL{source_update}, updated_at = CURRENT_TIMESTAMP"
                     ),
                     {
                         "agent_ids": agent_ids,
@@ -1559,7 +1506,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         )
                 result = await session.execute(
                     text(
-                        f"UPDATE {table} SET {_link_lifecycle(table).archive}{source_update}, "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
+                        f"UPDATE {table} SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP){source_update}, "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         "updated_at = CURRENT_TIMESTAMP "
                         f"WHERE agent_id = :agent_id AND {resource_col} = CAST(:resource_id AS uuid)"
                     ),
@@ -1583,8 +1530,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
                     assignment_text(
-                        f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
-                        f"WHERE agent_id = :agent_id AND {_link_lifecycle(table).live()} ORDER BY {resource_col}"
+                        f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
+                        f"WHERE agent_id = :agent_id AND archived_at IS NULL ORDER BY {resource_col}"
                     ),
                     {"agent_id": agent_id},
                 )
@@ -1610,8 +1557,8 @@ class _AgentCatalogMixin(AgentCatalogHost):
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     assignment_text(
-                        f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
-                        f"WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND {_link_lifecycle(table).live()} "
+                        f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
+                        f"WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND archived_at IS NULL "
                         f"ORDER BY agent_id, {resource_col}"
                     ),
                     {"agent_ids": agent_ids},
@@ -1693,7 +1640,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     text(
                         f"SELECT j.{resource_col}::text, a.id::text, a.name "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
-                        f"WHERE {_link_lifecycle(table).live('j')} AND a.archived_at IS NULL "
+                        f"WHERE j.archived_at IS NULL AND a.archived_at IS NULL "
                         f"AND j.{resource_col} = ANY(:ids) "
                         f"ORDER BY j.{resource_col}, a.name"
                     ),

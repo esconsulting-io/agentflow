@@ -1174,8 +1174,8 @@ async def _insert_agent_conversation(
     db = await get_database()
     agent_sql = sa.text(
         """
-        INSERT INTO agents (id, name, is_system_agent, is_active)
-        VALUES (:agent_id, :agent_name, false, true)
+        INSERT INTO agents (id, name, is_system_agent, archived_at)
+        VALUES (:agent_id, :agent_name, false, NULL)
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
         """
     )
@@ -1760,8 +1760,8 @@ async def test_usage_attribution_preserves_recorded_identity_across_rename_and_n
         await session.execute(sa.text("UPDATE agents SET name='Renamed Agent' WHERE id='recorded_agent'"))
         await session.execute(
             sa.text(
-                "INSERT INTO agents (id,name,is_system_agent,is_active) "
-                "VALUES ('replacement_agent','Original Agent',false,true)"
+                "INSERT INTO agents (id,name,is_system_agent,archived_at) VALUES ('replacement_agent','Original "
+                "Agent',false,NULL)"
             )
         )
     if grain == "daily":
@@ -1825,10 +1825,10 @@ async def test_by_agent_name_only_row_inside_parent_conversation_keeps_named_age
         await session.execute(
             sa.text(
                 """
-                INSERT INTO agents (id, name, is_system_agent, is_active)
+                INSERT INTO agents (id, name, is_system_agent, archived_at)
                 VALUES
-                    ('usage_agent_main', 'Usage Test MainAgent', false, true),
-                    ('usage_agent_sub', 'Usage Test SubAgent', false, true)
+                    ('usage_agent_main', 'Usage Test MainAgent', false, NULL),
+                    ('usage_agent_sub', 'Usage Test SubAgent', false, NULL)
                 """
             )
         )
@@ -2119,7 +2119,8 @@ async def test_by_user_reports_user_and_tenant_caps_separately(app_dependency_ov
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO agents (id, name, is_system_agent, is_active) VALUES (:id, 'Bot usage agent', false, true)"
+                "INSERT INTO agents (id, name, is_system_agent, archived_at) VALUES (:id, 'Bot usage "
+                "agent', false, NULL)"
             ),
             {"id": agent_id},
         )
@@ -2631,7 +2632,7 @@ async def test_channel_reporting_batches_active_roster_and_inactive_ids_without_
     active = {identity for i, identity in enumerate(identities) if i % 2 == 0}
     async with db.async_session_factory() as session:
         await session.execute(
-            sa.text("INSERT INTO agents (id,name,is_system_agent,is_active) VALUES (:id,:id,false,true)"),
+            sa.text("INSERT INTO agents (id,name,is_system_agent,archived_at) VALUES (:id,:id,false,NULL)"),
             [{"id": id_} for id_ in agent_ids],
         )
         session.add_all(

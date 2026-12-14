@@ -391,7 +391,13 @@ async def test_failed_source_removal_rolls_back_custody_chunks_and_activation(so
     assert (await document_chunks(database.kb_id, "original"))[0].content == "Original searchable evidence"
     async with get_async_session() as session:
         assert (
-            await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
+            await session.scalar(
+                sa.text(
+                    "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active FROM "
+                    "knowledge_bases WHERE id = :id"
+                ),
+                {"id": UUID(kb.id)},
+            )
             is True
         )
 
@@ -624,7 +630,13 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     ]
     async with get_async_session() as session:
         assert (
-            await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
+            await session.scalar(
+                sa.text(
+                    "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active FROM "
+                    "knowledge_bases WHERE id = :id"
+                ),
+                {"id": UUID(kb.id)},
+            )
             is True
         )
     all_empty = [
@@ -643,7 +655,10 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     async with get_async_session() as session:
         after = (
             await session.execute(
-                sa.text("SELECT config, is_active, source_index_empty FROM knowledge_bases WHERE id = :id"),
+                sa.text(
+                    "SELECT config, (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                    "source_index_empty FROM knowledge_bases WHERE id = :id"
+                ),
                 {"id": UUID(kb.id)},
             )
         ).one()
@@ -673,7 +688,10 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     async with get_async_session() as session:
         after = (
             await session.execute(
-                sa.text("SELECT config, is_active, source_index_empty, available FROM knowledge_bases WHERE id=:id"),
+                sa.text(
+                    "SELECT config, (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                    "source_index_empty, available FROM knowledge_bases WHERE id=:id"
+                ),
                 {"id": UUID(kb.id)},
             )
         ).one()
@@ -686,7 +704,9 @@ async def test_source_publication_cannot_make_provisional_creation_manageable(so
     """A creation worker's chunks cannot publish its provisional KB before its lifecycle owner does."""
     kb, database = source_kb
     async with get_async_session() as session:
-        await session.execute(sa.text("UPDATE knowledge_bases SET is_active=FALSE WHERE id=:id"), {"id": UUID(kb.id)})
+        await session.execute(
+            sa.text("UPDATE knowledge_bases SET published_at = NULL WHERE id=:id"), {"id": UUID(kb.id)}
+        )
         await session.commit()
     source = _source(kb.id, "provisional")
     version = (await _register(kb.id, [source]))[0]
@@ -697,7 +717,13 @@ async def test_source_publication_cannot_make_provisional_creation_manageable(so
     assert (await document_chunks(database.kb_id, source.document_id))[0].content == "Original searchable evidence"
     async with get_async_session() as session:
         assert (
-            await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id=:id"), {"id": UUID(kb.id)})
+            await session.scalar(
+                sa.text(
+                    "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active FROM "
+                    "knowledge_bases WHERE id=:id"
+                ),
+                {"id": UUID(kb.id)},
+            )
             is False
         )
 
@@ -743,8 +769,8 @@ async def test_processing_settings_change_rejects_old_work_but_preserves_unrelat
     async with get_async_session() as session:
         await session.execute(
             sa.text(
-                "UPDATE knowledge_bases SET config = config || CAST(:settings AS jsonb), "
-                "description = 'Current user description', is_active = FALSE WHERE id = :id"
+                "UPDATE knowledge_bases SET config = config || CAST(:settings AS jsonb), description = 'Current "
+                "user description', published_at = NULL WHERE id = :id"
             ),
             {
                 "id": UUID(kb.id),
@@ -772,7 +798,10 @@ async def test_processing_settings_change_rejects_old_work_but_preserves_unrelat
     async with get_async_session() as session:
         persisted = (
             await session.execute(
-                sa.text("SELECT config, description, is_active FROM knowledge_bases WHERE id = :id"),
+                sa.text(
+                    "SELECT config, description, (published_at IS NOT NULL AND archived_at IS NULL) "
+                    "AS is_active FROM knowledge_bases WHERE id = :id"
+                ),
                 {"id": UUID(kb.id)},
             )
         ).one()
@@ -821,7 +850,13 @@ async def test_managed_inventory_ignores_unpublished_sources_and_rejects_untrack
     assert await kb._cache_covers_source_paths() is True
     async with get_async_session() as session:
         assert (
-            await session.scalar(sa.text("SELECT is_active FROM knowledge_bases WHERE id = :id"), {"id": UUID(kb.id)})
+            await session.scalar(
+                sa.text(
+                    "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active FROM "
+                    "knowledge_bases WHERE id = :id"
+                ),
+                {"id": UUID(kb.id)},
+            )
             is False
         )
 
@@ -889,7 +924,9 @@ async def test_custody_migration_refuses_data_loss_and_reverses_only_empty_inven
     assert [row.document_id for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources] == ["retained"]
 
 
-async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legacy_state(source_kb):
+async def test_empty_index_migration_preserves_recovery_and_does_not_infer_legacy_state(
+    _legacy_lifecycle_database, source_kb
+):
     """Rollback refuses to erase a recovery marker; legacy inactive rows are never inferred as published."""
     kb, database = source_kb
     source = _source(kb.id, "empty")

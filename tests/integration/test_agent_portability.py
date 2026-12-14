@@ -313,8 +313,8 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         )
         await session.execute(
             text(
-                "INSERT INTO agent_knowledge_bases (agent_id,knowledge_base_id,is_active) "
-                "VALUES (:agent_id,CAST(:kb_id AS uuid),true)"
+                "INSERT INTO agent_knowledge_bases (agent_id,knowledge_base_id,archived_at) VALUES "
+                "(:agent_id,CAST(:kb_id AS uuid),NULL)"
             ),
             {"agent_id": source["id"], "kb_id": private_kb_id},
         )
@@ -530,7 +530,7 @@ async def test_import_retains_prior_disabled_choice_when_public_requirement_is_r
         decision = (
             await session.execute(
                 text("""
-            SELECT is_active, assignment_source, config ? '_user_disabled_before_requirement'
+            SELECT (archived_at IS NULL) AS is_active, assignment_source, config ? '_user_disabled_before_requirement'
             FROM agent_tools WHERE agent_id=:id AND tool_id::text=:tool_id
         """),
                 {"id": imported_id, "tool_id": tool_id},

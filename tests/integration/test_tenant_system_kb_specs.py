@@ -86,8 +86,8 @@ async def test_concurrent_tenant_kb_specs_stay_with_their_tenant(owned_tenant, m
             (
                 await session.execute(
                     sa.text(
-                        "SELECT name FROM knowledge_bases WHERE is_active = true "
-                        'AND extra_metadata @> \'{"managed_by": "system_kb"}\'::jsonb'
+                        "SELECT name FROM knowledge_bases WHERE (published_at IS NOT NULL AND archived_at IS "
+                        'NULL) AND extra_metadata @> \'{"managed_by": "system_kb"}\'::jsonb'
                     )
                 )
             ).scalars()

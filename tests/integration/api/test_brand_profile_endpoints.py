@@ -142,7 +142,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
 
     db = await get_database()
     async with db.async_session_factory() as session:
-        row = await session.execute(sa.text("SELECT id, body FROM skills WHERE name = 'brand' AND is_active = true"))
+        row = await session.execute(sa.text("SELECT id, body FROM skills WHERE name = 'brand' AND archived_at IS NULL"))
         skill_row = row.first()
         file_rows = []
         if skill_row is not None:
@@ -188,7 +188,7 @@ async def test_scoped_brand_is_visible_to_the_session_and_excluded_from_the_save
         reference = await session.scalar(
             sa.text("""
             SELECT f.content FROM skill_files f JOIN skills s ON s.id=f.skill_id
-            WHERE s.name='brand' AND s.is_active AND f.path='references/company-context.md'
+            WHERE s.name='brand' AND s.archived_at IS NULL AND f.path='references/company-context.md'
         """)
         )
     assert "https://tenant.example/" in reference
@@ -485,14 +485,14 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
         async with db.async_session_factory() as session:
             for index, agent_id in enumerate(agent_ids):
                 await session.execute(
-                    sa.text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,false,true)"),
+                    sa.text("INSERT INTO agents(id,name,is_system_agent,archived_at) VALUES(:id,:name,false,NULL)"),
                     {"id": agent_id, "name": f"BrandIntent{index}"},
                 )
             for agent_id, active in zip(agent_ids[:2], (True, False), strict=True):
                 await session.execute(
                     sa.text(
-                        "INSERT INTO agent_skills(agent_id,skill_id,is_active,assignment_source) "
-                        "VALUES(:agent,CAST(:skill AS uuid),:active,'user')"
+                        "INSERT INTO agent_skills(agent_id,skill_id,archived_at,assignment_source) "
+                        "VALUES(:agent,CAST(:skill AS uuid),CASE WHEN :active THEN NULL ELSE now() END,'user')"
                     ),
                     {"agent": agent_id, "skill": brand_id, "active": active},
                 )
@@ -548,8 +548,8 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
                 assert (
                     await session.execute(
                         sa.text(
-                            "SELECT is_active,assignment_source FROM agent_skills "
-                            "WHERE skill_id=CAST(:id AS uuid) AND agent_id=ANY(:ids) ORDER BY is_active DESC"
+                            "SELECT (archived_at IS NULL) AS is_active,assignment_source FROM agent_skills WHERE "
+                            "skill_id=CAST(:id AS uuid) AND agent_id=ANY(:ids) ORDER BY is_active DESC"
                         ),
                         {"id": brand_id, "ids": agent_ids},
                     )

@@ -94,7 +94,7 @@ async def card(processing_tenant):
     assert offer.payload is not None
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text("INSERT INTO agent_mcp_servers(agent_id, server_id, is_active) VALUES (:agent, :server, true)"),
+            sa.text("INSERT INTO agent_mcp_servers(agent_id, server_id, archived_at) VALUES (:agent, :server, NULL)"),
             {"agent": agent_id, "server": server.id},
         )
     try:
@@ -455,7 +455,7 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
     assert await member_can_connect_server(server_id, card.principal)
     async with card.db.async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text("UPDATE agent_mcp_servers SET is_active=false WHERE agent_id=:id"), {"id": card.agent_id}
+            sa.text("UPDATE agent_mcp_servers SET archived_at = now() WHERE agent_id=:id"), {"id": card.agent_id}
         )
     assert not await member_can_connect_server(server_id, card.principal)
     from app.api_errors import ApiError, api_error_handler
@@ -513,7 +513,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     async with card.db.async_session_factory() as session, session.begin():
         await record_catalog_install(server_id=server.id, catalog_id="notion", session=session)
         await session.execute(
-            sa.text("INSERT INTO agent_mcp_servers(agent_id, server_id, is_active) VALUES (:agent,:server,true)"),
+            sa.text("INSERT INTO agent_mcp_servers(agent_id, server_id, archived_at) VALUES (:agent,:server,NULL)"),
             {"agent": card.agent_id, "server": server.id},
         )
     entry_id = "mcp:notion"

@@ -97,8 +97,8 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
             ):
                 await session.execute(
                     text("""
-                        INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                        VALUES (:agent_id, :tool_id, '{}'::jsonb, true, :source)
+                        INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source)
+                        VALUES (:agent_id, :tool_id, '{}'::jsonb, NULL, :source)
                     """),
                     {"agent_id": agent_id, "tool_id": tool_id, "source": source},
                 )
@@ -119,7 +119,8 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
         assignment_rows = (
             await session.execute(
                 text("""
-                    SELECT tools.name, agent_tools.agent_id, agent_tools.is_active, agent_tools.assignment_source
+                    SELECT tools.name, agent_tools.agent_id, (agent_tools.archived_at IS NULL) AS is_active,
+                        agent_tools.assignment_source
                     FROM agent_tools JOIN tools ON tools.id = agent_tools.tool_id
                     WHERE agent_tools.tool_id = ANY(:ids) ORDER BY tools.name
                 """),

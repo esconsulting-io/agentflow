@@ -246,10 +246,10 @@ async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_trans
                 sa.text(
                     """
                     INSERT INTO knowledge_bases (
-                        id, name, is_public, config, available, is_active, source_index_empty,
+                        id, name, is_public, config, available, published_at, source_index_empty,
                         owner_provider, owner_scope_type, owner_scope_id
                     ) VALUES (
-                        :id, :name, false, CAST('{}' AS jsonb), true, :active, :empty,
+                        :id, :name, false, CAST('{}' AS jsonb), true, CASE WHEN :active THEN now() END, :empty,
                         'integration', 'account', :account_id
                     )
                     """

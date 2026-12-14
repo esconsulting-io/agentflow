@@ -114,7 +114,7 @@ async def assignments(db, agent_id):
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text("""
-            SELECT t.name, at.is_active, at.assignment_source, at.config, at.updated_at
+            SELECT t.name, (at.archived_at IS NULL) AS is_active, at.assignment_source, at.config, at.updated_at
             FROM agent_tools at JOIN tools t ON t.id = at.tool_id WHERE at.agent_id = :id
         """),
             {"id": agent_id},
@@ -359,8 +359,8 @@ async def test_skill_tool_requirements_expand_companions_and_remove_the_whole_im
     skill_id = str(uuid4())
     async with db.async_session_factory() as session:
         await session.execute(
-            text("""INSERT INTO skills (id, name, description, required_tools, is_active)
-                    VALUES (CAST(:id AS uuid), :name, 'Planning workflow', '["planning"]', true)"""),
+            text("""INSERT INTO skills (id, name, description, required_tools, archived_at)
+                    VALUES (CAST(:id AS uuid), :name, 'Planning workflow', '["planning"]', NULL)"""),
             {"id": skill_id, "name": root},
         )
         await session.commit()
@@ -401,7 +401,7 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, 
             if inactive:
                 async with db.async_session_factory() as session:
                     await session.execute(
-                        text("UPDATE agents SET is_active=false WHERE id=ANY(:ids)"), {"ids": agent_ids}
+                        text("UPDATE agents SET archived_at = now() WHERE id=ANY(:ids)"), {"ids": agent_ids}
                     )
                     await session.commit()
             statements = []
@@ -418,7 +418,7 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, 
             if inactive:
                 async with db.async_session_factory() as session:
                     await session.execute(
-                        text("UPDATE agents SET is_active=true WHERE id=ANY(:ids)"), {"ids": agent_ids}
+                        text("UPDATE agents SET archived_at = NULL WHERE id=ANY(:ids)"), {"ids": agent_ids}
                     )
                     await session.commit()
             for index, agent_id in enumerate(managed):
@@ -581,13 +581,13 @@ async def test_bulk_default_resources_preserve_opt_outs_and_seed_with_flat_query
                 )
                 await session.flush()
                 await session.execute(
-                    text("INSERT INTO agent_skills(agent_id,skill_id,is_active) VALUES (:a,:s,false)"),
+                    text("INSERT INTO agent_skills(agent_id,skill_id,archived_at) VALUES (:a,:s,now())"),
                     {"a": opted_out, "s": skill_id},
                 )
                 await session.execute(
                     text(
-                        "INSERT INTO agent_artifacts(agent_id,artifact_id,is_active,assignment_source) "
-                        "VALUES (:a,:r,false,'user')"
+                        "INSERT INTO agent_artifacts(agent_id,artifact_id,archived_at,assignment_source) VALUES "
+                        "(:a,:r,now(),'user')"
                     ),
                     {"a": opted_out, "r": artifact_id},
                 )
@@ -986,7 +986,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
                 return set(
                     (
                         await session.execute(
-                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND is_active=true"),
+                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL"),
                             {"id": root},
                         )
                     ).scalars()
@@ -1122,8 +1122,8 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_explicit_sav
         await session.flush()
         await session.execute(
             text(
-                "INSERT INTO agent_artifacts (agent_id, artifact_id, is_active, assignment_source) "
-                "VALUES (:agent_id, CAST(:artifact_id AS uuid), true, 'system_default')"
+                "INSERT INTO agent_artifacts (agent_id, artifact_id, archived_at, assignment_source) VALUES "
+                "(:agent_id, CAST(:artifact_id AS uuid), NULL, 'system_default')"
             ),
             {"agent_id": root, "artifact_id": str(retained_id)},
         )
@@ -1137,8 +1137,8 @@ async def test_single_removal_of_an_included_playbook_conflicts_and_explicit_sav
                 (
                     await session.execute(
                         text(
-                            "SELECT artifact_id::text, assignment_source FROM agent_artifacts "
-                            "WHERE agent_id = :agent_id AND is_active = true"
+                            "SELECT artifact_id::text, assignment_source FROM agent_artifacts WHERE agent_id = "
+                            ":agent_id AND archived_at IS NULL"
                         ),
                         {"agent_id": root},
                     )

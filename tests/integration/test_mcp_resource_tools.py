@@ -1053,7 +1053,7 @@ async def test_resource_only_server_is_reachable_by_explicit_assignment_without_
             assert text_result["contents"][0]["text"] == MEMORY_DOC
             async with get_async_session() as session, session.begin():
                 await session.execute(
-                    text("UPDATE agent_mcp_servers SET is_active=false WHERE agent_id=:id"), {"id": agent_id}
+                    text("UPDATE agent_mcp_servers SET archived_at = now() WHERE agent_id=:id"), {"id": agent_id}
                 )
             sent = len(network.requests)
             rejected = await _run(

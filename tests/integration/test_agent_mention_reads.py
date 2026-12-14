@@ -157,7 +157,7 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
             await request()
         assert (error.value.status_code, error.value.code) == (409, "mention_type_not_assigned")
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": agent_id})
+            await session.execute(text("UPDATE agents SET archived_at = now() WHERE id=:id"), {"id": agent_id})
             await session.commit()
         with pytest.raises(ApiError) as error:
             await request()
@@ -251,7 +251,9 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
         event.remove(engine, "checkout", checkout)
 
 
-async def test_deleted_mention_type_is_hidden_from_readers_and_its_key_can_be_created_again(processing_tenant):
+async def test_deleted_mention_type_is_hidden_from_readers_and_its_key_can_be_created_again(
+    _legacy_lifecycle_database, processing_tenant
+):
     """Fails when a mention type archived by delete still reaches a reader, when its key cannot be created again,
     or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
     db = await get_database()

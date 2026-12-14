@@ -85,8 +85,8 @@ async def test_server_assignment_is_bulk_preserves_user_overrides_and_has_consta
         async with get_async_session() as session, session.begin():
             await session.execute(
                 text(
-                    "UPDATE agent_tools SET config=jsonb_build_object('require_approval',false),is_active=false "
-                    "WHERE agent_id=:agent AND tool_id=:tool"
+                    "UPDATE agent_tools SET config=jsonb_build_object('require_approval',false),archived_at = "
+                    "now() WHERE agent_id=:agent AND tool_id=:tool"
                 ),
                 {"agent": agent, "tool": target.id},
             )
@@ -94,7 +94,10 @@ async def test_server_assignment_is_bulk_preserves_user_overrides_and_has_consta
         async with get_async_session() as session:
             row = (
                 await session.execute(
-                    text("SELECT config,is_active FROM agent_tools WHERE agent_id=:agent AND tool_id=:tool"),
+                    text(
+                        "SELECT config,(archived_at IS NULL) AS is_active FROM agent_tools WHERE "
+                        "agent_id=:agent AND tool_id=:tool"
+                    ),
                     {"agent": agent, "tool": target.id},
                 )
             ).one()
@@ -191,9 +194,9 @@ async def test_connection_add_assigns_only_declared_provider_tools_to_requested_
         assigned = (
             await session.execute(
                 text(
-                    "SELECT a.agent_id,t.name FROM agent_tools a JOIN tools t ON t.id=a.tool_id "
-                    "WHERE a.agent_id=ANY(CAST(:agents AS text[])) AND a.is_active "
-                    "AND t.name=ANY(CAST(:names AS text[]))"
+                    "SELECT a.agent_id,t.name FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE "
+                    "a.agent_id=ANY(CAST(:agents AS text[])) AND a.archived_at IS NULL AND "
+                    "t.name=ANY(CAST(:names AS text[]))"
                 ),
                 {"agents": [agent, unrelated], "names": sorted(expected)},
             )
@@ -294,8 +297,8 @@ async def test_pending_add_assigns_the_first_catalog_once_and_preserves_later_to
             (
                 await session.execute(
                     text(
-                        "SELECT agent_id FROM agent_tools a JOIN tools t ON t.id=a.tool_id "
-                        "WHERE t.name=:name AND a.is_active"
+                        "SELECT agent_id FROM agent_tools a JOIN tools t ON t.id=a.tool_id WHERE t.name=:name "
+                        "AND a.archived_at IS NULL"
                     ),
                     {"name": name},
                 )
@@ -317,8 +320,7 @@ async def test_pending_add_assigns_the_first_catalog_once_and_preserves_later_to
         assert flags == [False, False]
         await session.execute(
             text(
-                "UPDATE agent_tools SET is_active=false, "
-                "config=jsonb_build_object('require_approval',false) "
+                "UPDATE agent_tools SET archived_at = now(), config=jsonb_build_object('require_approval',false) "
                 "WHERE agent_id=:agent AND tool_id=(SELECT id FROM tools WHERE name=:name)"
             ),
             {"agent": first, "name": name},
@@ -339,9 +341,8 @@ async def test_pending_add_assigns_the_first_catalog_once_and_preserves_later_to
         choice = (
             await session.execute(
                 text(
-                    "SELECT is_active,config FROM agent_tools a "
-                    "JOIN tools t ON t.id=a.tool_id "
-                    "WHERE a.agent_id=:agent AND t.name=:name"
+                    "SELECT (a.archived_at IS NULL) AS is_active,config FROM agent_tools a JOIN tools t ON "
+                    "t.id=a.tool_id WHERE a.agent_id=:agent AND t.name=:name"
                 ),
                 {"agent": first, "name": name},
             )
@@ -498,7 +499,9 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
         await asyncio.gather(execution, importing, return_exceptions=True)
 
 
-async def test_archived_server_grant_is_hidden_from_readers_and_reassigning_restores_it(owned_tenant):
+async def test_archived_server_grant_is_hidden_from_readers_and_reassigning_restores_it(
+    _legacy_lifecycle_database, owned_tenant
+):
     """Fails when a grant archived through ``archived_at`` still reaches a reader, when assigning the server again
     does not restore the same row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
     from framework.mcp.initial_assignment import pending_initial_server_agents

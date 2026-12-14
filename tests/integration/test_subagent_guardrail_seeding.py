@@ -27,7 +27,7 @@ pytestmark = [
 async def _first_active_agent_id(db: object) -> str:
     async with db.async_session_factory() as session:
         return (
-            await session.execute(text("SELECT id FROM agents WHERE is_active = true ORDER BY created_at LIMIT 1"))
+            await session.execute(text("SELECT id FROM agents WHERE archived_at IS NULL ORDER BY created_at LIMIT 1"))
         ).scalar_one()
 
 
@@ -54,7 +54,7 @@ async def _instance_rows(db: object, agent_id: str) -> list[tuple[str, bool, str
         rows = await session.execute(
             text(
                 """
-                SELECT g.slug, a.is_active, a.assignment_source
+                SELECT g.slug, (a.archived_at IS NULL) AS is_active, a.assignment_source
                 FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id
                 WHERE a.agent_id = :agent_id
                 ORDER BY g.slug
@@ -86,10 +86,10 @@ async def test_new_agents_hold_only_listed_guardrails_and_bootstrap_binds_none()
                     """
                     INSERT INTO agent_guardrails (
                         agent_id, guardrail_id, instance_id, policy, model, config, replacement_message, cadence,
-                        is_active, assignment_source
+                        archived_at, assignment_source
                     )
                     SELECT :agent_id, g.id, gen_random_uuid(), g.policy, g.model, g.config, g.replacement_message,
-                           g.cadence, true, 'system_default'
+                           g.cadence, NULL, 'system_default'
                     FROM guardrails g WHERE g.slug = :slug
                     """
                 ),

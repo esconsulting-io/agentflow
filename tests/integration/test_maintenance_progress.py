@@ -522,8 +522,9 @@ async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(
             await session.execute(
                 sa.text("""
                 INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at,
-                                           is_active, scope_partition_key, origin_type)
-                VALUES (:id, :user, 'predicate fixture', 2, now() - interval '1 hour', :active, :partition, 'user_chat')
+                                           archived_at, scope_partition_key, origin_type)
+                VALUES (:id, :user, 'predicate fixture', 2, now() - interval '1 hour',
+                    CASE WHEN :active THEN NULL ELSE now() END, :partition, 'user_chat')
             """),
                 {
                     "id": other,

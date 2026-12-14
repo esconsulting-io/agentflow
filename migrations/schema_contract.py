@@ -77,21 +77,6 @@ def _migration_column(
     )
 
 
-def _retired_column(table_name: str, name: str, reason: str, *, expected_type: str) -> ExternallyOwnedObject:
-    """A column the schema keeps for the previous release while metadata deliberately no longer maps it."""
-    return ExternallyOwnedObject("column", table_name, name, "retired", reason, expected_type)
-
-
-def _retired_index(table_name: str, name: str, reason: str) -> ExternallyOwnedObject:
-    """An index on a retired column, dropped with it."""
-    return ExternallyOwnedObject("index", table_name, name, "retired", reason)
-
-
-# Expand/contract step 2: the application stopped mapping these legacy lifecycle columns, but the previous stable
-# release still selects them, so triggers keep them current until the contract migration drops them.
-_LEGACY_LIFECYCLE = "unmapped lifecycle column kept for the previous release until the ES-1022 drop"
-_TIMESTAMPTZ = "timestamp with time zone"
-
 # These tables deliberately began as raw-SQL or migration-local persistence
 # surfaces.  A later ORM mapping takes precedence automatically because the
 # include hook only filters reflected-only objects.
@@ -168,7 +153,6 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
         expected_generated_expression="to_tsvector('english'::regconfig, content)",
     ),
     _migration_index("agents", "uq_agents_name_ci", "case-insensitive expression index"),
-    _migration_index("conversations", "idx_conversations_active_updated_at", "partial descending hot-path index"),
     _migration_index(
         "conversation_parts", "idx_cp_cached_result_lookup", "expression index for cached-result provenance"
     ),
@@ -188,37 +172,6 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_index("kb_documents", "idx_kb_documents_context_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("memories", "idx_memories_content_embedding_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("llm_configurations", "uq_llm_configs_live_provider", "partial expression index"),
-    _retired_column("agent_artifacts", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_guardrails", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_knowledge_bases", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_mcp_servers", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_skills", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_subagents", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agent_tools", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("agents", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("artifacts", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("conversations", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("guardrails", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("knowledge_bases", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("mention_types", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("prompt_blocks", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("skills", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("slack_user_links", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_index("conversations", "idx_conversations_cursor", _LEGACY_LIFECYCLE),
-    _retired_index("conversations", "idx_conversations_partition_cursor", _LEGACY_LIFECYCLE),
-    _retired_index("conversations", "conversation_topic_eligible_idx", _LEGACY_LIFECYCLE),
-    _retired_index("slack_user_links", "uq_slack_user_links_active_user", _LEGACY_LIFECYCLE),
-    _retired_index("slack_user_links", "uq_slack_user_links_active_principal", _LEGACY_LIFECYCLE),
-    _retired_column("llm_configurations", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("llm_configurations", "deleted_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
-    _retired_column("custom_api_integrations", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("custom_api_integrations", "deleted_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
-    _retired_column("slack_installations", "is_enabled", _LEGACY_LIFECYCLE, expected_type="boolean"),
-    _retired_column("slack_installations", "disabled_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
-    _retired_index("llm_configurations", "ix_llm_configs_active", _LEGACY_LIFECYCLE),
-    _retired_index("llm_configurations", "ix_llm_configs_deleted", _LEGACY_LIFECYCLE),
-    _retired_index("custom_api_integrations", "ix_custom_api_integrations_active", _LEGACY_LIFECYCLE),
-    _retired_index("slack_installations", "idx_slack_installations_enabled", _LEGACY_LIFECYCLE),
 )
 
 _OWNERSHIP_BY_KEY = {entry.key: entry for entry in EXTERNALLY_OWNED_OBJECTS}

@@ -196,7 +196,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
             # The parentless Admin fallback must enforce the same child admission.
             async with db.async_session_factory() as session:
                 await session.execute(
-                    text("UPDATE agent_subagents SET is_active=false WHERE parent_id=:parent AND child_id=:child"),
+                    text("UPDATE agent_subagents SET archived_at = now() WHERE parent_id=:parent AND child_id=:child"),
                     {"parent": public_id, "child": private_id},
                 )
                 await session.commit()

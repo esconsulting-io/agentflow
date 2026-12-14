@@ -645,8 +645,8 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
-                    "UPDATE agent_knowledge_bases SET is_active = false "
-                    "WHERE agent_id = :agent_id AND knowledge_base_id = :kb_id"
+                    "UPDATE agent_knowledge_bases SET archived_at = now() WHERE agent_id = :agent_id AND "
+                    "knowledge_base_id = :kb_id"
                 ),
                 {"agent_id": kb_document_world.agent_x, "kb_id": kb_document_world.kb_a.id},
             )

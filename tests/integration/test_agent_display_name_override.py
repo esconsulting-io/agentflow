@@ -33,7 +33,7 @@ async def display_fixture(tenant, monkeypatch):
     main_id, agent_id = str(uuid4()), str(uuid4())
     name = f"Projection{uuid4().hex[:8]}Agent"
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_active = false"))
+        await session.execute(text("UPDATE agents SET archived_at = now()"))
         session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True, retrieval_mode="automatic"))
         session.add(
             Agent(

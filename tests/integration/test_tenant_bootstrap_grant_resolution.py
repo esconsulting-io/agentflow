@@ -36,7 +36,8 @@ async def impostor_tenant(owned_tenant):
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO agents (id, name, is_system_agent, is_active) VALUES (:impostor, 'MainAgent', true, true)"
+                "INSERT INTO agents (id, name, is_system_agent, archived_at) VALUES (:impostor, "
+                "'MainAgent', true, NULL)"
             ),
             {"impostor": IMPOSTOR_ID},
         )

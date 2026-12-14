@@ -56,15 +56,17 @@ async def test_bootstrap_unlinks_slack_agent_from_main_agent_and_keeps_the_row(p
     custom_id = str(uuid.uuid4())
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            text("INSERT INTO agent_subagents(parent_id,child_id,is_active) VALUES(:p,:c,true) ON CONFLICT DO NOTHING"),
+            text(
+                "INSERT INTO agent_subagents(parent_id,child_id,archived_at) VALUES(:p,:c,NULL) ON CONFLICT DO NOTHING"
+            ),
             {"p": main.id, "c": slack.id},
         )
         await session.execute(
-            text("INSERT INTO agents(id,name,is_system_agent,is_active) VALUES(:id,:name,false,true)"),
+            text("INSERT INTO agents(id,name,is_system_agent,archived_at) VALUES(:id,:name,false,NULL)"),
             {"id": custom_id, "name": f"SlackDesk-{custom_id[:8]}"},
         )
         await session.execute(
-            text("INSERT INTO agent_subagents(parent_id,child_id,is_active) VALUES(:p,:c,true)"),
+            text("INSERT INTO agent_subagents(parent_id,child_id,archived_at) VALUES(:p,:c,NULL)"),
             {"p": custom_id, "c": slack.id},
         )
     try:

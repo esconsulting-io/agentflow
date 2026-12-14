@@ -184,7 +184,10 @@ async def _snapshot(kb_id):
         row = (
             (
                 await session.execute(
-                    sa.text("SELECT is_active, config, description FROM knowledge_bases WHERE id=:id"),
+                    sa.text(
+                        "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                        "config, description FROM knowledge_bases WHERE id=:id"
+                    ),
                     {"id": UUID(kb_id)},
                 )
             )

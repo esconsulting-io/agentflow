@@ -50,7 +50,7 @@ async def catalog_fixture(monkeypatch, count):
     try:
         async with db.async_session_factory() as session:
             await session.execute(
-                text("INSERT INTO agents (id,name,is_system_agent,is_active) VALUES (:id,:name,false,true)"),
+                text("INSERT INTO agents (id,name,is_system_agent,archived_at) VALUES (:id,:name,false,NULL)"),
                 {"id": agent_id, "name": suffix},
             )
             for index, ident in enumerate(ids):
@@ -58,8 +58,8 @@ async def catalog_fixture(monkeypatch, count):
                 args = {"id": ident, "name": name, "body": body}
                 await session.execute(
                     text(
-                        "INSERT INTO skills (id,name,description,body,is_active) "
-                        "VALUES (:id,:name,'Fixture',:body,true)"
+                        "INSERT INTO skills (id,name,description,body,archived_at) VALUES "
+                        "(:id,:name,'Fixture',:body,NULL)"
                     ),
                     args,
                 )
@@ -69,17 +69,17 @@ async def catalog_fixture(monkeypatch, count):
                 )
                 await session.execute(
                     text(
-                        "INSERT INTO artifacts (id,name,description,body,label,is_active) VALUES "
-                        "(:id,:name,'Fixture',:body,'Fixture',true)"
+                        "INSERT INTO artifacts (id,name,description,body,label,archived_at) VALUES "
+                        "(:id,:name,'Fixture',:body,'Fixture',NULL)"
                     ),
                     args,
                 )
                 await session.execute(
-                    text("INSERT INTO agent_skills (agent_id,skill_id,is_active) VALUES (:agent,:id,true)"),
+                    text("INSERT INTO agent_skills (agent_id,skill_id,archived_at) VALUES (:agent,:id,NULL)"),
                     {"id": ident, "agent": agent_id},
                 )
                 await session.execute(
-                    text("INSERT INTO agent_artifacts (agent_id,artifact_id,is_active) VALUES (:agent,:id,true)"),
+                    text("INSERT INTO agent_artifacts (agent_id,artifact_id,archived_at) VALUES (:agent,:id,NULL)"),
                     {"id": ident, "agent": agent_id},
                 )
                 await session.execute(
@@ -207,13 +207,13 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 for index, ident in enumerate(controls):
                     if kind == "skills":
                         statement = (
-                            "INSERT INTO skills(id,name,description,body,is_active,owner_scope) "
-                            "VALUES(:id,:name,'Fixture',:body,true,CAST(:owner AS jsonb))"
+                            "INSERT INTO skills(id,name,description,body,archived_at,owner_scope) "
+                            "VALUES(:id,:name,'Fixture',:body,NULL,CAST(:owner AS jsonb))"
                         )
                     else:
                         statement = (
-                            "INSERT INTO artifacts(id,name,description,body,label,is_active,owner_scope) "
-                            "VALUES(:id,:name,'Fixture',:body,'Fixture',true,CAST(:owner AS jsonb))"
+                            "INSERT INTO artifacts(id,name,description,body,label,archived_at,owner_scope) "
+                            "VALUES(:id,:name,'Fixture',:body,'Fixture',NULL,CAST(:owner AS jsonb))"
                         )
                     await session.execute(
                         text(statement),

@@ -111,6 +111,7 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
 
 @pytest.mark.asyncio
 async def test_deleted_skill_is_hidden_from_readers_and_can_be_restored_or_its_name_created_again(
+    _legacy_lifecycle_database,
     processing_tenant: str,
 ) -> None:
     """Fails when a skill archived by delete still reaches a reader, when restoring it or creating its name again
@@ -176,7 +177,9 @@ async def test_deleted_skill_is_hidden_from_readers_and_can_be_restored_or_its_n
             await session.execute(text("DELETE FROM skills WHERE id = ANY(:ids)"), {"ids": skill_ids})
 
 
-async def test_archived_artifact_type_is_hidden_and_its_name_restorable(processing_tenant: str) -> None:
+async def test_archived_artifact_type_is_hidden_and_its_name_restorable(
+    _legacy_lifecycle_database, processing_tenant: str
+) -> None:
     """Fails when an artifact type archived through archived_at still reads as live, the legacy is_active flag stops
     following archived_at, or the archived id or name cannot be live again (CQ-093 expand)."""
     database = await get_database()

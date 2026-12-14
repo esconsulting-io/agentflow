@@ -48,7 +48,7 @@ async def _seed_agent() -> tuple[str, str]:
     return agent_id, name
 
 
-async def test_retired_agent_is_hidden_and_restorable(processing_tenant: str) -> None:
+async def test_retired_agent_is_hidden_and_restorable(_legacy_lifecycle_database, processing_tenant: str) -> None:
     """Fails when retiring an agent no longer hides it from the catalog, restoring does not bring it back, a second
     retirement moves the first retirement time, or the legacy is_active flag stops following archived_at (ES-1021)."""
     db = await get_database()
@@ -98,7 +98,9 @@ async def test_retired_agent_is_hidden_and_restorable(processing_tenant: str) ->
     assert await _flags(legacy_id) == (False, False)
 
 
-async def test_migration_backfills_archived_at_from_the_flag(processing_tenant: str) -> None:
+async def test_migration_backfills_archived_at_from_the_flag(
+    _legacy_lifecycle_database, processing_tenant: str
+) -> None:
     """Fails when the expand migration loses a retired agent or retires a live one on upgrade, or the downgrade does
     not leave is_active as the record of which agents are retired (ES-1021)."""
     migration = importlib.import_module("migrations.versions.0504_agent_archived_at")

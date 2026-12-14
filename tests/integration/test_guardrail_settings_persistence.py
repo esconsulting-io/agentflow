@@ -27,6 +27,7 @@ from framework.guardrails.constants import (
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
+from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 
 pytestmark = [
     pytest.mark.integration,
@@ -140,8 +141,8 @@ async def test_assignment_committed_by_another_worker_applies_to_the_next_resolv
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "UPDATE agent_guardrails a SET is_active = false FROM guardrails g "
-                    "WHERE g.id = a.guardrail_id AND a.agent_id = :agent_id AND g.slug = :slug"
+                    "UPDATE agent_guardrails a SET archived_at = now() FROM guardrails g WHERE g.id = "
+                    "a.guardrail_id AND a.agent_id = :agent_id AND g.slug = :slug"
                 ),
                 {"agent_id": agent.id, "slug": PII_GUARDRAIL_ID},
             )
@@ -176,7 +177,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
                         """
                         SELECT agent.id, guardrail.id
                         FROM agents AS agent CROSS JOIN guardrails AS guardrail
-                        WHERE agent.is_active = true
+                        WHERE agent.archived_at IS NULL
                           AND guardrail.slug = :slug
                         ORDER BY agent.created_at
                         LIMIT 1
@@ -303,7 +304,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
                         """
                         SELECT a.policy, a.replacement_message, a.cadence, a.updated_by_user_id
                         FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id
-                        WHERE a.agent_id = :agent_id AND g.slug = :slug AND a.is_active = true
+                        WHERE a.agent_id = :agent_id AND g.slug = :slug AND a.archived_at IS NULL
                         """
                     ),
                     {"agent_id": agent_id, "slug": PII_GUARDRAIL_ID},
@@ -478,7 +479,7 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
     restore the same row and instance, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
     from framework.services.evaluation_config_integrity import configuration_fingerprint
 
-    async with disposable_guardrail_tenant("instance-archive") as (_tenant, db):
+    async with disposable_guardrail_tenant("instance-archive") as (_tenant, db), legacy_lifecycle_schema(db):
         agent_id = (await db.upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id
 
         async def readers() -> list[object]:

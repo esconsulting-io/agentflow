@@ -153,7 +153,7 @@ async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_t
     async with db.async_session_factory() as session:
         await session.execute(
             text("""
-                UPDATE agent_tools SET config = '{}'::jsonb, assignment_source = 'system_default', is_active = true
+                UPDATE agent_tools SET config = '{}'::jsonb, assignment_source = 'system_default', archived_at = NULL
                 WHERE agent_id = :agent_id AND tool_id = (SELECT id FROM tools WHERE name = 'create_artifact')
             """),
             {"agent_id": main.id},
@@ -166,7 +166,7 @@ async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_t
         row = (
             await session.execute(
                 text("""
-                    SELECT at.is_active, at.assignment_source, at.config FROM agent_tools at
+                    SELECT (at.archived_at IS NULL) AS is_active, at.assignment_source, at.config FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id WHERE at.agent_id = :agent_id AND t.name = 'create_artifact'
                 """),
                 {"agent_id": main.id},

@@ -185,7 +185,7 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
     async with db.async_session_factory() as session:
         manager_agent_id = await session.scalar(sa.text("SELECT id FROM agents WHERE name=:n"), {"n": state.child_name})
         await session.execute(
-            sa.text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:parent, :child, true)"),
+            sa.text("INSERT INTO agent_subagents (parent_id, child_id, archived_at) VALUES (:parent, :child, NULL)"),
             {"parent": manager_agent_id, "child": leaf_id},
         )
         await session.commit()

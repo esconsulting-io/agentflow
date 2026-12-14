@@ -121,7 +121,7 @@ async def test_member_list_is_secret_free_user_scoped_and_constant_query(monkeyp
             await session.execute(text("UPDATE mcp_credentials SET status='active' WHERE id=:id"), {"id": own.id})
         async with db.async_session_factory() as session:
             await session.execute(
-                text("UPDATE agent_tools SET is_active = false WHERE agent_id = :id"), {"id": agent_id}
+                text("UPDATE agent_tools SET archived_at = now() WHERE agent_id = :id"), {"id": agent_id}
             )
             await session.commit()
         retained = [row for row in await list_user_connections(principal) if row.server_id in {s.id for s in servers}]

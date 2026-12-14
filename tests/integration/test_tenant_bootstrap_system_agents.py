@@ -53,8 +53,8 @@ async def test_tenant_agent_holding_a_system_agent_name_is_logged_and_left_alone
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(
-                "INSERT INTO agents (id, name, description, is_system_agent, is_active) "
-                "VALUES (:id, 'researchagent', 'Tenant research agent', false, true)"
+                "INSERT INTO agents (id, name, description, is_system_agent, archived_at) VALUES (:id, "
+                "'researchagent', 'Tenant research agent', false, NULL)"
             ),
             {"id": tenant_agent_id},
         )

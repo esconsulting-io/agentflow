@@ -342,7 +342,10 @@ async def test_retry_worker_reads_stored_original_after_reload(
             )
             assert (
                 await session.execute(
-                    sa.text("SELECT is_active, source_index_empty, available FROM knowledge_bases WHERE id=:id"),
+                    sa.text(
+                        "SELECT (published_at IS NOT NULL AND archived_at IS NULL) AS is_active, "
+                        "source_index_empty, available FROM knowledge_bases WHERE id=:id"
+                    ),
                     {"id": UUID(kb.id)},
                 )
             ).one() == (True, False, not empty_unavailable)

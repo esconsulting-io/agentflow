@@ -413,9 +413,8 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     async with db.async_session_factory() as session:
         count = await session.scalar(
             text(
-                "SELECT count(*) FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
-                "WHERE at.agent_id = :id AND t.name = 'update_goal_journal' "
-                "AND at.is_active = true"
+                "SELECT count(*) FROM agent_tools at JOIN tools t ON t.id = at.tool_id WHERE at.agent_id = :id "
+                "AND t.name = 'update_goal_journal' AND at.archived_at IS NULL"
             ),
             {"id": agent._db_agent_id},
         )

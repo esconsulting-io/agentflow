@@ -108,6 +108,18 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     assert pending_revisions(core, [core.head]) == ()
 
 
+@pytest.mark.parametrize(
+    "recorded,compatible", [("0508_tool_workspace_sharing", False), ("0509_unmap_lifecycle_flags", True)]
+)
+def test_lifecycle_drop_requires_maintenance_when_skipping_the_unmapping(recorded: str, compatible: bool) -> None:
+    """Fails if old pods could still read the flags when a rolling deploy drops them."""
+    pending = pending_revisions(build_migration_plan([]).targets[0], [recorded])
+    revision = "0510_drop_lifecycle_flags"
+    assert [item for item in pending if item.revision == revision] == [
+        PendingRevision(revision=revision, backward_compatible=compatible)
+    ]
+
+
 _CONTRACT_REVISION = "0498_restore_legacy_lifecycle_columns"
 _COMPATIBLE_AFTER_REVISION = "0497_knowledge_base_published_archived_at"
 

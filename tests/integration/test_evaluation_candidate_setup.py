@@ -602,8 +602,8 @@ async def test_running_again_resolves_the_setup_for_the_agent_and_launcher_now(l
 
     # The agent has the tool now, so adding it again is a change no save could make.
     await _rows(
-        "INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source) "
-        "VALUES (:agent, CAST(:tool AS uuid), '{}', true, 'user')",
+        "INSERT INTO agent_tools (agent_id, tool_id, config, archived_at, assignment_source) VALUES (:agent, "
+        "CAST(:tool AS uuid), '{}', NULL, 'user')",
         agent=lab.agent_id,
         tool=calculator,
     )
@@ -660,8 +660,8 @@ async def test_running_again_refuses_a_saved_block_archived_or_composed_since(la
 async def test_a_sub_agent_that_inherits_the_agents_tools_inherits_the_proposed_ones(lab) -> None:
     (calculator,) = await _tool_ids("calculator")
     await _rows(
-        "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-        "SELECT :parent, id, true FROM agents WHERE name = 'DefaultSubAgent'",
+        "INSERT INTO agent_subagents (parent_id, child_id, archived_at) SELECT :parent, id, NULL FROM agents "
+        "WHERE name = 'DefaultSubAgent'",
         parent=lab.agent_id,
     )
 
@@ -781,8 +781,8 @@ async def test_a_background_sub_agent_job_carries_the_setup(lab, monkeypatch) ->
     configure_test_internal_proxy(monkeypatch)
     (calculator,) = await _tool_ids("calculator")
     await _rows(
-        "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
-        "SELECT :parent, id, true FROM agents WHERE name = 'DefaultSubAgent'",
+        "INSERT INTO agent_subagents (parent_id, child_id, archived_at) SELECT :parent, id, NULL FROM agents "
+        "WHERE name = 'DefaultSubAgent'",
         parent=lab.agent_id,
     )
 

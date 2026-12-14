@@ -82,8 +82,8 @@ async def _insert_agent(*, agent_id: str, agent_name: str) -> None:
     db = await get_database()
     sql = sa.text(
         """
-        INSERT INTO agents (id, name, is_system_agent, is_active)
-        VALUES (:agent_id, :agent_name, false, true)
+        INSERT INTO agents (id, name, is_system_agent, archived_at)
+        VALUES (:agent_id, :agent_name, false, NULL)
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
         """
     )
@@ -104,9 +104,9 @@ async def _insert_conversation(
     sql = sa.text(
         """
         INSERT INTO conversations (
-            id, owner_user_id, title, agent_id, is_active, created_at, updated_at, scope_partition_key, origin_type
+            id, owner_user_id, title, agent_id, archived_at, created_at, updated_at, scope_partition_key, origin_type
         )
-        VALUES (:conversation_id, :user_id, 'Usage metrics test', :agent_id, true, :created_at, :created_at, :partition,
+        VALUES (:conversation_id, :user_id, 'Usage metrics test', :agent_id, NULL, :created_at, :created_at, :partition,
         'user_chat')
         """
     )
