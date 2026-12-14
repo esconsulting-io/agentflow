@@ -464,7 +464,8 @@ scope = "code"
 services = "postgres+redis"
 runner = "linux"
 mode = "full"
-note = "Two workers with one Redis each. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
+note = "Four sequential partitions with two workers and one Redis per worker. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
+partitions = 4
 command = '''
 mkdir -p "$CI_REPORT_DIR"
 start=$SECONDS

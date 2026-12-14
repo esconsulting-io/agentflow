@@ -42,7 +42,11 @@ Named setup commands are also used locally. Runner disk cleanup and publishing n
   API. The test overlay shares one isolated network namespace per run. Tests use two workers to
   limit memory use, a Redis per integration worker, and a disposable pgvector PostgreSQL 16
   volume with smaller buffers than CI. `make test-env` provisions test assets. `make test-ci-local` forwards
-  the CI arguments to the shared test script. Stack suites use one stack at a time. The public
+  the CI arguments to the shared test script. The integration job uses the existing serial
+  partitioner to restart pytest between four batches. All four must supply JUnit and coverage.
+  The two memory-pressure cases launch a private Redis 7 process on a temporary Unix socket
+  inside the runner. They need no Docker socket or shared Redis configuration changes.
+  Stack suites use one stack at a time. The public
   site address for the fake internet is bound only on that project's loopback interface.
 
 ## Result format, version 1

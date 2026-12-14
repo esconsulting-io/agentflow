@@ -217,6 +217,29 @@ class LocalRun(ExitStack):
         self.linux("uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
         self.ready = True
 
+    def integration(self, command, env, partitions):
+        # Use the same serial partitioner as make test-db. Restarting pytest
+        # between partitions bounds memory without dropping cases or coverage.
+        reports = env["CI_REPORT_DIR"]
+        directories = [f"{reports}-{i}" for i in range(partitions)]
+        codes = []
+        for index, directory in enumerate(directories):
+            partition = dict(
+                env,
+                CI_SERIAL_SHARD_INDEX=str(index),
+                CI_SERIAL_SHARD_TOTAL=str(partitions),
+                CI_REPORT_DIR=directory,
+                COVERAGE_FILE=f"{directory}/.coverage",
+            )
+            codes.append(self.linux(command, partition, check=False))
+
+        # Require evidence from every partition before publishing a job report.
+        junit = " ".join(f"{directory}/pytest-junit.xml" for directory in directories)
+        coverage = " ".join(f"{directory}/.coverage" for directory in directories)
+        self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
+        self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
+        return next((code for code in codes if code), 0)
+
     def reports(self):
         self.linux(
             "mkdir -p test-reports/shards; for job in unit integration; do "
@@ -289,7 +312,10 @@ class LocalRun(ExitStack):
                     LOCAL_DEVELOPMENT="true",
                 )
                 self.linux(self.setup["tenant"], env)
-        code = self.linux(command, env, check=False)
+        if name == "integration":
+            code = self.integration(command, env, check["partitions"])
+        else:
+            code = self.linux(command, env, check=False)
         if name in ("unit", "integration"):
             self.status[name.upper() + "_RESULT"] = "failure" if code else "success"
         return code

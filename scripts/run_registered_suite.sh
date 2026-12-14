@@ -27,6 +27,8 @@ live_e2e_files() { # every live e2e module; test_smoke.py belongs to platform-sm
   find tests/e2e -name 'test_*.py' ! -path tests/e2e/test_smoke.py | LC_ALL=C sort
 }
 
+# Keep files from each integration/api directory together. Returning to the
+# directory later in the argument list can lose its pytest conftest fixtures.
 suite_files() { # <suite-id>: sets files=(...)
   case "$1" in
     stack-*)
@@ -60,9 +62,9 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/api/test_usage_metrics.py \
         tests/integration/api/test_usage_latency_stages.py \
         tests/integration/api/test_usage_metrics_pool.py \
+        tests/integration/api/test_tenant_budget.py \
         tests/component/endpoints/test_usage_latency_stages.py \
         tests/integration/test_principal_display.py \
-        tests/integration/api/test_tenant_budget.py \
         tests/integration/test_funder_budget_api.py \
         tests/integration/test_budget_mode_lifecycle.py \
         tests/integration/test_funder_user_limits.py
@@ -180,11 +182,11 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/test_tool_selection_workflow.py \
         tests/component/streaming/test_generated_tool_draft.py \
         tests/integration/api/test_customer_toolkit_endpoints.py \
+        tests/integration/api/test_skill_frontmatter_import.py \
+        tests/integration/api/test_skill_update_endpoint_retry.py \
         tests/component/tools/test_sugarbun_toolkit_runtime.py \
         tests/integration/test_toolkit_catalog_projection.py \
         tests/component/tools/test_sandbox_scoped_integrations.py \
-        tests/integration/api/test_skill_frontmatter_import.py \
-        tests/integration/api/test_skill_update_endpoint_retry.py \
         tests/integration/test_scoped_skill_creation.py \
         tests/integration/test_skill_required_tools_lifecycle.py \
         tests/integration/test_skill_detail_projection.py \

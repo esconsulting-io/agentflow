@@ -1,13 +1,14 @@
 """One-funder authority contracts, exercised on real Redis (never provider I/O)."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 import hashlib
 import os
 import subprocess
+import tempfile
 import time
 from urllib.parse import urlsplit, urlunsplit
 import uuid
@@ -173,11 +174,20 @@ async def test_known_no_spend_before_reserve_reply_blocks_late_reservation(autho
     assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
 
 
-@pytest_asyncio.fixture(params=["noeviction", "volatile-lru"])
-async def pressure_authority(request):
-    # Never CONFIG SET the configured/shared Redis. Pressure requires a new,
-    # test-owned server; Docker is also available on the CI integration runner.
-    import redis.asyncio as aioredis
+@contextmanager
+def _pressure_server(policy):
+    # CONFIG SET must only reach a fresh, test-owned Redis. Preflight runs
+    # inside Docker with the Redis 7 binary and no access to the host daemon.
+    options = ["--save", "", "--appendonly", "no", "--maxmemory-policy", policy]
+    if binary := os.environ.get("AGENTFLOW_TEST_REDIS_SERVER"):
+        with tempfile.TemporaryDirectory(prefix="af-pressure-", dir="/tmp") as directory:
+            socket = f"{directory}/redis.sock"
+            with subprocess.Popen([binary, "--port", "0", "--unixsocket", socket, *options]) as process:
+                try:
+                    yield f"unix://{socket}"
+                finally:
+                    process.terminate()
+        return
 
     name = f"funder-pressure-{uuid.uuid4().hex}"
     subprocess.run(
@@ -191,12 +201,7 @@ async def pressure_authority(request):
             "127.0.0.1::6379",
             "redis:7",
             "redis-server",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-            "--maxmemory-policy",
-            request.param,
+            *options,
         ],
         check=True,
         capture_output=True,
@@ -207,7 +212,16 @@ async def pressure_authority(request):
         address = subprocess.run(
             ["docker", "port", name, "6379/tcp"], check=True, capture_output=True, text=True, timeout=10
         ).stdout.strip()
-        url = f"redis://{address}/0"
+        yield f"redis://{address}/0"
+    finally:
+        subprocess.run(["docker", "rm", "--force", name], check=True, capture_output=True, timeout=10)
+
+
+@pytest_asyncio.fixture(params=["noeviction", "volatile-lru"])
+async def pressure_authority(request):
+    import redis.asyncio as aioredis
+
+    with _pressure_server(request.param) as url:
         async with aioredis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=1) as admin:
             async with asyncio.timeout(10):
                 while True:
@@ -218,8 +232,6 @@ async def pressure_authority(request):
                         await asyncio.sleep(0.05)
             async with initialized_authority(url) as pair:
                 yield *pair, admin, request.param
-    finally:
-        subprocess.run(["docker", "rm", "--force", name], check=True, capture_output=True, timeout=10)
 
 
 async def test_memory_pressure_preserves_authority_and_retries_without_double_accounting(pressure_authority):
