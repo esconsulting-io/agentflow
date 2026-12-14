@@ -13,7 +13,8 @@ An rc qualifies when:
 - no dev-next rollout is still running, and no Release cut is running. A run GitHub has kept queued for longer than
   STALE_QUEUED without ever starting is reported and ignored: GitHub can leave a dispatched run queued with no jobs
   for good, and it cannot be cancelled;
-- no earlier stable Release cut of this rc failed. That needs a person, so the run fails instead of retrying every run.
+- no earlier stable Release cut of this rc failed. That needs a person, so the run fails instead of retrying every run,
+  unless a newer rc is already on dev-next: it supersedes the failed one, so the run waits for it instead of failing.
 
 When GitHub's API refuses a read (rate limit or server error), the run is skipped with a warning and nothing is
 promoted: the next scheduled run decides instead. The API budget is shared by every workflow in the repository.
@@ -99,8 +100,8 @@ def candidates(published: list[dict[str, Any]]) -> list[tuple[Release, dict[str,
 
 def soak(
     rc: dict[str, Any], rollouts: list[Rollout], contains: Callable[[str], bool], now: datetime
-) -> tuple[str | None, str]:
-    """The dev-next rollout that proves the rc's day, or None and why not."""
+) -> tuple[str | None, str, bool]:
+    """The dev-next rollout that proves the rc's day, or None and why not; and whether its day has started."""
     published = _timestamp(rc["published_at"])
     start: datetime | None = None
     evidence: str | None = None
@@ -108,7 +109,7 @@ def soak(
         if rollout.created_at < published or rollout.deploy == "skipped":
             continue
         if rollout.deploy == "pending":
-            return None, f"a dev-next rollout is still running ({rollout.url})"
+            return None, f"a dev-next rollout is still running ({rollout.url})", False
         if rollout.deploy == "success" and contains(rollout.core_version):
             if start is None:
                 start = rollout.created_at
@@ -117,11 +118,11 @@ def soak(
             # A failed deploy, or dev-next moved to a build without the rc: the day starts again.
             start = evidence = None
     if start is None or evidence is None:
-        return None, "dev-next is not running it, or a later build containing it, after its last failed deploy"
+        return None, "dev-next is not running it, or a later build containing it, after its last failed deploy", False
     soaked = working_days(start, now)
     if soaked < SOAK_WORKING_DAYS:
-        return None, f"{soaked:.2f} of {SOAK_WORKING_DAYS:g} working day on dev-next since {start.isoformat()}"
-    return evidence, f"{soaked:.2f} working days on dev-next since {start.isoformat()}"
+        return None, f"{soaked:.2f} of {SOAK_WORKING_DAYS:g} working day on dev-next since {start.isoformat()}", True
+    return evidence, f"{soaked:.2f} working days on dev-next since {start.isoformat()}", True
 
 
 def decide(
@@ -150,16 +151,27 @@ def decide(
         running.append(run)
     if running:
         return Decision(None, None, (*reasons, f"a Release cut is running ({running[0]['html_url']})"))
+    newer_on_dev_next: str | None = None
     for release, item in candidates(published):
-        evidence, why = soak(item, rollouts, lambda version, tag=release.tag: contains(tag, version), now)
+        evidence, why, started = soak(item, rollouts, lambda version, tag=release.tag: contains(tag, version), now)
         reasons.append(f"{release.tag}: {why}")
         if evidence is None:
+            if started and newer_on_dev_next is None:
+                newer_on_dev_next = release.tag
             continue
         failed = [
             run
             for run in cut_runs
             if run.get("display_title") == f"Release cut stable {release.tag}" and run.get("conclusion") != "success"
         ]
+        if failed and newer_on_dev_next:
+            # The newer rc carries this one's commit and gets its own cut once it has soaked; no person is needed yet,
+            # and an older rc must not be promoted past it either.
+            reasons.append(
+                f"{release.tag}: its stable Release cut did not succeed ({failed[0]['html_url']}); "
+                f"waiting for {newer_on_dev_next}, which supersedes it"
+            )
+            return Decision(None, None, tuple(reasons))
         if failed:
             raise PromotionBlocked(
                 f"An earlier stable Release cut of {release.tag} did not succeed ({failed[0]['html_url']}). "

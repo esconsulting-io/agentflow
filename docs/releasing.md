@@ -382,7 +382,9 @@ merges it, which deploys Syncly dev-next.
   a failed dev-next deploy, or a deploy of a build without the rc, starts it again. The newest qualifying rc wins, so an
   rc that a newer one supersedes is skipped. Auto promote dispatches Release cut with `channel: stable` and links the
   latest of those rollouts as `soak_evidence`; Release cut's own check, rehearsal and full e2e still decide. A failed
-  stable cut of an rc stops automatic promotion of that rc until the release owner deals with it. Each rc's Release
+  stable cut of an rc stops automatic promotion of that rc until the release owner deals with it, and turns each Auto
+  promote run red, unless a newer rc is already on dev-next: that rc supersedes the failed one, so Auto promote waits
+  for it without failing. Each rc's Release
   PR moves `main` to the next minor, so expect about one minor per working day while `0.x`.
 - **Patches:** as needed, main-first.
 - **Support window:** the latest minor gets patches; the previous minor gets security fixes for 30 days.

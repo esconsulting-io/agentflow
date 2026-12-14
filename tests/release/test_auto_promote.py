@@ -156,6 +156,36 @@ class DecideTest(unittest.TestCase):
         with self.assertRaises(PromotionBlocked):
             _decide([_rollout("2026-12-04T17:00:00Z", "0.6.0rc1")], now="2026-12-08T18:00:00Z", cut_runs=failed)
 
+    def test_a_failed_promotion_superseded_by_a_newer_rc_on_dev_next_waits_for_it(self) -> None:
+        failed = [
+            {
+                "status": "completed",
+                "conclusion": "failure",
+                "display_title": "Release cut stable v0.5.0rc1",
+                "html_url": "https://github.com/x/y/actions/runs/9",
+            }
+        ]
+        # v0.5.0rc1 has its day; v0.6.0rc1, which contains it, is on dev-next but has not finished its day.
+        rollouts = [
+            _rollout("2026-12-04T15:00:00Z", "0.5.0rc1", run=1),
+            _rollout("2026-12-08T10:00:00Z", "0.6.0rc1", run=2),
+        ]
+        decision = _decide(rollouts, now="2026-12-08T18:00:00Z", cut_runs=failed)
+        self.assertIsNone(decision.rc_tag)
+        self.assertIn("waiting for v0.6.0rc1", decision.reasons[-1])
+
+    def test_a_failed_promotion_still_needs_a_person_when_no_newer_rc_is_on_dev_next(self) -> None:
+        failed = [
+            {
+                "status": "completed",
+                "conclusion": "failure",
+                "display_title": "Release cut stable v0.5.0rc1",
+                "html_url": "https://github.com/x/y/actions/runs/9",
+            }
+        ]
+        with self.assertRaises(PromotionBlocked):
+            _decide([_rollout("2026-12-04T15:00:00Z", "0.5.0rc1")], now="2026-12-08T18:00:00Z", cut_runs=failed)
+
 
 def _failed(stderr: str) -> mock.Mock:
     return mock.Mock(returncode=1, stdout="", stderr=stderr, args=["gh", "api"])
