@@ -10,13 +10,17 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from config.settings import AGENTFLOW_AGENT_PACKAGES, AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
+from framework.agents.discovery import register_agent_package
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.proposed_assignments import assignment_text
 from framework.execution_contract import ExecutionType
+from framework.extensions import loader
+from framework.integrations import availability
+from framework.integrations.availability import _required_integration_dependencies_for_tool
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentAccess
 from framework.models.approval_models import ApprovalConfig
@@ -26,6 +30,7 @@ from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_age
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tool_catalog import AGENT_MESSAGE_TOOL_NAME
+from framework.tools import assigned_catalog
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather, cancel_and_drain
 from framework.utils.db_session import session_scope
@@ -57,13 +62,9 @@ class AgentFactory:
         agent: Agent, tool_names: list[str], *, snapshot: AgentBuildSnapshot | None = None
     ) -> list[Tool]:
         """Resolve one DB-authoritative assignment snapshot to runtime tools."""
-        from framework.integrations.availability import (
-            _required_integration_dependencies_for_tool,
-        )
-        from framework.tools.assigned_catalog import resolve_assigned_tools
 
         with start_span("agent.registry.resolve_assigned_tools"):
-            tools, available_tools = await resolve_assigned_tools(
+            tools, available_tools = await assigned_catalog.resolve_assigned_tools(
                 agent.name, tool_names, persisted_tools=snapshot.tools if snapshot is not None else None
             )
         agent._unloadable_tool_count = len(set(tool_names) - {tool.name for tool in tools})
@@ -81,13 +82,10 @@ class AgentFactory:
         Worker processes do not run API lifespan startup, so they must bootstrap
         agent implementations explicitly before create_from_db().
         """
-        from config.settings import AGENTFLOW_AGENT_PACKAGES
-        from framework.agents.discovery import register_agent_package
-        from framework.extensions.loader import load_configured_extensions
 
         # The loader caches completed compositions and preserves failures. Extension
         # callbacks may register individual agents before package discovery runs.
-        load_configured_extensions()
+        loader.load_configured_extensions()
         if cls._implementation_packages_loaded:
             return
         for package_name in AGENTFLOW_AGENT_PACKAGES:
@@ -563,13 +561,11 @@ class AgentFactory:
         if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
             return child_rows
 
-        from framework.integrations.availability import agent_available_for_integrations
-
         tenant_id = get_current_tenant()
         ensure_request_cache()
         availability_checks = await bounded_gather(
             *(
-                agent_available_for_integrations(
+                availability.agent_available_for_integrations(
                     child_name,
                     parent_agent_name=parent_agent.name,
                     tenant_id=tenant_id,

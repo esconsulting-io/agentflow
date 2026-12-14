@@ -15,8 +15,11 @@ from framework.agents.history_rebuilder import stamp_user_message
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
+    memory_policy_scope,
 )
 from framework.database.base import PromptBlockData, PromptBlockDefinition
+from framework.evals.context import eval_environment_prompt_catalog_scope
+from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
@@ -93,6 +96,8 @@ from framework.services.conversation_system_prompts import (
     SystemPromptScope,
     memory_access_digest,
     prompt_configuration_digest,
+    record_system_prompt_use,
+    system_prompt_agent_key,
     system_prompt_scope,
 )
 
@@ -146,8 +151,6 @@ async def _build_prompt_blocks_for_request(
     user_timezone: str | None = None,
     message: PromptMessage | None = None,
 ) -> dict[str, str]:
-    from framework.context.tool_context import memory_policy_scope
-    from framework.evals.context import eval_environment_prompt_catalog_scope
 
     with (
         eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation),
@@ -495,8 +498,6 @@ class PromptMixin:
             request_context, company_baseline, agent_name=self.name, timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS
         )
         if context.conversation_id and context.message_id and not context.parent_call_id and stored.scope_key:
-            from framework.services.conversation_system_prompts import record_system_prompt_use, system_prompt_agent_key
-
             if not context.user_id:
                 raise ValueError("Frozen prompt use requires an acting user")
             await record_system_prompt_use(
@@ -626,10 +627,8 @@ class PromptMixin:
             # Interactive preparation already owns a bulk snapshot. Bare wakes load it once before
             # deciding whether the old prefix still represents the current explicit definitions.
             if not context.parent_call_id and ctx.system_prompt_override is None:
-                from framework.execution.request_preparation import load_prompt_configs
-
                 ctx.prompt_configs, rows = await asyncio.gather(
-                    load_prompt_configs(context.user_id),
+                    request_preparation.load_prompt_configs(context.user_id),
                     db_blocks.load_db_prompt_blocks(
                         None, include_unavailable=True, include_all_dynamic_overrides=False
                     ),

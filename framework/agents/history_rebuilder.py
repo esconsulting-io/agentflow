@@ -8,6 +8,7 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
@@ -22,7 +23,7 @@ from framework.database.base import (
     compare_variant_index,
     split_compare_variant_root_call_id,
 )
-from framework.database.connection import resolved_tenant_name
+from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
 from framework.evals.lab_seed_history import replayed_event_turns
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
@@ -35,6 +36,7 @@ from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.result_view import mcp_result_images
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.prompts.system_context import wrap_turn_context
@@ -56,7 +58,6 @@ logger = get_logger()
 
 
 def _mcp_image_hint(part: Any) -> list[dict[str, Any]]:
-    from framework.mcp.result_view import mcp_result_images
 
     if part.status != "completed":
         return []
@@ -575,10 +576,6 @@ async def rebuild_in_session(
     min_seq: int | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild canonical history from the caller's transaction, without cache access."""
-    from sqlalchemy import text
-
-    from framework.database.connection import require_canonical_tenant_session
-    from framework.services.conversation_service import ConversationService
 
     await require_canonical_tenant_session(session)
     conversation_row = await session.execute(

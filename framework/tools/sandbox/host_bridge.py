@@ -6,17 +6,22 @@ import base64
 from dataclasses import dataclass
 import json
 from typing import Any, Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from config.settings import settings
 from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
 from framework.exceptions import ToolError
+from framework.integrations import custom_api_connection, custom_api_service
 from framework.integrations.availability import get_integration_availability
+from framework.integrations.custom_api_connection import CustomApiScopeDeniedError
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.manifests import INTEGRATION_SPECS, integration_error_details
 from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_known_secrets
+from framework.tools.sandbox import http_requests
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
+from framework.tools.sandbox.http_requests import MAX_SANDBOX_HTTP_BYTES
 from framework.utils.validation import trimmed_str_or_none
 
 
@@ -104,7 +109,6 @@ class SandboxHostBridge:
         )
 
     async def _http_request(self, params: dict[str, Any]) -> dict[str, Any]:
-        from framework.tools.sandbox.http_requests import MAX_SANDBOX_HTTP_BYTES, sandbox_http_request
 
         url = params.get("url")
         method = params.get("method", "GET")
@@ -122,7 +126,7 @@ class SandboxHostBridge:
             raise ValueError("Sandbox HTTP body must be base64 text")
         if body is not None and len(body) > 4 * ((MAX_SANDBOX_HTTP_BYTES + 2) // 3):
             raise ValueError("Sandbox HTTP request exceeds the 1 MiB limit")
-        return await sandbox_http_request(
+        return await http_requests.sandbox_http_request(
             url,
             method=method,
             headers=headers,
@@ -131,7 +135,6 @@ class SandboxHostBridge:
         )
 
     async def _integration_request(self, params: dict[str, Any]) -> Any:
-        from framework.security.redaction import redact_known_secrets
 
         integration_id = params.get("integration_id")
         path = params.get("path")
@@ -168,8 +171,6 @@ class SandboxHostBridge:
             headers = {k: v for k, v in headers.items() if k.lower() != name.lower()}
             headers[name] = key
         elif auth_type == "api_key_query":
-            from urllib.parse import parse_qsl, urlencode, urlunsplit
-
             parsed = urlsplit(url)
             name = connection["auth_query_param"]
             query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != name]
@@ -262,10 +263,10 @@ class SandboxHostBridge:
         return resolved
 
     async def _custom_api_credentials(self, integration_id: str, tenant_id: str) -> dict[str, str]:
-        from framework.integrations.custom_api_connection import CustomApiScopeDeniedError, resolve_custom_api_key
-        from framework.integrations.custom_api_service import get_custom_api_integration_service
 
-        definition = await get_custom_api_integration_service().get_runtime_definition(tenant_id, integration_id)
+        definition = await custom_api_service.get_custom_api_integration_service().get_runtime_definition(
+            tenant_id, integration_id
+        )
         if definition is None or not definition.is_active:
             raise ToolError(
                 "Custom API integration is not available in this tenant.",
@@ -276,7 +277,7 @@ class SandboxHostBridge:
             )
         credentials = {"base_url": definition.base_url, "auth_type": definition.auth_type}
         try:
-            key = await resolve_custom_api_key(definition, tenant_id)
+            key = await custom_api_connection.resolve_custom_api_key(definition, tenant_id)
         except CustomApiScopeDeniedError as exc:
             raise ToolError(
                 str(exc),

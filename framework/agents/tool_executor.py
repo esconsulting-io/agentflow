@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, ValidationError
 
-from config.settings import SUB_AGENT_MAX_DEPTH
+from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
@@ -23,6 +23,7 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
+from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
@@ -61,13 +62,21 @@ from framework.database.connection import get_database
 from framework.database.proposed_assignments import proposed_setup_payload
 from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.evals.reference import eval_environment_now
-from framework.evals.tool_behavior import EvaluationToolMock
+from framework.evals.tool_behavior import EvaluationToolMock, find_tool_mock
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
+from framework.execution.admitted_runtime_identity import capture_admitted_runtime_identity
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import check_current_root_turn
+from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.execution.scoped_runtime import (
+    capture_runtime_model_policy_overlay,
+    executable_is_enabled_by_runtime_decisions,
+    runtime_resource_decisions,
+)
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
@@ -81,14 +90,18 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions.registry import extension_registry
+from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.result_view import mcp_result_images
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
+from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
@@ -114,21 +127,29 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
+from framework.observability.tracing import start_span as _te_start_span
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
-from framework.prompts.system_context import named_context_block
+from framework.prompts.system_context import named_context_block, wrap_system_reminders
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
+from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
+from framework.services.foreground_approvals import (
+    captured_agent_approval_continuation,
+    foreground_tool_approval_scope,
+    scoped_foreground_approval_events,
+)
+from framework.services.foreground_continuations import foreground_join_is_eligible
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
@@ -137,6 +158,7 @@ from framework.tools.clean_validation import (
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_bounding import tool_result_budget_tokens
+from framework.tools.result_preview import get_full_tool_result, is_private_artifact_read_result
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
@@ -151,11 +173,7 @@ from framework.tools.result_serialization import (
 from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.retired import retired_tool_error
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import (
-    TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
-    get_full_tool_result,
-    is_private_artifact_read_result,
-)
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
@@ -241,11 +259,6 @@ async def _apply_delegated_agent_memory(
     if archival_recall is not None and archival_recall.matches:
         child_context.set_archival_recall_items(build_archival_recall_items(list(archival_recall.matches)))
     if conversation_recall is not None and conversation_recall.matches:
-        # Local import avoids a framework/tools bootstrap cycle.
-        from framework.memory.conversation_records import (
-            format_conversation_recall_best_effort,
-        )
-
         body = await format_conversation_recall_best_effort(
             list(conversation_recall.matches),
             max_total_chars=memory_policy.conversation_max_chars,
@@ -1596,10 +1609,6 @@ class ToolExecutor:
             if retired_error := retired_tool_error(tool_name):
                 raise retired_error
             raise ValueError(f"Tool '{tool_name}' is only available through direct tool execution")
-        from framework.execution.scoped_runtime import (
-            executable_is_enabled_by_runtime_decisions,
-            runtime_resource_decisions,
-        )
 
         authorization_name = tool_name
         authorization_tool = self.tool_manager.get_tool(authorization_name)
@@ -1611,8 +1620,6 @@ class ToolExecutor:
             raise ValueError(f"Executable '{tool_name}' is not available in this execution scope")
 
         if tool_obj.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
-            from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
-
             require_tool_runtime_enabled(authorization_name)
 
         return tool_obj
@@ -1662,8 +1669,6 @@ class ToolExecutor:
             )
             _record_context_error(context, "ToolExecutor.malformed_tool_call", malformed)
         if rejected := len(tool_calls) - len(well_formed):
-            from framework.prompts.system_context import wrap_system_reminders
-
             context.conversation_history.append(
                 {
                     "role": MessageRole.USER,
@@ -1819,8 +1824,6 @@ class ToolExecutor:
             unavailable_sub_agent_ids=unavailable_sub_agent_ids,
             turn_budget_checkpoint=turn_budget_checkpoint,
         )
-
-        from framework.observability.tracing import start_span as _te_start_span
 
         spawned_tasks: list[asyncio.Task[Any]] = []
         dispatch_finalize_phase: TracePhase | None = None
@@ -1992,8 +1995,6 @@ class ToolExecutor:
                     parallel_group = []
                 elif mode == "parallel":
                     parallel_group.append(task)
-
-            from config.settings import DEFAULT_TOOL_TIMEOUT
 
             max_tool_timeout = float(DEFAULT_TOOL_TIMEOUT)
             for tool_call in tool_calls:
@@ -2229,8 +2230,6 @@ class ToolExecutor:
                             "name": result["tool_name"],
                             "content": content_for_history,
                         }
-                        from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-                        from framework.mcp.result_view import mcp_result_images
 
                         image_blocks = (
                             mcp_result_images(
@@ -2372,16 +2371,11 @@ class ToolExecutor:
         if extra_config:
             config_payload.update(extra_config)
         config_payload.update(_background_display_config(display_metadata))
-        from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-        from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-        from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
         current_principal = get_auth_principal()
         model_policy_overlay = capture_runtime_model_policy_overlay(current_principal)
         runtime_scope_snapshot = RuntimeScopeSnapshot.capture(current_principal)
         if operation == "sub_agent_async":
-            from framework.execution.admitted_runtime_identity import capture_admitted_runtime_identity
-
             admitted_identity = capture_admitted_runtime_identity(context)
             if admitted_identity is not None:
                 config_payload["admitted_runtime_identity"] = admitted_identity.model_dump(mode="json")
@@ -2499,7 +2493,6 @@ class ToolExecutor:
         if not context.conversation_id:
             delegated_query_seq = context.next_seq()
             return delegated_query_seq, context.seq_counter, None
-        from framework.services.conversation_service import ConversationService
 
         block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
         block_start = await adopt_owned_seq_block(context, child_block_size=block_size)
@@ -3052,12 +3045,6 @@ class ToolExecutor:
             "filled_arguments": filled_arguments,
         }
 
-        from framework.services.foreground_approvals import (
-            captured_agent_approval_continuation,
-            foreground_tool_approval_scope,
-            scoped_foreground_approval_events,
-        )
-
         approval_scope = None
         if (
             batch.expected_tools == 1
@@ -3378,8 +3365,6 @@ class ToolExecutor:
                                 **tool_result_storage_metadata(dispatch_outcome.llm_result),
                             }
                             if dispatch_outcome.artifact_private_result:
-                                from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-
                                 cached_meta[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] = True
                             if dispatch_outcome.terminal_outcome is not None:
                                 cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
@@ -3424,11 +3409,7 @@ class ToolExecutor:
                                 }
                             outbox_started_at = time.perf_counter()
                             try:
-                                from framework.services.foreground_continuations import foreground_join_is_eligible
-
                                 if foreground_join_is_eligible(context, batch.request_context):
-                                    from framework.services.outbox_service import enqueue_outbox_and_apply
-
                                     await enqueue_outbox_and_apply(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
                                 else:
                                     await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, completion_payload)
@@ -3596,7 +3577,6 @@ class ToolExecutor:
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated
             # executables; tools and sub-agents gate execution in the worker.
-            from framework.evals.tool_behavior import find_tool_mock
 
             saved_mock = (
                 find_tool_mock(
@@ -3812,8 +3792,6 @@ class ToolExecutor:
             # awaited while preparing the runner, before it can stream.
             runner = None if sub_agent_approval_terminal_event is not None else make_runner()
             if runner is not None:
-                from config.settings import DEFAULT_TOOL_TIMEOUT, settings
-
                 _event_timeout = (
                     _execution_timeout_seconds(self.tool_manager, tool_name, tool_obj, float(DEFAULT_TOOL_TIMEOUT))
                     + settings.TOOL_CONCURRENCY_WAIT_SECONDS

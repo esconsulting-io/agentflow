@@ -27,6 +27,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
@@ -68,7 +69,9 @@ def tool_result_budget_tokens(model: str) -> int:
 
 def count_tool_message_tokens(message: dict[str, Any], *, model: str) -> int:
     """Use the existing local model-aware estimator; never accept an unavailable zero count."""
-    from framework.agents.conversation_memory import _count_message_tokens
+    from framework.agents.conversation_memory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.conversation_memory
+        _count_message_tokens,
+    )
 
     tokens = _count_message_tokens([message], model)
     if tokens <= 0:
@@ -897,7 +900,6 @@ def fit_tool_message_to_model(
     A tool message is fitted to the model's token budget and the storage ceiling with local token counts; anything
     else is unchanged. A shortened authored summary keeps its ``view="summary"`` retrieval hint.
     """
-    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 
     result = message.get(CHILD_NOTICE_RESULT_KEY)
     if result is not None:

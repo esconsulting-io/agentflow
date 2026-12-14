@@ -8,7 +8,7 @@ import pytest
 
 from framework.tools import result_summarizers
 from framework.tools.result_cache import CachedResultRef
-from framework.tools.tool import _ClientBoundedToolResult
+from framework.tools.result_preview import _ClientBoundedToolResult
 
 _CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
 _EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)

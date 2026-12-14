@@ -57,6 +57,7 @@ from framework.prompts.catalog import (
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.errors import PromptBlockContractError
+from framework.services import evaluation_config_integrity
 from framework.services.agent_catalog_access import (
     require_agent_catalog_read_access,
     require_agent_resource_visibility,
@@ -70,6 +71,7 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.execution_locks import acquire_locks, agent_lock_key, relationship_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
@@ -81,6 +83,7 @@ from framework.services.prompt_config_service import (
     require_prompt_cache_tenant_name,
 )
 from framework.services.resource_drafts import ResourceDraftCreation
+from framework.services.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
 from framework.tools.approval_policy import require_approval_overrides_within_policy
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_aware
@@ -423,16 +426,14 @@ def _require_supported_clone_implementation(source_agent: AgentConfig) -> None:
 async def _require_unchanged_clone_source(
     session: AsyncSession, source: AgentConfig, user_id: str, fingerprint: str | None, definition: JsonObject | None
 ) -> None:
-    from framework.services.evaluation_config_integrity import (
-        require_configuration_fingerprint,
-        require_person_editable_configuration,
-    )
 
     source_id = present(source.id, "a stored agent has an ID")
     if definition is not None:
         await require_person_editable_configuration(source_id, user_id, definition, session=session)
     else:
-        await require_configuration_fingerprint(source_id, user_id, fingerprint, session=session)
+        await evaluation_config_integrity.require_configuration_fingerprint(
+            source_id, user_id, fingerprint, session=session
+        )
 
 
 async def _copy_source_configuration_in_session(session: AsyncSession, *, source_agent_id: str, agent_id: str) -> int:
@@ -938,8 +939,6 @@ class AgentConfigurationService:
                         },
                     )
             if record_initial_configuration:
-                from framework.services.evaluation_config_integrity import capture_configuration
-
                 await session.flush()
                 initial = await capture_configuration(agent_id, user_id, session=session)
                 agent_config.metadata = {
@@ -1061,8 +1060,6 @@ class AgentConfigurationService:
                     restored_from_revision=restored_from_revision,
                 )
             if identity_changed and audit_principal is not None:
-                from framework.services.tenant_config_service import set_agent_display_name_override
-
                 await set_agent_display_name_override(
                     agent.name,
                     identity_value,
@@ -1074,8 +1071,6 @@ class AgentConfigurationService:
             await session.commit()
 
         if identity_changed:
-            from framework.services.tenant_config_service import invalidate_tenant_cache
-
             invalidate_tenant_cache()
         logger.info(f"Updated agent '{agent.name}' (ID: {agent_id})")
         return updated

@@ -247,8 +247,8 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
+from framework.tools.result_preview import get_full_tool_result
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
-from framework.tools.tool import get_full_tool_result
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.validation import require_trimmed_str

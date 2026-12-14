@@ -28,15 +28,28 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Union, get_
 
 from pydantic import AfterValidator, BaseModel
 
+from framework.context import tool_context
+from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError, ToolValidationError
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm import model_registry, provider_model_access
 from framework.llm.council_models import WorkspaceDefaultCouncilModels
+from framework.llm.image_generation import ImageGenerationError
 from framework.llm.model_registry import (
     ReasoningEffortValue,
+    get_model_category,
     validate_image_generation_model_id,
     validate_json_schema_model_id,
 )
 from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
+from framework.services import tenant_llm_service
+from framework.services.image_generation_service import enabled_image_generation_models, resolve_image_generation_model
+from framework.services.tenant_llm_service import (
+    chat_model_waterfall,
+    resolve_model_access_availability,
+    resolve_tenant_model,
+)
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
@@ -190,7 +203,6 @@ async def require_enabled_model_locks(
     Raises:
         ValueError: A model argument of ``tool`` is fixed to a model the workspace has not enabled.
     """
-    from framework.services.tenant_llm_service import get_tenant_llm_service
 
     typed = _optional_arguments(tool)
     fixed_models: dict[str, list[str]] = {}
@@ -204,7 +216,7 @@ async def require_enabled_model_locks(
             fixed_models[name] = value
     if not fixed_models:
         return
-    policy = await get_tenant_llm_service().get_model_policy(tenant_id, session=session)
+    policy = await tenant_llm_service.get_tenant_llm_service().get_model_policy(tenant_id, session=session)
     for name, models in fixed_models.items():
         for model in models:
             if not policy.is_model_enabled(model):
@@ -483,7 +495,6 @@ async def resolve_default_model(
     """The chat model an unset model argument runs on: the tenant's waterfall model that produces strict JSON
     Schema, resolved as dispatch resolves it (policy, runtime scope and provider entitlement). ``None`` when no
     model resolves. ``policy`` is the tenant model policy when the caller has already loaded it."""
-    from framework.services.tenant_llm_service import resolve_tenant_model
 
     try:
         resolved = await resolve_tenant_model(
@@ -502,8 +513,6 @@ async def resolve_default_model(
 async def resolve_default_image_generation_model(tenant_id: str | None) -> str | None:
     """The image-generation model an unset image-model argument runs on: the workspace default image model, resolved
     as the image generation service resolves it. ``None`` when that default is unset or unavailable."""
-    from framework.llm.image_generation import ImageGenerationError
-    from framework.services.image_generation_service import resolve_image_generation_model
 
     if tenant_id is None:
         return None
@@ -531,7 +540,6 @@ async def resolve_workspace_models(
     Image models come from the model settings alone: provider credentials are checked when a tool runs, so a
     workspace whose key is missing still lists its tools.
     """
-    from framework.services.image_generation_service import enabled_image_generation_models
 
     return WorkspaceModels(
         defaults={
@@ -558,32 +566,23 @@ async def chat_model_choices() -> ChatModelChoices:
     provider has not refused this credential, and dispatch can price it: exactly the models
     :func:`resolve_chat_model_argument` accepts.
     """
-    from framework.context.tool_context import get_auth_principal, get_tenant_id
-    from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-    from framework.llm.model_registry import get_model_category, supports_json_schema_response_format
-    from framework.llm.provider_model_access import resolve_provider_model_access
-    from framework.services.tenant_llm_service import (
-        chat_model_waterfall,
-        get_tenant_llm_service,
-        resolve_model_access_availability,
-    )
 
     tenant_id = get_tenant_id()
     if tenant_id is None:  # The model policy is per tenant; get_model_policy cannot resolve one without it.
         raise ValueError("Model argument defaults require a tenant context")
-    principal = get_auth_principal()
-    tenant_policy = await get_tenant_llm_service().get_model_policy(tenant_id)
+    principal = tool_context.get_auth_principal()
+    tenant_policy = await tenant_llm_service.get_tenant_llm_service().get_model_policy(tenant_id)
     policy = merge_runtime_effective_model_policy(tenant_policy, principal)
     accepted = {
         model
         for model in policy.enabled_models
         if get_model_category(model) == "chat"
         and policy.is_model_enabled(model)
-        and supports_json_schema_response_format(model)
+        and model_registry.supports_json_schema_response_format(model)
         and resolve_model_access_availability(model).available
     }
     if tenant_id and accepted:
-        access = await resolve_provider_model_access(
+        access = await provider_model_access.resolve_provider_model_access(
             tenant_id=tenant_id, model_ids=sorted(accepted), credential_mode=policy.mode, cached_only=True
         )
         accepted -= {model for model, entry in access.items() if entry.accessible is False}
@@ -604,8 +603,6 @@ async def resolve_chat_model_argument(
     naming the choices, never replaced. ``purpose`` completes the refusal "model 'x' cannot ...", and
     ``omitted_uses`` names what the call runs on without the argument.
     """
-    from framework.context.tool_context import get_tenant_id
-    from framework.services.tenant_llm_service import resolve_model_access_availability, resolve_tenant_model
 
     choices = await chat_model_choices()
     try:
@@ -674,13 +671,13 @@ async def _seated_council_models(
     }
     if not seats:
         return {}
-    from framework.context.tool_context import get_tenant_id
-    from framework.services.tenant_llm_service import get_tenant_llm_service
 
     tenant_id = get_tenant_id()
     if tenant_id is None:  # The model policy is per tenant; get_model_policy cannot resolve one without it.
         raise ValueError("Council model defaults require a tenant context")
-    default_council_models = (await get_tenant_llm_service().get_model_policy(tenant_id)).default_council_models
+    default_council_models = (
+        await tenant_llm_service.get_tenant_llm_service().get_model_policy(tenant_id)
+    ).default_council_models
     seated: dict[str, list[str]] = {}
     for name, marker in seats.items():
         try:
@@ -700,7 +697,6 @@ async def framework_filled_arguments(
     the call and the locks leave unset, so the tool receives the concrete models it runs on. Empty for a call that
     supplies a locked argument, which is refused before it runs.
     """
-    from framework.context.tool_context import get_tenant_id
 
     if locked_arguments.keys() & arguments.keys():
         return {}

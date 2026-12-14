@@ -33,6 +33,7 @@ import uuid
 from framework.content_layout import is_bytecode_only_directory
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -316,7 +317,6 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     a name wins: base content can replace a framework generic artifact, while
     extensions can only add new artifacts. An invalid entry raises.
     """
-    from framework.extensions.contributions import extension_contribution_registry
 
     if root is not None:
         scan_artifact_root(root)
@@ -328,7 +328,8 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     _discovery.roots = roots
     return [
         replace(default, default_agents=list(policy.default_agents))
-        if (policy := extension_contribution_registry.resource_policy("artifact_type", default.name)) is not None
+        if (policy := contributions.extension_contribution_registry.resource_policy("artifact_type", default.name))
+        is not None
         else default
         for default in _DEFAULTS.values()
     ]

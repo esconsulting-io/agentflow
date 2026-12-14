@@ -4,6 +4,8 @@ import json
 import re
 from typing import Annotated, Any, Literal, cast
 
+from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.validators import Draft202012Validator
 from pydantic import ConfigDict, Field, with_config
 from referencing import Registry
 from referencing.exceptions import Unresolvable
@@ -224,8 +226,6 @@ def validate_strict_json_schema_response_format(value: Any) -> dict[str, Any]:
         raise ValueError("'response_format.json_schema.schema' must be an object")
     if schema.get("type") != "object":
         raise ValueError("'response_format.json_schema.schema.type' must be 'object'")
-    from jsonschema.exceptions import SchemaError
-    from jsonschema.validators import Draft202012Validator
 
     try:
         Draft202012Validator.check_schema(schema)
@@ -269,8 +269,6 @@ def validate_json_object_response(content: str) -> None:
 
 def validate_json_schema_response(content: str, response_format: dict[str, Any]) -> None:
     """Fail unless ``content`` is JSON that satisfies ``response_format``."""
-    from jsonschema.exceptions import ValidationError
-    from jsonschema.validators import Draft202012Validator
 
     payload = _load_json_response(content, JsonSchemaResponseValidationError)
 

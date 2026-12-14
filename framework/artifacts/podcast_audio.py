@@ -110,7 +110,7 @@ def _resolve_ffmpeg_command() -> str | None:
     if system_ffmpeg:
         return system_ffmpeg
     try:
-        from imageio_ffmpeg import get_ffmpeg_exe
+        from imageio_ffmpeg import get_ffmpeg_exe  # noqa: PLC0415  # LAYER-1: optional podcast audio dependency
     except ImportError:
         return None
     try:
@@ -220,7 +220,7 @@ def stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Couldn't find ffmpeg or avconv", category=RuntimeWarning)
-            from pydub import AudioSegment
+            from pydub import AudioSegment  # noqa: PLC0415  # LAYER-1: optional podcast audio dependency
     except ImportError as exc:  # pragma: no cover - dependency is installed in the app environment
         raise ToolError("pydub is required to stitch podcast audio.", tool_name=ARTIFACT_TYPE) from exc
     _configure_audio_segment_backend(AudioSegment)

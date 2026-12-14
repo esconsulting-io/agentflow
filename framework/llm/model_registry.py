@@ -22,6 +22,7 @@ from pydantic import (
 )
 from typing_extensions import TypeIs
 
+from framework.image_formats import PROVIDER_IMAGE_BUDGETS
 from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -763,7 +764,6 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
 
 def _validate_vision_image_budgets(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     """Require an image budget for every vision model's provider, so replayed images never exceed its limits."""
-    from framework.image_formats import PROVIDER_IMAGE_BUDGETS
 
     unbudgeted = sorted(
         model_id
@@ -802,13 +802,17 @@ for _key in _CANONICAL_REGISTRY:
 
 
 def _extension_model_specs() -> dict[str, ModelSpec]:
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     return extension_contribution_registry.platform_model_specs()
 
 
 def _platform_model_replacements() -> dict[str, str]:
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     return extension_contribution_registry.platform_model_replacements()
 
@@ -817,7 +821,9 @@ def get_extension_model_pricing_provenance(
     model_id: str,
 ) -> "ExtensionModelPricingProvenance | None":
     """Return explicit production ModelSpec pricing authority for an exact model ID."""
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     return extension_contribution_registry.production_model_pricing_for_model(model_id)
 
@@ -1014,7 +1020,9 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
@@ -1221,7 +1229,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     canonical_model = get_canonical_model_id(model)
     if canonical_model is None:
         return None
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     contributed = extension_contribution_registry.platform_model_spec(canonical_model)
     if contributed is not None:

@@ -7,13 +7,14 @@ import json
 from typing import Any
 
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
+from framework.artifacts.attachment_formats import artifact_default_export_format
 from framework.artifacts.data_views import validate_view_spec
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset, dataset_view_name
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.attachments import search_attachment_files
+from framework.attachments import artifact_export, search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
 from framework.services.dataset_service import (
@@ -270,7 +271,6 @@ class AuthoredArtifactContent:
         or cannot be materialized, fail finalization instead of silently saving a
         draft with the attachment removed.
         """
-        from framework.attachments.artifact_export import materialize_artifact_attachment
 
         tenant_id, _ = get_tenant_context()
         resolved: list[dict[str, Any]] = []
@@ -308,7 +308,7 @@ class AuthoredArtifactContent:
             if not tenant_id:
                 raise RuntimeError(f"{carrier_type} attachment auto-materialize requires tenant context")
 
-            materialized = await materialize_artifact_attachment(
+            materialized = await artifact_export.materialize_artifact_attachment(
                 artifact_id=art_id,
                 fmt=fmt,
                 conversation_id=self.conversation_id,
@@ -328,7 +328,6 @@ class AuthoredArtifactContent:
         Memoised across the stream so multiple draft artifacts that reference
         the same ``art_id`` only hit the DB once.
         """
-        from framework.artifacts.attachment_formats import artifact_default_export_format
 
         cache = self._art_id_formats
         if art_id in cache:

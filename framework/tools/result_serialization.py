@@ -14,7 +14,8 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_markers
 from framework.citations.authority import CitationSourceResult, CitationSourceText
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
@@ -27,6 +28,7 @@ from framework.knowledge.kb_search_model_view import (
 from framework.llm.model_registry import get_model_context_window
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.result_view import model_facing_mcp_result, model_facing_resource_result
 from framework.models.core_models import ToolResponse
 from framework.security.redaction import exception_log_data, redact_text
 from framework.tools.result_bounding import (
@@ -36,6 +38,7 @@ from framework.tools.result_bounding import (
     fit_tool_message_content,
     truncated_envelope,
 )
+from framework.tools.result_preview import is_client_bounded_preview
 from framework.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
@@ -67,9 +70,6 @@ def unique_active_result_source(parts: Sequence[ConversationPartData]) -> Conver
 
 def complete_cached_result_value(part: ConversationPartData) -> tuple[Any, str, str]:
     """Read the natural value only from an active, completed execution response."""
-    # Tool imports ArtifactService; defer its envelope predicate until source resolution.
-    from framework.tools.tool import is_client_bounded_preview
-
     if (
         part.replaced_at is not None
         or part.status != "completed"
@@ -88,7 +88,6 @@ def complete_cached_result_value(part: ConversationPartData) -> tuple[Any, str, 
 
 def historical_artifact_result_is_private(value: Any, part: ConversationPartData) -> bool:
     """Public readers must retain completed output's server-owned privacy provenance."""
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
 
     metadata = part.extra_metadata
     if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in metadata:
@@ -217,12 +216,8 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     payload reaches the model as the error it is.
     """
     if tool_name == "read_mcp_resource" and isinstance(result, dict) and "contents" in result:
-        from framework.mcp.result_view import model_facing_resource_result
-
         return model_facing_resource_result(result)
     if isinstance(result, dict) and result.get("type") == "mcp_tool_result":
-        from framework.mcp.result_view import model_facing_mcp_result
-
         payload = result["result"]
         if not isinstance(payload, dict):
             raise ToolResultContractError("mcp_tool_result.result must be an object")
@@ -417,7 +412,6 @@ def sub_agent_result_for_parent(result: Any) -> Any:
     """Move server-validated child artifact selections onto the parent result."""
     if not isinstance(result, str):
         return result
-    from framework.artifacts.markers import split_artifact_markers
 
     prose, selected_artifact_ids = split_artifact_markers(result)
     if not selected_artifact_ids:

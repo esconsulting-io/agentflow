@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, TypedDict
 
+from framework.llm import operation_catalog
+from framework.llm.providers.reasoning import message_for_local_token_count
+
 
 def count_local_tokens(
     *,
@@ -17,7 +20,7 @@ def count_local_tokens(
     default_image_estimate: bool = False,
 ) -> int:
     """Estimate one local text or message payload, raising when measurement is unavailable."""
-    import litellm
+    import litellm  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
 
     if (messages is None) == (text is None):
         raise ValueError("Token counting requires exactly one text or messages payload")
@@ -25,8 +28,6 @@ def count_local_tokens(
     if not callable(counter):
         raise RuntimeError("Local token counter is unavailable")
     if messages is not None:
-        from framework.llm.providers.reasoning import message_for_local_token_count
-
         messages = [message_for_local_token_count(message, model) for message in messages]
     options: dict[str, Any] = {"use_default_image_token_count": True} if default_image_estimate else {}
     if tool_choice is not None or default_image_estimate:
@@ -231,9 +232,8 @@ class TokenUsage:
 
 
 def _operation_input_pricing(model: str, operation: str) -> LiteLLMUnitPricing | None:
-    from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST, OPERATION_PRICES
 
-    price = OPERATION_PRICES.get(model)
+    price = operation_catalog.OPERATION_PRICES.get(model)
     if price is None or price.operation != operation:
         return None
     return {
@@ -243,7 +243,7 @@ def _operation_input_pricing(model: str, operation: str) -> LiteLLMUnitPricing |
         "model_cost_key": model,
         "pricing_source": "code_model_catalog",
         "cost_source": "code_model_catalog",
-        "pricing_version": OPERATION_CATALOG_DIGEST,
+        "pricing_version": operation_catalog.OPERATION_CATALOG_DIGEST,
     }
 
 

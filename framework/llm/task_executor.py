@@ -13,6 +13,7 @@ from framework.llm.batch_service import BatchLLMService
 from framework.llm.labeling_templates import LABELING_TEMPLATES
 from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
@@ -121,8 +122,6 @@ async def execute_operation(
     resolved_response_format = config.resolved_response_format()
     model = config.model
     if model is None:
-        from framework.services.tenant_llm_service import resolve_tenant_model
-
         response_format_type = resolved_response_format.get("type") if resolved_response_format else None
         model = (
             await resolve_tenant_model(

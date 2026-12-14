@@ -21,6 +21,9 @@ from typing import Any
 
 from bs4 import BeautifulSoup, Comment
 
+from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
+from framework.artifacts.summarizers import get_summarizer, is_registered
+
 _MAX_OUTLINE_HEADINGS = 12
 
 
@@ -92,8 +95,6 @@ def compute_artifact_preview(name: str, content: Any) -> dict[str, Any] | None:
     callers catch these and degrade to a no-preview response with a loud
     warning log carrying the artifact id.
     """
-    from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
-    from framework.artifacts.summarizers import get_summarizer, is_registered
 
     if not is_registered(name):
         if is_generated_custom_artifact_type(name) and isinstance(content, dict):

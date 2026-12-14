@@ -30,8 +30,8 @@ from framework.services.child_notice_receipts import attach_child_notice_result,
 from framework.services.conversation_service import ConversationService
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import tool_result_budget_tokens
+from framework.tools.result_preview import get_full_tool_result
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import get_full_tool_result
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import create_completed_sub_agent_source

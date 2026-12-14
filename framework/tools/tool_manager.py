@@ -11,7 +11,7 @@ from typing_extensions import TypeIs
 
 from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import validate_approval_timeout_seconds
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import Executable
 from framework.security.redaction import exception_log_data
 from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments
@@ -93,7 +93,6 @@ class ToolManager:
 
     def _apply_approval_setting(self, tool_name: str, cfg: dict[str, Any]) -> None:
         """Apply a config's ``require_approval`` / ``approval_timeout`` as this agent's approval override."""
-        from framework.models.approval_models import ApprovalConfig
 
         if "require_approval" not in cfg:
             return

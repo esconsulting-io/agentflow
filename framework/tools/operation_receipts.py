@@ -13,6 +13,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.exceptions import ToolError
 from framework.models.executable import ExecutionContext
+from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.tools.runtime_context import ToolRuntimeContext
 
 ToolSideEffects = Literal["unclassified", "none", "idempotent", "once"]
@@ -61,8 +62,10 @@ async def tool_operation_receipt(
     Neither a lease timeout nor an exception proves that an external side effect
     did not happen. Idempotent implementations own their provider operation ID.
     """
-    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
+    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
+        current_job_claim,
+        lock_processing_claim_in_session,
+    )
 
     claim = current_job_claim()
     if claim is not None and claim.operation == "tool_async" and claim.tool_call_id == runtime.execution.call_id:

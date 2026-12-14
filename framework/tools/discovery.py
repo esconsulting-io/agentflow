@@ -12,6 +12,9 @@ import importlib
 import pkgutil
 from types import ModuleType
 
+from config.settings import AGENTFLOW_TOOL_PACKAGES
+from framework.tools.connection_providers import load_enabled_connection_providers
+
 
 @dataclass(slots=True)
 class ToolDiscoveryResult:
@@ -60,8 +63,9 @@ def _load_tool_registration_hooks() -> None:
     # Import for registration side effects: cached-result descriptions are
     # attached before code tools register during discovery. Enabled connection
     # providers then register their manifests and tools.
-    from framework.tools import result_summarizers as _result_summarizers  # noqa: F401
-    from framework.tools.connection_providers import load_enabled_connection_providers
+    from framework.tools import (  # noqa: F401, PLC0415  # LAYER-1: register summarizers only during tool discovery
+        result_summarizers as _result_summarizers,
+    )
 
     load_enabled_connection_providers()
 
@@ -89,7 +93,6 @@ def import_tool_modules(package: str | None = None, *, raise_on_failure: bool = 
     default so framework/system tool failures do not silently ship a partial
     registry; tests and exploratory scripts can opt into result-only behavior.
     """
-    from config.settings import AGENTFLOW_TOOL_PACKAGES
 
     _load_tool_registration_hooks()
     result = ToolDiscoveryResult()

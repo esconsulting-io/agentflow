@@ -6,7 +6,7 @@ from functools import lru_cache
 @lru_cache(maxsize=1)
 def litellm_exception_types() -> tuple[type[BaseException], ...]:
     """Return LiteLLM-defined exception classes."""
-    import litellm.exceptions as litellm_exceptions
+    import litellm.exceptions as litellm_exceptions  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
 
     return tuple(
         value

@@ -214,7 +214,9 @@ def require_artifact_progress_state(
 
 async def mark_artifact_cancelled(artifact_id: str) -> None:
     """Persist the shared cancelled state for streaming artifact tools."""
-    from framework.services.artifact_service import ArtifactService
+    from framework.services.artifact_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.artifact_service
+        ArtifactService,
+    )
 
     await ArtifactService.update_artifact_state(
         artifact_id,

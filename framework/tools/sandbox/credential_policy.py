@@ -15,7 +15,10 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import tenant_context, tenant_write_scope
 from framework.exceptions import ToolError
+from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, reviewed_inventory
+from framework.tools.sandbox.credential_rollout import parse_runtime_rollout
 
 logger = get_logger()
 
@@ -212,9 +215,6 @@ async def retire_tenant_raw_credentials(
 ) -> dict[str, Any]:
     """Privileged operator action: commit one exact reviewed tenant snapshot, never discover tenants."""
     inventory, manifest = copy.deepcopy(inventory), copy.deepcopy(manifest)
-    from framework.identity.principal import PrincipalRef
-    from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, reviewed_inventory
-    from framework.tools.sandbox.credential_rollout import parse_runtime_rollout
 
     try:
         rollout = parse_runtime_rollout(runtime_rollout_raw, runtime_rollout_sha256)

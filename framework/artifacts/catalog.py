@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
 from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.database.proposed_assignments import assignment_text
 from framework.logging.enhanced_logger import get_logger
@@ -58,9 +59,6 @@ class Artifact:
 
 
 def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
-    # Catalog metadata is imported during database setup; renderer imports require the completed database module.
-    from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
-
     values = row._mapping
     body = values["body"]
     if (

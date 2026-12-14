@@ -8,6 +8,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 import contextlib
+from copy import copy
 import dataclasses
 from datetime import datetime
 import functools
@@ -23,6 +24,7 @@ from typing import Any, ClassVar, cast
 from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     LLM_STREAM_RETRY_MAX_TOTAL,
+    SUB_AGENT_MAX_DEPTH,
 )
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
@@ -84,6 +86,7 @@ from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
+from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session, sub_agent_async_job_id
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
@@ -114,7 +117,7 @@ from framework.database.connection import get_database, tenant_write_scope
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
-from framework.execution.delegation_events import DelegationParked, DelegationResumeState
+from framework.execution.delegation_events import DelegationParked, DelegationResumeState, resumed_delegation
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import (
     RootTurnAuthorityLost,
@@ -124,13 +127,18 @@ from framework.execution.root_turn_authority import (
     recording_own_cancellation,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.execution.scoped_runtime import (
+    executable_is_enabled_by_runtime_decisions,
+    runtime_resource_decisions,
+    runtime_resource_is_enabled,
+)
 from framework.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     ExecutionType,
     is_execution_request_part_type,
     terminal_outcome_from_metadata,
 )
+from framework.extensions import contributions
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -149,6 +157,7 @@ from framework.guardrails.response_remediation import (
     remediate_published_response,
 )
 from framework.guardrails.review import guardrail_replacement_metadata
+from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
@@ -184,8 +193,10 @@ from framework.llm.response_formats import (
     validate_response_format,
 )
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
+from framework.llm.service_tier import get_chat_service_tier
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.service import McpService
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
@@ -214,12 +225,21 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
+from framework.observability.tracing import start_span as _agent_start_span
 from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_text
+from framework.services import (
+    agent_chat_runtime,
+    foreground_approvals,
+    foreground_continuations,
+    response_write_fences,
+    runtime_resource_catalog as services_runtime_resource_catalog,
+)
+from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
 from framework.services.artifact_service import (
     ArtifactPresentationContractError,
@@ -232,9 +252,25 @@ from framework.services.child_notice_receipts import (
     record_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
+from framework.services.delegated_turn_checkpoint_service import save_delegated_turn_checkpoint
+from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
+from framework.services.foreground_approvals import (
+    AgentApprovalContinuation,
+    AgentApprovalInvocation,
+    capture_agent_approval_events,
+    captured_agent_approval_continuation,
+    foreground_approval_context_is_eligible,
+    require_selected_foreground_approval_tools,
+    resumed_foreground_agent_continuation,
+    resumed_foreground_turn_budget,
+)
+from framework.services.foreground_continuations import foreground_catalog_is_resumable, foreground_join_is_eligible
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from framework.services.resource_dependencies import ResourceGraph, resource_closure
+from framework.services.response_write_fences import bind_response_root
+from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     SystemEventKind,
@@ -248,7 +284,10 @@ from framework.skills import Skill
 from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
+from framework.tools import run_tool_catalog
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.registry import tool_registry
+from framework.tools.run_tool_catalog import run_tool_names
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
     TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
@@ -258,7 +297,9 @@ from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
-from framework.vision.attachment_images import count_attachment_images
+from framework.utils.kwargs_utils import build_call_id
+from framework.vision.attachment_images import count_attachment_images, resolve_attachment_images
+from framework.vision.file_views import append_view_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
@@ -1017,7 +1058,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         dispatch task's agent context. Bind at ``run`` entry so child tools resolve
         the child agent's resources, then restore the caller's context afterward.
         """
-        from framework.agents.access import can_access_agent
+        from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
+            can_access_agent,
+        )
 
         if not can_access_agent(type(self)._agent_definition.access, get_auth_principal()):
             raise PermissionError("Tenant admin permission required for this agent.")
@@ -1025,24 +1068,19 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         previous_agent_name = get_agent_name()
         self._bind_agent_context()
         try:
-            from framework.tools.run_tool_catalog import run_tool_names
-
             required_run_tools = run_tool_names(kwargs.get("request_context"))
             agent = (
                 await self.with_runtime_tool_catalog()
                 if required_run_tools or self._structured_output(kwargs.get("response_format"))
                 else self
             )
-            from framework.services.agent_chat_runtime import derive_run_status_from_events, settle_conversation_run
-            from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-            from framework.utils.kwargs_utils import build_call_id
 
             conversation_id = kwargs.get("conversation_id")
             call_id = kwargs.get("call_id")
             if conversation_id is not None and call_id is None:
                 call_id = build_call_id("agent")
                 kwargs["call_id"] = call_id
-            async with standalone_conversation_writer(
+            async with response_write_fences.standalone_conversation_writer(
                 conversation_id=conversation_id,
                 call_id=call_id,
                 parent_call_id=kwargs.get("parent_call_id"),
@@ -1064,11 +1102,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 terminal_events = []
                 observed_outcome = []
                 if conversation_id is not None:
-                    from framework.services.response_write_fences import fence_generated_writer_in_session
-
                     with bound_to_response_root():  # the writer fence commits before the agent runs
                         async with tenant_write_scope(None) as session:
-                            await fence_generated_writer_in_session(
+                            await response_write_fences.fence_generated_writer_in_session(
                                 session,
                                 conversation_id,
                                 root_call_id=response_root,
@@ -1097,7 +1133,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 if standalone_run is not None:
                     status, error_info = derive_run_status_from_events(observed_outcome, root_call_id=call_id)
                     with bound_to_response_root():
-                        failure = await settle_conversation_run(
+                        failure = await agent_chat_runtime.settle_conversation_run(
                             run_id=standalone_run.id, status=status, error_info=error_info
                         )
                     if failure is not None:
@@ -1109,9 +1145,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 # Every accepted parent must unwind before the root relinquishes
                 # its writer. A child cannot complete itself while it is parked.
                 raise
-            from framework.services.foreground_approvals import park_foreground_approval
 
-            await park_foreground_approval(parked.job_id)
+            await foreground_approvals.park_foreground_approval(parked.job_id)
         finally:
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
@@ -1120,15 +1155,11 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         """Isolate the run's catalog and child roster while sharing definition services."""
         if not self._db_agent_id or self._run_tool_candidates is not None:
             return self
-        from copy import copy
-
-        from framework.tools.registry import tool_registry
-        from framework.tools.run_tool_catalog import load_run_tool_catalog
 
         agent = copy(self)
         agent.tool_manager = self.tool_manager.fork()
         agent._sub_agent_ids = self._sub_agent_ids.copy()
-        catalog = await load_run_tool_catalog()
+        catalog = await run_tool_catalog.load_run_tool_catalog()
         agent._run_tool_candidates = {
             name: row for name, row in catalog.items() if agent.tool_manager.get_tool(name) is None
         }
@@ -1306,12 +1337,11 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         must never be parsed out of model-authored prose, which would let the
         model fabricate their bodies.
         """
-        from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
 
         if not self._db_agent_id:
             resources = RuntimeResourceCatalog(skills=[], artifacts=[])
         else:
-            resources = await runtime_resource_catalog(
+            resources = await services_runtime_resource_catalog.runtime_resource_catalog(
                 db=await get_database(),
                 agent_id=self._db_agent_id,
                 skill_scope=request_context.skills,
@@ -1403,7 +1433,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 return self._sub_agents_cache[lookup]
 
             try:
-                from framework.agents.agent_factory import AgentFactory
+                from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+                    AgentFactory,
+                )
 
                 sub_agent = await AgentFactory.create_from_db(lookup, llm_service=self._llm_service)
                 if sub_agent:
@@ -1460,7 +1492,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 self._validate_selected_tool_filter_entries(selected_tools)
                 tool_filter = list(selected_tools)
                 selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
-                from framework.services.resource_dependencies import ResourceGraph, resource_closure
 
                 graph: ResourceGraph = {
                     ("tool", name): {("tool", companion) for companion in companions}
@@ -1471,7 +1502,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
         else:
             tools = self.tool_definitions
-        from framework.tools.run_tool_catalog import run_tool_names
 
         forked = self._run_tool_candidates is not None
         candidates = self._run_tool_candidates or {}
@@ -1516,7 +1546,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         *,
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
-        from framework.extensions.contributions import extension_contribution_registry
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         goal_mode_active = request_context is not None and request_context.goal_mode_active
@@ -1529,10 +1558,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         non_interactive_child = delegated and request_context is not None and not request_context.interactive_client
         has_sub_agents = bool(self.list_sub_agents())
         background_task_id = request_context.background_task_id if request_context is not None else None
-        from framework.execution.scoped_runtime import (
-            executable_is_enabled_by_runtime_decisions,
-            runtime_resource_decisions,
-        )
 
         resource_decisions = runtime_resource_decisions(get_auth_principal())
         runtime_resources = get_runtime_resources()
@@ -1543,7 +1568,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             unavailable_tool_names |= MEMORY_TOOL_NAMES
         if request_context is None or not request_context.chat_search_enabled:
             unavailable_tool_names |= {"search_past_conversations"}
-        from framework.mcp.runtime_tool import McpTool
+        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         has_mcp_tools = any(
             isinstance(self.tool_manager.get_tool(name), McpTool) for name in self._tool_names_from_definitions(tools)
@@ -1566,7 +1591,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             if tool_name in MCP_RESOURCE_TOOL_NAMES and not has_mcp_tools:
                 continue
             if (tool is None or tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)) and not (
-                extension_contribution_registry.is_tool_runtime_enabled(tool_name)
+                contributions.extension_contribution_registry.is_tool_runtime_enabled(tool_name)
             ):
                 continue
             if eval_environment is not None and tool is None:
@@ -1613,8 +1638,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         *,
         user_id: str | None,
     ) -> set[str]:
-        from framework.mcp.runtime_tool import McpTool
-        from framework.mcp.service import McpService
+        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         mcp_tools = []
         for runtime_name in self._tool_names_from_definitions(tools):
@@ -1629,7 +1653,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         *,
         visible_mcp_tool_names: set[str],
     ) -> list[dict[str, Any]]:
-        from framework.mcp.runtime_tool import McpTool
+        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         filtered: list[dict[str, Any]] = []
         changed = False
@@ -1785,8 +1809,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         if context.parent_call_id is not None:
             child_agents = sorted(set(self.list_sub_agents()) & self._tool_names_from_definitions(tools))
             if child_agents:
-                from config.settings import SUB_AGENT_MAX_DEPTH
-
                 position = {
                     "depth": context.depth,
                     "max_depth": SUB_AGENT_MAX_DEPTH,
@@ -1899,8 +1921,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         )
         requested_model = llm_config.get("model") or turn_model
         effective_model = turn_model
-        from framework.vision.attachment_images import resolve_attachment_images
-        from framework.vision.file_views import append_view_images
 
         async def _prepare_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finalized = await _finalize_llm_messages(history)
@@ -1933,7 +1953,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
 
         # Interactive chat uses the configured chat service tier;
         # background/capability calls use get_background_service_tier() instead.
-        from framework.llm.service_tier import get_chat_service_tier
 
         # Explicit per-call controls win over the configured control. A
         # delegated sub-agent does not inherit its parent's reasoning selector.
@@ -4053,7 +4072,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         manages memory, and opens the LLMObs span.
         No events are emitted here.
         """
-        from framework.services.foreground_approvals import require_selected_foreground_approval_tools
 
         require_selected_foreground_approval_tools(
             self.tool_manager,
@@ -4081,7 +4099,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             archival_recall_items=request_context.archival_recall_items if request_context.memory_enabled else [],
             retrieval_mode=retrieval_mode,
         )
-        from framework.services.foreground_approvals import resumed_foreground_turn_budget
 
         recovered_user_seq = (
             request_context.recovered_user_message_seq
@@ -4090,9 +4107,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         )
 
         if request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
-            from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
-
-            await prepare_delegated_knowledge(
+            await delegated_retrieval.prepare_delegated_knowledge(
                 self._db_agent_id,
                 self.config.kb_retrieval_options,
                 input,
@@ -4564,16 +4579,11 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 context.final_result_override = run_state.resumed_final_answer
                 ts.completed = True
 
-        from framework.services.foreground_continuations import (
-            begin_foreground_model_dispatch,
-            foreground_join_is_eligible,
-        )
-
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             # A turn that lost its root-turn authority must not start another model call.
             check_current_root_turn()
             if foreground_join_is_eligible(context, run_state.request_context):
-                await begin_foreground_model_dispatch(context)
+                await foreground_continuations.begin_foreground_model_dispatch(context)
             await yield_to_foreground(call_id=context.call_id)
             outcome = TurnOutcome.CONTINUE
             async with contextlib.aclosing(
@@ -4648,7 +4658,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 raise OperationCancelled(context.call_id)
             check_current_root_turn()
             if foreground_join_is_eligible(context, run_state.request_context):
-                await begin_foreground_model_dispatch(context)
+                await foreground_continuations.begin_foreground_model_dispatch(context)
             async with contextlib.aclosing(
                 self._run_forced_final_turn(context=context, run_state=run_state)
             ) as forced_stream:
@@ -4682,8 +4692,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
     def _delegation_resume_state(context: ExecutionContext) -> DelegationResumeState | None:
         if context.parent_call_id is None or context.conversation_id is None:
             return None
-        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
-        from framework.execution.delegation_events import resumed_delegation
 
         task_id = sub_agent_async_job_id(context.conversation_id, context.call_id)
         state = resumed_delegation(task_id)
@@ -4704,19 +4712,14 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
     async def _checkpoint_delegated_turn_budget(context: ExecutionContext, run_state: _RunState) -> None:
         if context.parent_call_id is None or context.conversation_id is None:
             return
-        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
 
         claim = current_job_claim()
         if claim is None or claim.job_id != sub_agent_async_job_id(context.conversation_id, context.call_id):
             return
         checkpoint = run_state.capture_turn_budget_checkpoint()
         if claim.native_wait_registered.is_set():
-            from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
-
             await save_delegation_turn_budget_checkpoint(claim, checkpoint)
         elif claim.operation == "sub_agent_async":
-            from framework.services.delegated_turn_checkpoint_service import save_delegated_turn_checkpoint
-
             await save_delegated_turn_checkpoint(
                 claim, conversation_id=context.conversation_id, call_id=context.call_id, checkpoint=checkpoint
             )
@@ -4730,7 +4733,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         """
         if context.parent_call_id is None or context.conversation_id is None:
             return []
-        from framework.batch.job_store import current_job_claim, sub_agent_async_job_id
 
         claim = current_job_claim()
         own_job_id = sub_agent_async_job_id(context.conversation_id, context.call_id)
@@ -4829,12 +4831,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             return False, None
         try:
             if context.parent_call_id is not None:
-                from framework.batch.job_store import (
-                    current_job_claim,
-                    lock_processing_claim_in_session,
-                    sub_agent_async_job_id,
-                )
-
                 claim = current_job_claim()
                 if claim is not None and claim.job_id == sub_agent_async_job_id(
                     context.conversation_id, context.call_id
@@ -4928,7 +4924,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
           the same yield so the loop forwards the error to the client
           before exiting.
         """
-        from framework.observability.tracing import start_span as _agent_start_span
 
         ts = run_state.turn_state
 
@@ -5507,15 +5502,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 trace_parent_call_id=dispatch_phase.call_id,
                 turn_budget_checkpoint=run_state.capture_turn_budget_checkpoint(),
             )
-            from framework.services.foreground_approvals import (
-                foreground_approval_context_is_eligible,
-                resumed_foreground_agent_continuation,
-            )
-            from framework.services.foreground_continuations import (
-                foreground_catalog_is_resumable,
-                foreground_join_is_eligible,
-                save_foreground_join,
-            )
 
             cursor = None
             if (
@@ -5526,13 +5512,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 and context.saved_agent_definition is not None
                 and context.initial_seq is not None
             ):
-                from framework.services.foreground_approvals import (
-                    AgentApprovalContinuation,
-                    AgentApprovalInvocation,
-                    capture_agent_approval_events,
-                    captured_agent_approval_continuation,
-                )
-
                 parent = captured_agent_approval_continuation() if context.parent_call_id is not None else None
                 resumed_frame = resumed_foreground_agent_continuation(context)
                 selected = sorted(self._tool_names_from_definitions(run_state.tools))
@@ -5614,7 +5593,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
             if cursor is not None and foreground_join_is_eligible(context, run_state.request_context):
-                await save_foreground_join(
+                await foreground_continuations.save_foreground_join(
                     context,
                     cursor.model_copy(update={"turn_budget": run_state.capture_turn_budget_checkpoint()}),
                     batch_tool_call_ids,

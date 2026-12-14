@@ -20,22 +20,30 @@ import sqlalchemy as sa
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.citations.authority import CitationSourceResult, search_source_hint
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
+from framework.context.tool_context import get_tenant_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
+from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.result_view import mcp_retrieval_view
 from framework.observability.metrics import safe_increment
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     ResultPathIndex,
@@ -46,6 +54,11 @@ from framework.tools.result_bounding import (
     result_search,
 )
 from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
+from framework.tools.result_preview import (
+    get_full_tool_result,
+    is_private_artifact_read_result,
+    private_artifact_read_result,
+)
 from framework.tools.result_serialization import (
     complete_cached_result_value,
     historical_artifact_result_is_private,
@@ -53,11 +66,6 @@ from framework.tools.result_serialization import (
     sub_agent_result_for_parent,
     tool_result_from_storage,
     unique_active_result_source,
-)
-from framework.tools.tool import (
-    get_full_tool_result,
-    is_private_artifact_read_result,
-    private_artifact_read_result,
 )
 
 if TYPE_CHECKING:
@@ -135,8 +143,6 @@ def _model_visible_output(part: Any, *, view: str = "result") -> Any:
     if part.part_type == "sub_agent_response":
         result = sub_agent_result_for_parent(result)
     if part.tool_name == "read_mcp_resource" or (isinstance(result, dict) and result.get("type") == "mcp_tool_result"):
-        from framework.mcp.result_view import mcp_retrieval_view
-
         return mcp_retrieval_view(result)
     return model_visible_tool_result(result, tool_name=part.tool_name)
 
@@ -196,15 +202,6 @@ async def require_execution_result_access(
     still mandatory; an asynchronous source additionally retains its exact
     creator, agent, tenant and job provenance. One query per explicit retrieval.
     """
-    from framework.batch.job_store import (
-        SUB_AGENT_ASYNC_JOB_ID_PREFIX,
-        TOOL_ASYNC_JOB_ID_PREFIX,
-        async_job_id,
-    )
-    from framework.database.conversation_grant_store import ConversationGrantStore
-    from framework.database.migration_models import BatchJob, Conversation, ConversationPart
-    from framework.execution.runtime_partition import current_runtime_scope_partition
-    from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
 
     scope = require_runtime_scope(runtime, "get_cached_result")
     if scope.tenant_id != resolved_tenant_name() or any(
@@ -356,7 +353,6 @@ async def read_cached_tool_result(conversation_id: str, cache_id: str) -> Cached
         raise ToolError(
             "cache_id with cr_ prefix must match cr_<12 lowercase hex characters>.", tool_name="get_cached_result"
         )
-    from framework.context.tool_context import get_tenant_id
 
     if get_tenant_id() != resolved_tenant_name():
         return None
@@ -480,7 +476,6 @@ async def _resolve_cached_result(
                 "cache_id with art_ prefix must match art_<1-128 URL-safe characters>.",
                 tool_name="get_cached_result",
             )
-        from framework.services.artifact_service import ArtifactService
 
         artifact = await ArtifactService.get_artifact(cache_id)
         if not artifact:

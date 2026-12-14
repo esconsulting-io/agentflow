@@ -12,6 +12,7 @@ from framework.cancellation import OperationCancelled
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.utils import parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
+from framework.observability import metrics
 from framework.security.redaction import exception_log_data, redact_text
 
 logger = get_logger()
@@ -33,9 +34,7 @@ def _record_batch_result_count_mismatch(
         },
     )
     with contextlib.suppress(Exception):
-        from framework.observability.metrics import safe_increment
-
-        safe_increment(
+        metrics.safe_increment(
             "llm_batch_result_count_mismatch",
             tags=[
                 f"model:{model}",

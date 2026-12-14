@@ -12,10 +12,12 @@ import json
 import threading
 from typing import Any, Literal, NamedTuple
 
+from framework.artifacts import defaults
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
+from framework.tools.registry import tool_registry
 from framework.tools.result_cache import get_result_cache
-from framework.tools.tool import get_full_tool_result
+from framework.tools.result_preview import get_full_tool_result
 
 logger = get_logger()
 
@@ -318,7 +320,6 @@ def cached_result_items(tool_name: str, value: Any) -> list[Any] | None:
 
 
 def _register_cached_result_description_hook() -> None:
-    from framework.tools.registry import tool_registry
 
     tool_registry.add_tool_registration_hook(apply_cached_result_description_hint)
 
@@ -337,9 +338,8 @@ def ensure_artifact_result_summarizers_initialized() -> None:
     with _ARTIFACT_SUMMARIZERS_INIT_LOCK:
         if _ARTIFACT_SUMMARIZERS_INITIALIZED.is_set():
             return
-        from framework.artifacts.defaults import load_artifact_defaults
 
-        load_artifact_defaults()
+        defaults.load_artifact_defaults()
         _ARTIFACT_SUMMARIZERS_INITIALIZED.set()
 
 

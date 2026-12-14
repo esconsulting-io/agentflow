@@ -7,6 +7,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from framework import attachments
 from framework.artifacts.chart_specs import validate_structured_chart_spec
 
 # Versioned with browser renderers so corrected drawings replace older captures.
@@ -143,16 +144,17 @@ async def html_canvas_export_source(html: str, state: dict[str, Any], *, convers
         raise ValueError(
             "Open this HTML canvas in the app and wait for its charts to finish rendering before exporting."
         )
-    from framework.artifacts.html_safety import validate_html_canvas_document
-    from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
+    from framework.artifacts.html_safety import (  # noqa: PLC0415  # LAYER-1: cycle via framework.artifacts.html_safety
+        validate_html_canvas_document,
+    )
 
     file_id = capture.get("file_id")
     if not isinstance(file_id, str):
         raise ValueError("HTML canvas export is missing its rendered file.")
-    metadata = await get_attachment_metadata(file_id, tenant=tenant)
+    metadata = await attachments.get_attachment_metadata(file_id, tenant=tenant)
     if not metadata or metadata.get("conversation_id") != conversation_id or metadata.get("file_type") != ".html":
         raise ValueError("HTML canvas export file is unavailable in this conversation.")
-    rendered = (await fetch_attachment_bytes(file_id, tenant=tenant)).decode("utf-8")
+    rendered = (await attachments.fetch_attachment_bytes(file_id, tenant=tenant)).decode("utf-8")
     validate_html_canvas_document(rendered, max_bytes=MAX_RENDERED_HTML_BYTES)
     if validate_html_chart_slots(rendered):
         raise ValueError("HTML canvas export still contains unrendered chart slots.")

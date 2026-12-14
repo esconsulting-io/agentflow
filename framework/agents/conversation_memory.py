@@ -21,6 +21,7 @@ from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
@@ -46,8 +47,11 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.outbox_contract import WriterIntentTarget
 from framework.prompts.system_context import conversation_summary_event, escape_context_body, named_context_block
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services import response_write_fences
 from framework.services.child_notice_receipts import pinned_receipt_seqs
+from framework.services.conversation_service import ConversationService
 from framework.services.system_events import SystemEventKind, write_system_event
+from framework.tools.result_bounding import fit_tool_messages_to_model
 from framework.vision.attachment_images import (
     IMAGE_TOKEN_ESTIMATE,
     content_image_refs,
@@ -705,7 +709,6 @@ class ConversationMemoryManager:
         self, messages: list[dict[str, Any]], *, model: str, max_result_tokens: int | None = None
     ) -> list[dict[str, Any]]:
         """Fit in one worker hop, warming the same memo used by the final outbound guard."""
-        from framework.tools.result_bounding import fit_tool_messages_to_model
 
         if not any(
             (message.get("role") == "tool" and isinstance(message.get("content"), str))
@@ -976,12 +979,8 @@ class ConversationMemoryManager:
         covered_prefix = copy.deepcopy(old_msgs)
         summary_material: dict[str, Any] = {}
         if can_persist and checkpoint_scope_key is None and current_root_turn() is not None:
-            from sqlalchemy import text
-
-            from framework.services.response_write_fences import capture_current_writer_in_session
-
             async with tenant_session_scope(None) as session:  # boundary: commits before summarization I/O
-                issuer = await capture_current_writer_in_session(
+                issuer = await response_write_fences.capture_current_writer_in_session(
                     session,
                     WriterIntentTarget(kind="scope", conversation_id=conversation_id, root_call_id=root_call_id),
                 )
@@ -1361,8 +1360,6 @@ class ConversationMemoryManager:
         if not conversation_id:
             return None
         try:
-            from framework.services.conversation_service import ConversationService
-
             if checkpoint_scope_key:
                 raw = await ConversationService.get_scoped_memory_checkpoint(conversation_id, checkpoint_scope_key)
             else:
@@ -1443,8 +1440,6 @@ class ConversationMemoryManager:
         ):
             return False
         try:
-            from framework.services.conversation_service import ConversationService
-
             prior_covered_seq = previous.covered_until_seq if previous else -1
             expected_updated_at = previous.updated_at if previous else None
             for _attempt in range(self.MAX_CHECKPOINT_CAS_RETRIES):

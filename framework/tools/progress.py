@@ -14,7 +14,10 @@ from framework.artifacts.progress import (
     ArtifactResultDelta as _ArtifactResultDelta,
 )
 from framework.artifacts.view_models import ArtifactViewCommand
+from framework.execution.recording import ExecutionService
+from framework.execution_contract import build_execution_part_id
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.result_preview import is_private_artifact_read_result
 from framework.utils.async_tasks import every
 
 if TYPE_CHECKING:
@@ -76,9 +79,6 @@ def _payload_type(payload: Any) -> str | None:
 
 def get_live_stream_content_type(payload: Any) -> str | None:
     """Return the exact live stream content type for a supported payload."""
-    # Tool imports Executable, which imports this module; resolve the carrier only at use time.
-    from framework.tools.tool import is_private_artifact_read_result
-
     if is_private_artifact_read_result(payload):
         return None
     payload_type = _payload_type(payload)
@@ -118,9 +118,6 @@ async def persist_live_stream_delta(
         return False
 
     try:
-        from framework.execution.recording import ExecutionService
-        from framework.execution_contract import build_execution_part_id
-
         normalized = dict(output_data)
         normalized["type"] = content_type
         updated = await ExecutionService.update_execution_part_progress(

@@ -16,6 +16,7 @@ from framework.llm.http_client import get_shared_http_client
 from framework.llm.provider_request import NativeRequestObserver
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.usage_helpers import usage_field
+from framework.llm.utils import extract_provider
 
 JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
 
@@ -252,27 +253,36 @@ def project_chat_output(value: Any) -> ChatOutput:
 
 def chat_adapter_for_model(model: str) -> ChatAdapter:
     """Select the chat transport using the resolved provider, independently of Responses."""
-    from framework.llm.utils import extract_provider
 
     provider = extract_provider(model)
     if not provider:
         raise ValueError("Chat adapter selection requires a provider-qualified model")
     if provider == "anthropic":
-        from framework.llm.providers.anthropic import AnthropicChatAdapter
+        from framework.llm.providers.anthropic import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.providers.anthropic
+            AnthropicChatAdapter,
+        )
 
         return AnthropicChatAdapter()
     if provider == "bedrock":
-        from framework.llm.providers.bedrock import BedrockChatAdapter
+        from framework.llm.providers.bedrock import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.providers.bedrock
+            BedrockChatAdapter,
+        )
 
         return BedrockChatAdapter()
     if provider == "xai":
-        from framework.llm.providers.xai import XAIChatAdapter
+        from framework.llm.providers.xai import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.providers.xai
+            XAIChatAdapter,
+        )
 
         return XAIChatAdapter()
     if provider == "openrouter":
-        from framework.llm.providers.openrouter import OpenRouterChatAdapter
+        from framework.llm.providers.openrouter import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.providers.openrouter
+            OpenRouterChatAdapter,
+        )
 
         return OpenRouterChatAdapter()
-    from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
+    from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1: cycle via framework.llm.providers.litellm_transport
+        LiteLLMChatAdapter,
+    )
 
     return LiteLLMChatAdapter()

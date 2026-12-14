@@ -22,20 +22,27 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import json
 import threading
 from typing import Any, cast
 
+from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
+from framework.database import connection
 from framework.database.connection import require_resolved_tenant_name
 from framework.database.proposed_assignments import proposed_setup_scope
+from framework.extensions import contributions
+from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.retired import RETIRED_EVICTABLE_TOOLS
@@ -168,9 +175,7 @@ class TenantToolState:
             if self._loaded:
                 return
 
-            from framework.database.connection import get_database
-
-            db = await get_database()
+            db = await connection.get_database()
             if not db or not hasattr(db, "async_session_factory") or db.async_session_factory is None:
                 logger.warning(
                     "Database not available for loading tenant tool state", event="tool.registry.database_unavailable"
@@ -191,8 +196,6 @@ class TenantToolState:
 
             # Load user-created tools from tools table
             try:
-                from framework.services.tool_service import ToolService, tool_runtime_from_data
-
                 user_tools = await ToolService.list_tools(include_system=False)
 
                 if user_tools:
@@ -254,8 +257,12 @@ class TenantToolState:
         This is an idempotent convergence step; callers may invoke it whenever
         tenant registry state is loaded or invalidated.
         """
-        from framework.agents.agent_factory import AgentFactory
-        from framework.tools.discovery import import_tool_modules
+        from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
+            AgentFactory,
+        )
+        from framework.tools.discovery import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.discovery
+            import_tool_modules,
+        )
 
         AgentFactory.ensure_implementations_registered()
         discovery = import_tool_modules(raise_on_failure=raise_on_error)
@@ -270,16 +277,12 @@ class TenantToolState:
         all_tools = tool_registry._code_tool_snapshot()
 
         try:
-            import json
-
-            from sqlalchemy import text
-
-            from framework.extensions.contributions import extension_contribution_registry
-
             active_tool_names = set(all_tools.keys())
             # Composition validates implementation names; this phase validates catalog availability.
-            extension_contribution_registry.validate_agent_tool_defaults(registered_tool_names=active_tool_names)
-            system_agent_tool_defaults = extension_contribution_registry.agent_tool_defaults()
+            contributions.extension_contribution_registry.validate_agent_tool_defaults(
+                registered_tool_names=active_tool_names
+            )
+            system_agent_tool_defaults = contributions.extension_contribution_registry.agent_tool_defaults()
 
             # Boundary: the sync commits before the registry reloads assignments from the database below.
             async with write_scope(db, None) as session:
@@ -444,7 +447,6 @@ class TenantToolState:
                 if pruned_agent_ids:
                     # A pruned seed row may name a tool a capability of that agent still requires; re-grant it
                     # in this transaction so the agent never commits a state without it.
-                    from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 
                     await sync_agent_tool_requirements(db, agent_ids=pruned_agent_ids, session=session)
 
@@ -803,7 +805,6 @@ class GlobalToolRegistry:
             agent_name,
             code_tools=code_tools,
         )
-        from framework.integrations.availability import filter_required_integration_tools
 
         return await filter_required_integration_tools(tools, tenant_id=require_resolved_tenant_name())
 

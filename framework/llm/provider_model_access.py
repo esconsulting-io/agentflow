@@ -14,9 +14,11 @@ import httpx
 from config import environment as envvars
 from framework.llm.model_registry import get_model_category, get_model_provider
 from framework.llm.provider_metadata_http import get_provider_metadata_client
+from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import (
+    BEDROCK_PROVIDER_ID,
     OPENROUTER_PROVIDER_ID,
     ResolvedLiteLLMCredentials,
     TenantProviderConfigurationSnapshot,
@@ -801,8 +803,6 @@ async def resolve_scope_provider_access(
     network reads under the same picker deadline, so they run concurrently and
     a cold request waits for the slower of the two rather than their sum.
     """
-    from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
-    from framework.services.tenant_llm_service import BEDROCK_PROVIDER_ID
 
     provider_access = resolve_provider_model_access(
         tenant_id=tenant_id,

@@ -24,11 +24,13 @@ from framework.agent_registry_errors import (
 )
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
+from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.proposed_assignments import active_proposed_setup
 from framework.extensions.catalog_exposure import exposed_tool_name_count
+from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
@@ -129,8 +131,6 @@ async def _cached_agent_integration_availability_is_current(
     if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED or live_assignment is None:
         return True
 
-    from framework.integrations.availability import filter_required_integration_tools
-
     dependent_tools = getattr(agent, "_integration_dependent_tools", ())
     dependent_tool_names = frozenset(tool.name for tool in dependent_tools)
     cached_available_tool_names = getattr(agent, "_active_available_tool_names", frozenset())
@@ -228,11 +228,10 @@ class DatabaseBackedRegistry:
         bootstrap marks the tenant bootstrapped and clears its deferral and
         cooldown. Any other failure propagates and records nothing.
         """
-        from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
         tenant_key = self._tenant_key()
         try:
-            await bootstrap_tenant(db)
+            await tenant_bootstrap.bootstrap_tenant(db)
         except TenantBootstrapDeferred:
             self._bootstrap_deferred_tenants.add(tenant_key)
             self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds

@@ -158,7 +158,7 @@ from framework.llm.provider_request_ledger import (
     ProviderRequestLedger,
     attempt_usage_event_key,
 )
-from framework.llm.providers import chat as chat_adapters
+from framework.llm.providers import chat as chat_adapters, litellm_transport
 from framework.llm.providers.chat import (
     JSON_OBJECT_INSTRUCTION,
     ChatRequest,
@@ -177,6 +177,7 @@ from framework.llm.providers.gemini import (
     decode_gemini_history_ids,
     tool_calls_without_thought_signatures,
 )
+from framework.llm.providers.litellm_transport import responses_events, send_response
 from framework.llm.providers.reasoning import apply_chat_reasoning_parameters
 from framework.llm.providers.responses import (
     ResponsesFunctionItem,
@@ -218,8 +219,9 @@ from framework.models.enums import (
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
 )
-from framework.observability import llmobs, tracing
+from framework.observability import llmobs, metrics, tracing
 from framework.observability.llmobs import LLMObsSpanHandle
+from framework.observability.metrics import MetricsClient as _MC
 from framework.observability.usage_context import (
     get_usage_principal_id,
     llm_metrics_context,
@@ -1561,8 +1563,6 @@ def _emit_llm_histograms_async(
 
     async def _emit() -> None:
         try:
-            from framework.observability.metrics import MetricsClient as _MC
-
             client = _MC.get()
             for name, value in histograms.items():
                 client.histogram(name, value, tags=tags)
@@ -2065,9 +2065,8 @@ def _dispatch_temperature(model_name: str, temperature: float) -> float | None:
         event="llm.temperature_dropped",
         data={"model": model_name, "configured_temperature": temperature, "dispatched_temperature": None},
     )
-    from framework.observability.metrics import safe_increment
 
-    safe_increment("llm.temperature_dropped", tags=[f"provider:{_provider_tag_for_model(model_name)}"])
+    metrics.safe_increment("llm.temperature_dropped", tags=[f"provider:{_provider_tag_for_model(model_name)}"])
     return None
 
 
@@ -2121,9 +2120,8 @@ def _record_sampling_param_omission(
             event="llm.param_dropped",
             data={"model": model_name, "provider": provider, "param": param_name, "reason": "model_capability"},
         )
-    from framework.observability.metrics import safe_increment
 
-    safe_increment("llm.param_dropped", tags=[f"param:{param_name}", f"provider:{provider}"])
+    metrics.safe_increment("llm.param_dropped", tags=[f"param:{param_name}", f"provider:{provider}"])
     _set_diagnostic_fields(
         response_metadata,
         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -4924,8 +4922,6 @@ class LiteLLMService:
                 responses_terminal_reasoning_item_count=terminal_reasoning_items,
             )
 
-        from framework.llm.providers.litellm_transport import responses_events
-
         async for event in responses_events(stream):
             raw_event_count += 1
             et = _event_type_value(event)
@@ -5216,7 +5212,6 @@ class LiteLLMService:
         reasoning intent. The same model capability resolver is applied before
         either the native Responses or chat-completions transport is selected.
         """
-        from framework.llm.providers.litellm_transport import send_response, shared_request_client
 
         target_model = model
         effective_request_timeout, tenant_id, response_metadata = self._begin_provider_request(
@@ -5636,7 +5631,7 @@ class LiteLLMService:
                     with llmobs.annotation_context(prompt=llmobs_prompt):
                         llmobs_span_handle = start_request_observation()
                         async with self._provider_capacity.slot(tenant_id):
-                            responses_http_client = shared_request_client(
+                            responses_http_client = litellm_transport.shared_request_client(
                                 path="responses_api",
                             )
                             request_params, provider_dispatch_attempt = await prepare_response_attempt(usage_event_key)
@@ -5804,7 +5799,7 @@ class LiteLLMService:
                                 input_data={"operation": "responses_api", "model": target_model},
                             ) as open_span,
                         ):
-                            responses_http_client = shared_request_client(
+                            responses_http_client = litellm_transport.shared_request_client(
                                 path="responses_api",
                             )
                             try:

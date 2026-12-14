@@ -69,7 +69,7 @@ def sdk_transient_errors() -> tuple[type[Exception], ...]:
     """Only a loaded SDK can have raised one of its transport exceptions."""
     if "litellm.exceptions" not in sys.modules:
         return ()
-    from litellm.exceptions import (
+    from litellm.exceptions import (  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
         APIConnectionError,
         InternalServerError,
         RateLimitError,
@@ -87,7 +87,12 @@ def interactive_retryable_errors() -> tuple[type[Exception], ...]:
 def sdk_refuses_retry(exc: BaseException) -> bool:
     if "litellm.exceptions" not in sys.modules:
         return False
-    from litellm.exceptions import AuthenticationError, BadRequestError, BudgetExceededError, PermissionDeniedError
+    from litellm.exceptions import (  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
+        AuthenticationError,
+        BadRequestError,
+        BudgetExceededError,
+        PermissionDeniedError,
+    )
 
     return isinstance(exc, (AuthenticationError, BadRequestError, BudgetExceededError, PermissionDeniedError))
 

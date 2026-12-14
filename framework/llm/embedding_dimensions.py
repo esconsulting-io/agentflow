@@ -90,7 +90,9 @@ class EmbeddingDimensionError(RuntimeError):
 
 
 def embedding_model_capabilities(model: str) -> EmbeddingCapabilities | None:
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
+        extension_contribution_registry,
+    )
 
     # Registration validates route/provider ownership. Extensions declare only their exact contributed identity.
     specification = extension_contribution_registry.platform_model_spec(model)

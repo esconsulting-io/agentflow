@@ -55,6 +55,8 @@ from framework.models.enums import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     normalize_role,
 )
+from framework.observability import metrics
+from framework.observability.metrics import MetricsClient
 
 # Providers whose LiteLLM adapter hoists system/developer messages into a
 # single provider system prefix, losing their authored position in the message
@@ -103,7 +105,6 @@ def _emit_anthropic_cache_metric(
     paths go through never-raise wrappers so a metrics outage can't
     propagate into the LLM request.
     """
-    from framework.observability.metrics import MetricsClient, safe_increment
 
     if cache_read_tokens > 0 and cache_creation_tokens > 0:
         event = "partial"
@@ -113,7 +114,7 @@ def _emit_anthropic_cache_metric(
         event = "miss"
 
     family = _anthropic_model_family(model)
-    safe_increment(
+    metrics.safe_increment(
         "anthropic_prompt_cache",
         tags=[f"event:{event}", f"model:{family}"],
     )
