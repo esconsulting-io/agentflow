@@ -417,7 +417,7 @@ def test_poll_interval_refuses_startup_before_unbounded_or_invalid_polling(value
 
 def test_approval_poller_uses_validated_installation_interval_override():
     result = _import_with_env(
-        "from framework.services import approval_redis_coordination; "
+        "from framework.approvals import approval_redis_coordination; "
         "print(approval_redis_coordination.settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS)",
         APPROVAL_REDIS_POLL_INTERVAL_SECONDS="0.125",
     )

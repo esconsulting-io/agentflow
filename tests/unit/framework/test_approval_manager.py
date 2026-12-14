@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.approvals import approval_redis_coordination as approval_redis_module
 from framework.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -17,10 +18,7 @@ from framework.models.approval_models import (
     ApprovalStatus,
     PendingApprovalPage,
 )
-from framework.services import (
-    approval_manager as approval_manager_module,
-    approval_redis_coordination as approval_redis_module,
-)
+from framework.services import approval_manager as approval_manager_module
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings

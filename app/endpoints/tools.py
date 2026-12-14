@@ -58,6 +58,7 @@ from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agents.access import visible_agent_associations
+from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -95,7 +96,6 @@ from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
-from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,

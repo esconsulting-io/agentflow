@@ -526,7 +526,7 @@ async def test_approval_administration_rejects_non_admin_before_accessing_tenant
 async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary(
     approvals_client, approval_admin, approval_manager, monkeypatch, path, message
 ):
-    from framework.services.approval_statistics import ApprovalStatisticsUnavailable
+    from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 
     for method in ("get_dashboard_statistics", "get_approval_statistics"):
         monkeypatch.setattr(

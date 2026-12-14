@@ -366,7 +366,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M156-remote-approval-decision-requires-live-owner",
-        "framework/services/approval_redis_coordination.py",
+        "framework/approvals/approval_redis_coordination.py",
         "if not current or current == ARGV[1] then\n    return 0\nend\nlocal ttl",
         "if not current then\n    return 0\nend\nlocal ttl",
         "A decision submitted after orphan cleanup took over the approval is acknowledged as accepted although "
@@ -376,7 +376,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M157-remote-approval-keeps-first-decision",
-        "framework/services/approval_redis_coordination.py",
+        "framework/approvals/approval_redis_coordination.py",
         'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl, "NX") then\n',
         'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl) then\n',
         "Two competing decisions both report acceptance and the later one overwrites the decision the first "

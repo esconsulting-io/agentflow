@@ -6,8 +6,8 @@ import pytest
 from redis.asyncio import Redis
 from sqlalchemy import delete
 
+from framework.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
