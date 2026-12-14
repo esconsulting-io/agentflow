@@ -8,13 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch import job_store
-from framework.batch.job_store import (
-    BatchJobOwnership,
-    JobMetadata,
-    claim_job_in_session,
-    create_job_in_session,
-    parse_job_metadata,
-)
+from framework.batch.job_claim import BatchJobOwnership
+from framework.batch.job_store import JobMetadata, claim_job_in_session, create_job_in_session, parse_job_metadata
 from framework.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
 from framework.database.base import ConversationData, ConversationGrantData
 from framework.database.connection import get_database, require_resolved_tenant_name

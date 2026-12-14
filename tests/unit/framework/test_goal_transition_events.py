@@ -19,7 +19,7 @@ from framework.goals.transition_events import (
     render_goal_state,
     render_goal_transition,
 )
-from framework.services.system_events import SystemEventKind, build_system_event
+from framework.models.system_events import SystemEventKind, build_system_event
 
 
 def _now() -> datetime:

@@ -45,8 +45,9 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.models.memory_policy import MemoryPolicy
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

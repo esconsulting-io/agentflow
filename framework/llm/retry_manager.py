@@ -201,7 +201,7 @@ class RetryManager:
             if retry_on_exceptions:
                 retry_config["retry"] = _retry_if_retryable_exception_type(tuple(retry_on_exceptions))
             else:
-                from litellm.exceptions import (  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
+                from litellm.exceptions import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only for SDK requests or errors
                     APIConnectionError as LiteLLMAPIConnectionError,
                     RateLimitError as LiteLLMRateLimitError,
                     ServiceUnavailableError as LiteLLMServiceUnavailableError,

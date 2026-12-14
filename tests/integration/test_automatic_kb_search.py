@@ -98,8 +98,8 @@ async def test_default_kb_scope_reads_are_bounded_and_keep_child_assignments_ind
     )
     from framework.database.connection import get_current_tenant
     from framework.execution.runtime_context import RuntimeContext
-    from framework.prompts.block_registry import PromptBlockEmpty
     from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import render
+    from framework.prompts.errors import PromptBlockEmpty
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
     db = await get_database()

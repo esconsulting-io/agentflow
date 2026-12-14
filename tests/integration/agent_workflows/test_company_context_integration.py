@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 import framework.prompts  # noqa: F401  -- triggers prompt discovery
-from framework.prompts.block_registry import PromptBlockEmpty
+from framework.prompts.errors import PromptBlockEmpty
 
 
 async def test_company_context_renders_all_fields():

@@ -1,4 +1,4 @@
-"""Tenant brand asset reads from the ``tenant_config`` singleton.
+"""Tenant display name and brand asset reads from the ``tenant_config`` singleton.
 
 ``tenant_config_service`` owns every write to ``tenant_config``. These reads live here so
 ``brand_profile_service`` can use them without importing the config service, which in turn
@@ -23,6 +23,34 @@ from framework.utils.db_session import session_scope
 TENANT_CONFIG_ID = "00000000-0000-0000-0000-000000000001"
 
 BRAND_ASSET_FIELDS = ("website_url", "favicon_url", "logo_url", "icon_url")
+
+
+async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
+    """Return the full ``{agent_name: display_name}`` override map for this tenant.
+
+    Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
+    migration defaults to ``'{}'``). Empty map means "no overrides, use
+    decorator labels everywhere".
+
+    Returns a fresh ``dict`` per call; callers may mutate the result
+    without affecting other readers. Bypasses the monthly-budget cache
+    since this column has different write semantics (one tenant write
+    affects many agent displays).
+    """
+    db = await get_database()
+
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+            {"id": TENANT_CONFIG_ID},
+        )
+        row = result.first()
+    if row is None or row[0] is None:
+        return {}
+    raw = row[0]
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
 def apply_runtime_brand_assets(

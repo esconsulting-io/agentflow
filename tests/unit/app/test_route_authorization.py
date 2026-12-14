@@ -138,7 +138,8 @@ def test_gate_policy_refuses_with_a_coded_403_and_passes_the_principal_through()
 
 def test_scope_families_accept_exactly_their_principals():
     from app.authorization import HUMAN_MEMBER, machine_only_scope, machine_scope, resource_writer
-    from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+    from framework.identity.principal import AuthenticatedPrincipal
+    from framework.utils.principal_ref import PrincipalRef
 
     def principal(kind, scopes=(), token_use=None):
         identity = PrincipalRef(kind=kind, provider="auth0", issuer="https://issuer/", subject="s")

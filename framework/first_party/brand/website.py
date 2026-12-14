@@ -37,6 +37,7 @@ import tinycss2
 import trafilatura
 
 from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
+from framework.integrations import web_search_client
 from framework.llm.litellm_service import get_llm_service, get_tenant_id
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
@@ -254,7 +255,7 @@ class CompanyInformation(BaseModel):
 class BrandSuggestion(BaseModel):
     """Subset of brand_profile fields the LLM extracts from a website.
 
-    Field names mirror ``framework.services.brand_profile_service.BRAND_PROFILE_FIELDS``
+    Field names mirror ``framework.first_party.brand.overview.BRAND_PROFILE_FIELDS``
     so the suggestion can be passed straight into ``update_brand_profile``.
     """
 
@@ -1619,8 +1620,6 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
     query = _build_brand_search_query(company_information)
 
     try:
-        from framework.integrations import web_search_client  # noqa: PLC0415  # LAYER-1: tenant_config_service cycle
-
         result = await asyncio.wait_for(
             web_search_client.search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),
             timeout=_SEARCH_CONTEXT_TIMEOUT_SECONDS,

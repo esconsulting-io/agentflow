@@ -12,7 +12,6 @@ from framework.models.executable import ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
 )
@@ -27,6 +26,7 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 

@@ -10,6 +10,7 @@ import sqlalchemy as sa
 
 from config.settings import production_like_environment
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.batch import job_claim
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.exceptions import ToolError
 from framework.models.executable import ExecutionContext
@@ -62,12 +63,8 @@ async def tool_operation_receipt(
     Neither a lease timeout nor an exception proves that an external side effect
     did not happen. Idempotent implementations own their provider operation ID.
     """
-    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-        current_job_claim,
-        lock_processing_claim_in_session,
-    )
 
-    claim = current_job_claim()
+    claim = job_claim.current_job_claim()
     if claim is not None and claim.operation == "tool_async" and claim.tool_call_id == runtime.execution.call_id:
         captured = claim.tool_replay_policy
         if captured is not None and captured != side_effects:
@@ -125,7 +122,7 @@ async def tool_operation_receipt(
     # Boundary: the receipt commits before the body runs, and settles in its own transaction after it.
     async with tenant_write_scope(None) as session:
         if claim is not None:
-            await lock_processing_claim_in_session(session, claim)
+            await job_claim.lock_processing_claim_in_session(session, claim)
         if context.conversation_id is not None:
             await fence_current_root_turn(session, context.conversation_id)
         admitted = await session.scalar(

@@ -24,10 +24,10 @@ from framework.context.tool_context import clear_context as clear_tool_context, 
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import ExecutionType
-from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
@@ -1481,7 +1481,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
 
 @pytest.mark.parametrize("shape", ["object", "text", "array"])
 async def test_background_completion_retains_full_client_bounded_result(shape):
-    from framework.batch.background_follow_up import background_result_output_data
+    from framework.batch.background_result import background_result_output_data
     from framework.tools.tool import bounded_tool_result_to_jsonable
 
     document = "x" * 600_000 + "END_OF_DOCUMENT"

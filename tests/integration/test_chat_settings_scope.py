@@ -17,8 +17,9 @@ from framework.database.migration_models import UserSettings
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
+from framework.models.settings_patch import SettingsPatch
 from framework.services import settings_service, tenant_config_service
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

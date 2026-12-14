@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.api_errors import ApiError
 from framework.error_codes import ErrorCode
-from framework.identity.principal import parse_canonical_principal_id
+from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_unpadded_str
 
 

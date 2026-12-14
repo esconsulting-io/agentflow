@@ -14,9 +14,10 @@ from __future__ import annotations
 from html import escape
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.first_party.brand.overview import get_tenant_overview
+from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key
-from framework.services.brand_profile_service import get_tenant_overview
+from framework.prompts.errors import PromptBlockEmpty
 
 
 @prompt_block(

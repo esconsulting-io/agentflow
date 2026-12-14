@@ -5,10 +5,8 @@ import pytest
 
 from framework.context.tool_context import set_tools
 import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
-from framework.prompts.block_registry import (
-    PromptBlockEmpty,
-    prompt_block_registry,
-)
+from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.errors import PromptBlockEmpty
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

@@ -17,12 +17,24 @@ import inspect
 import json
 import math
 import time
-from typing import Annotated, Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Optional,
+    Protocol,
+    TypeGuard,
+    cast,
+    get_type_hints,
+    runtime_checkable,
+)
 import uuid
 
 from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
 from config.settings import settings
+from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
 from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.artifacts.child_drafts import (
     child_scope_live_payload,
@@ -32,7 +44,9 @@ from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
+from framework.batch import job_claim
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.citations.egress import expand_citation_arguments
 from framework.connections.requirements import Connection, normalize_connection_requirements
 from framework.context.tool_context import (
     apply_tool_approval_policy,
@@ -52,6 +66,7 @@ from framework.exceptions import (
     ToolExecutionError,
     ToolValidationError,
 )
+from framework.execution import dispatch_wait_queries
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.tool_concurrency import tool_operation_slot
 from framework.execution_contract import (
@@ -62,6 +77,7 @@ from framework.execution_contract import (
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
+from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
@@ -80,6 +96,7 @@ from framework.models.executable import (
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
+from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.artifact_service import ArtifactService
 from framework.services.executable_approval import (
     approval_terminal_payload_from_event,
@@ -131,14 +148,25 @@ from framework.tools.progress import (
     persist_live_stream_delta,
     validate_live_stream_content_type,
 )
+from framework.tools.reserved_parameters import (
+    RESERVED_TOOL_EXECUTION_PARAM_NAMES,
+    _reserved_param_error,
+    reject_reserved_tool_parameters,
+)
 from framework.tools.result_preview import _ClientBoundedToolResult
+from framework.tools.result_summarizers import dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.sandbox import credential_policy
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity
+from framework.tools.sandbox.host_bridge import SandboxHostBridge
 from framework.tools.sandbox.module_source import load_module_source
+from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export, sugarbun_source_name_for_tool
 from framework.tools.tool_pool import get_tool_executor
 from framework.tools.type_hints import _resolve_tool_type_hints
 from framework.utils.serialization import safe_json_serialize
+
+if TYPE_CHECKING:
+    from framework.connections.runtime import ToolConnections
 
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
@@ -218,7 +246,6 @@ PreApprovalCheck = Callable[[dict[str, Any], ToolRuntimeContext], Awaitable["dic
 
 # The executor control every tool reserves: an async-capable tool's schema offers ``blocking`` and the tool executor
 # reads it to choose background execution. No tool definition may declare it.
-RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
 STRICT_TOOL_RUNTIME_PARAM_NAMES: frozenset[str] = frozenset(
     {
         "call_id",
@@ -298,24 +325,6 @@ def _bounded_live_payload_to_jsonable(value: Any, content_type: str | None) -> A
     if content_type and isinstance(value, BaseModel):
         value = value.model_dump(mode="json", exclude_none=True)
     return bounded_tool_result_to_jsonable(value)
-
-
-def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
-    return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework use")
-
-
-def reject_reserved_tool_parameters(tool_name: str, schema: dict[str, Any]) -> None:
-    """Refuse an author-declared JSON argument schema that declares a parameter the framework reserves."""
-    declared: set[str] = set()
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        declared.update(properties)
-    required = schema.get("required")
-    if isinstance(required, list):
-        declared.update(name for name in required if isinstance(name, str))
-    reserved = sorted(declared & RESERVED_TOOL_EXECUTION_PARAM_NAMES)
-    if reserved:
-        raise _reserved_param_error(tool_name, reserved[0])
 
 
 def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
@@ -1314,13 +1323,6 @@ class Tool(Executable):
     ) -> Any:
         """Execute the tool's JavaScript module in the SugarBun sandbox."""
         outer_start = time.monotonic()
-        from framework.tools.sandbox.host_bridge import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.sandbox.host_bridge
-            SandboxHostBridge,
-        )
-        from framework.tools.sandbox.sugarbun_executor import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.sandbox.sugarbun_executor
-            execute_sugarbun_export,
-            sugarbun_source_name_for_tool,
-        )
 
         configuration = self.runtime_configuration
         export_name = configuration.get("export_name")
@@ -1459,6 +1461,15 @@ class Tool(Executable):
             return typed_call_arguments(validated_args, self.args_schema)
         return dict(validated_args)
 
+    async def _bind_connections(self, runtime: ToolRuntimeContext) -> "ToolConnections":
+        from framework.connections.runtime import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
+            bind_tool_connections,
+        )
+
+        return await bind_tool_connections(
+            tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
+        )
+
     async def _execute_function_directly(
         self,
         validated_args: dict[str, Any],
@@ -1472,13 +1483,7 @@ class Tool(Executable):
         # reports as the call's inputs on failure, so the runtime is injected only into the call's own copy.
         call_args = self._declared_call_arguments(validated_args)
         if self.connection_requirements:
-            from framework.connections.runtime import (  # noqa: PLC0415  # LAYER-1: cycle via framework.connections.runtime
-                bind_tool_connections,
-            )
-
-            connections = await bind_tool_connections(
-                tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
-            )
+            connections = await self._bind_connections(runtime)
             call_args[cast(str, self._runtime_param_name)] = replace(runtime, connections=connections)
             if inspect.isasyncgenfunction(func):
                 return _closing_connections(func(**call_args), connections)
@@ -1656,16 +1661,9 @@ class Tool(Executable):
                 effective_config = None
         if approval_required and not (effective_config and effective_config.enabled):
             effective_config = (self.approval_config or ApprovalConfig()).model_copy(update={"enabled": True})
-        from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-            current_job_claim,
-        )
 
-        claim = current_job_claim()
+        claim = job_claim.current_job_claim()
         if claim is not None and claim.approval_wait_id and claim.approval_wait_call_id == context.call_id:
-            from framework.services.approval_dispatch_waits import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.approval_dispatch_waits
-                approval_policy_for_dispatch,
-            )
-
             effective_config = await approval_policy_for_dispatch(claim.job_id, claim.approval_wait_id, context.call_id)
         if not (effective_config and effective_config.enabled):
             return
@@ -1674,9 +1672,6 @@ class Tool(Executable):
         shown_locked = shown_locked_arguments(locked)
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
-            from framework.citations.egress import (  # noqa: PLC0415  # LAYER-1: cycle via framework.citations.egress
-                expand_citation_arguments,
-            )
 
             # Approver edits are user-authored, not model-admitted evidence.
             expand_citation_arguments(modified_arguments, None)
@@ -1918,9 +1913,6 @@ class Tool(Executable):
         serializer would turn them into strings, and a result that breaks its declared dataset
         contract fails the call instead of reaching the cache, the model or a view.
         """
-        from framework.tools.result_summarizers import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.result_summarizers
-            dataset_declaration,
-        )
 
         declaration = dataset_declaration(self.name)
         if declaration is not None:
@@ -1992,10 +1984,6 @@ class Tool(Executable):
                     yield event
         except ToolError as exc:
             if isinstance(runtime, ToolRuntimeContext):
-                from framework.integrations.failure_actions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.failure_actions
-                    best_effort_integration_action,
-                )
-
                 action = await best_effort_integration_action(exc, runtime=runtime)
                 if action is not None:
                     exc.details["integration_action"] = action
@@ -2054,10 +2042,6 @@ class Tool(Executable):
 
         prepare_phase = None
         eval_environment = runtime.client.eval_environment
-        from framework.agent_lab.tool_behavior import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agent_lab.tool_behavior
-            recorded_tool_replay_active,
-            take_recorded_tool_call,
-        )
 
         if recorded_tool_replay_active():
             context.recorded_tool_call = take_recorded_tool_call(
@@ -2156,13 +2140,7 @@ class Tool(Executable):
                     or self.operation != "read"
                     or (configured_approval is not None and configured_approval.enabled)
                 ):
-                    from framework.connections.runtime import (  # noqa: PLC0415  # LAYER-1: cycle via framework.connections.runtime
-                        bind_tool_connections,
-                    )
-
-                    connections = await bind_tool_connections(
-                        tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
-                    )
+                    connections = await self._bind_connections(runtime)
                     await connections.aclose()
 
             # Writes and egress after untrusted content wait for the user (see execution_safety).
@@ -2244,18 +2222,12 @@ class Tool(Executable):
                             # Code-defined Tool IDs are process-local. A resumed approval
                             # instead proves its actual current dispatch claim; the checks
                             # below still bind the name, actor, call, arguments and evidence.
-                            from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-                                current_job_claim,
-                            )
-                            from framework.services.approval_dispatch_waits import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.approval_dispatch_waits
-                                dispatch_wait_is_active,
-                            )
 
-                            claim = current_job_claim()
+                            claim = job_claim.current_job_claim()
                             tool_identity_matches = (
                                 claim is not None
                                 and claim.approval_wait_id == approved_request.id
-                                and await dispatch_wait_is_active(approved_request, claim=claim)
+                                and await dispatch_wait_queries.dispatch_wait_is_active(approved_request, claim=claim)
                             )
                         if (
                             approved_request is None
@@ -2355,10 +2327,6 @@ class Tool(Executable):
                 yield execute_end
             raise
         if not is_eval_environment_mock and self.connection_requirements:
-            from framework.integrations.failure_actions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.failure_actions
-                clear_integration_transport_failures,
-            )
-
             await clear_integration_transport_failures(
                 user_id=runtime.identity.user_id,
                 agent_id=runtime.identity.agent_id,

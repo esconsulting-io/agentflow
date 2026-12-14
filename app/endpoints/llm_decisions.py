@@ -10,7 +10,7 @@ from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.batch import job_store
+from framework.batch import job_cancellation
 from framework.cancellation import cancel_call
 from framework.context.tool_context import current_auth_principal
 from framework.decisions.jobs import (
@@ -74,7 +74,7 @@ async def cancel_decisions(job_id: UUID, request: Request, current_user: Princip
         operation = await decision_status(str(job_id), principal)
         if operation.status in {"queued", "processing"}:
             await cancel_call(f"batch_{job_id}", tenant=principal.tenant_name, user_id=principal.user_id)
-            await job_store.mark_cancelled(str(job_id), "Decision operation cancelled by its owner")
+            await job_cancellation.mark_cancelled(str(job_id), "Decision operation cancelled by its owner")
         return await decision_status(str(job_id), principal)
     except LookupError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc

@@ -9,7 +9,7 @@ from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 from framework.prompts.builder import PromptBuilder
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.utils.tool_defaults import code_tools_for_agent
 

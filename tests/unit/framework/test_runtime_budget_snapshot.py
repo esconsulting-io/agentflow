@@ -5,7 +5,7 @@ import pytest
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.identity.principal import canonical_principal_id
+from framework.utils.principal_ref import canonical_principal_id
 
 
 def test_queued_job_requires_a_valid_budget_snapshot() -> None:

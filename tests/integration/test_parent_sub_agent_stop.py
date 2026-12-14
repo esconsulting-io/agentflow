@@ -11,7 +11,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import job_cancellation, job_store
 from framework.cancellation import _cancel_key, cancelled_outcome, deregister_call, register_call
 from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -121,7 +121,7 @@ async def test_nonchat_background_cancellation_queues_no_subtree_stop(completion
         ),
     )
     try:
-        assert await job_store.mark_cancelled(job_id) is True
+        assert await job_cancellation.mark_cancelled(job_id) is True
         async with get_async_session() as session:
             queued = await session.scalar(
                 sa.text(

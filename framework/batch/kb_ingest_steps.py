@@ -6,7 +6,8 @@ import json
 from typing import Any
 import uuid
 
-from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership, PendingJobItem, run_with_processing_lease
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
+from framework.batch.job_store import PendingJobItem, run_with_processing_lease
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import (

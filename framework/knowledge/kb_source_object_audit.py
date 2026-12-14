@@ -10,7 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from framework.knowledge.kb_source_objects import (
+from framework.knowledge.source_keys import (
     InvalidKBSourceObjectKeyError,
     validate_kb_source_object_key,
 )

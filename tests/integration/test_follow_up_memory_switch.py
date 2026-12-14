@@ -16,12 +16,13 @@ from framework.artifacts.follow_up import trigger_artifact_action_follow_up
 from framework.batch import job_store
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
+from framework.models.settings_patch import SettingsPatch
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services import background_follow_up_jobs
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.outbox_service import enqueue_outbox
-from framework.services.settings_service import SettingsPatch, SettingsService
-from framework.tools.registry import tool_registry
+from framework.services.settings_service import SettingsService
+from framework.tools.tenant_registry import tenant_tools
 from tests.integration.test_background_completion_follow_up_recovery import (
     poll_then_crash,
     recover_dead_claim,
@@ -33,7 +34,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def _assign_recall_memory(agent_id: str) -> None:
     db = await get_database()
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='recall_memory'"))
     if tool_id is None:

@@ -18,17 +18,13 @@ from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.context.service_tier import clear_tenant_service_tier
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
-from framework.identity.principal import (
-    AuthenticatedPrincipal,
-    DelegatedActor,
-    PrincipalKind,
-    PrincipalRef,
-    parse_canonical_principal_id,
-)
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import MemoryPolicy
+from framework.tenant_scope import CURRENT_TENANT
+from framework.utils.principal_ref import PrincipalKind, PrincipalRef, parse_canonical_principal_id
 from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
@@ -686,10 +682,6 @@ def _clear_request_scoped_state() -> None:
 
 def clear_context() -> None:
     """Reset every context variable, including the DB-routing tenant and the tenant service tier."""
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.connection
-        set_current_tenant,
-    )
-
     current_bearer_token.set(None)
     current_auth_principal.set(None)
     current_tenant_id.set(None)
@@ -697,7 +689,7 @@ def clear_context() -> None:
     current_is_tenant_admin.set(False)
     current_interactive_client.set(False)
     _clear_request_scoped_state()
-    set_current_tenant(None)
+    CURRENT_TENANT.set(None)
     clear_tenant_service_tier()
 
 

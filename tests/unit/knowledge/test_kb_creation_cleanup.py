@@ -6,7 +6,8 @@ import boto3
 from botocore.stub import Stubber
 import pytest
 
-from framework.services.s3_service import S3PurgeIncomplete, S3Service
+from framework.knowledge.storage_errors import S3PurgeIncomplete
+from framework.services.s3_service import S3Service
 
 KB_ID = str(UUID("11111111-1111-1111-1111-111111111111"))
 

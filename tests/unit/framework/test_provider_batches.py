@@ -15,7 +15,15 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch import job_store, processor, provider_batch_pricing, provider_batches, webhooks
+from framework.batch import (
+    job_claim,
+    job_recovery,
+    job_store,
+    processor,
+    provider_batch_pricing,
+    provider_batches,
+    webhooks,
+)
 from framework.batch.job_store import PendingJobItem
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -34,8 +42,8 @@ from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRate
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import tenant_context
-from framework.identity.principal import PrincipalRef
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 
@@ -1838,7 +1846,7 @@ async def test_provider_poll_lease_loss_cancels_in_flight_remote_poll(monkeypatc
             work_cancelled.set()
 
     monkeypatch.setattr(job_store, "refresh_provider_poll_lease", AsyncMock(return_value=None))
-    with pytest.raises(job_store.BatchJobClaimLost, match="Provider poll claim lost"):
+    with pytest.raises(job_claim.BatchJobClaimLost, match="Provider poll claim lost"):
         await job_store.run_with_provider_poll_lease(_blocked_work(), ownership, interval_seconds=0.001)
 
     assert work_started.is_set()
@@ -2911,9 +2919,9 @@ async def test_provider_item_result_validation_rejects_duplicate_indexes() -> No
 
 
 async def test_job_store_json_column_decoder_preserves_jsonb_scalar_strings() -> None:
-    assert job_store._decode_json_column("plain summary") == "plain summary"
-    assert job_store._decode_json_column('{"score": 0.8}') == {"score": 0.8}
-    assert job_store._decode_json_column('["renewal", "risk"]') == ["renewal", "risk"]
+    assert job_recovery._decode_json_column("plain summary") == "plain summary"
+    assert job_recovery._decode_json_column('{"score": 0.8}') == {"score": 0.8}
+    assert job_recovery._decode_json_column('["renewal", "risk"]') == ["renewal", "risk"]
 
 
 _POLL_PAYLOAD = {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"}

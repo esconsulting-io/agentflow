@@ -23,7 +23,6 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
     SlackUserLink,
 )
-from framework.identity.principal import parse_canonical_principal_id
 from framework.llm.http_client import fetch_jwks
 from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
 from framework.security.jwks import AsyncJwksCache
@@ -37,6 +36,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
+from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:

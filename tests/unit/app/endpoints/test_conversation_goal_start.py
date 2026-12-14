@@ -223,7 +223,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     record_failure = AsyncMock(return_value=snapshot)
     overview = AsyncMock()
     monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
-    monkeypatch.setattr("app.endpoints.internal_evals.require_goal_seed_environment", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.eval_environment.require_goal_seed_environment", lambda *_args: None)
     monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,

@@ -30,8 +30,9 @@ from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, PRIVATE_CONTEXT_US
 from framework.exceptions import FrameworkError
 from framework.execution import recording as execution_service
 from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
+from framework.execution.interrupted_join import preserve_interrupted_foreground_join
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution_contract import (
     ExecutionType,
@@ -61,6 +62,7 @@ from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.security.redaction import redact_text, redact_value
 from framework.services import outbox_service
+from framework.services.conversation_service import ConversationService
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.decimal_format import canonical_decimal
@@ -300,9 +302,6 @@ async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
     Returns ``(start, end)``; the run passes ``initial_seq`` inside the block
     and ``seq_block_end=end`` so every seq it emits is one it owns.
     """
-    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
-        ConversationService,
-    )
 
     block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
     start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
@@ -321,9 +320,6 @@ async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: 
     reserve a later block; a context already writing from a later block keeps
     it, because moving back would order its next rows before rows it wrote.
     """
-    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
-        ConversationService,
-    )
 
     if not context.conversation_id:
         raise ValueError("adopt_owned_seq_block requires a conversation_id")
@@ -350,9 +346,6 @@ async def ensure_owned_seq_capacity(context: ExecutionContext) -> None:
     """
     if context.conversation_id is None or context.seq_block_end is None:
         return
-    from framework.services.conversation_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.conversation_service
-        ConversationService,
-    )
 
     reserve = max(1, ConversationService.DEFAULT_SEQ_BLOCK_SIZE // 2)
     if context.seq_block_end - context.seq_counter >= reserve:
@@ -473,9 +466,6 @@ class Executable(ABC):
 
     def _resolve_display_name(self, label: str | None) -> str:
         if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
-            # The agents package imports Executable, so load its resolver only
-            # after module initialization to avoid an import cycle.
-
             return resolve_tool_display_name(name=self.name, decorator_label=label)
         return label or self.name
 
@@ -1042,9 +1032,6 @@ class Executable(ABC):
     @staticmethod
     async def _preserve_interrupted_join(context: ExecutionContext, state: RunState) -> bool:
         """Park a cancelled foreground join that can resume instead of cancelling it."""
-        from framework.services.foreground_continuations import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.foreground_continuations
-            preserve_interrupted_foreground_join,
-        )
 
         if await preserve_interrupted_foreground_join(context):
             state.success = False

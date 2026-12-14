@@ -12,27 +12,38 @@ from framework.brand_values import has_brand_value
 from framework.database.connection import (
     get_current_tenant,
     get_database,
-    require_matching_tenant_identity,
     set_current_tenant,
 )
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import require_brand_capability
+from framework.first_party.brand.overview import BRAND_PROFILE_FIELDS
 from framework.first_party.brand.website import suggest_brand_profile_from_url
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.integrations.tenant_web_search import (
+    _CACHE_MAX_ENTRIES,
+    _CACHE_TTL_SECONDS,
+    _SINGLETON_ID,
+    _cache_key,
+    _web_search_provider_cache,
+)
 from framework.integrations.web_search import validate_web_search_provider
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
+from framework.models.stored_settings import StoredSettings
 from framework.security.redaction import redact_text
 from framework.security.url_safety import assert_url_fetch_allowed
 from framework.services.brand_profile_service import (
-    BRAND_PROFILE_FIELDS,
     get_persisted_brand_profile,
     render_and_persist_brand_skill,
     update_brand_profile,
     validate_brand_rendering,
 )
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.tenant_config_store import BRAND_ASSET_FIELDS, TENANT_CONFIG_ID, get_persisted_brand_assets
+from framework.services.tenant_config_store import (
+    BRAND_ASSET_FIELDS,
+    get_agent_display_name_overrides,
+    get_persisted_brand_assets,
+)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
@@ -41,8 +52,6 @@ from framework.utils.settings_merge import merge_settings_objects
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
-
-_SINGLETON_ID = TENANT_CONFIG_ID
 
 
 async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> JsonObject:
@@ -61,7 +70,6 @@ async def update_tenant_chat_settings(
     settings: JsonObject, *, updated_by: str, replace: bool = False, session: AsyncSession | None = None
 ) -> JsonObject:
     """Serialize shared PATCH/reset operations on the existing tenant singleton."""
-    from framework.services.settings_service import SettingsService
 
     db = await get_database()
     async with write_scope(db, session) as session:
@@ -74,9 +82,9 @@ async def update_tenant_chat_settings(
         merged = (
             settings
             if replace
-            else merge_settings_objects(SettingsService._validate_stored_settings(existing), settings)
+            else merge_settings_objects(StoredSettings.model_validate(existing).to_update_dict(), settings)
         )
-        validated = SettingsService._validate_stored_settings(merged)
+        validated = StoredSettings.model_validate(merged).to_update_dict()
         await session.execute(
             sa_text(
                 "UPDATE tenant_config SET chat_settings = CAST(:settings AS JSONB), "
@@ -87,8 +95,6 @@ async def update_tenant_chat_settings(
     return validated
 
 
-_CACHE_TTL_SECONDS = 60.0
-
 # Both caches are keyed by tenant name, and a single process can be routed
 # traffic for any tenant in the installation, so the key space is only as
 # bounded as the customer list. An unbounded map here retains one entry per
@@ -96,12 +102,8 @@ _CACHE_TTL_SECONDS = 60.0
 # a DB round trip for the least-recently-used tenant instead of unbounded
 # growth; ``None`` is a cached answer in both ("no override configured"), so
 # reads test the ``MISSING`` sentinel rather than truthiness.
-_CACHE_MAX_ENTRIES = 1024
 
 _service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
-    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
-)
-_web_search_provider_cache: TtlLruCache[str, str | None] = TtlLruCache(
     max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
 )
 
@@ -116,20 +118,6 @@ def _validate_agent_display_name_key(value: object) -> str:
 
 def _redacted_error_message(exc: Exception) -> str:
     return redact_text(str(exc), max_chars=512)
-
-
-def _cache_key() -> str:
-    """Resolve the tenant name for cache keying.
-
-    Raises ``RuntimeError`` when no tenant is set — the same behaviour as
-    :func:`framework.database.connection.get_database`. Callers should
-    only hit the budget path inside an authenticated request where the
-    tenant ContextVar is populated.
-    """
-    tenant = get_current_tenant()
-    if not tenant:
-        raise RuntimeError("Tenant ContextVar is not set — cannot resolve tenant_config cache key")
-    return require_matching_tenant_identity(tenant)
 
 
 def invalidate_tenant_cache(tenant: str | None = None) -> None:
@@ -163,27 +151,6 @@ async def get_tenant_service_tier(*, session: AsyncSession | None = None) -> Ser
     value = validate_service_tier(result[0]) if result is not None else None
     if session is None:
         _service_tier_cache.set(tenant, value)
-    return value
-
-
-async def get_tenant_web_search_provider(*, session: AsyncSession | None = None) -> str | None:
-    """Return the tenant's selected web search provider, or ``None`` when unset."""
-    tenant = _cache_key()
-    # A joined read sees the caller's uncommitted writes, so it neither serves nor fills the shared cache.
-    cached = _web_search_provider_cache.get(tenant) if session is None else MISSING
-    if cached is not MISSING:
-        return cached
-
-    db = await get_database()
-    async with session_scope(db, session) as read_session:
-        row = await read_session.execute(
-            sa_text("SELECT web_search_provider FROM tenant_config WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        result = row.first()
-    value = validate_web_search_provider(result[0]) if result is not None else None
-    if session is None:
-        _web_search_provider_cache.set(tenant, value)
     return value
 
 
@@ -223,9 +190,6 @@ async def update_brand_assets(
     if not fields:
         return await get_persisted_brand_assets()
 
-    # Lazy import to avoid a module-load cycle: url_safety pulls in aiohttp,
-    # which cascades into a heavyweight subgraph that doesn't belong on the
-    # config-service hot path.
     validated: dict[str, str | None] = {}
     for column, value in fields.items():
         if value is None or value == "":
@@ -415,34 +379,6 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
             "filled_asset_fields": sorted(asset_fields) if asset_written else [],
         },
     )
-
-
-async def get_agent_display_name_overrides(*, session=None) -> dict[str, str]:
-    """Return the full ``{agent_name: display_name}`` override map for this tenant.
-
-    Reads ``tenant_config.agent_display_names`` (JSONB, never NULL — the
-    migration defaults to ``'{}'``). Empty map means "no overrides, use
-    decorator labels everywhere".
-
-    Returns a fresh ``dict`` per call; callers may mutate the result
-    without affecting other readers. Bypasses the monthly-budget cache
-    since this column has different write semantics (one tenant write
-    affects many agent displays).
-    """
-    db = await get_database()
-
-    async with session_scope(db, session) as scoped_session:
-        result = await scoped_session.execute(
-            sa_text("SELECT agent_display_names FROM tenant_config WHERE id = CAST(:id AS UUID)"),
-            {"id": _SINGLETON_ID},
-        )
-        row = result.first()
-    if row is None or row[0] is None:
-        return {}
-    raw = row[0]
-    if not isinstance(raw, dict):
-        return {}
-    return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
 async def set_agent_display_name_override(

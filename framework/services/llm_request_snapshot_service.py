@@ -76,7 +76,8 @@ from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, insert as pg_insert
 from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, settings
 from framework.agents import history_rebuilder
 from framework.artifacts.json_contract import canonical_json_bytes
-from framework.batch.job_store import current_job_claim
+from framework.batch.job_claim import current_job_claim
+from framework.context.turn_input import replay_turn_content
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMRequestBlob
@@ -86,7 +87,6 @@ from framework.llm.provider_request import provider_request_snapshot, scrubbed_p
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.prompts.context_aggregation import replay_turn_content
 from framework.security.redaction import exception_log_data, redact_value
 from framework.services.llm_parameter_receipts import record_parameters, retain_parameters
 from framework.services.outbox_service import enqueue_outbox, schedule_outbox_apply

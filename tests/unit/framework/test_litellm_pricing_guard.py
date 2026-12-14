@@ -793,7 +793,7 @@ async def test_create_response_checks_pricing_for_pre_resolved_model(fake_tenant
 async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_model(fake_tenant_llm):
     from framework.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
     model = "bedrock/amazon.nova-pro-v1:0"
     svc = LiteLLMService.__new__(LiteLLMService)

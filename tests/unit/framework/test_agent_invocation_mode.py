@@ -5,7 +5,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 _DIRECT_MARKER = '<agent_invocation mode="direct">'

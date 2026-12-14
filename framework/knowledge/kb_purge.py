@@ -9,9 +9,8 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
     defer_processing_job,

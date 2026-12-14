@@ -16,7 +16,8 @@ from framework.memory import memory_service
 from framework.memory.auto_recall import auto_recall_archival_memory
 from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
 from framework.memory.memory_service import format_memory_timestamp
-from framework.memory.reembed_job import MEMORY_REEMBED_OPERATION, queue_memory_reembed_if_needed
+from framework.memory.reembed_job import queue_memory_reembed_if_needed
+from framework.memory.reembed_queue import MEMORY_REEMBED_OPERATION
 from framework.models.executable import EventType
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.user_memory import render_user_memory

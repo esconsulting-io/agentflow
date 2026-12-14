@@ -1,6 +1,6 @@
 """Retired budget workers must stay out of the schedule."""
 
-from framework.workers import scheduled_job_handlers as handlers
+from framework.workers import scheduled_job_catalog, scheduled_job_handlers as handlers
 
 RETIRED_JOB_TYPES = frozenset(
     {
@@ -18,7 +18,7 @@ def test_no_budget_job_is_scheduled_or_registered() -> None:
 
     from framework.workers import scheduled_job_worker
 
-    seeded = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
+    seeded = {spec["job_type"] for spec in scheduled_job_catalog.get_scheduled_job_specs()}
     assert seeded & RETIRED_JOB_TYPES == set()
 
     scheduled_job_worker.job_handlers.clear()

@@ -11,13 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework.batch.job_claim import BatchJobClaimLost, job_claim_scope
 from framework.batch.job_store import (
-    BatchJobClaimLost,
     JobMetadata,
     claim_job_in_session,
     create_job_in_session,
     defer_processing_job,
-    job_claim_scope,
     mark_completed_in_session,
     run_with_processing_lease,
     save_results_in_session,
@@ -25,12 +24,9 @@ from framework.batch.job_store import (
 from framework.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
-from framework.knowledge.kb_source_objects import (
-    KBSourceObjectIntegrityError,
-    read_kb_source_object,
-    validate_kb_source_object_key,
-)
+from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError, read_kb_source_object
 from framework.knowledge.source_files import ExactDocumentId
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.source_text import SourceTextReference, validate_source_text
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger

@@ -13,7 +13,7 @@ from framework.execution_contract import ExecutionType
 from framework.models.system_prompt_provenance import prompt_sha256
 from framework.prompts import PromptBuilder
 from framework.prompts.block_registry import prompt_block_registry, static_block
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 

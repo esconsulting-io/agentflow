@@ -55,7 +55,7 @@ class BaseKnowledgeSource(ABC):
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ) -> None:
-        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1: framework.knowledge.base is on the parser-worker import path; a module-level chunking import loads the database/services stack (378 -> 1848 modules) in every worker
+        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
             DocumentSplitter,
         )
 
@@ -149,7 +149,7 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1: framework.knowledge.base is on the parser-worker import path; a module-level enrichment import loads the LLM/services stack (378 -> 2450 modules) in every worker
+        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
             EnrichmentProcessor,
         )
 

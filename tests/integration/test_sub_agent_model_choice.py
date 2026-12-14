@@ -26,6 +26,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import rebuild
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_job
@@ -47,7 +48,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.tools.argument_locks import (
     ModelArgumentUnavailableError,
     chat_model_choices,

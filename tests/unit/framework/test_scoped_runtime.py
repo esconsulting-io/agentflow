@@ -453,7 +453,7 @@ def test_configuration_decisions_project_effective_documents_into_runtime_consum
         resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in decisions],
     )
 
-    from framework.services.brand_profile_service import apply_runtime_brand_profile
+    from framework.first_party.brand.overview import apply_runtime_brand_profile
     from framework.services.tenant_config_store import apply_runtime_brand_assets
 
     assert apply_runtime_brand_profile({"company_name": "Tenant", "overview": "Tenant overview"}, principal) == {
@@ -525,7 +525,7 @@ def test_removed_configuration_decision_resets_to_canonical_tenant_config() -> N
         resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in removed],
     )
 
-    from framework.services.brand_profile_service import apply_runtime_brand_profile
+    from framework.first_party.brand.overview import apply_runtime_brand_profile
 
     assert apply_runtime_brand_profile({"company_name": "Database tenant"}, principal) == {
         "company_name": "Database tenant"

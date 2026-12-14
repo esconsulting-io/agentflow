@@ -12,6 +12,7 @@ from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp import client as mcp_client
 from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration.test_integration_action_completion import card as card
@@ -25,11 +26,10 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
     get_encryption_service.cache_clear()
     server_id = card.entry_id.removeprefix("mcp:")
     try:
-        from framework.tools.registry import tool_registry
         from scripts.sync_system_catalog import register_runtime_catalog_modules
 
         register_runtime_catalog_modules()
-        await tool_registry.sync_system_tools_to_db(card.db)
+        await tenant_tools.sync_system_tools_to_db(card.db)
         server = await McpService.update_server(server_id, auth_type="oauth")
         credential = await McpService.upsert_credential(
             server_id=server.id,

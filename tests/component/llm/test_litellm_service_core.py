@@ -435,7 +435,7 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     monkeypatch.setattr(policy_service, "get_model_policy", AsyncMock(return_value=policy))
     monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: policy_service)
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.resolve_provider_model_access",
+        "framework.services.tenant_llm_service.resolve_provider_model_access",
         AsyncMock(return_value={replacement_model: ProviderModelAccess(accessible=True)}),
     )
     monkeypatch.setitem(ServiceRegistry.all(), "batch_service", BatchLLMService(service))

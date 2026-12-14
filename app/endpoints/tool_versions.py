@@ -20,7 +20,7 @@ from framework.database.definition_versions import (
 )
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.services.tool_service import ToolData
+from framework.models.tool_data import ToolData
 from framework.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
 
 if TYPE_CHECKING:

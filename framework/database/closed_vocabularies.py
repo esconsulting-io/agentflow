@@ -19,7 +19,7 @@ BATCH_JOB_STATUS_VALUES: tuple[str, ...] = (
 )
 BATCH_JOB_ITEM_STATUS_VALUES: tuple[str, ...] = ("pending", "processing", "completed", "failed", "cancelled")
 SCHEDULED_JOB_EXECUTION_STATUS_VALUES: tuple[str, ...] = ("queued", "running", "completed", "failed")
-# Who a usage row is charged to: the canonical principal kind (framework.identity.principal.PrincipalKind).
+# Who a usage row is charged to: the canonical principal kind (framework.utils.principal_ref.PrincipalKind).
 USAGE_PRINCIPAL_TYPE_VALUES: tuple[str, ...] = ("human", "service", "system")
 # The scoped resource registry (framework.plugins.registry.SCOPED_RESOURCE_STRATEGIES), canonical snake_case.
 SCOPED_RESOURCE_TYPE_VALUES: tuple[str, ...] = (

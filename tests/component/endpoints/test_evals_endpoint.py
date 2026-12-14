@@ -29,7 +29,6 @@ from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
-from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import (
     get_default_enabled_model_ids,
     get_model_spec,
@@ -47,6 +46,7 @@ from framework.services.evaluation_run_service import (
 )
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from framework.tenant_model_policy import TenantModelPolicy
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

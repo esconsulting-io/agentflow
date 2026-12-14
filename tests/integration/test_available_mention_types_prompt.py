@@ -8,7 +8,8 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
 import framework.prompts  # noqa: F401 - discover the production builders
-from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.errors import SkipPromptBlockCache
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from framework.context.system_context import wrap_system_reminders, wrap_turn_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
@@ -14,14 +15,13 @@ from framework.prompts.block_registry import (
     wrap_prompt_block,
 )
 from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
     prompt_block_available,
 )
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
+from framework.utils.prompt_errors import PromptBlockContractError
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition

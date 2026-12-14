@@ -15,7 +15,7 @@ from framework.artifacts.attachment_formats import (
     exportable_artifact_types,
 )
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_charts import html_canvas_export_source
+from framework.artifacts.html_chart_export import html_canvas_export_source
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.attachments.saved_file import SavedFileResult
@@ -362,7 +362,9 @@ def render_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) 
         return buf.getvalue().encode("utf-8"), f"{title_slug}.csv", _CSV_CONTENT_TYPE
 
     if fmt == "xlsx":
-        from openpyxl import Workbook  # noqa: PLC0415  # LAYER-1: openpyxl loads only when an xlsx export runs
+        from openpyxl import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: openpyxl loads only when an xlsx export runs
+            Workbook,
+        )
 
         wb = Workbook()
         ws = wb.active

@@ -34,14 +34,9 @@ import sqlalchemy as sa
 
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_store import (
-    JobMetadata,
-    create_job,
-    get_results,
-    get_status,
-    is_terminal_async_job_status,
-    sub_agent_async_job_id,
-)
+from framework.agents.standalone_writer import standalone_conversation_writer
+from framework.batch.job_identity import sub_agent_async_job_id
+from framework.batch.job_store import JobMetadata, create_job, get_results, get_status, is_terminal_async_job_status
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority
@@ -55,7 +50,7 @@ from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.registry import tool_registry

@@ -14,15 +14,15 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import lock_processing_claim_in_session
+from framework.batch.job_claim import lock_processing_claim_in_session
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import KBSourceFileModel
-from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.security.redaction import redact_text
 from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
-    from framework.batch.job_store import BatchJobOwnership
+    from framework.batch.job_claim import BatchJobOwnership
 
 SourceFileState = Literal["uploaded", "queued", "processing", "indexed", "empty", "failed", "removed"]
 

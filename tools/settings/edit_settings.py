@@ -49,11 +49,11 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import RequiredApproval
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
+from framework.models.settings_patch import SettingsPatch
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.configuration import validate_prompt_block_ids
 from framework.security.redaction import redact_text
 from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -67,10 +67,11 @@ from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
-from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
+from framework.services.settings_service import SettingsDocument, get_settings_service
 from framework.tools.clean_validation import AppliesWhen
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 

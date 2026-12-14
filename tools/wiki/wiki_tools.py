@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.citations.handles import WikiCitation
 from framework.citations.read_pages import cited_read_page
+from framework.citations.wiki import wiki_citation_locator
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
@@ -41,7 +42,6 @@ from framework.wiki import (
     validate_wiki_expected_updated_at,
     validate_wiki_search_limit,
 )
-from framework.wiki.citation import wiki_citation_locator
 from framework.wiki.history_service import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.wiki.wiki_service import wiki_version_token
 

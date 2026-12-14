@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.endpoints import scheduled_jobs
 from app.endpoints.principal_guards import MACHINE_SCHEDULED_JOBS_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.identity.principal import PrincipalRef
+from framework.utils.principal_ref import PrincipalRef
 from framework.workers.scheduled_job_service import UnknownScheduledJobTypeError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

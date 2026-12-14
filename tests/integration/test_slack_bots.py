@@ -687,7 +687,8 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     from config.settings import settings
     from framework.slack import http_dispatcher
     from framework.slack.commands import SlackCommand
-    from framework.slack.jobs import SlackTurnJob, process_slack_turn_job, queue_slack_turn
+    from framework.slack.jobs import process_slack_turn_job
+    from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     monkeypatch.setattr(settings, "AUTH0_ISSUER", "https://tenant.auth0.test")

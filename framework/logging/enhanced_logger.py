@@ -332,7 +332,7 @@ class DatadogHandler(logging.Handler):
     def _count_dropped(count: int, *, reason: str) -> None:
         # A logging handler cannot report its own delivery failures through the logger.
         with contextlib.suppress(Exception):
-            from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1: cycle via framework.observability.metrics
+            from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1[optional-telemetry]: only a dropped Datadog batch needs the metrics client and its tenant and budget context
                 MetricsClient,
             )
 

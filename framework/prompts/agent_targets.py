@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from typing import Any
 
+from framework.agents.implementations import AgentImplementations
 from framework.execution_contract import ExecutionType
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.validation import validate_unique_string_list
 
-UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES = frozenset({"all_agents", "all_sub_agents", "root_agent"})
 PROMPT_BLOCK_ROLE_VALUES = frozenset({ExecutionType.AGENT.value, ExecutionType.SUB_AGENT.value})
 
 
@@ -60,12 +59,9 @@ def prompt_block_targets_runtime_agent(
     if getattr(reg, "block_type", None) == "dynamic":
         if not getattr(reg, "configurable", False):
             return False
-        from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
-            AgentFactory,
-        )
 
-        AgentFactory.ensure_implementations_registered()
-        return not AgentFactory.is_registered(agent_name)
+        AgentImplementations.ensure_implementations_registered()
+        return not AgentImplementations.is_registered(agent_name)
 
     if not roles:
         return False
@@ -76,48 +72,6 @@ def prompt_block_targets_runtime_agent(
             f"role is required to evaluate role-targeted prompt block {getattr(reg, 'name', '<unknown>')!r}"
         )
     return validated_role in roles
-
-
-def validate_prompt_block_agents(
-    agents: Any,
-    *,
-    known_agent_names: Collection[str] | None = None,
-    allow_empty: bool = False,
-) -> list[str]:
-    """Validate exact ``agents`` values for prompt block targeting.
-
-    Code-managed prompt registrations use ``None`` to mean all agents and
-    reject ``[]`` as ambiguous. DB prompt-block rows persist all-agent
-    targeting as ``[]``; those call sites must opt in with ``allow_empty``.
-    """
-    if agents is None:
-        return []
-    if agents == []:
-        if allow_empty:
-            return []
-        raise PromptBlockContractError("prompt block ``agents=[]`` is ambiguous; omit agents to target all agents")
-    if isinstance(agents, str):
-        raise PromptBlockContractError(
-            "prompt block ``agents`` must be list[str] | None; got str. "
-            "Wrap single-agent values in a list, e.g. agents=['MainAgent']."
-        )
-    if not isinstance(agents, list):
-        raise PromptBlockContractError("prompt block ``agents`` must be list[str] | None")
-
-    validated = validate_unique_string_list(
-        agents, list_label="prompt block agents", item_label="agent name", error=PromptBlockContractError
-    )
-    aliases = [agent_name for agent_name in validated if agent_name in UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES]
-    if aliases:
-        raise PromptBlockContractError(
-            f"prompt block agent alias {aliases[0]!r} is not supported; "
-            "list exact agent names or omit agents to target all agents"
-        )
-    if known_agent_names is not None:
-        unknown = [agent_name for agent_name in validated if agent_name not in known_agent_names]
-        if unknown:
-            raise PromptBlockContractError(f"unknown agent name {unknown[0]!r}")
-    return validated
 
 
 def validate_prompt_block_roles(

@@ -26,8 +26,9 @@ from framework.database.connection import get_current_tenant
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import probes
-from framework.integrations.availability import IntegrationAvailability
-from framework.integrations.custom_api_service import CustomApiIntegrationRecord, get_custom_api_integration_service
+from framework.integrations.availability_types import IntegrationAvailability
+from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
+from framework.integrations.custom_api_service import get_custom_api_integration_service
 from framework.integrations.manifests import (
     INTEGRATION_MANIFESTS,
     INTEGRATION_SPECS,

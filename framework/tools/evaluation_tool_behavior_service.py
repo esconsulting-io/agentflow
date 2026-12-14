@@ -10,12 +10,12 @@ from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import ToolModel
 from framework.evals.tool_behavior import EvaluationToolMock, validate_tool_mock
 from framework.security.redaction import redact_text
-from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 
 
 async def available_mock_tools(*, session: AsyncSession | None = None) -> list[Tool]:
-    tools = await tool_registry.list_tenant_tools()
+    tools = await tenant_tools.list_tenant_tools()
     async with tenant_session_scope(session) as read_session:
         active_ids = {
             str(value)
@@ -34,7 +34,7 @@ async def available_mock_tool_page(
     The tools table is paged in SQL (byte order, matching the cursor); a row whose tool is not registered in this
     tenant is skipped and the next chunk read, so a page reads ``limit + 1`` rows per chunk, not the whole catalog.
     """
-    registered = {str(tool.id): tool for tool in await tool_registry.list_tenant_tools()}
+    registered = {str(tool.id): tool for tool in await tenant_tools.list_tenant_tools()}
     name = ToolModel.name.collate("C")
     tool_id = cast(ToolModel.id, String).collate("C")
     page: list[Tool] = []

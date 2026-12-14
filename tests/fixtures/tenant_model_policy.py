@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context import tool_context
-from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import get_model_provider
 from framework.llm.providers import bedrock_identity
+from framework.services import tenant_llm_service
 from framework.services.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
 from framework.services.tenant_llm_service import TenantLLMService
 from framework.tenant_model_policy import TenantModelPolicy
@@ -69,9 +69,9 @@ def use_tenant_model_policy(
     get_policy = AsyncMock(return_value=policy)
     monkeypatch.setattr(TenantLLMService, "get_model_policy", get_policy)
     monkeypatch.setattr(
-        provider_model_access,
+        tenant_llm_service,
         "resolve_provider_model_access",
-        _no_cached_provider_verdicts(provider_model_access.resolve_provider_model_access),
+        _no_cached_provider_verdicts(tenant_llm_service.resolve_provider_model_access),
     )
     return get_policy
 

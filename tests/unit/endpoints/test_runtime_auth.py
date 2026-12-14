@@ -28,7 +28,6 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.extensions import register_budget_primary_context_provider
-from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -47,6 +46,7 @@ from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture
 
 

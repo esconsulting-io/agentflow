@@ -44,6 +44,7 @@ from app.endpoints.tools import (
     _load_summaries as load_tool_summaries,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, security
+from framework.context.system_context import PromptPart
 from framework.context.tool_context import get_runtime_resources
 from framework.database.connection import get_database
 from framework.database.session import DbRow
@@ -56,7 +57,6 @@ from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import PromptBlockCatalogItem
-from framework.prompts.system_context import PromptPart
 from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.tenant_llm_service import get_available_chat_model_ids, resolved_agent_llm_config
 from framework.tenant_model_policy import TenantModelPolicy

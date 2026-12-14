@@ -10,27 +10,18 @@ from typing import Any
 from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, Conversation
 from framework.execution_contract import (
-    TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
-    TERMINAL_OUTCOMES,
 )
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.prompts.system_context import data_provenance_disclosure, named_context_block
-from framework.security.redaction import redact_value
 from framework.services import outbox_service
-from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_trimmed_str
-
-logger = get_logger()
-
-BACKGROUND_FOLLOW_UP_OPERATION = "background_completion_follow_up"
 
 
 def background_follow_up_seed_part_id(job_id: str) -> str:
@@ -39,38 +30,6 @@ def background_follow_up_seed_part_id(job_id: str) -> str:
 
 def background_follow_up_call_id(job_id: str) -> str:
     return f"agent_bg_follow_up_{require_trimmed_str(job_id, 'job_id')}"
-
-
-def background_result_output_data(result: Any) -> dict[str, Any] | None:
-    return tool_result_to_storage(result)
-
-
-def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
-    """Lift a contract terminal outcome from a background result body into part metadata.
-
-    Result bodies are tool-controlled, so a non-contract ``terminal_outcome``
-    value is ignored rather than raised: the event/part metadata channel is the
-    validated contract surface, and a stray key in a tool's own payload must
-    not strand job finalization or stale-job recovery.
-    """
-    metadata = tool_result_storage_metadata(result)
-    if not isinstance(result, dict):
-        return metadata or None
-    raw_terminal_outcome = result.get("terminal_outcome")
-    if raw_terminal_outcome is None:
-        return metadata or None
-    if not isinstance(raw_terminal_outcome, str) or raw_terminal_outcome not in TERMINAL_OUTCOMES:
-        logger.warning(
-            "Ignoring non-contract terminal_outcome in background result body",
-            data={"terminal_outcome": redact_value(raw_terminal_outcome)},
-            event="background_job.terminal_outcome_ignored",
-        )
-        return metadata or None
-    return {
-        **metadata,
-        "terminal_outcome": raw_terminal_outcome,
-        **{key: result[key] for key in TERMINAL_DETAIL_KEYS if key in result},
-    }
 
 
 def build_background_completion_follow_up_payload(

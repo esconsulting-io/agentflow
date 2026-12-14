@@ -15,12 +15,12 @@ from framework.llm.providers.bedrock_access import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.services.tenant_llm_service import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_REGION_KEY,
     SUPPORTED_EMBEDDING_MODEL_IDS,
-    ResolvedLiteLLMCredentials,
     TenantLLMService,
     _TenantModelPolicyState,
 )
@@ -603,7 +603,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
         return_value=BedrockDiscoveryEvidence((BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID),), 100, 400)
     )
 
-    with patch("framework.llm.provider_model_access.remember_target_model_access") as remember_access:
+    with patch("framework.services.tenant_llm_service.remember_target_model_access") as remember_access:
         accessible = await service.get_bedrock_accessible_model_ids(
             "tenant-a",
             model_ids=[_BEDROCK_PROFILE_ID],

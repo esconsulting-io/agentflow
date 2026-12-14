@@ -25,6 +25,7 @@ from framework.mcp.credentials import (
     McpCredentialRecord,
     headers_for_credential,
 )
+from framework.mcp.runtime_cache import mcp_runtime_cache_key
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope
 from framework.mcp.token_refresh import (
@@ -47,9 +48,10 @@ from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import compact_tool_schema
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
+from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool, reject_reserved_tool_parameters
+from framework.tools.tool import Tool
 
 T = TypeVar("T")
 
@@ -192,16 +194,6 @@ def mcp_request_tool_error(
         is_retryable=False,
         error_type="MCP_EXECUTION_ERROR",
         details=server_details or None,
-    )
-
-
-def mcp_runtime_cache_key(runtime: ToolRuntimeContext, server_id: str):
-    return (
-        runtime.identity.tenant_id,
-        runtime.identity.user_id,
-        runtime.identity.agent_id,
-        runtime.execution.root_call_id or runtime.execution.call_id,
-        server_id,
     )
 
 

@@ -20,9 +20,9 @@ from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     LiteLLMService,
 )
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.usage_helpers import extract_cache_tokens
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 

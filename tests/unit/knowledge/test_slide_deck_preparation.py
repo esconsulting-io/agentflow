@@ -18,8 +18,8 @@ from pptx.util import Inches
 import pytest
 
 from framework.attachments import ingestion
+from framework.context.attached_document import attached_document
 from framework.document_parsing import pdf_render, slide_archive
-from framework.execution.attachments import attached_document
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources import slide_deck
@@ -73,7 +73,7 @@ def write_deck(path: Path, count: int = 2) -> None:
 @pytest.fixture
 def cold_deck(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "framework.knowledge.kb_storage_writes.capture_kb_storage_identity", AsyncMock(return_value=None)
+        "framework.knowledge.sources.slide_deck.capture_kb_storage_identity", AsyncMock(return_value=None)
     )
     path = tmp_path / "source.pptx"
     write_deck(path)

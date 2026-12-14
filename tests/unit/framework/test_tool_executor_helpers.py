@@ -40,7 +40,7 @@ from framework.agents.tool_executor import (
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
-from framework.batch.job_store import async_job_id
+from framework.batch.job_identity import async_job_id
 from framework.context.tool_context import (
     clear_context,
     get_agent_id,

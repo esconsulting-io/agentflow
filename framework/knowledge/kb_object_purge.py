@@ -9,8 +9,8 @@ from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
-    BatchJobClaimLost,
     JobMetadata,
     create_maintenance_job_on_connection,
     defer_processing_job,
@@ -21,8 +21,8 @@ from framework.batch.job_store import (
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
-from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 from framework.logging.enhanced_logger import get_logger
 from framework.services.response_write_fences import fence_active_job_claim_in_session

@@ -23,6 +23,7 @@ from framework.database.migration_models import (
 )
 from framework.services.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
+from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.query_budget import measure_queries
 
@@ -402,7 +403,7 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
     for tool in tools:
         tool_registry.register_tool(tool)
     db = await get_database()
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
             update(ToolModel).where(ToolModel.id.not_in([tool.id for tool in tools])).values(available=False)
@@ -420,7 +421,7 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
         assert [item["tool_name"] for item in first.json()["items"]] == ["cursor_a", "cursor_b"]
         earlier = Tool(name="cursor_0", description="Inserted ahead", func=harmless, auth=None, supports_async=False)
         tool_registry.register_tool(earlier)
-        await tool_registry.sync_system_tools_to_db(db)
+        await tenant_tools.sync_system_tools_to_db(db)
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 update(ToolModel)

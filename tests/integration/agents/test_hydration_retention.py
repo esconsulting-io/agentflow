@@ -39,6 +39,7 @@ from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget import BudgetContext
 from framework.budget.funder_delivery import fence_from_row
+from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
@@ -46,7 +47,6 @@ from framework.llm import litellm_service as llm
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
-from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 
@@ -57,9 +57,10 @@ import framework.tools.builtins.cached_result  # noqa: F401
 import framework.tools.builtins.read_conversation  # noqa: F401
 import framework.tools.builtins.search_current_conversation  # noqa: F401
 import framework.tools.builtins.search_past_conversations  # noqa: F401
-from framework.tools.registry import TenantToolState, tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -342,7 +343,7 @@ def test_system_event_replay_does_not_age_hydration():
     """Durable system-event rows replay as user-role messages. They must not
     count as a user turn, so a sub-agent's own in-flight tool result is not
     evicted just because a compaction/context marker replayed after it."""
-    from framework.prompts.system_context import system_event_block
+    from framework.context.system_context import system_event_block
 
     call_id = "call_sys_event"
     history = [

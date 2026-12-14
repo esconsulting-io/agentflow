@@ -17,12 +17,14 @@ import sqlalchemy as sa
 from app.endpoints import approval as approval_api
 from config import settings
 from framework.agents.agent import Agent
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
 from framework.batch.processor import process_tool_job
 from framework.cancellation import active_calls
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
+from framework.execution import dispatch_wait_queries
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.agent_models import AgentConfig
@@ -34,13 +36,13 @@ from framework.models.approval_models import (
     RequiredApproval,
 )
 from framework.models.executable import ExecutionContext
-from framework.services import approval_dispatch_waits, approval_manager
+from framework.services import approval_manager
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.redis_pool import close_shared_redis
@@ -313,7 +315,7 @@ async def test_a_decision_cannot_commit_after_its_dispatch_loses_authority(monke
         await manager.respond_to_approval(
             request.id, ApprovalStatus.APPROVED, canonical_test_user_id("a-different-approver")
         )
-    observe = approval_dispatch_waits.dispatch_wait_is_active
+    observe = dispatch_wait_queries.dispatch_wait_is_active
 
     async def fail_after_active_read(current, **kwargs):
         active = await observe(current, **kwargs)
@@ -326,7 +328,7 @@ async def test_a_decision_cannot_commit_after_its_dispatch_loses_authority(monke
         return active
 
     with monkeypatch.context() as race:
-        race.setattr(approval_dispatch_waits, "dispatch_wait_is_active", fail_after_active_read)
+        race.setattr(dispatch_wait_queries, "dispatch_wait_is_active", fail_after_active_read)
         assert (
             await manager.respond_to_approval(request.id, ApprovalStatus.APPROVED, principal.user_id)
             == ApprovalDecisionOutcome.REJECTED

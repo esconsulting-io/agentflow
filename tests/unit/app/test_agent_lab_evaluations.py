@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app import agent_lab_promotion as promotion, agent_lab_sessions
+from app import agent_lab_promotion as promotion, agent_lab_sessions, agent_lab_winner
 from app.endpoints import agent_lab_evaluations as improvements
 from app.endpoints.eval_run_again import run_again_configurations
 from app.endpoints.shared import AgentRuntimeOverrides
@@ -446,7 +446,7 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
 
     monkeypatch.setattr(improvements.EvaluationRunService, "get_run", get_run)
     if state in {"fresh_validation", "fresh_selected_sweep"}:
-        validated = await improvements.require_evaluated_lab_winner(
+        validated = await agent_lab_winner.require_evaluated_lab_winner(
             SimpleNamespace(id="lab-session", owner_user_id="owner"),
             "proposal-1",
             proposed,
@@ -465,7 +465,7 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
         )
     elif state == "reasoning_summary":
         # The winner is valid evidence; saving it as an agent refuses the per-call setting.
-        validated = await improvements.require_evaluated_lab_winner(
+        validated = await agent_lab_winner.require_evaluated_lab_winner(
             SimpleNamespace(id="lab-session", owner_user_id="owner"), "proposal-1", proposed
         )
         with pytest.raises(HTTPException) as failure:
@@ -476,7 +476,7 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
         )
     else:
         with pytest.raises(HTTPException) as failure:
-            await improvements.require_evaluated_lab_winner(
+            await agent_lab_winner.require_evaluated_lab_winner(
                 SimpleNamespace(id="lab-session", owner_user_id="owner"), "proposal-1", proposed
             )
         assert failure.value.status_code == 409
@@ -860,9 +860,9 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         ],
     }
     monkeypatch.setattr(
-        improvements,
+        improvements.lab,
         "require_evaluated_lab_winner",
-        AsyncMock(return_value=improvements.ValidatedLabWinner(validated, {}, validation, 0, 1)),
+        AsyncMock(return_value=agent_lab_winner.ValidatedLabWinner(validated, {}, validation, 0, 1)),
     )
     retained = AsyncMock(
         return_value={

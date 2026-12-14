@@ -35,7 +35,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolve_tenant_model,
 )
-from framework.tools.registry import TenantToolState
+from framework.tools.tenant_registry import TenantToolState
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

@@ -1,7 +1,7 @@
-"""Unit tests for ``framework.prompts.utils`` pure formatting helpers."""
+"""Unit tests for ``framework.context.prompt_text`` pure formatting helpers."""
 
-from framework.prompts import utils as prompt_utils
-from framework.prompts.utils import (
+from framework.context import prompt_text as prompt_utils
+from framework.context.prompt_text import (
     ARTIFACT_PLACEHOLDER,
     format_conversation_history,
     sanitize_assistant_artifacts,

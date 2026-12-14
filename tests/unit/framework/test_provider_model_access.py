@@ -15,10 +15,11 @@ from framework.llm.provider_model_access import (
     _model_is_listed,
     _normalize_provider_model_ids,
     _provider_list_probe_result,
-    resolve_provider_model_access,
     validate_candidate_provider_credentials,
 )
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.services import tenant_llm_service
+from framework.services.tenant_llm_service import resolve_provider_model_access
 from tests.fixtures.provider_model_listing import ProviderModelListing
 
 
@@ -226,7 +227,7 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(
                 return_value=type("Creds", (), {"params": {"api_key": "secret-google-key"}})(),
             ),
@@ -236,7 +237,11 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
             return_value=FakeClient(),
         ),
     ):
-        result = await _fetch_provider_model_ids(tenant_id="tenant-a", provider="google")
+        result = await _fetch_provider_model_ids(
+            resolve_credentials=tenant_llm_service.resolve_tenant_litellm_credentials,
+            tenant_id="tenant-a",
+            provider="google",
+        )
 
     assert result == {"models/gemini-3.5-flash", "gemini-3.5-flash"}
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models"
@@ -266,12 +271,16 @@ async def test_cohere_inventory_uses_platform_key_only_without_tenant_key(monkey
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         with (
             patch(
-                "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+                "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
                 new=AsyncMock(return_value=credentials),
             ),
             patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=client),
         ):
-            ids = await _fetch_provider_model_ids(tenant_id="tenant-a", provider="cohere")
+            ids = await _fetch_provider_model_ids(
+                resolve_credentials=tenant_llm_service.resolve_tenant_litellm_credentials,
+                tenant_id="tenant-a",
+                provider="cohere",
+            )
     assert ids == {"rerank-v4.0-fast"}
     assert len(requests) == 1
     assert str(requests[0].url) == "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000"
@@ -373,7 +382,7 @@ async def test_resolve_provider_model_access_survives_single_provider_probe_fail
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -403,7 +412,7 @@ async def test_resolve_provider_model_access_preserves_fast_provider_when_anothe
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -439,7 +448,7 @@ async def test_resolve_provider_model_access_fetches_once_per_provider() -> None
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -461,7 +470,7 @@ async def test_provider_model_access_reuses_fresh_success_for_same_credential_ve
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -490,7 +499,7 @@ async def test_provider_model_access_single_flights_concurrent_probes() -> None:
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-shared")),
         ),
         patch(
@@ -531,7 +540,7 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             side_effect=resolve_credentials,
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -558,7 +567,7 @@ async def test_provider_model_access_isolates_platform_and_byo_credential_source
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -592,7 +601,7 @@ async def test_provider_model_access_failure_is_briefly_cached_and_never_hides_m
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-failure")),
         ),
         patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
@@ -627,7 +636,7 @@ async def test_provider_model_access_caller_cancellation_does_not_leak_or_poison
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-cancel")),
         ),
         patch(
@@ -676,7 +685,7 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
 
     with (
         patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
+            "framework.services.tenant_llm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-task-cancel")),
         ),
         patch(
@@ -822,15 +831,19 @@ async def test_openrouter_decision_inventory_is_cached_separately_from_chat(monk
         return httpx.Response(200, json={"data": [{"id": "typesafe/jev-1.14" if native else "openai/gpt-5.4-mini"}]})
 
     monkeypatch.setattr(
-        access, "resolve_tenant_litellm_credentials", AsyncMock(return_value=_credentials("inventory-version"))
+        tenant_llm_service,
+        "resolve_tenant_litellm_credentials",
+        AsyncMock(return_value=_credentials("inventory-version")),
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(access, "get_provider_metadata_client", lambda _: client)
         models = ["openrouter/typesafe/jev-1.14", "openrouter/openai/gpt-5.4-mini"]
-        result = await access.resolve_provider_model_access(tenant_id="tenant", model_ids=models)
+        result = await tenant_llm_service.resolve_provider_model_access(tenant_id="tenant", model_ids=models)
         assert {model: value.accessible for model, value in result.items()} == dict.fromkeys(models, True)
         assert len(calls) == 4  # One key check + one inventory per category; no call per model.
         assert (
-            await access.resolve_provider_model_access(tenant_id="tenant", model_ids=models, cached_only=True)
+            await tenant_llm_service.resolve_provider_model_access(
+                tenant_id="tenant", model_ids=models, cached_only=True
+            )
         ) == result
         assert len(calls) == 4

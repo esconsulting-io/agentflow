@@ -20,7 +20,7 @@ from framework.conversation_list_filters import (
     validate_conversation_owner_ids_filter,
 )
 from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
-from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_marker_store import ConversationMarkerStore
@@ -29,7 +29,7 @@ from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
-from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.conversation_part_store import ConversationPartStore
@@ -56,6 +56,10 @@ from framework.agent_lab.conversations import (
     AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
+)
+from framework.context.turn_input import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    extract_turn_input_content,
 )
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database import base as conversation_rows
@@ -105,10 +109,6 @@ from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.context_aggregation import (
-    TURN_INPUT_ENRICHMENT_KEY,
-    extract_turn_input_content,
-)
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
@@ -2043,55 +2043,6 @@ class ConversationService:
     async def get_execution_responses_by_cache_id(conversation_id: str, cache_id: str) -> list[ConversationPartData]:
         calls = ConversationCallStore(await get_database())
         return await calls.get_execution_responses_by_cache_id(conversation_id, cache_id)
-
-    @staticmethod
-    async def truncate_from_user_part(
-        conversation_id: str, part_id: str, *, preserve_part_id: str | None = None
-    ) -> tuple[int, bool]:
-        """Replace one user turn's tail under root ownership and invalidate its covered checkpoint.
-
-        Regeneration reuses its actual root lease. Manual truncation acquires the same lease without
-        inventing a conversation run; its caller holds admission while cancelling earlier runs.
-        """
-        from framework.execution.root_turn import hold_root_turn  # noqa: PLC0415  # LAYER-1: cycle with root_turn
-
-        async def apply() -> tuple[int, bool]:
-            part = await ConversationService.get_conversation_part(part_id, conversation_id=conversation_id)
-            if (
-                part is None
-                or part.part_type != "user"
-                or part.parent_call_id is not None
-                or part.replaced_at is not None
-            ):
-                return 0, False
-            conversation = await ConversationService.get_conversation(conversation_id)
-            if conversation is None:
-                raise ValueError("Conversation disappeared during truncation")
-            checkpoint = conversation.metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
-            covered = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
-            invalidated = isinstance(covered, int) and part.seq <= covered
-            count = await ConversationService.mark_parts_replaced_from_seq(
-                conversation_id=conversation_id, from_seq=part.seq, preserve_part_id=preserve_part_id
-            )
-            if not count:
-                return 0, False
-            return count, invalidated
-
-        lease = current_root_turn()
-        if lease is not None:
-            if lease.authority.conversation_id != conversation_id:
-                raise ValueError("Truncation belongs to a different root turn")
-            lease.check()
-            return await apply()
-
-        tenant = resolved_tenant_name()
-        if tenant is None:
-            raise ValueError("Truncation requires a tenant")
-        async with hold_root_turn(
-            tenant_id=tenant, conversation_id=conversation_id, acquisition_timeout_seconds=0
-        ) as lease:
-            with bind_root_turn(lease):
-                return await apply()
 
     @staticmethod
     async def mark_parts_replaced_from_seq(

@@ -19,6 +19,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.attachments import slide_deck_queue
 from framework.attachments.extracted_text import (
     METADATA_ONLY_IMAGE_SOURCES,
     StoredExtraction,
@@ -408,12 +409,9 @@ async def _persist_processed_metadata(
 
 async def _queue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) -> None:
     """Queue slide asset preparation for a ready PPTX; a failure is logged, never raised."""
-    from framework.attachments.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via slide_deck_jobs
-        enqueue_slide_deck,
-    )
 
     try:
-        await enqueue_slide_deck(file_id, tenant=tenant, user_id=user_id)
+        await slide_deck_queue.enqueue_slide_deck(file_id, tenant=tenant, user_id=user_id)
     except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_file can prepare a cold deck
         logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
 

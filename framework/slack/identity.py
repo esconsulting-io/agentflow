@@ -3,7 +3,7 @@
 import re
 import uuid
 
-from framework.identity.principal import SLACK_BOT_PROVIDER, PrincipalRef
+from framework.utils.principal_ref import SLACK_BOT_PROVIDER, PrincipalRef
 from framework.utils.validation import is_exact_str
 
 

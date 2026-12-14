@@ -13,6 +13,8 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.database import connection
+
 
 async def audit_budget_change(
     session: Any,
@@ -25,11 +27,8 @@ async def audit_budget_change(
     request_id: str | None = None,
     reason: str = "Administrative budget update",
 ) -> datetime:
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.connection
-        get_current_tenant,
-    )
 
-    tenant_name = get_current_tenant()
+    tenant_name = connection.get_current_tenant()
     if tenant_name is None:
         raise ValueError("Budget changes require an explicit tenant context")
     return await record_budget_change_in_session(

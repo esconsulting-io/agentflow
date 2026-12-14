@@ -23,6 +23,7 @@ from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batc
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
+from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_listing import JobListPosition, list_jobs
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
@@ -35,7 +36,6 @@ from framework.batch.job_store import (
     get_failed_items,
     get_results,
     get_status,
-    mark_cancelled,
     public_async_job_status,
 )
 from framework.batch.models import (

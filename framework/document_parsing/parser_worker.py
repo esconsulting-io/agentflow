@@ -33,7 +33,7 @@ def _set_process_limits(cpu_seconds: str, memory_mb: str) -> None:
 
 
 def _set_output_limit(reader: str) -> None:
-    from framework.document_parsing.parser_transport import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.parser_transport import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         MAX_NATIVE_BINARY_BYTES,
         MAX_NATIVE_MESSAGE_BYTES,
         MAX_NATIVE_SLIDE_DECODE_BYTES,
@@ -46,7 +46,7 @@ def _set_output_limit(reader: str) -> None:
 
 
 def _read_attachment(request: Request) -> Any:
-    from framework.document_parsing.text_readers import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.text_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         _parse_csv_file,
         _parse_html_file,
         _parse_json_file,
@@ -63,8 +63,10 @@ def _read_attachment(request: Request) -> Any:
 
 
 def _read_structured_chunks(request: Request) -> Any:
-    from framework.document_parsing.parser_transport import decode_result  # noqa: PLC0415  # LAYER-1: after rlimits
-    from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.parser_transport import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        decode_result,
+    )
+    from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         ChunkingConfig,
         ChunkingStrategy,
         HtmlChunker,
@@ -83,13 +85,17 @@ def _read_structured_chunks(request: Request) -> Any:
 
 
 def _read_website_html(request: Request) -> Any:
-    from framework.document_parsing.text_readers import read_website_html  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.text_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        read_website_html,
+    )
 
     return read_website_html(request["path"], **request["options"])
 
 
 def _extract_source_zip(request: Request) -> Any:
-    from framework.knowledge.upload_staging import safe_extract_zip  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.knowledge.upload_staging import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        safe_extract_zip,
+    )
 
     return [
         str(path)
@@ -109,16 +115,20 @@ def _read_knowledge_text(request: Request) -> Any:
 
 
 def _read_knowledge_html(request: Request) -> Any:
-    from bs4 import BeautifulSoup  # noqa: PLC0415  # LAYER-1: after rlimits
+    from bs4 import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        BeautifulSoup,
+    )
 
-    from framework.knowledge.sources.html_text import extract_html_text  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.html_text import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        extract_html_text,
+    )
 
     soup = BeautifulSoup(Path(request["path"]).read_text(encoding="utf-8"), "html.parser")
     return extract_html_text(soup, full_document=True), {}
 
 
 def _convert_office(request: Request) -> Any:
-    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         SlidePreparationError,
     )
 
@@ -138,13 +148,15 @@ def _write_document_binary(request: Request) -> Any:
     options = dict(request["options"])
     output_path = options.pop("output_path")
     if request["reader"] == "pptx_prepare":
-        from framework.knowledge.sources.slide_package import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.sources.slide_package import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             prepare_render_package,
         )
 
         binary = prepare_render_package(Path(request["path"]).read_bytes(), **options)
     elif request["reader"] == "slide_archive":
-        from framework.document_parsing.slide_archive import _render_archive  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.document_parsing.slide_archive import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            _render_archive,
+        )
 
         binary = _render_archive(Path(request["path"]), **options)
     elif request["reader"] == "html_pdf":
@@ -152,7 +164,7 @@ def _write_document_binary(request: Request) -> Any:
         with asyncio.Runner() as runner:
             binary = renderer.render_html_pdf(Path(request["path"]).read_text(encoding="utf-8"), runner=runner)
     else:
-        from framework.document_parsing.slide_archive import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.document_parsing.slide_archive import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             decode_archive_payload,
         )
 
@@ -162,29 +174,37 @@ def _write_document_binary(request: Request) -> Any:
 
 
 def _read_document_metadata(request: Request) -> Any:
-    import asyncio  # noqa: PLC0415  # LAYER-1: after rlimits
+    import asyncio  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
 
-    from framework.document_parsing import office_package as ooxml  # noqa: PLC0415  # LAYER-1: after rlimits
-    from framework.knowledge.metadata_extractor import metadata_extractor  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        office_package as ooxml,
+    )
+    from framework.knowledge.metadata_extractor import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        metadata_extractor,
+    )
 
     ooxml.validate_office_file(request["path"], max_bytes=request["package_max_bytes"])
     return asdict(asyncio.run(metadata_extractor.extract_metadata(request["path"], **request["options"])))
 
 
 def _read_docx(request: Request) -> Any:
-    from framework.document_parsing.office_readers import _read_docx_sync  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        _read_docx_sync,
+    )
 
     return _read_docx_sync(request["path"], package_max_bytes=request["package_max_bytes"])
 
 
 def _read_xlsx(request: Request) -> Any:
-    from framework.document_parsing.office_readers import _read_excel_sync  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        _read_excel_sync,
+    )
 
     return _read_excel_sync(request["path"], **request["options"], package_max_bytes=request["package_max_bytes"])
 
 
 def _read_xlsx_preview(request: Request) -> Any:
-    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         _read_excel_preview_sync,
     )
 
@@ -193,7 +213,7 @@ def _read_xlsx_preview(request: Request) -> Any:
 
 
 def _read_xlsx_snapshot(request: Request) -> Any:
-    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         _read_excel_snapshot_sync,
     )
 
@@ -201,7 +221,7 @@ def _read_xlsx_snapshot(request: Request) -> Any:
 
 
 def _read_pptx(request: Request) -> Any:
-    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         _read_powerpoint_sync,
     )
 
@@ -209,23 +229,29 @@ def _read_pptx(request: Request) -> Any:
 
 
 def _read_pdf(request: Request) -> Any:
-    from framework.document_parsing.pdf_reader import read_pdf_text  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.pdf_reader import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        read_pdf_text,
+    )
 
     return read_pdf_text(request["path"], **request["options"])
 
 
 def _preflight_pdf(request: Request) -> Any:
-    from framework.document_parsing.pdf_reader import preflight_pdf_images  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.pdf_reader import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        preflight_pdf_images,
+    )
 
     return preflight_pdf_images(request["path"], **request["options"])
 
 
 def _read_pdf_pages(request: Request) -> Any:
-    from framework.utils import pdf_pages  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.utils import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        pdf_pages,
+    )
 
     options = request["options"]
     if request["reader"] == "pdf_render":
-        from framework.document_parsing.pdf_render import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.document_parsing.pdf_render import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             SlideCrop,
             render_pages,
         )
@@ -241,7 +267,7 @@ def _read_pdf_pages(request: Request) -> Any:
 
 
 def _read_image_detail(request: Request) -> Any:
-    from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         detail_image_views,
     )
 
@@ -249,7 +275,7 @@ def _read_image_detail(request: Request) -> Any:
 
 
 def _read_image(request: Request) -> Any:
-    from framework.document_parsing.image_reader import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing.image_reader import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         detail_for_image,
         get_image_mime_type,
         inspect_image_file,
@@ -317,35 +343,45 @@ def _unexpected_error_envelope(reader: str, exc: Exception) -> dict[str, Any]:
     """Map a reader failure to its fixed native error contract; anything else is ``parse_failed``."""
     envelope: dict[str, Any] = {"error": "parse_failed"}
     if reader == "structured_chunks":
-        from framework.knowledge.exceptions import ChunkingError  # noqa: PLC0415  # LAYER-1: after rlimits
-        from framework.security.redaction import redact_text  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.exceptions import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            ChunkingError,
+        )
+        from framework.security.redaction import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            redact_text,
+        )
 
         if isinstance(exc, ChunkingError):
             envelope = {"error": "chunking", "message": redact_text(str(exc)), "strategy": exc.chunking_strategy}
     if reader == "slide_decode":
-        from framework.document_parsing.slide_archive import SlideAssetError  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.document_parsing.slide_archive import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            SlideAssetError,
+        )
 
         if isinstance(exc, SlideAssetError):
             envelope = {"error": "slide_assets", "message": str(exc)}
     if reader == "source_zip":
-        from framework.knowledge.upload_staging import ZipExtractionError  # noqa: PLC0415  # LAYER-1: after rlimits
-        from framework.security.redaction import redact_text  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.upload_staging import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            ZipExtractionError,
+        )
+        from framework.security.redaction import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+            redact_text,
+        )
 
         if isinstance(exc, ZipExtractionError):
             envelope = {"error": "source_zip", "message": redact_text(str(exc)), "status_code": exc.status_code}
     if reader in _IMAGE_READERS and isinstance(exc, ValueError):
         envelope = {"error": "image_input", "message": str(exc)}
     if reader == "image_detail":
-        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ImageTextExtractionError,
         )
 
         if isinstance(exc, ImageTextExtractionError):
             envelope = {"error": "image_text", "message": str(exc)}
     if reader.startswith("pdf"):
-        import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1: after rlimits
+        import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
 
-        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1: after rlimits
+        from framework.knowledge.sources.image_text_policy import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
             ImageTextExtractionError,
         )
 
@@ -362,12 +398,14 @@ def main() -> None:
     result_path, cpu_seconds, memory_mb = sys.argv[1:]
     _set_process_limits(cpu_seconds, memory_mb)
 
-    from framework.document_parsing import office_package as ooxml  # noqa: PLC0415  # LAYER-1: after rlimits
-    from framework.document_parsing.parser_transport import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.document_parsing import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
+        office_package as ooxml,
+    )
+    from framework.document_parsing.parser_transport import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         MAX_NATIVE_MESSAGE_BYTES,
         encode_result,
     )
-    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1: after rlimits
+    from framework.knowledge.sources.slide_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         SlidePreparationError,
     )
 

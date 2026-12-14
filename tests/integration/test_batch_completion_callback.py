@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store as store
+from framework.batch import job_cancellation, job_store as store
 from framework.database.connection import get_database
 from framework.execution.run_callback_registry import decrypt_run_callback_secret
 from framework.utils.encryption import get_encryption_service
@@ -34,7 +34,7 @@ async def test_terminal_callback_commits_once_and_rolls_back_with_job(processing
 
     async def finish(session):
         if terminal == "cancelled":
-            return await store.mark_cancelled_in_session(session, job_id, "Stopped")
+            return await job_cancellation.mark_cancelled_in_session(session, job_id, "Stopped")
         if terminal == "failed":
             return await store.mark_failed_in_session(session, ownership, "Failed")
         return await store.mark_completed_in_session(session, ownership)

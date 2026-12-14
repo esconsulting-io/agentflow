@@ -26,6 +26,9 @@ from framework.artifacts.a2mdx_components import (
 from framework.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
 from framework.tools.datasets import DatasetColumn, parse_dataset
 
+# A dataset ``chart`` kind draws the data view of the same name: ``bar`` is the ``bar_chart`` view.
+
+
 VIEW_COMPONENTS: dict[str, str] = {
     "line_chart": "LineChart",
     "bar_chart": "BarChart",

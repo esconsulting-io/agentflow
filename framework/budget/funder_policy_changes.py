@@ -10,13 +10,13 @@ import uuid
 import sqlalchemy as sa
 
 from framework.billing.canonical_json import canonical_json_digest
+from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import LEASE_SECONDS, RebuildPending, _operator_text, rebuild_funder
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key, canonical_budget_subject_key_for
-from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 

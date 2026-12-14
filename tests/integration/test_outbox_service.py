@@ -639,17 +639,9 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
             await ConversationService.finalize_run(writer.run_id, status=outcome)
     else:
-        from framework.batch.job_store import (
-            BatchJobDeletionConflict,
-            BatchJobOwnership,
-            JobMetadata,
-            create_job,
-            current_job_claim,
-            delete_job,
-            get_job,
-            job_claim_scope,
-            sub_agent_async_job_id,
-        )
+        from framework.batch.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
+        from framework.batch.job_identity import sub_agent_async_job_id
+        from framework.batch.job_store import BatchJobDeletionConflict, JobMetadata, create_job, delete_job, get_job
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import register_call, wait_for_call_inactive
         from framework.execution.recording import ExecutionService

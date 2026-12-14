@@ -351,7 +351,7 @@ async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_di
 
 @pytest.mark.parametrize("cap_source", ["override", "policy"])
 async def test_paused_zero_user_cap_denies_before_dispatch_without_holds(monkeypatch, cap_source):
-    from framework.budget.policy_store import get_active_budget_policy_in_session
+    from framework.budget.active_policy import get_active_budget_policy_in_session
     from framework.budget.user_admission import user_caps_in_session
 
     stack = (

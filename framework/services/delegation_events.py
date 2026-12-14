@@ -16,14 +16,10 @@ from sqlalchemy.orm import aliased
 
 from config.settings import settings as config_settings
 from framework.agents._models import _RunState
-from framework.batch.job_store import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    _mark_cancelled_with_cascade_in_session,
-    current_job_claim,
-)
+from framework.batch.job_cancellation import _mark_cancelled_with_cascade_in_session
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, current_job_claim
+from framework.batch.job_identity import SUBTREE_CANCELLATION_OPERATION
 from framework.batch.subtree_cancellation import (
-    SUBTREE_CANCELLATION_OPERATION,
     BackgroundCancellationSource,
     enqueue_subtree_cancellation_job_in_session,
     read_subtree_cancellation_results,
@@ -50,7 +46,6 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services._delegation_event_access import (
     _authorized_target_scope,
@@ -60,6 +55,7 @@ from framework.services._delegation_event_access import (
 )
 from framework.services.response_write_fences import seal_job_writer_in_session
 from framework.utils.json_types import JsonObject
+from framework.utils.principal_ref import parse_canonical_principal_id
 
 logger = get_logger()
 

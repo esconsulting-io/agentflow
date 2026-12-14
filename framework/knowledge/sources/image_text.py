@@ -17,8 +17,8 @@ from framework.knowledge.sources.image_text_policy import (
     PdfRegionImageTextConfig,
 )
 from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
-from framework.llm.provider_model_access import resolve_scope_provider_access
 from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.tenant_model_policy import TenantModelPolicyError

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from html import escape
 from typing import NamedTuple
 
-from framework.prompts.utils import xml_attr
+from framework.context.prompt_text import xml_attr
 
 
 class PromptPart(NamedTuple):
@@ -78,3 +78,11 @@ __all__ = [
     "wrap_system_reminders",
     "wrap_turn_context",
 ]
+
+
+def is_system_event_message(message: Mapping[str, object]) -> bool:
+    # Durable system-event parts replay as user-role messages for provider
+    # compatibility, but they must not count as actual user turns for
+    # pruning or summarization.
+    content = message.get("content")
+    return isinstance(content, str) and "<system_events>" in content and "</system_events>" in content

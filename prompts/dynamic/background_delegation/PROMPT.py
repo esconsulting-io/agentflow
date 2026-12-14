@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
+from framework.prompts.errors import PromptBlockEmpty
 
 _DELEGATION_TOOL = "get_agent_progress"
 _MESSAGING_TOOL = "message_agent"

@@ -26,6 +26,7 @@ from framework.services.agent_tool_assignment_service import get_active_agent_to
 from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
@@ -95,7 +96,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
             )
         await session.commit()
 
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
 
     async with db.async_session_factory() as session:
         tool_row = (
@@ -122,7 +123,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     assert removed_tool not in snapshot.tool_names
     assert snapshot.tool_count == len(snapshot.tool_names)
     tool_registry.invalidate_tenant_state()
-    effective = await tool_registry.get_effective_tools_for_agent(user_agent_name)
+    effective = await tenant_tools.get_effective_tools_for_agent(user_agent_name)
     assert removed_tool not in {tool.name for tool in effective}
 
     started_at = utc_now_aware()

@@ -94,11 +94,9 @@ async def test_ready_requires_compatible_durable_and_live_authority(monkeypatch,
 
 
 async def test_completed_template_cap_edit_uses_transition_fence_not_document_digest(monkeypatch):
+    from framework.budget.active_policy import get_active_budget_policy_in_session
     from framework.budget.funder_policy_changes import deliver_due_policy_changes
-    from framework.budget.policy_store import (
-        append_budget_policy_version_in_session,
-        get_active_budget_policy_in_session,
-    )
+    from framework.budget.policy_store import append_budget_policy_version_in_session
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):

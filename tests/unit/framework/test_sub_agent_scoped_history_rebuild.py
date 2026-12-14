@@ -18,11 +18,11 @@ from framework.agents.history_rebuilder import (
     build_sub_agent_scoped_history,
 )
 from framework.agents.hydration_retention import stale_tool_results
+from framework.context.system_context import system_event_block
 from framework.database.base import ConversationPartData
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
-from framework.prompts.system_context import system_event_block
-from framework.services.system_events import SystemEventKind, build_system_event
+from framework.models.system_events import SystemEventKind, build_system_event
 from framework.tools.registry import tool_registry
 
 CONV = "conv_rebuild"

@@ -24,6 +24,7 @@ from sqlalchemy import event, text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.base import MemoryMutationData
@@ -34,7 +35,7 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     SEARCH_MATCHED_VALUES_CHARS,

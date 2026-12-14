@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.artifacts.child_drafts import ArtifactAuthoringScope
-from framework.batch import background_follow_up, job_store
+from framework.batch import background_follow_up, job_claim, job_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -89,7 +89,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
             }
         )
         # Match the actual wake runner while the foreground's real lease stays held.
-        with detached_root_turn(), job_store.job_claim_scope(claim):
+        with detached_root_turn(), job_claim.job_claim_scope(claim):
             await background_follow_up_jobs._persist_completion_receipt(claim, parsed_request)
         expected.append(background_follow_up.background_follow_up_seed_part_id(payload["job_id"]))
         return claim, parsed_request

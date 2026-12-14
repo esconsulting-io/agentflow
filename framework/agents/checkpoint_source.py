@@ -9,22 +9,21 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
+from framework.agents.history_rebuilder import rebuild_in_session
+from framework.agents.hydration_retention import replay_tool_result_evictions
+from framework.agents.memory_checkpoint import (
     MemoryCheckpoint,
     SummaryRequest,
+    checkpoint_source_json,
     compaction_request_digest,
     conversation_summary_message,
 )
-from framework.agents.history_rebuilder import rebuild_in_session
-from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.artifacts.json_contract import json_values_equal
 from framework.citations.egress import expand_owned_citation_messages
 from framework.database._root_memory_checkpoint_source import (
@@ -40,12 +39,14 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import strip_seq_keys
-from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from framework.models.system_events import SystemEventKind, build_system_event
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
-from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
+
+if TYPE_CHECKING:
+    from framework.agents.conversation_memory import ConversationMemoryManager
 
 _CURSOR = text("SELECT extra_metadata, structural_version, append_seq FROM conversations WHERE id = :conversation_id")
 _CURSOR_FOR_UPDATE = text(
@@ -92,6 +93,7 @@ async def read_checkpoint_source_cursor(
 async def verify_root_checkpoint_source(
     session: AsyncSession,
     *,
+    manager_type: type[ConversationMemoryManager],
     source_json: Callable[[list[dict[str, Any]]], str],
     conversation_id: str,
     checkpoint: dict[str, Any],
@@ -108,7 +110,7 @@ async def verify_root_checkpoint_source(
     previous = cursor.previous
     covered_until_seq = checkpoint["covered_until_seq"]
 
-    memory_manager = ConversationMemoryManager()
+    memory_manager = manager_type()
     checkpoint_window = bool(
         covered_prefix
         and covered_prefix[0].get("_seq") is None
@@ -153,7 +155,7 @@ async def verify_root_checkpoint_source(
         if compaction_request_digest(candidates) != summary_material["request_input_sha256"]:
             return "source_unverifiable"
     else:
-        memory_manager = ConversationMemoryManager(MemoryConfig.model_validate(summary_material["summary_config"]))
+        memory_manager = manager_type(MemoryConfig.model_validate(summary_material["summary_config"]))
         groups = await memory_manager._summary_groups_for_model(
             candidates,
             request=SummaryRequest(
@@ -166,19 +168,6 @@ async def verify_root_checkpoint_source(
         if formatted != summary_material["formatted_messages"]:
             return "source_unverifiable"
     return cursor
-
-
-def checkpoint_source_json(messages: list[dict[str, Any]]) -> str:
-    canonical = []
-    for message in messages:
-        result = message.get(CHILD_NOTICE_RESULT_KEY)
-        if result is not None:
-            if not isinstance(result, ChildNoticeResult):
-                raise ValueError("Invalid child-notice result in checkpoint source")
-            # Its declared serialization excludes the per-model fitted preview, preserving original provenance.
-            message = {**message, CHILD_NOTICE_RESULT_KEY: result.model_dump(mode="json")}
-        canonical.append(message)
-    return json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def compaction_events(
@@ -245,6 +234,7 @@ def compaction_events(
 
 async def compare_and_set_root_memory_checkpoint_source(
     *,
+    manager_type: type[ConversationMemoryManager],
     conversation_id: str,
     checkpoint: JsonObject,
     expected_checkpoint: JsonObject | None,
@@ -283,6 +273,7 @@ async def compare_and_set_root_memory_checkpoint_source(
             async with session_scope(db, None) as session:
                 verified = await verify_root_checkpoint_source(
                     session,
+                    manager_type=manager_type,
                     source_json=checkpoint_source_json,
                     conversation_id=conversation_id,
                     checkpoint=checkpoint,

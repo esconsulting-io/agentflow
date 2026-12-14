@@ -43,7 +43,6 @@ from framework.models.evaluation_lab import (
 )
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
-from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_resource_reads import (
@@ -66,6 +65,7 @@ from framework.services.evaluation_config_integrity import (
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_errors import PromptBlockContractError
 
 
 def require_persistable_agent_overrides(overrides: dict[str, Any]) -> None:

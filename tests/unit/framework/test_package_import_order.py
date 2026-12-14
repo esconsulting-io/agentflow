@@ -87,3 +87,22 @@ def test_attachment_admission_imports_without_storage_or_parser_backends():
         "assert not loaded, sorted(loaded)\n"
     )
     subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)
+
+
+def test_logging_does_not_bootstrap_optional_telemetry_context():
+    script = (
+        "import sys\n"
+        "import framework.logging.enhanced_logger\n"
+        "assert not {'framework.observability.metrics', 'framework.context.tool_context'}.intersection(sys.modules)\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)
+
+
+def test_cancellation_storage_does_not_start_the_agent_worker():
+    script = (
+        "import sys\n"
+        "import framework.batch.subtree_cancellation\n"
+        "assert not {'framework.batch.processor', 'framework.agents.agent_factory', "
+        "'framework.llm.litellm_service'}.intersection(sys.modules)\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)

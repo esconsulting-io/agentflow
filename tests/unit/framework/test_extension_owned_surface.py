@@ -5,7 +5,7 @@ from framework.skills.defaults import load_skill_defaults
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
 from framework.tools.result_summarizers import _REGISTRY as cached_tool_registry
-from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 _EXTENSION_AGENT_NAMES = frozenset(
     {

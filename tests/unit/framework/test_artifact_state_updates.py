@@ -25,6 +25,7 @@ from framework.artifacts.plans import (
     describe_user_plan_step_delta,
 )
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
+from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactData,
@@ -43,7 +44,6 @@ from framework.services import (
     artifact_store as artifact_store_module,
 )
 from framework.services.artifact_service import (
-    APPROVAL_ARTIFACT_TYPE,
     ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,

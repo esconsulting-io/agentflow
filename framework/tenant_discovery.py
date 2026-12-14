@@ -23,6 +23,7 @@ from framework.database_endpoint import (
     validate_tenant_name as normalize_tenant_name,
 )
 from framework.extensions import migrations
+from framework.extensions.lineage import lineage_query
 from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
 from framework.logging.enhanced_logger import get_logger
 
@@ -234,9 +235,6 @@ def register_migrated_tenant(
     tenant: str, env: Mapping[str, str] | None = None, *, database_url: str | None = None
 ) -> None:
     """Publish membership after explicit provisioning or adoption of a migrated database."""
-    from framework.database.schema_readiness import (  # noqa: PLC0415  # LAYER-1: cycle via framework.database.schema_readiness
-        lineage_query,
-    )
 
     tenant = normalize_tenant_name(tenant)
     env_map = os.environ if env is None else env

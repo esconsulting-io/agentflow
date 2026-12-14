@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
+from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
@@ -31,12 +32,12 @@ from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
 from framework.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
 from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.funder_rebuild import _operator_text, rebuild_funder, require_recovery_role
+from framework.budget.funder_rebuild import _operator_text, rebuild_funder
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key, require_sha256_digest
 from framework.budget.initialization_status import inspect_budget_initialization, inspect_initialization_row
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
-from framework.budget.policy_store import get_active_budget_policy_in_session
+from framework.budget.recovery_role import require_recovery_role
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant, validate_tenant_name
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef

@@ -14,17 +14,14 @@ from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import owned_background_source
+from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import (
-    BatchJobOwnership,
-    JobMetadata,
-    create_job_in_session,
-    lock_processing_claim_in_session,
-    parse_job_metadata,
-)
+from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
+from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
 from framework.budget.context import BudgetContext
+from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import ConversationPart
@@ -34,7 +31,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.services.conversation_service import ConversationService
@@ -298,10 +294,6 @@ async def wake_parent_with_child_message(
     ownership: BatchJobOwnership, request: JsonObject, *, tenant_id: str, user_id: str
 ) -> str:
     """Deliver one saved child message to its waiting manager, else run the root turn; returns the saved status."""
-    from framework.batch.delegated_parent import (  # noqa: PLC0415  # LAYER-1: cycle with delegated_parent
-        ManagerDelivery,
-        deliver_to_delegated_manager,
-    )
 
     child_job_id = request["child_job_id"]
     conversation_id = request["conversation_id"]

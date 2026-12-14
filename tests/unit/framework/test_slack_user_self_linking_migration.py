@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-from framework.identity.principal import PrincipalRef
+from framework.utils.principal_ref import PrincipalRef
 
 
 def _migration():

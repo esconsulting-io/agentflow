@@ -18,8 +18,8 @@ import pytest
 from starlette.requests import Request
 
 from app.middleware import auth0_middleware, rate_limit
-from framework.identity.principal import PrincipalRef
 from framework.security.jwks import AsyncJwksCache
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LEGACY_AUTH0_ISSUER
 
 _HEAVY_SCOPE_PATH = "/api/v1/batches"

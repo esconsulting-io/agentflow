@@ -2,6 +2,7 @@
 
 import asyncio
 
+from framework.context.system_context import named_context_block
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.automatic_search import search_loaded_knowledge_bases
 from framework.knowledge.kb_lookup import resolve_knowledge_base_records
@@ -9,7 +10,6 @@ from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.logging.enhanced_logger import get_logger
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
-from framework.prompts.system_context import named_context_block
 
 DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
 

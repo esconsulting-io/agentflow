@@ -14,9 +14,10 @@ from framework.context.tool_context import (
 )
 from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
+from framework.knowledge import run_access
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.scope_policy import owner_scope_from_columns
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import (
     filter_runtime_resource_catalog,
     make_scope_key,
@@ -24,6 +25,7 @@ from framework.prompts.catalog_block import (
     render_catalog_block,
     tools_available,
 )
+from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 
 
@@ -47,11 +49,8 @@ async def _list_readable_knowledge_bases(
     agent_id: str,
     scope: list[str] | None,
 ) -> list[KnowledgeBaseCatalogEntry]:
-    from framework.knowledge.run_access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.run_access
-        readable_run_knowledge_bases,
-    )
 
-    records = await readable_run_knowledge_bases(scope, agent_id=agent_id)
+    records = await run_access.readable_run_knowledge_bases(scope, agent_id=agent_id)
     return sorted(
         (
             KnowledgeBaseCatalogEntry(

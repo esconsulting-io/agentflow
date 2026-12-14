@@ -2,8 +2,8 @@
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
 from framework.channels.runtime import ChannelRuntimeRequest
-from framework.identity.principal import TEAMS_BOT_PROVIDER
 from framework.teams.events import TeamsChannelMessage
+from framework.utils.principal_ref import TEAMS_BOT_PROVIDER
 
 
 async def run_teams_turn(

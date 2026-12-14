@@ -9,9 +9,10 @@ from typing import Any
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.attachment_formats import artifact_default_export_format
 from framework.artifacts.data_views import validate_view_spec
+from framework.artifacts.dataset_views import dataset_view_name
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.inline_visuals import VisualDataset, dataset_view_name
+from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.attachments import artifact_export, search_attachment_files

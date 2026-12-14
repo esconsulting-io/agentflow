@@ -765,4 +765,4 @@ def litellm_chat_transport(monkeypatch):
     def select_transport(_model):
         return LiteLLMChatAdapter()
 
-    monkeypatch.setattr("framework.llm.providers.chat.chat_adapter_for_model", select_transport)
+    monkeypatch.setattr("framework.llm.providers.selection.chat_adapter_for_model", select_transport)

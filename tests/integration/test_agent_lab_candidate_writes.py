@@ -12,6 +12,7 @@ from app.endpoints import agent_lab, agent_lab_session_state
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request
@@ -254,9 +255,8 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
 
     owner, _, ids = await experiment(processing_tenant)
     calculator_tool = calculator.get()
-    from framework.tools.registry import tool_registry
 
-    await tool_registry.sync_system_tools_to_db(await get_database())
+    await tenant_tools.sync_system_tools_to_db(await get_database())
     source_mock = EvaluationToolMock(
         tool_id=str(calculator_tool.id),
         tool_name=calculator_tool.name,

@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings as config
 from framework.budget import funder_enrollment_requests
+from framework.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
@@ -33,18 +34,14 @@ from framework.budget.identity import (
     canonical_budget_subject_key_for,
 )
 from framework.budget.policy import require_single_funder_policy
+from framework.budget.policy_defaults import registered_budget_policy_default
 from framework.budget.policy_initialization import (
     BudgetPolicyInitializationConflict,
     initialize_budget_policies_in_session,
 )
-from framework.budget.policy_store import (
-    BudgetPolicyNotProvisionedError,
-    get_active_budget_policy_in_session,
-    registered_budget_policy_default,
-)
 from framework.database.connection import get_current_tenant
+from framework.database.scoped_config_lock import lock_scoped_config
 from framework.logging.enhanced_logger import get_logger
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.utils.redis_scripts import get_redis_script
 
 _OPEN_EMPTY = """
@@ -202,7 +199,7 @@ async def _create_empty_pool(
     async with bounded_session(sessions) as session:
         # Match scope editor -> policy editor -> authority ordering.
         if owner is not None:
-            await ScopedConfigOverrideService._lock(session, owner.provider, owner.scope_type, owner.scope_id)
+            await lock_scoped_config(session, owner.provider, owner.scope_type, owner.scope_id)
             document = await session.scalar(
                 sa.text("""SELECT override_document FROM scoped_config_overrides
                 WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),

@@ -179,7 +179,7 @@ def build_async_client(*, http2: bool) -> Any:
     timeout / redirect settings. Imported lazily so this module is safe
     to import in environments without httpx installed.
     """
-    import httpx  # noqa: PLC0415  # LAYER-1: allow importing the client module without the HTTP transport
+    import httpx  # noqa: PLC0415  # LAYER-1[optional-sdk]: allow importing the client module without the HTTP transport
 
     return httpx.AsyncClient(
         http2=http2,
@@ -273,7 +273,7 @@ def install_shared_http_client(litellm_module: Any = None) -> Any:
     """Bind the current pool to the LiteLLM transport, including after native-first startup."""
     pool = shared_http_pool
     if litellm_module is None:
-        import litellm as litellm_module  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
+        import litellm as litellm_module  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only for SDK requests or errors
 
     client = get_shared_http_client()
     litellm_module.aclient_session = client
@@ -313,7 +313,7 @@ def install_shared_responses_client(litellm_module: Any) -> Any | None:
         return pool.responses_client
 
     try:
-        from litellm.llms.custom_httpx.http_handler import (  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
+        from litellm.llms.custom_httpx.http_handler import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only for SDK requests or errors
             AsyncHTTPHandler,
         )
     except ImportError:
@@ -321,7 +321,7 @@ def install_shared_responses_client(litellm_module: Any) -> Any | None:
         # point the degraded request is actually issued rather than two here.
         return None
 
-    import httpx  # noqa: PLC0415  # LAYER-1: allow importing the client module without the HTTP transport
+    import httpx  # noqa: PLC0415  # LAYER-1[optional-sdk]: allow importing the client module without the HTTP transport
 
     # ``AsyncHTTPHandler.__init__`` builds an httpx client we immediately
     # discard. It costs one object and no sockets — LiteLLM's aiohttp

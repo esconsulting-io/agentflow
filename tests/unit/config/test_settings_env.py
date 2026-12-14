@@ -609,7 +609,7 @@ def test_user_budget_default_preserves_policy_cap_and_explicit_disable(value, en
             sys.executable,
             "-c",
             (
-                "import json; from framework.budget.policy_store import registered_budget_policy_default; "
+                "import json; from framework.budget.policy_defaults import registered_budget_policy_default; "
                 "p=registered_budget_policy_default('default'); "
                 "print(json.dumps([p.user_budget_enabled,p.model_dump(mode='json')['user_monthly_cap_usd']]))"
             ),

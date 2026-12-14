@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import json
 import sys
 from typing import Annotated, ClassVar, Literal, Self
@@ -21,6 +20,7 @@ from pydantic import (
 )
 
 from framework.artifacts.data_views import validate_view_spec
+from framework.artifacts.dataset_views import CHART_KIND_VIEWS
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.timeline_icons import TimelineIcon
 from framework.tools.datasets import DatasetColumn
@@ -85,19 +85,6 @@ class DatasetViewContent(VisualModel):
             forecast_levels=self.dataset.forecast_levels,
         )
         return self
-
-
-# A dataset ``chart`` kind draws the data view of the same name: ``bar`` is the ``bar_chart`` view.
-CHART_KIND_VIEWS: dict[str, str] = {
-    "line": "line_chart",
-    "bar": "bar_chart",
-    "donut": "donut_chart",
-    "scatter": "scatter_chart",
-    "bubble": "bubble_chart",
-    "heatmap": "heatmap_chart",
-    "waterfall": "waterfall_chart",
-    "beeswarm": "beeswarm_chart",
-}
 
 
 class DatasetChartContent(DatasetViewContent):
@@ -168,14 +155,6 @@ class CombinedChartContent(VisualModel):
 
 class ChartContent(RootModel[Annotated[DatasetChartContent | CombinedChartContent, Field(discriminator="kind")]]):
     """One ``chart`` artifact: ``combo`` is the combined chart; every other ``kind`` is a dataset view."""
-
-
-def dataset_view_name(artifact_type: str, content: Mapping[str, object]) -> str | None:
-    """The data view a dataset-bound artifact draws (``table``, ``metric`` or a dataset ``chart`` kind), else None."""
-    if artifact_type in {"table", "metric"}:
-        return artifact_type
-    kind = content.get("kind")
-    return CHART_KIND_VIEWS.get(kind) if artifact_type == "chart" and isinstance(kind, str) else None
 
 
 class SparklineContent(VisualModel):

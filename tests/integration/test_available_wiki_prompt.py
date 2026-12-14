@@ -16,14 +16,10 @@ from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.execution import runtime_partition
 from framework.execution.runtime_partition import PersonalScopePartition, bound_scope_partition
 from framework.execution_contract import ExecutionType
-from framework.prompts.block_registry import (
-    PromptBlockEmpty,
-    PromptBlockRegistry,
-    SkipPromptBlockCache,
-    prompt_block_registry,
-)
+from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from framework.prompts.builtins.dynamic.available_wiki import PROMPT as available_wiki_prompt
 from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
+from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.wiki import upsert_wiki_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

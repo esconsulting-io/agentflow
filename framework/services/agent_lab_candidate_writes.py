@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_lab.conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
+from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -21,7 +22,6 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS, SeedHistoryTurn
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
-from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.utils.datetime_utils import utc_now_aware

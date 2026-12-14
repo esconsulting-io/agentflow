@@ -35,12 +35,7 @@ from framework.database.migration_models import (
     SlackThreadBinding,
     SlackUserLink,
 )
-from framework.identity.principal import parse_canonical_principal_id
-from framework.integrations.availability import (
-    IntegrationAvailability,
-    get_integration_availability,
-    get_integration_dependency_availability,
-)
+from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.integrations.shared_grants import (
     SharedIntegrationGrant,
@@ -61,6 +56,7 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
 from framework.utils.json_types import JsonObject
+from framework.utils.principal_ref import parse_canonical_principal_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -1690,22 +1686,6 @@ async def resolve_slack_availability_snapshot(tenant_id: str | None) -> SlackInt
             ),
             lookup_error=reason,
         )
-
-
-async def resolve_slack_dependency_availability(
-    tenant_id: str | None,
-    dependency: ToolIntegrationDependency,
-) -> ToolIntegrationDependencyAvailability:
-    """Resolve one Slack tool dependency, preserving shared-grant capability detail."""
-    if dependency.provider_id != SLACK_APP_INTEGRATION_ID:
-        raise ValueError(f"Slack dependency resolver received {dependency.provider_id!r}.")
-
-    return await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
-
-
-async def resolve_slack_integration_availability(tenant_id: str | None) -> IntegrationAvailability:
-    """Resolve whether Slack agent/tool surfaces can execute for a tenant."""
-    return await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id=tenant_id)
 
 
 def new_slack_oauth_state() -> str:

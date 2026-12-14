@@ -18,7 +18,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from framework.workers import scheduled_job_worker
+from framework.workers import scheduled_job_registry, scheduled_job_worker
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -35,7 +35,7 @@ def registered_job_type() -> str:
     async def handler(_tenant_id: str, _config: dict[str, object]) -> None:
         return None
 
-    scheduled_job_worker.register_job_handler(job_type, handler)
+    scheduled_job_registry.register_job_handler(job_type, handler)
     try:
         yield job_type
     finally:

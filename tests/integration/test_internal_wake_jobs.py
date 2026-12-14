@@ -10,7 +10,7 @@ import asyncio
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import job_claim, job_store
 from framework.batch.internal_wake_jobs import INTERNAL_WAKE_JOB_MAX_ATTEMPTS
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
@@ -159,7 +159,7 @@ async def test_validation_takes_job_claim_before_root_authority(completion_inten
             # This is the actual persisted claim, not a fabricated component
             # ownership value. Its fence takes the claim before the root scope.
             try:
-                with job_store.job_claim_scope(ownership):
+                with job_claim.job_claim_scope(ownership):
                     await asyncio.wait_for(
                         background_follow_up_jobs._validate_completion_source(ownership, request), timeout=10
                     )

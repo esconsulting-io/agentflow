@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
@@ -24,6 +21,7 @@ from framework.integrations.action_completion import (
     integration_follow_up_seed_id,
 )
 from framework.integrations.action_requests import parse_action_request_id
+from framework.integrations.integration_follow_up_tasks import _running_follow_ups
 from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
@@ -34,37 +32,6 @@ from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-
-class _RunningFollowUps:
-    """The stop events of this worker's running follow-ups, by (tenant, request); an entry lives while one runs."""
-
-    __slots__ = ("_stops",)
-
-    def __init__(self) -> None:
-        self._stops: dict[tuple[str | None, str], set[asyncio.Event]] = {}
-
-    def stop(self, key: tuple[str | None, str]) -> None:
-        for token in self._stops.get(key, ()):
-            token.set()
-
-    @contextmanager
-    def running(self, key: tuple[str | None, str]) -> Iterator[asyncio.Event]:
-        stop = asyncio.Event()
-        self._stops.setdefault(key, set()).add(stop)
-        try:
-            yield stop
-        finally:
-            self._stops[key].discard(stop)
-            if not self._stops[key]:
-                del self._stops[key]
-
-
-_running_follow_ups = _RunningFollowUps()
-
-
-def stop_local_integration_follow_up(request_id: str) -> None:
-    _running_follow_ups.stop((get_current_tenant(), request_id))
 
 
 async def _completion_prompt(

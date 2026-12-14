@@ -103,11 +103,11 @@ def agent(
     """
 
     def decorator(cls: AgentClass) -> AgentClass:
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             Agent,
             AgentDefinition,
         )
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             SubAgent,
         )
 

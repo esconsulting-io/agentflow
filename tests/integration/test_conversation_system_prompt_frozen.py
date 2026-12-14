@@ -44,7 +44,7 @@ from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goa
 from framework.goals.models import GoalCreate
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
-from framework.memory import memory_service
+from framework.memory import memory_service, prompt_memory
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
@@ -252,7 +252,7 @@ class _Conversation:
             self.failed_reads += 1
             raise ConnectionError("memory store unavailable")
 
-        self.monkeypatch.setattr(memory_service, "list_prompt_core_memories", unavailable)
+        self.monkeypatch.setattr(prompt_memory, "list_prompt_core_memories", unavailable)
 
     async def send(
         self,
@@ -1551,8 +1551,8 @@ async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_acc
 ):
     """A save must not create a configuration that only fails on the next process bootstrap."""
     from framework.execution_contract import ExecutionType
-    from framework.prompts.errors import PromptBlockContractError
     from framework.services.prompt_config_service import PromptConfigService
+    from framework.utils.prompt_errors import PromptBlockContractError
 
     conversation = _Conversation(monkeypatch)
     await conversation.start()

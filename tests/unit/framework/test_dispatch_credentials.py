@@ -3,7 +3,7 @@
 import pytest
 
 from framework.llm import litellm_service
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.fake_llm import ResolveCredentialsCall
 
 

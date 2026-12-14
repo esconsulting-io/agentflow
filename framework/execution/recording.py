@@ -13,6 +13,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from framework.agent_chat_error_classifier import classification_from_error_info
+from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
 from framework.database._sqlstate import (
     is_conversation_part_seq_collision,
 )
@@ -30,6 +31,7 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
     build_execution_part_id,
     build_execution_response_part_id,
@@ -41,6 +43,7 @@ from framework.execution_contract import (
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import TracePhasePayloadWrite
 from framework.services.conversation_part_store import ConversationPartStore
+from framework.services.response_write_fences import cancelled_job_settlement_in_session
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
@@ -529,6 +532,34 @@ class ExecutionService:
             },
             bump_conversation_activity=True,
         )
+
+    @staticmethod
+    async def complete_cancelled_job_in_session(
+        session: AsyncSession, *, job_id: str, user_id: str | None, metadata: dict[str, Any], conversation_id: str
+    ) -> datetime | None:
+        """Record a cancellation only while the job owns its retained transcript target."""
+        config = metadata["config"]
+        result = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+
+        async with cancelled_job_settlement_in_session(
+            session, job_id=job_id, owner_id=user_id, metadata=metadata
+        ) as completed_at:
+            if completed_at is None:
+                logger.warning(
+                    "Cancelled background job has no retained transcript target",
+                    event="batch.cancelled_source_target_missing",
+                    data={"job_id": job_id, "conversation_id": conversation_id, "call_id": config["tool_call_id"]},
+                )
+            else:
+                await ExecutionService.complete_execution_part(
+                    part_id=build_execution_part_id(conversation_id, config["tool_call_id"]),
+                    output_data=background_result_output_data(result),
+                    status="cancelled",
+                    extra_metadata=background_result_extra_metadata(result),
+                    session=session,
+                    completed_at=completed_at,
+                )
+        return completed_at
 
     @staticmethod
     async def complete_execution_part(

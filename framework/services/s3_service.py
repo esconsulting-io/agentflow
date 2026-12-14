@@ -29,7 +29,10 @@ from botocore.exceptions import ClientError, NoCredentialsError, PartialCredenti
 from config import environment as envvars
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
+from framework.knowledge.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.knowledge.storage_errors import S3PurgeIncomplete
 from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
@@ -74,10 +77,6 @@ T = TypeVar("T")
 async def _in_s3_pool(func: Callable[..., T], *args: Any) -> T:
     """Run a blocking S3 SDK call on the dedicated S3 pool (never the shared default executor)."""
     return await run_in_executor_with_context(get_s3_executor(), func, *args)
-
-
-class S3PurgeIncomplete(RuntimeError):
-    """The SDK call finished but retained object revisions or multipart data remain."""
 
 
 class TenantStorageNotProvisioned(RuntimeError):
@@ -506,9 +505,6 @@ class S3Service:
         self, upload_sync: Callable[[], None], *, s3_key: str, expected_created_at: datetime | None = None
     ) -> None:
         """Track KB writes durably without holding a database lease during SDK I/O."""
-        from framework.knowledge.kb_storage_writes import (  # noqa: PLC0415  # LAYER-1: cycle, framework.knowledge.kb_storage_writes imports this module at load time
-            begin_kb_storage_write,
-        )
 
         ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_created_at)
         completion = asyncio.create_task(_in_s3_pool(upload_sync))
@@ -528,10 +524,6 @@ class S3Service:
     async def _finish_kb_write(self, ticket, completion: asyncio.Task[None]) -> None:
         if ticket is None:
             return
-
-        from framework.knowledge.kb_storage_writes import (  # noqa: PLC0415  # LAYER-1: cycle, framework.knowledge.kb_storage_writes imports this module at load time
-            settle_kb_storage_write,
-        )
 
         error = asyncio.CancelledError() if completion.cancelled() else completion.exception()
         known = error is None or isinstance(error, (ClientError, NoCredentialsError, PartialCredentialsError))
@@ -657,9 +649,6 @@ class S3Service:
                 )
 
         async def owned_upload() -> None:
-            from framework.knowledge.kb_storage_writes import (  # noqa: PLC0415  # LAYER-1: cycle, framework.knowledge.kb_storage_writes imports this module at load time
-                begin_kb_storage_write,
-            )
 
             ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_kb_created_at)
             transfer = asyncio.create_task(_in_s3_pool(upload_sync))
@@ -898,9 +887,6 @@ class S3Service:
 
     async def purge_kb_object_keys(self, kb_id: str, object_keys: list[str]) -> None:
         """Purge exact originals and their checksum-bound slide archives; preserve every other key."""
-        from framework.knowledge.kb_source_objects import (  # noqa: PLC0415  # LAYER-1: cycle, framework.knowledge.kb_source_objects imports this module at load time
-            validate_kb_source_object_key,
-        )
 
         if not object_keys:
             raise ValueError("Object purge requires at least one exact key")

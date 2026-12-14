@@ -17,6 +17,7 @@ from framework.artifacts.progress import (
     ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
 )
+from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
 
 _ARTIFACT_LIVE_CONTENT_TYPES = frozenset({ARTIFACT_PROGRESS_CONTENT_TYPE, ARTIFACT_RESULT_DELTA_CONTENT_TYPE})
 ARTIFACT_PRIVATE_RESULT_METADATA_KEY = "artifact_private_result"
@@ -81,9 +82,6 @@ def child_scope_live_payload(payload: Any) -> Any:
         return payload
     if not isinstance(payload, Mapping) or not _is_string_member(payload.get("type"), _ARTIFACT_LIVE_CONTENT_TYPES):
         return payload
-    from framework.services.artifact_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.artifact_service
-        INTERNAL_ARTIFACT_TYPES,
-    )
 
     artifact_type = payload.get("artifact_type")
     if _is_string_member(artifact_type, INTERNAL_ARTIFACT_TYPES):

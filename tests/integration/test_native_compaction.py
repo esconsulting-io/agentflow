@@ -16,8 +16,10 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import conversation_memory
-from framework.agents.conversation_memory import ConversationMemoryManager, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import rebuild
+from framework.agents.memory_checkpoint import SummaryRequest
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, Conversation, ConversationPart
@@ -26,7 +28,7 @@ from framework.llm.http_client import close_shared_http_client
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_responses_store_gate import (
     _errors,

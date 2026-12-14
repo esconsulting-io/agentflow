@@ -184,7 +184,7 @@ async def _run_native_parser_admitted(
         if envelope.get("error") == "encrypted_pdf":
             raise ValueError("PDF is encrypted and cannot be read without a password")
         if envelope.get("error") == "pdfium":
-            import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1: native pdfium loads only to re-raise a worker error
+            import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1[optional-sdk]: native pdfium loads only to re-raise a worker error
 
             raise pdfium.PdfiumError(envelope["message"], err_code=envelope["code"])
         if "error" in envelope:

@@ -15,7 +15,9 @@ from typing import Any, Literal
 
 from framework.citations.handles import MAX_CITATION_ORDINAL, citation_handle_ordinal, referenced_ordinals
 from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY, CITATION_SOURCE_HINT_KEY
+from framework.citations.source_result import CitationSourceResult, CitationSourceText
 from framework.citations.source_slots import citation_source_slots, search_source_kind
+from framework.tools.result_serialization import model_visible_tool_result
 from framework.utils.validation import is_exact_str
 
 
@@ -96,9 +98,6 @@ def search_source_hint(
         return None
     # Reuse the exact projection owner before central fitting; never derive
     # provenance from a fitted value that may have changed a short identifier.
-    from framework.tools.result_serialization import (  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.result_serialization
-        model_visible_tool_result,
-    )
 
     projection = model_visible_tool_result(result, tool_name=tool_name) if slot_layout == "model" else result
     slots = [
@@ -128,25 +127,6 @@ def response_source_hint(authority: CitationAuthority, *, content_format: str = 
         "content_format": content_format,
         "ordinals": list(authority.ordinals),
     }
-
-
-class CitationSourceResult(dict[str, Any]):
-    """Natural JSON object with private, executor-owned provenance, never a wire key."""
-
-    def __init__(self, value: Mapping[str, Any], source_hint: dict[str, Any]) -> None:
-        super().__init__(value)
-        self.source_hint = source_hint
-
-
-class CitationSourceText(str):
-    """A reader's natural text page with private admission evidence."""
-
-    source_hint: dict[str, Any]
-
-    def __new__(cls, value: str, source_hint: dict[str, Any]):
-        instance = super().__new__(cls, value)
-        instance.source_hint = source_hint
-        return instance
 
 
 def tool_source_hint(

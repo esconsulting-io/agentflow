@@ -33,6 +33,7 @@ from framework.services.integration_connected_follow_up import (
     trigger_integration_connected_follow_up,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
@@ -212,11 +213,10 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
 
     monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
     llm = MockLLMService(responses=["The account is connected; I can finish the export."])
-    from framework.tools.registry import tool_registry
     from scripts.sync_system_catalog import register_runtime_catalog_modules
 
     register_runtime_catalog_modules()
-    await tool_registry.sync_system_tools_to_db(card.db)
+    await tenant_tools.sync_system_tools_to_db(card.db)
     original_factory = AgentFactory.create_from_db
     old_agent = await original_factory(card.agent_id, llm_service=llm)
     old_names = {tool["function"]["name"] for tool in old_agent.tool_manager.get_openai_tools()}
@@ -490,6 +490,7 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
 async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, interactive, monkeypatch):
     from connection_providers.notion.provider import PROVIDER
     from framework.agents.conversation_memory import ConversationMemoryManager
+    from framework.agents.standalone_writer import standalone_conversation_writer
     from framework.agents.tool_executor import ToolExecutor
     from framework.integrations.directory import get_integration_directory, record_catalog_install
     from framework.integrations.manifests import CONNECTION_PROVIDERS
@@ -498,7 +499,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     from framework.mcp.user_connections import member_can_connect_server
     from framework.mcp_contract import McpToolConfiguration
     from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
-    from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+    from framework.services.response_write_fences import bind_response_root
     from framework.tools.tool_manager import ToolManager
     from framework.utils.async_tasks import drain_background_tasks
     from framework.utils.encryption import get_encryption_service
@@ -659,11 +660,10 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
                 flow_id="owned-notion-flow",
                 principal=card.principal,
             )
-            from framework.tools.registry import tool_registry
             from scripts.sync_system_catalog import register_runtime_catalog_modules
 
             register_runtime_catalog_modules()
-            await tool_registry.sync_system_tools_to_db(card.db)
+            await tenant_tools.sync_system_tools_to_db(card.db)
             app = FastAPI()
             app.add_exception_handler(ApiError, api_error_handler)
             app.include_router(states_router)

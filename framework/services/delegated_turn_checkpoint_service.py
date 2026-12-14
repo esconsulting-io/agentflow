@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 
 from framework.agents._models import _RunState
-from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership, sub_agent_async_job_id
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
+from framework.batch.job_identity import sub_agent_async_job_id
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.delegation_events import DelegationResumeState

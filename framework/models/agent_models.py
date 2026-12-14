@@ -27,6 +27,7 @@ from framework.personalization import (
     normalize_verbosity,
     normalize_voice,
 )
+from framework.utils.prompt_validation import validate_prompt_block_ids
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "
@@ -145,9 +146,6 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("exclude_prompt_block_ids", mode="before")
     @classmethod
     def validate_exclude_prompt_block_ids(cls, value: Any) -> tuple[str, ...]:
-        from framework.prompts.configuration import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.configuration
-            validate_prompt_block_ids,
-        )
 
         if isinstance(value, tuple):
             value = list(value)

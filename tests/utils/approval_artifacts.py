@@ -101,7 +101,8 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         conversation_id: str | None = None,
         include_counts: bool = False,
     ) -> PendingApprovalPage:
-        from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService  # noqa: PLC0415
+        from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+        from framework.services.artifact_service import ArtifactService
 
         matches = [
             request

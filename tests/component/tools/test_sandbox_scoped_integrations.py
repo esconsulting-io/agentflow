@@ -9,11 +9,13 @@ import pytest
 
 from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id, get_auth_principal, set_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.executable import EventType
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from framework.utils.principal_ref import PrincipalRef
 
 
 def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
@@ -49,7 +51,7 @@ async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatc
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock(return_value=_workspace_key({"api_key": "synthetic-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     source = f"""
 import {{ integration }} from '@agentflow/sandbox';

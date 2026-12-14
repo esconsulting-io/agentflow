@@ -11,7 +11,8 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job, mark_cancelled
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_store import BatchJobDeletionConflict, delete_job
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseObjectDeletion

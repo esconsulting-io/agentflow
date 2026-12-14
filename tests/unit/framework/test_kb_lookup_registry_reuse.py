@@ -23,8 +23,8 @@ from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.plugins.contracts import ScopeRef
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

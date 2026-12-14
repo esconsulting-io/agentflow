@@ -35,15 +35,10 @@ from asyncpg.exceptions import InvalidCatalogNameError
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import (
-    TOOL_ASYNC_JOB_ID_PREFIX,
-    JobMetadata,
-    async_job_id,
-    create_job,
-    mark_processing,
-    save_results,
-)
+from framework.batch.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from framework.batch.job_store import JobMetadata, create_job, mark_processing, save_results
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -56,7 +51,7 @@ from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

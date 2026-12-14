@@ -28,22 +28,22 @@ from sqlalchemy import text as sa_text
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from framework.execution.scoped_runtime import has_runtime_scope_context
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
+from framework.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
 from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
-from framework.identity.principal import AuthenticatedPrincipal
+from framework.first_party.brand.website import suggest_brand_profile_from_url
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.tenant_config_store import (
-    apply_runtime_brand_assets,
     get_brand_assets,
     get_persisted_brand_assets,
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
-from framework.utils.prompt_read_budget import prompt_database_read
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,25 +56,11 @@ BRAND_SKILL_NAME = "brand"
 
 # Fixed UUID for the brand_profile singleton row, seeded in migration
 # 0054_add_brand_profile_and_tenant_assets.
-_SINGLETON_ID = "00000000-0000-0000-0000-000000000002"
 
 # All managed fields on brand_profile. Used by update + reset to enumerate
 # columns, by GET to project a stable shape regardless of NULL columns, and
 # by tenant_config_service to decide whether website autofill still has
 # anything useful to fill.
-BRAND_PROFILE_FIELDS = (
-    "company_name",
-    "overview",
-    "colors",
-    "color_blends",
-    "color_usage_rules",
-    "typography",
-    "hierarchy",
-    "social_links",
-    "company_links",
-    "hero_image_url",
-    "design_tokens",
-)
 
 _JSONB_DEFAULTS: dict[str, Any] = {
     "colors": [],
@@ -154,32 +140,6 @@ def _row_to_profile(row: Any) -> BrandProfileRecord:
     )
 
 
-def apply_runtime_brand_profile(profile: JsonObject, principal: AuthenticatedPrincipal | None) -> JsonObject:
-    """Overlay display-safe scoped brand fields for the authenticated runtime session.
-
-    The result is open: the runtime host owns the overlaid values, which are not re-validated here.
-    """
-    if not has_runtime_scope_context(principal):
-        return profile
-    effective_config = principal.runtime_effective_config
-    if not isinstance(effective_config, dict):
-        return profile
-    branding = effective_config.get("branding") or effective_config.get("brandProfile")
-    if not isinstance(branding, dict):
-        settings = effective_config.get("settings")
-        branding = settings.get("branding") if isinstance(settings, dict) else None
-    if not isinstance(branding, dict):
-        branding = {}
-    decision_document = runtime_configuration_document(principal, resource_type="branding")
-    if decision_document is not None:
-        branding = decision_document
-    if not branding:
-        return profile
-    allowed = set(BRAND_PROFILE_FIELDS)
-    overlay = {key: value for key, value in branding.items() if key in allowed}
-    return {**profile, **json.loads(json.dumps(overlay))}
-
-
 async def get_persisted_brand_profile(*, session: AsyncSession | None = None) -> BrandProfileRecord:
     """Return the singleton brand profile for the current tenant DB.
 
@@ -216,35 +176,6 @@ async def get_persisted_brand_profile(*, session: AsyncSession | None = None) ->
 async def get_brand_profile() -> JsonObject:
     """Read the brand profile visible to this authenticated session."""
     return apply_runtime_brand_profile(dict(await get_persisted_brand_profile()), get_auth_principal())
-
-
-async def get_tenant_overview(*, session: AsyncSession | None = None) -> dict[str, str | None]:
-    """Return the tenant's company name, website, and overview.
-
-    Narrow projection of the ``brand_profile`` singleton for callers
-    (e.g. the ``company_context`` prompt block) that only need the
-    company context strings, not the full brand structure (colors,
-    typography, hierarchy). The website is owned by ``tenant_config`` and
-    shares the same joined snapshot and canonical runtime overlay.
-    """
-    db = await get_database()
-    async with prompt_database_read(db), session_scope(db, session) as read_session:
-        row = (
-            await read_session.execute(
-                sa_text(
-                    "SELECT p.company_name,p.overview,c.website_url FROM (VALUES(1)) AS anchor(n) "
-                    "LEFT JOIN brand_profile p ON p.id=CAST(:profile_id AS UUID) "
-                    "LEFT JOIN tenant_config c ON c.id='00000000-0000-0000-0000-000000000001'::uuid"
-                ),
-                {"profile_id": _SINGLETON_ID},
-            )
-        ).one()
-    principal = get_auth_principal()
-    website = apply_runtime_brand_assets({"website_url": row.website_url}, principal)["website_url"]
-    effective = apply_runtime_brand_profile(
-        {"company_name": row.company_name, "website_url": website, "overview": row.overview}, principal
-    )
-    return {key: effective[key] for key in ("company_name", "website_url", "overview")}
 
 
 async def update_brand_profile(
@@ -354,9 +285,6 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> Js
     pass. Asset URLs in ``tenant_config`` are not touched.
     """
     require_brand_capability()
-    from framework.first_party.brand.website import (  # noqa: PLC0415  # LAYER-1: cycle via llm -> prompts discovery -> company_context
-        suggest_brand_profile_from_url,
-    )
 
     assets = await get_persisted_brand_assets()
     website_url = assets.get("website_url")
@@ -408,9 +336,6 @@ async def render_and_persist_brand_skill() -> None:
     over every SkillDefault — calling this from there would double the
     DB round-trip without changing behaviour.
     """
-    from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: cycle, framework.prompts.block_registry imports this module at load time
-        invalidate_tenant_prompt_block_cache,
-    )
 
     try:
         validate_brand_rendering()

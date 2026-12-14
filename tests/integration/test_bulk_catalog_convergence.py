@@ -18,7 +18,8 @@ from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
 from framework.services.execution_locks import acquire_locks, agent_lock_key
-from framework.tools.registry import CodeToolSnapshot, TenantToolState, tool_registry
+from framework.tools.registry import CodeToolSnapshot, tool_registry
+from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
 

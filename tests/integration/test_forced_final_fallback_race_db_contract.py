@@ -21,6 +21,7 @@ from sqlalchemy import text
 
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import _segment_part_id
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.connection import get_database
@@ -31,7 +32,7 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 
 pytestmark = [pytest.mark.usefixtures("requires_database", "fresh_database_instance"), pytest.mark.integration]
 

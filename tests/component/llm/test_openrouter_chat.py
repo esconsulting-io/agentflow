@@ -10,12 +10,9 @@ from framework.llm._prompt_cache import _openrouter_prompt_cache_key
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec, ReasoningCapabilities
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
-    ResolvedLiteLLMCredentials,
-    ResolvedTenantModel,
-)
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel
 from framework.tenant_model_policy import TenantModelPolicy
 
 

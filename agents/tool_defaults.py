@@ -21,6 +21,7 @@ from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED
 from framework.connections.providers import enabled_connection_provider_agent_tools
 from framework.extensions.contributions import extension_contribution_registry
+from tools.dev_fixtures.sales_names import SALES_FIXTURE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
@@ -141,8 +142,6 @@ def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:
     """Return bundled defaults plus enabled connection providers' tool bindings and extension contributions."""
     combined = dict(SYSTEM_AGENT_TOOL_DEFAULTS)
     if AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED:
-        from tools.dev_fixtures.sales import SALES_FIXTURE_TOOL_NAMES
-
         combined[MAIN_AGENT_NAME] = combined[MAIN_AGENT_NAME] | SALES_FIXTURE_TOOL_NAMES
     for agent_name, tool_names in enabled_connection_provider_agent_tools().items():
         combined[agent_name] = combined.get(agent_name, frozenset()) | tool_names

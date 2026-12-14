@@ -24,14 +24,16 @@ from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.integrations.action_requests import parse_action_request_id
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_tenant_llm_service
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tenant_model_policy import TenantModelPolicy
+from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [
@@ -57,7 +59,6 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     from framework.mcp import client as mcp_client, oauth_flow
     from framework.oauth import protocol as oauth_protocol
     from framework.services.integration_connected_follow_up import integration_follow_up_call_id
-    from framework.tools.registry import tool_registry
     from framework.utils.encryption import get_encryption_service
     from framework.workers.batch_worker import _request_payload_from_job
     from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -122,7 +123,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
             max_turns=4,
         )
     )
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         suggest_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='suggest_integrations'"))
     assert suggest_id is not None

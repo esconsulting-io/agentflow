@@ -31,6 +31,7 @@ from framework.agents.agent import Agent
 import framework.agents.configuration_service as agent_configuration_service
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
+from framework.context.document_rendering import AttachedDocument
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
 from framework.database.base import PromptBlockData
 from framework.error_codes import ErrorCode
@@ -44,18 +45,17 @@ from framework.memory.recall import MemoryRecallMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.tool_data import ToolData
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 import framework.prompts.catalog_projection as catalog_projection
-from framework.prompts.configuration import (
-    validate_prompt_block_ids,
-)
-from framework.prompts.context_aggregation import AttachedDocument
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.services.settings_service import DEFAULT_SETTINGS
-from framework.services.tool_service import ToolData
+from framework.utils.prompt_validation import (
+    validate_prompt_block_ids,
+)
 from framework.utils.settings_merge import merge_settings_objects
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row

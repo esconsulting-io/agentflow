@@ -9,6 +9,10 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import CONVERSATION_ORIGIN_TYPES, SLACK_THREAD_ORIGIN_TYPE
+from framework.integrations.availability import (
+    get_integration_availability,
+    resolve_slack_dependency_availability,
+)
 from framework.integrations.shared_grants import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
@@ -16,6 +20,7 @@ from framework.integrations.shared_grants import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
+    SLACK_APP_INTEGRATION_ID,
     SlackAppNotConfiguredError,
     SlackAppSettings,
     SlackInstallationDisabledError,
@@ -24,8 +29,6 @@ from framework.services.slack_integration_service import (
     SlackIntegrationService,
     SlackOAuthRedirectUriError,
     _resolve_oauth_redirect_uri,
-    resolve_slack_dependency_availability,
-    resolve_slack_integration_availability,
 )
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
@@ -132,7 +135,7 @@ async def test_slack_availability_requires_app_credentials(monkeypatch: pytest.M
         lambda: service,
     )
 
-    availability = await resolve_slack_integration_availability("tenant-a")
+    availability = await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id="tenant-a")
 
     assert availability.configured is False
     assert availability.integration_id == "slack_agent"
@@ -172,7 +175,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
         fake_resolve_shared_integration_grant,
     )
 
-    availability = await resolve_slack_integration_availability("tenant-a")
+    availability = await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id="tenant-a")
 
     assert availability.configured is True
     assert availability.integration_id == "slack_agent"
@@ -246,7 +249,7 @@ async def test_slack_availability_requires_enabled_installation(monkeypatch: pyt
         lambda: service,
     )
 
-    availability = await resolve_slack_integration_availability("tenant-a")
+    availability = await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id="tenant-a")
 
     assert availability.configured is False
     assert availability.source == "tenant"
@@ -266,7 +269,7 @@ async def test_slack_availability_configured_with_app_credentials_and_installati
         lambda: service,
     )
 
-    availability = await resolve_slack_integration_availability("tenant-a")
+    availability = await get_integration_availability(SLACK_APP_INTEGRATION_ID, tenant_id="tenant-a")
 
     assert availability.configured is True
     assert availability.integration_id == "slack_agent"

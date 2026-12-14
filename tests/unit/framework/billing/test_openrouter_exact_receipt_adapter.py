@@ -9,9 +9,10 @@ import pytest
 
 from framework.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 from framework.llm.litellm_service import provider_rejection_proves_no_spend
-from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+from framework.llm.providers.chat import ChatRequest
 from framework.llm.providers.errors import ProviderRateLimitError, ProviderRequestNotSent, ProviderTransportError
 from framework.llm.providers.openrouter import OpenRouterChatAdapter
+from framework.llm.providers.selection import chat_adapter_for_model
 
 _MODEL = "openrouter/openai/gpt-test"
 _AMOUNT = "0.00012345678901234567890123456789"

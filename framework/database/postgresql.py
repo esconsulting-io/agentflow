@@ -57,8 +57,9 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -204,7 +205,6 @@ class PostgreSQLDatabase(
 
                 if "title" in updates:
                     # Every ordinary title mutation is a manual rename. Generated writes use the fenced title store.
-                    from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 
                     state = TitleState(mode="manual")
                     metadata = (
@@ -436,14 +436,3 @@ class PostgreSQLDatabase(
 
     def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
         return agent_model_to_config(db_agent)
-
-
-async def probe_database(database: PostgreSQLDatabase) -> bool:
-    """Check if the database is healthy and reachable."""
-    try:
-        async with session_scope(database, None) as session:
-            result = await session.execute(text("SELECT 1"))
-            return result.scalar() == 1
-    except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
-        logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
-        return False

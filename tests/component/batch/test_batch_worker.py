@@ -119,7 +119,7 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
     from pydantic import ValidationError
 
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.slack.jobs import SlackTurnJob
+    from framework.slack.turn_job import SlackTurnJob
 
     worker = BatchJobWorker(tenant="tenant_a")
     request = SlackTurnJob(
@@ -169,8 +169,8 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
 
     with (
         patch("framework.slack.jobs.mark_processing", new=AsyncMock(return_value=object())),
-        patch("framework.slack.jobs.get_slack_integration_service", return_value=slack_links),
-        patch("framework.slack.http_dispatcher.get_slack_http_dispatcher", return_value=slack_dispatcher),
+        patch("framework.slack.turn_job.get_slack_integration_service", return_value=slack_links),
+        patch("framework.slack.jobs.get_slack_http_dispatcher", return_value=slack_dispatcher),
         patch("framework.slack.jobs.run_with_processing_lease", new=AsyncMock(side_effect=run_operation)),
         patch("framework.slack.jobs.mark_failed", new=AsyncMock()),
         patch("framework.slack.jobs.mark_completed", new=AsyncMock()),

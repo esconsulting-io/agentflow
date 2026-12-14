@@ -74,7 +74,9 @@ from framework.agents.catalog import (
 from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
+from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
+from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -93,7 +95,7 @@ from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.execution.attachments import attached_document, build_user_content
+from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _extract_personalization,
     build_request_context,
@@ -102,16 +104,21 @@ from framework.execution.request_preparation import (
     load_user_settings,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
+from framework.execution.scoped_runtime import (
+    effective_memory_policy,
+    merge_runtime_effective_settings,
+    runtime_resource_is_enabled,
+)
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
 from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
-from framework.llm.providers.chat import InputTokenCounter, chat_adapter_for_model
+from framework.llm.providers.chat import InputTokenCounter
 from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
+from framework.llm.providers.selection import chat_adapter_for_model
 from framework.llm.usage_helpers import count_local_tokens
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
@@ -122,21 +129,16 @@ from framework.memory.conversation_records import format_conversation_recall_bes
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
-from framework.models.memory_policy import effective_memory_policy
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
+from framework.prompts.block_registry import prompt_block_registry, wrap_prompt_block
+from framework.prompts.block_selection import registered_prompt_block_overrides
 from framework.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
-from framework.prompts.db_blocks import (
-    build_registered_prompt_blocks,
-    registered_prompt_block_overrides,
-    runtime_db_prompt_blocks,
-)
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
+from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import (
     render_artifact_catalog,
     render_knowledge_base_catalog,
@@ -148,7 +150,6 @@ from framework.prompts.runtime_blocks import (
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
-from framework.prompts.system_context import PromptPart
 from framework.prompts.user_templates import (
     USER_PROMPT_TEMPLATE_INPUTS,
     render_prompt_block_templates,
@@ -170,8 +171,10 @@ from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.vision.attachment_images import resolve_attachment_images
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.file_status import is_ready_vision_file
 
 router = APIRouter(tags=["prompt-blocks"])
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")

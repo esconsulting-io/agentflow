@@ -1,12 +1,16 @@
 """Knowledge-base reindex state: the single writer of ``needs_reindex`` and of a rebuild's published state."""
 
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING
 
 import asyncpg
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.knowledge.kb_persistence import ConfigPath
+if TYPE_CHECKING:
+    from framework.knowledge.kb_persistence import ConfigPath
 
 NEEDS_REINDEX_PATH: ConfigPath = ("source_config", "needs_reindex")
 

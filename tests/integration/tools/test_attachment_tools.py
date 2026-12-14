@@ -39,10 +39,8 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.builtins import attachment_reads as attachment_tools
 from framework.tools.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
 from framework.tools.registry import tool_registry
-from framework.tools.result_serialization import (
-    tool_result_storage_metadata,
-    tool_result_to_json_string,
-)
+from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_storage import tool_result_storage_metadata
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,

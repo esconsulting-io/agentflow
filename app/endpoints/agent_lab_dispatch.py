@@ -19,7 +19,7 @@ from framework.agent_lab.conversations import (
     is_agent_lab_session_conversation,
 )
 from framework.agent_lab.tool_behavior import lab_tool_needs_live_credentials
-from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode

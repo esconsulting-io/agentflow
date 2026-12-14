@@ -18,7 +18,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import mention_types_from_rows, read_mention_type_rows
 from framework.mentions.models import MentionDefinition
 from framework.observability.metrics import safe_increment
-from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
+from framework.prompts.block_registry import prompt_block
+from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.security.redaction import redact_text
 from framework.utils.prompt_read_budget import prompt_database_read
 

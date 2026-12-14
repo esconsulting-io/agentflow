@@ -32,7 +32,7 @@ def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
 
 
 def test_runtime_brand_profile_overlays_known_fields_without_exposing_unknown_values():
-    from framework.services.brand_profile_service import apply_runtime_brand_profile
+    from framework.first_party.brand.overview import apply_runtime_brand_profile
 
     principal = principal_namespace(
         runtime_provider="external",
@@ -59,7 +59,7 @@ def test_runtime_brand_profile_overlays_known_fields_without_exposing_unknown_va
 
 
 def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
-    from framework.services.brand_profile_service import apply_runtime_brand_profile
+    from framework.first_party.brand.overview import apply_runtime_brand_profile
 
     profile = {"company_name": "Tenant"}
     principal = principal_namespace(
@@ -160,7 +160,9 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
     )
     monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr(
+        "framework.services.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
+    )
 
     await brand_profile_service.render_and_persist_brand_skill()
 
@@ -192,7 +194,9 @@ async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fail
     monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [brand_default])
     monkeypatch.setattr(brand_profile_service, "get_persisted_brand_profile", AsyncMock(side_effect=render_error))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr("framework.prompts.block_registry.invalidate_tenant_prompt_block_cache", invalidate_cache)
+    monkeypatch.setattr(
+        "framework.services.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
+    )
 
     with pytest.raises(RuntimeError, match="render failed"):
         await brand_profile_service.render_and_persist_brand_skill()

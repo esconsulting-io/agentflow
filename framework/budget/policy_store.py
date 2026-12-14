@@ -3,45 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from decimal import Decimal
 import hashlib
 import json
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
-from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER, LLM_BUDGET_PER_USER_ENABLED_DEFAULT
+from framework.budget.active_policy import (
+    ActiveBudgetPolicy,
+    BudgetCapOverride,
+    BudgetPolicyNotProvisionedError,
+    get_active_budget_policy_in_session,
+)
 from framework.budget.audit import audit_budget_change
-from framework.budget.contributions import get_budget_policy_template_default
-from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_policy_changes import prepare_template_cap_changes_in_session
+from framework.budget.policy import BudgetPolicyDocument, require_single_funder_policy
 
 
 class BudgetPolicyConflictError(RuntimeError):
     """The active policy changed after an editor loaded it."""
-
-
-class BudgetPolicyNotProvisionedError(RuntimeError):
-    """The requested registered policy has not been provisioned yet."""
-
-
-class BudgetCapOverride(BaseModel):
-    """Known saved intent; a present null means an explicit reset to default."""
-
-    monthly_budget_usd: Decimal | None = Field(ge=Decimal("0"), allow_inf_nan=False)
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveBudgetPolicy:
-    policy_id: str
-    version: int
-    lock_version: int
-    digest: str
-    document: BudgetPolicyDocument
-    cap_override: BudgetCapOverride | None = None
 
 
 def _serialize_budget_policy(document: BudgetPolicyDocument) -> str:
@@ -54,43 +35,6 @@ def _serialize_budget_policy(document: BudgetPolicyDocument) -> str:
 
 def budget_policy_digest(document: BudgetPolicyDocument) -> str:
     return hashlib.sha256(_serialize_budget_policy(document).encode()).hexdigest()
-
-
-async def get_active_budget_policy_in_session(
-    session: Any,
-    *,
-    policy_id: str,
-) -> ActiveBudgetPolicy:
-    """Read the current policy without mutating the chat hot path."""
-
-    result = await session.execute(
-        sa.text(
-            """
-            SELECT active.active_version, active.lock_version,
-                   version.policy_digest, version.policy_document,
-                   version.cap_override_known, version.cap_override_usd
-            FROM budget_policy_active active
-            JOIN budget_policy_versions version
-              ON version.policy_id = active.policy_id
-             AND version.version = active.active_version
-            WHERE active.policy_id = :policy_id
-            """
-        ),
-        {"policy_id": policy_id},
-    )
-    row = result.mappings().one_or_none()
-    if row is None:
-        raise BudgetPolicyNotProvisionedError(f"Active budget policy {policy_id!r} is not provisioned")
-    return ActiveBudgetPolicy(
-        policy_id=policy_id,
-        version=int(row["active_version"]),
-        lock_version=int(row["lock_version"]),
-        digest=str(row["policy_digest"]),
-        document=BudgetPolicyDocument.model_validate(row["policy_document"]),
-        cap_override=(
-            BudgetCapOverride(monthly_budget_usd=row["cap_override_usd"]) if row["cap_override_known"] else None
-        ),
-    )
 
 
 async def ensure_budget_policy_in_session(
@@ -153,9 +97,6 @@ async def append_budget_policy_version_in_session(
         raise ValueError("policy_id must be a normalized non-empty string")
     if expected_lock_version <= 0:
         raise ValueError("expected_lock_version must be positive")
-    from framework.budget.policy import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.policy
-        require_single_funder_policy,
-    )
 
     try:
         require_single_funder_policy(document)
@@ -322,12 +263,6 @@ async def _prepare_template_cap_changes(
     updated_by_user_id: str,
     reason: str,
 ) -> None:
-    from framework.budget.funder_authority import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_authority
-        AuthorityUnavailable,
-    )
-    from framework.budget.funder_policy_changes import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.funder_policy_changes
-        prepare_template_cap_changes_in_session,
-    )
 
     try:
         await prepare_template_cap_changes_in_session(
@@ -369,22 +304,6 @@ async def merge_budget_policy_in_session(
     )
 
 
-def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
-    """Resolve a core or extension template without customer-specific logic."""
-
-    registered = get_budget_policy_template_default(policy_id)
-    if registered is not None:
-        return registered
-    if policy_id != "default":
-        raise ValueError(f"Budget policy template {policy_id!r} is not registered")
-    return BudgetPolicyDocument(
-        # Decimal(str(float)) is the value pydantic's float-to-Decimal validation produced from the float.
-        monthly_cap_usd=Decimal(str(LLM_BUDGET_PER_TENANT)),
-        user_budget_enabled=LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
-        user_monthly_cap_usd=(Decimal(str(LLM_BUDGET_PER_USER)) if LLM_BUDGET_PER_USER_ENABLED_DEFAULT else None),
-    )
-
-
 __all__ = [
     "ActiveBudgetPolicy",
     "BudgetCapOverride",
@@ -395,5 +314,4 @@ __all__ = [
     "ensure_budget_policy_in_session",
     "get_active_budget_policy_in_session",
     "merge_budget_policy_in_session",
-    "registered_budget_policy_default",
 ]

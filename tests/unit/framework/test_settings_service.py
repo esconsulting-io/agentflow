@@ -10,8 +10,9 @@ from pydantic import ValidationError
 import pytest
 
 from framework.database import connection
+from framework.models.settings_patch import SettingsPatch
 from framework.services import settings_service as settings_service_module
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from framework.utils.settings_merge import merge_settings_objects
 
 

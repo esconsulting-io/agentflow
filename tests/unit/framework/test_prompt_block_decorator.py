@@ -69,7 +69,7 @@ def test_dynamic_prompt_block_rejects_roles_targeting():
 def test_role_targeted_prompt_block_requires_role():
     from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
     from framework.prompts.block_registry import PromptBlockRegistration
-    from framework.prompts.errors import PromptBlockContractError
+    from framework.utils.prompt_errors import PromptBlockContractError
 
     reg = PromptBlockRegistration(name="role_targeted_probe", roles=["sub_agent"])
 

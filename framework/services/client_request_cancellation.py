@@ -12,8 +12,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as config_settings
+from framework.batch.job_identity import SUBTREE_CANCELLATION_OPERATION
 from framework.batch.subtree_cancellation import (
-    SUBTREE_CANCELLATION_OPERATION,
     AdmissionCancellationSource,
     RetainedRootStop,
     RootCancellationScope,
@@ -33,11 +33,12 @@ from framework.database.migration_models import (
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_canonical_principal_id
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.plugins.contracts import ScopeRef
 from framework.services.response_write_fences import revoke_run_writers_in_session
+from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 logger = get_logger()
 _STOP_PAGE_SIZE = 32

@@ -25,6 +25,7 @@ from typing_extensions import TypeIs
 from framework.image_formats import PROVIDER_IMAGE_BUDGETS
 from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
 from framework.llm.operation_catalog import OPERATION_PRICES
+from framework.llm.platform_models import platform_models
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
 from framework.utils.validation import is_exact_str
@@ -802,30 +803,21 @@ for _key in _CANONICAL_REGISTRY:
 
 
 def _extension_model_specs() -> dict[str, ModelSpec]:
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
-    return extension_contribution_registry.platform_model_specs()
+    return platform_models.platform_model_specs()
 
 
 def _platform_model_replacements() -> dict[str, str]:
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
-    return extension_contribution_registry.platform_model_replacements()
+    return platform_models.platform_model_replacements()
 
 
 def get_extension_model_pricing_provenance(
     model_id: str,
 ) -> "ExtensionModelPricingProvenance | None":
     """Return explicit production ModelSpec pricing authority for an exact model ID."""
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
-    return extension_contribution_registry.production_model_pricing_for_model(model_id)
+    return platform_models.production_model_pricing_for_model(model_id)
 
 
 def _code_model_specs() -> dict[str, ModelSpec]:
@@ -1020,11 +1012,8 @@ def get_canonical_model_id(model: str) -> str | None:
     """
     if model in _CANONICAL_REGISTRY:
         return model
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
-    if extension_contribution_registry.platform_model_spec(model) is not None:
+    if platform_models.platform_model_spec(model) is not None:
         return model
     return _MODEL_ID_ALIASES.get(model)
 
@@ -1229,11 +1218,8 @@ def get_model_spec(model: str) -> ModelSpec | None:
     canonical_model = get_canonical_model_id(model)
     if canonical_model is None:
         return None
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
-    contributed = extension_contribution_registry.platform_model_spec(canonical_model)
+    contributed = platform_models.platform_model_spec(canonical_model)
     if contributed is not None:
         return contributed
     return _CANONICAL_REGISTRY.get(canonical_model)

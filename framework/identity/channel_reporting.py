@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
 from framework.identity.display import PrincipalDisplay
-from framework.identity.principal import PrincipalRef, parse_canonical_principal_id
 from framework.tenant_scope import CURRENT_TENANT
+from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 
 @dataclass(frozen=True)

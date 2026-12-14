@@ -13,9 +13,10 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentTools, ToolModel
-from framework.services.tool_service import ToolService, UnsupportedPythonToolError, tool_runtime_from_data
-from framework.tools import registry as registry_module
-from framework.tools.registry import TenantToolState
+from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.tools import tenant_registry as registry_module
+from framework.tools.persistence import UnsupportedPythonToolError
+from framework.tools.tenant_registry import TenantToolState
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

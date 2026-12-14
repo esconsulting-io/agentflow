@@ -22,7 +22,7 @@ from framework.llm.capacity import ProviderCapacity
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.reasoning import fold_thinking_delta
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 

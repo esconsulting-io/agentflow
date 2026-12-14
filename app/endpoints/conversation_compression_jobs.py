@@ -9,12 +9,12 @@ import re
 from typing import Any, NotRequired, TypedDict
 
 from app.api_errors import ApiError, legacy_detail_message
+from framework.batch.job_claim import BatchJobOwnership
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
     BatchJobDeletionConflict,
-    BatchJobOwnership,
     JobMetadata,
     create_claimed_job,
     delete_job,

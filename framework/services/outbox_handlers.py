@@ -835,12 +835,7 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(
         HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake, retry_policy=OutboxRetryPolicy(8, True)
     )
-    # Registered here, not merely at its own module's import, because the whole
-    # point of the outbox is that a row is drained by a replica other than the
-    # one that enqueued it. Relying on the enqueue path's function-local import
-    # means a drain-only replica has never imported the module, so the row hits
-    # "unknown handler" and parks with exponential backoff to the one-hour cap
-    # — against a caller whose deadline is fifteen minutes.
+    # A drain-only replica must register the callback even if it never enqueues a run.
     register_outbox_handler(RUN_CALLBACK_HANDLER, deliver_run_callback, retry_policy=OutboxRetryPolicy(12, True))
 
 

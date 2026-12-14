@@ -520,7 +520,7 @@ class TokenAwareChunker(BaseChunker):
                 "The chunking configuration must use token length accounting."
             )
 
-        from chonkie import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+        from chonkie import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: chonkie is a heavy dependency, loaded on first use
             TokenChunker as ChonkieTokenChunker,
         )
 
@@ -784,13 +784,13 @@ def semantic_boundary_embeddings() -> Any:
 def _load_semantic_embeddings() -> Any:
     """Build the handler; a failure raises, is not cached, and is retried on the next call."""
     try:
-        from chonkie.embeddings.model2vec import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+        from chonkie.embeddings.model2vec import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: chonkie is a heavy dependency, loaded on first use
             Model2VecEmbeddings,
         )
-        from huggingface_hub import (  # noqa: PLC0415  # LAYER-1: huggingface_hub is a heavy dependency, loaded on first use
+        from huggingface_hub import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: huggingface_hub is a heavy dependency, loaded on first use
             snapshot_download,
         )
-        from model2vec import (  # noqa: PLC0415  # LAYER-1: model2vec is a heavy dependency, loaded on first use
+        from model2vec import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: model2vec is a heavy dependency, loaded on first use
             StaticModel,
         )
 
@@ -844,7 +844,7 @@ class SemanticChunker(BaseChunker):
     def _chonkie_chunker(self) -> Any:
         if self._chonkie is None:
             try:
-                from chonkie.chunker.semantic import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+                from chonkie.chunker.semantic import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: chonkie is a heavy dependency, loaded on first use
                     SemanticChunker as ChonkieSemanticChunker,
                 )
 

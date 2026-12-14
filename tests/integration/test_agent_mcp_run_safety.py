@@ -479,7 +479,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
     from app.endpoints import agent_mcp_exposure
     from app.middleware.auth0_middleware import get_current_user
     from config.settings import settings
-    from framework.identity.principal import PrincipalRef
+    from framework.utils.principal_ref import PrincipalRef
     from tests.fixtures.principals import authenticated_principal_fixture
 
     foreign_id = str(uuid4())

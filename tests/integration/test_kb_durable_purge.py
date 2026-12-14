@@ -14,7 +14,8 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job, get_status, mark_cancelled
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_store import BatchJobDeletionConflict, delete_job, get_status
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.knowledge.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity

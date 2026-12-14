@@ -24,6 +24,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
@@ -60,7 +61,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
     )
     isolate_tool_registry()
     tool_registry.register_tool(tool)
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     agent = await AgentCatalogStore(db).create_agent(
         AgentConfig(
             id=str(uuid4()),

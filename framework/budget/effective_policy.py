@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from framework.budget.active_policy import ActiveBudgetPolicy
 from framework.budget.context import BudgetContext
 from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ActiveBudgetPolicy, budget_policy_digest
+from framework.budget.policy_store import budget_policy_digest
 
 
 @dataclass(frozen=True, slots=True)

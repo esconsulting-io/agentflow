@@ -25,7 +25,8 @@ from framework.services.agent_tool_requirements import sync_agent_tool_requireme
 from framework.tool_catalog import BASELINE_TOOL_LABELS
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.customer_toolkit_service import _archive_tool, _restore_tool
-from framework.tools.registry import TenantToolState, tool_registry
+from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 

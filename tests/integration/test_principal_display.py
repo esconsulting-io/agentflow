@@ -22,8 +22,8 @@ from framework.database.migration_models import Conversation
 from framework.database.principal_display_backfill import backfill_profile_page
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, load_principal_displays, record_profiles
-from framework.identity.principal import PrincipalRef
 from framework.services.runtime_session_service import _persist_runtime_snapshot
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

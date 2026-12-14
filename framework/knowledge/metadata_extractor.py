@@ -363,7 +363,7 @@ class MetadataExtractor:
 
     async def _extract_docx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""
-        import docx  # noqa: PLC0415  # LAYER-1: docx is a heavy dependency, loaded on first use
+        import docx  # noqa: PLC0415  # LAYER-1[optional-sdk]: docx is a heavy dependency, loaded on first use
 
         doc = docx.Document(file_path)
 
@@ -392,7 +392,9 @@ class MetadataExtractor:
 
     async def _extract_pptx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PPTX core properties, including the dates the deck records."""
-        from pptx import Presentation  # noqa: PLC0415  # LAYER-1: pptx is a heavy dependency, loaded on first use
+        from pptx import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: pptx is a heavy dependency, loaded on first use
+            Presentation,
+        )
 
         props = Presentation(file_path).core_properties
         return {

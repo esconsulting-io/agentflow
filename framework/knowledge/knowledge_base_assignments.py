@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.context.tool_context import get_auth_principal, get_knowledge_bases
 from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 
@@ -43,9 +44,6 @@ def runtime_visible_knowledge_base_ids(
     """Project durable assignments through the signed runtime KB ceiling."""
     if principal is None:
         principal = get_auth_principal()
-    from framework.execution.scoped_runtime import (  # noqa: PLC0415  # LAYER-1: cycle, framework.execution.scoped_runtime imports this module at load time
-        runtime_resource_is_enabled,
-    )
 
     return [
         kb_id

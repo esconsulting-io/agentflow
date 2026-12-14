@@ -8,8 +8,8 @@ import pytest
 from framework.artifacts import Artifact
 from framework.context.tool_context import clear_context
 from framework.prompts import catalog_block
-from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.builtins.dynamic.available_artifacts import PROMPT as available_artifacts_prompt
+from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_artifact_catalog
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 

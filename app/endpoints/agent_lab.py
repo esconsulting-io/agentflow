@@ -26,6 +26,7 @@ from app.agent_lab_lane_runtime import request_lane_publication, request_owned_l
 from app.agent_lab_promotion import create_improved_agent, source_change_result
 from app.agent_lab_response_writes import write_response
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
+from app.agent_lab_winner import require_evaluated_lab_winner
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import AGENT_AUTHOR, CALLER_OWNED, RESOURCE_ACCESS, authorize
 from app.candidate_config import resolve_candidate_overrides
@@ -974,9 +975,6 @@ async def _promote_selected_response(
         )
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
     # agent_lab_evaluations imports this module at load for its route models.
-    from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
-        require_evaluated_lab_winner,
-    )
 
     winner = await require_evaluated_lab_winner(
         conversation,

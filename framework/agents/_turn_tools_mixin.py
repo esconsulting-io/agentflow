@@ -9,6 +9,7 @@ from typing import Any
 from framework.context.tool_context import get_runtime_resources, get_user_id, set_runtime_resources, set_tools
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_tool_access
+from framework.mcp.runtime_tool import McpTool
 from framework.tool_catalog import ARTIFACT_CREATOR_TOOL_NAME, MCP_RESOURCE_TOOL_NAMES
 
 
@@ -46,7 +47,6 @@ class TurnToolsMixin:
             self._tool_names_from_definitions(definitions),
         )
         visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(definitions, user_id=get_user_id())
-        from framework.mcp.runtime_tool import McpTool
 
         definitions = self._filter_mcp_tool_definitions_by_name(
             definitions, visible_mcp_tool_names=visible_mcp_tool_names

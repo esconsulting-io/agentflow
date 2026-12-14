@@ -62,9 +62,9 @@ from framework.models.agent_lab_recommendations import AgentLabProposal
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import SystemPromptUse
+from framework.models.tool_data import ToolData
 from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.services.tool_service import ToolData
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 

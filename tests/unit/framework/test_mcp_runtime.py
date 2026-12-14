@@ -34,12 +34,9 @@ from framework.mcp.credentials import (
     validate_mcp_credential_payload,
     validate_mcp_header_map,
 )
+from framework.mcp.notifications import McpServiceError
 from framework.mcp.runtime_tool import McpTool
-from framework.mcp.service import (
-    McpService,
-    McpServiceError,
-    _row_to_server,
-)
+from framework.mcp.service import McpService, _row_to_server
 from framework.mcp_contract import (
     McpServerRecord,
     McpToolConfiguration,
@@ -51,14 +48,11 @@ from framework.mcp_contract import (
 )
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.tool_data import ToolData
 from framework.security.url_safety import UnsafeUrlError
 from framework.services.approval_manager import get_approval_manager
-from framework.services.tool_service import (
-    ToolData,
-    ToolService,
-    _validate_tool_runtime_contract,
-    tool_runtime_from_data,
-)
+from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.tools.persistence import _validate_tool_runtime_contract
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401

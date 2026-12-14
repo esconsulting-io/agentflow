@@ -14,14 +14,14 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.batch import job_claim, job_identity, job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
-    BatchJobClaimLost,
-    BatchJobOwnership,
     JobMetadata,
     RetryProcessingOutcome,
     checkpoint_provider_batch_submission_intent,
@@ -30,7 +30,6 @@ from framework.batch.job_store import (
     create_claimed_job,
     create_job,
     fail_queued_job_if_generation,
-    mark_cancelled,
     mark_completed,
     mark_failed,
     mark_processing,
@@ -496,7 +495,7 @@ async def test_result_publication_serializes_concurrent_cancellation(
     assert claim is not None
     publication_locked = asyncio.Event()
     release_publication = asyncio.Event()
-    lock_claim = job_store.lock_processing_claim_in_session
+    lock_claim = job_claim.lock_processing_claim_in_session
 
     async def paused_after_claim_lock(*args, **kwargs):
         # Publication has locked its claim and not yet written results.
@@ -504,7 +503,7 @@ async def test_result_publication_serializes_concurrent_cancellation(
         publication_locked.set()
         await release_publication.wait()
 
-    monkeypatch.setattr(job_store, "lock_processing_claim_in_session", paused_after_claim_lock)
+    monkeypatch.setattr(job_claim, "lock_processing_claim_in_session", paused_after_claim_lock)
     publication = asyncio.create_task(
         save_results(claim, [{"index": 0, "success": True, "result": {"published": True}, "error": None}])
     )
@@ -863,7 +862,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     """A reclaimed child retires interrupted waits without overwriting durable completions or siblings."""
     from uuid import uuid4
 
-    from framework.batch.job_store import (
+    from framework.batch.job_identity import (
         TOOL_ASYNC_JOB_ID_PREFIX,
         async_job_id as build_async_job_id,
         sub_agent_async_job_id,
@@ -1292,9 +1291,11 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
                 seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
             )
     prefix = (
-        job_store.TOOL_ASYNC_JOB_ID_PREFIX if operation == "tool_async" else job_store.SUB_AGENT_ASYNC_JOB_ID_PREFIX
+        job_identity.TOOL_ASYNC_JOB_ID_PREFIX
+        if operation == "tool_async"
+        else job_identity.SUB_AGENT_ASYNC_JOB_ID_PREFIX
     )
-    batch_job_id = job_store.async_job_id(prefix, conversation_id, call_id)
+    batch_job_id = job_identity.async_job_id(prefix, conversation_id, call_id)
     request_context = RuntimeContext(memory_enabled=True)
     runtime_config = (
         {"tool_runtime": ToolRuntimeSnapshot.from_request_context(request_context).to_payload()}
@@ -1362,7 +1363,7 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
 @pytest.mark.asyncio
 async def test_stopped_dispatch_expires_only_its_exact_process_claim_and_preserves_result(batch_job_id: str):
     conversation_id, call_id = batch_job_id, f"stopped-{batch_job_id}"
-    batch_job_id = job_store.async_job_id(job_store.TOOL_ASYNC_JOB_ID_PREFIX, conversation_id, call_id)
+    batch_job_id = job_identity.async_job_id(job_identity.TOOL_ASYNC_JOB_ID_PREFIX, conversation_id, call_id)
     await create_job(
         batch_job_id,
         _TEST_USER_ID,

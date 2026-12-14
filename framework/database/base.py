@@ -18,6 +18,13 @@ from config.env_types import env_bool
 from framework.conversation_scope import ConversationCreationScope
 from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_validation import (
+    validate_prompt_block_agents,
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_mode,
+    validate_prompt_tags,
+)
 
 
 class AsyncpgPgbouncerConnectArgs(TypedDict, total=False):
@@ -844,15 +851,6 @@ class PromptBlockDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_prompt_block(self) -> Self:
-        from framework.prompts.agent_targets import (  # noqa: PLC0415  # LAYER-1: prompts.agent_targets imports framework.database back (cycle)
-            validate_prompt_block_agents,
-        )
-        from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: prompts.block_registry imports framework.database back (cycle)
-            validate_prompt_block_name,
-            validate_prompt_block_placement,
-            validate_prompt_mode,
-            validate_prompt_tags,
-        )
 
         validate_prompt_block_name(self.name)
         validate_prompt_tags(self.tags)

@@ -23,7 +23,8 @@ from framework.mcp.credentials import McpCredentialRecord, headers_for_credentia
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpServerRecord
 from framework.models.executable import Event, EventMetadata, EventType
-from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 
 MCP_DEMO_URL = "https://mcpdemo.tools/mcp"

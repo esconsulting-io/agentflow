@@ -63,13 +63,13 @@ from framework.memory.maintenance_progress import (
 from framework.memory.memory_service import (
     MAX_MEMORY_OPERATIONS,
     MemoryOperation,
-    MemoryScopePartition,
     Scope,
     apply_memory_operations,
     list_core_memories,
     select_archival_candidates,
     validate_memory_expiry,
 )
+from framework.memory.prompt_memory import MemoryScopePartition
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data

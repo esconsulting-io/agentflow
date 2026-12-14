@@ -23,11 +23,11 @@ import pytest
 from app.endpoints import chat_message_persistence
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
+from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 
 
 class _MixinHost(PromptMixin):

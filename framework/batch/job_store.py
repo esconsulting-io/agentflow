@@ -6,9 +6,7 @@ Batch job store for LLM operations.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
-import contextvars
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -23,43 +21,39 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql.asyncpg import dialect as asyncpg_dialect
 from sqlalchemy.exc import IntegrityError
 
-from framework.batch.background_follow_up import (
+from framework.batch.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    _ownership_params,
+    current_job_claim,
+    lock_processing_claim_in_session,
+)
+from framework.batch.job_identity import (
+    _INTERNAL_WAKE_OPERATIONS,
     BACKGROUND_FOLLOW_UP_OPERATION,
-    background_result_extra_metadata,
-    background_result_output_data,
-    enqueue_cancelled_child_notice_in_session,
+    SUBTREE_CANCELLATION_OPERATION,
 )
 from framework.batch.job_metadata import parse_metadata_dict
-from framework.batch.subtree_cancellation import (
-    SUBTREE_CANCELLATION_OPERATION,
-    enqueue_subtree_cancellation_job_in_session,
-    schedule_subtree_cancellation,
-)
-from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.batch.job_recovery import _decode_json_column
+from framework.database.connection import get_database
 from framework.database.dml_result import affected_rows
 from framework.database.legacy_offset import legacy_offset_sql
 from framework.database.queue_claim import skip_locked_claim
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution_contract import (
-    TERMINAL_OUTCOME_USER_STOPPED,
-    build_execution_part_id,
-)
+from framework.knowledge.source_job_failure import fail_source_job_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.response_write_fences import (
-    cancelled_job_settlement_in_session,
     fence_generated_writer_in_session,
     fence_run_admission_in_session,
     seal_job_writer_in_session,
 )
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,30 +91,6 @@ _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "tool_async": "tool",
 }
 # Internal root wakes heartbeat every 30s; a short lease recovers a dead worker's wake quickly.
-_INTERNAL_WAKE_OPERATIONS = frozenset(
-    {
-        BACKGROUND_FOLLOW_UP_OPERATION,
-        "child_message_wake",
-        "agent_message_wake",
-        SUBTREE_CANCELLATION_OPERATION,
-        "goal_progress_follow_up",
-        "goal_check_now",
-        "goal_continuation_follow_up",
-        "goal_start_follow_up",
-        "artifact_action_follow_up",
-        "goal_progress_after_artifact_action",
-        "question_answer_follow_up",
-        "integration_connected_follow_up",
-        "agent_lab_lane",
-        "foreground_approval",
-        "foreground_continuation",
-        "goal_wait_setup",
-    }
-)
-
-
-def is_internal_wake_operation(operation: object) -> bool:
-    return isinstance(operation, str) and operation in _INTERNAL_WAKE_OPERATIONS
 
 
 def _sql_string_set(values: Iterable[str]) -> str:
@@ -212,52 +182,6 @@ class PendingJobItem:
 
 
 @dataclass(frozen=True)
-class BatchJobOwnership:
-    """Authority for exactly one local processing attempt."""
-
-    job_id: str
-    token: UUID
-    generation: int
-    owner_id: str
-    lease_expires_at: datetime
-    # Hints projected by the claim UPDATE, never authority: native resume
-    # re-locks and validates the current slot and exact claim before writing.
-    has_native_event_wait: bool = False
-    native_event_binding_id: str | None = None
-    admitted_runtime_identity: dict[str, Any] | None = field(default=None, compare=False, repr=False)
-    # Shared only by this attempt's executor/tool tasks. It is an I/O hint;
-    # every checkpoint write still revalidates the actual PG claim and slot.
-    native_wait_registered: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
-    approval_wait_id: str | None = None
-    approval_wait_call_id: str | None = None
-    operation: str | None = None
-    tool_call_id: str | None = None
-    tool_replay_policy: str | None = None
-    failed_attempts: int = 0
-    monotonic_deadline: float = field(default=0.0, compare=False, repr=False)
-
-
-_current_job_claim: contextvars.ContextVar[BatchJobOwnership | None] = contextvars.ContextVar(
-    "batch_job_claim", default=None
-)
-
-
-def current_job_claim() -> BatchJobOwnership | None:
-    """The processing claim of the background job whose runner the current task executes."""
-    return _current_job_claim.get()
-
-
-@contextmanager
-def job_claim_scope(ownership: BatchJobOwnership | None) -> Iterator[None]:
-    """Bind generated-output authority; independently fenced input uses no issuer."""
-    token = _current_job_claim.set(ownership)
-    try:
-        yield
-    finally:
-        _current_job_claim.reset(token)
-
-
-@dataclass(frozen=True)
 class ProviderPollOwnership:
     """Authority for exactly one external-provider polling attempt."""
 
@@ -275,10 +199,6 @@ class SubmittedProviderJobClaim:
 
     job: dict[str, Any]
     ownership: ProviderPollOwnership
-
-
-class BatchJobClaimLost(RuntimeError):
-    """Raised before a stale worker can mutate job or item state."""
 
 
 class BatchJobAlreadyExists(RuntimeError):
@@ -396,12 +316,6 @@ async def run_with_provider_poll_lease(
     )
 
 
-def _ownership_params(ownership: BatchJobOwnership) -> dict[str, Any]:
-    if not isinstance(ownership, BatchJobOwnership):
-        raise TypeError("A BatchJobOwnership returned by mark_processing is required")
-    return {"job_id": ownership.job_id, "claim_token": ownership.token}
-
-
 def _provider_poll_ownership_params(ownership: ProviderPollOwnership) -> dict[str, Any]:
     if not isinstance(ownership, ProviderPollOwnership):
         raise TypeError("A ProviderPollOwnership returned by claim_submitted_provider_jobs is required")
@@ -472,10 +386,6 @@ def _provider_poll_mutation_applied(result: Any, ownership: ProviderPollOwnershi
     return applied
 
 
-STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR = (
-    "Stale async recovery exhausted; automatic replay stopped to avoid repeated side effects"
-)
-
 PROCESS_CLAIM_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid4()}"
 PROVIDER_POLL_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}:provider-poll:{uuid4()}"
 
@@ -488,26 +398,6 @@ def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(metadata, dict):
         raise ValueError("Job metadata is missing or invalid.")
     return metadata
-
-
-SUB_AGENT_ASYNC_JOB_ID_PREFIX = "sub_agent"
-TOOL_ASYNC_JOB_ID_PREFIX = "tool"
-
-
-def async_job_id(job_id_prefix: str, conversation_id: str, tool_call_id: str) -> str:
-    """Compose the deterministic background job id for a non-blocking dispatch.
-
-    The job id is the dispatch role prefix plus the call's request-row id, so the dispatcher, the resume path, root
-    cancellation, and a running child (which knows its conversation and its own ``call_id``) all resolve the same row
-    without a lookup table. Providers repeat tool-call ids across conversations, so the id is scoped by conversation
-    exactly like ``build_execution_part_id``. It is also the job's cancellation-registry handle.
-    """
-    return f"{job_id_prefix}_{build_execution_part_id(conversation_id, tool_call_id)}"
-
-
-def sub_agent_async_job_id(conversation_id: str, tool_call_id: str) -> str:
-    """Resolve a running sub-agent's own background job id from its conversation and call id."""
-    return async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, conversation_id, tool_call_id)
 
 
 def public_async_job_status(value: Any, *, default: str = "unknown") -> str:
@@ -991,15 +881,6 @@ async def reset_failed_job_to_queued(
             items=items,
             metadata=metadata,
         )
-
-
-def _decode_json_column(value: Any) -> Any:
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
-    return value
 
 
 async def _fetch_serialized_items(session, job_id: str) -> list[dict[str, Any]]:
@@ -1509,9 +1390,6 @@ async def mark_async_job_terminal_in_session(
 
 async def mark_failed_in_session(session: Any, ownership: BatchJobOwnership, error: str) -> bool:
     """Fail a processing job and its unfinished items in the caller's transaction."""
-    from framework.knowledge.source_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.source_jobs
-        fail_source_job_in_session,
-    )
 
     now = datetime.now(timezone.utc)
     result = await session.execute(
@@ -2112,269 +1990,6 @@ async def cancel_provider_batch_poll(
     return _provider_poll_mutation_applied(result, ownership, "cancel")
 
 
-async def mark_cancelled_in_session(session: Any, job_id: str, reason: str | None = None) -> bool:
-    """Cancel a job and its unfinished items inside the caller's transaction.
-
-    A cancelled background sub-agent's subtree Stop commits with it; the batch worker dispatches it.
-    """
-    cancelled, _subtree_stop = await _mark_cancelled_with_cascade_in_session(session, job_id, reason)
-    return cancelled
-
-
-async def _mark_cancelled_with_cascade_in_session(
-    session: Any, job_id: str, reason: str | None
-) -> tuple[bool, tuple[str, dict[str, Any], str, str] | None]:
-    from framework.knowledge.source_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.knowledge.source_jobs
-        fail_source_job_in_session,
-    )
-
-    now = datetime.now(timezone.utc)
-    cancel_reason = reason or "Operation cancelled by user request"
-    status_result = await session.execute(
-        sa.text(
-            """
-            UPDATE batch_jobs
-            SET status = 'cancelled',
-                error = :error,
-                completed_at = :now,
-                claim_token = NULL,
-                claim_owner_id = NULL,
-                claim_started_at = NULL,
-                lease_expires_at = NULL,
-                heartbeat_at = NULL,
-                provider_poll_token = NULL,
-                provider_poll_started_at = NULL,
-                provider_poll_owner_id = NULL,
-                provider_poll_lease_expires_at = NULL,
-                provider_poll_heartbeat_at = NULL,
-                abandonment_reason = 'cancelled'
-            WHERE id = :job_id
-              AND status IN ('queued', 'processing', 'submitted')
-              AND COALESCE(operation, '') NOT IN ('kb_purge', 'kb_object_purge', 'kb_legacy_extraction')
-            RETURNING metadata, created_by_user_id
-            """
-        ),
-        {"job_id": job_id, "error": cancel_reason, "now": now},
-    )
-    cancelled = status_result.first()
-    if cancelled is None:
-        return False, None
-
-    await enqueue_batch_completion(session, job_id, cancelled.metadata, "cancelled")
-
-    await fail_source_job_in_session(session, job_id=job_id, error_message=cancel_reason)
-
-    await session.execute(
-        sa.text(
-            """
-            UPDATE batch_job_items
-            SET status = 'cancelled',
-                error = :error,
-                processed_at = :now
-            WHERE job_id = :job_id
-              AND status IN ('pending', 'processing')
-            """
-        ),
-        {"job_id": job_id, "error": cancel_reason, "now": now},
-    )
-
-    processed_result = await session.execute(
-        sa.text(
-            """
-            SELECT COUNT(*) AS processed_count
-            FROM batch_job_items
-            WHERE job_id = :job_id
-              AND status <> 'pending'
-            """
-        ),
-        {"job_id": job_id},
-    )
-    processed_count = int(processed_result.scalar() or 0)
-
-    await session.execute(
-        sa.text(
-            """
-            UPDATE batch_jobs
-            SET processed_items = :processed
-            WHERE id = :job_id
-            """
-        ),
-        {"job_id": job_id, "processed": processed_count},
-    )
-    subtree_stop = await _cancel_background_source_in_session(
-        session, job_id=job_id, metadata=cancelled.metadata, user_id=cancelled.created_by_user_id
-    )
-    return True, subtree_stop
-
-
-async def mark_cancelled(job_id: str, reason: str | None = None, *, session: AsyncSession | None = None) -> bool:
-    """Mark job cancelled and cancel any pending items; a cancelled sub-agent's descendants stop with it.
-
-    A joined caller's subtree Stop commits with the caller and the batch worker dispatches it.
-    """
-    joined = session is not None
-    db = await get_database()
-    async with write_scope(db, session) as session:
-        cancelled, subtree_stop = await _mark_cancelled_with_cascade_in_session(session, job_id, reason)
-    if subtree_stop is not None and not joined:
-        subtree_job_id, request_payload, tenant_id, user_id = subtree_stop
-        schedule_subtree_cancellation(subtree_job_id, request_payload, tenant_id=tenant_id, user_id=user_id)
-    return cancelled
-
-
-async def cancel_processing_sub_agent(
-    job_id: str, user_id: str, *, session: AsyncSession | None = None
-) -> tuple[str, bool]:
-    """Durably cancel an owned sub-agent job before its runtime signal is sent; see ``mark_cancelled`` on joining."""
-
-    joined = session is not None
-    db = await get_database()
-    subtree_stop = None
-    async with write_scope(db, session) as session:
-        row = (
-            (
-                await session.execute(
-                    sa.text(
-                        """
-                        SELECT id, status, metadata, created_by_user_id
-                        FROM batch_jobs WHERE id=:job_id FOR UPDATE
-                        """
-                    ),
-                    {"job_id": job_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None:
-            raise LookupError(f"Background task '{job_id}' not found")
-
-        job = dict(row)
-        metadata = validate_async_job_access(
-            job,
-            user_id,
-            required_operation="sub_agent_async",
-            required_config_fields=("conversation_id", "tool_call_id", "tool_name"),
-        )
-        status = str(row["status"] or "")
-        if status in {"cancelled", "completed", "failed"}:
-            return status, False
-        if status not in {"queued", "processing"}:
-            raise ValueError(f"Background task cannot be cancelled from state '{status}'")
-
-        config = metadata["config"]
-        conversation_id = config["conversation_id"]
-        call_id = config["tool_call_id"]
-        if job_id != sub_agent_async_job_id(conversation_id, call_id):
-            raise ValueError("Background task does not match its tenant-scoped sub-agent request")
-
-        conversation = await session.scalar(
-            sa.text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id}
-        )
-        request = (
-            (
-                await session.execute(
-                    sa.text(
-                        """
-                        SELECT conversation_id, call_id, parent_call_id, root_call_id, tool_name, part_type
-                        FROM conversation_parts WHERE id=:id FOR UPDATE
-                        """
-                    ),
-                    {"id": build_execution_part_id(conversation_id, call_id)},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if conversation is None or request is None:
-            raise ValueError("Background task has no persisted sub-agent request")
-        if (
-            request["conversation_id"] != conversation_id
-            or request["call_id"] != call_id
-            or request["root_call_id"] != (call_id if config.get("root_call_id") is None else config["root_call_id"])
-            or request["parent_call_id"] != config.get("parent_call_id")
-            or request["tool_name"] != config["tool_name"]
-            or request["part_type"] != "sub_agent_request"
-        ):
-            raise ValueError("Background task does not match its persisted sub-agent request")
-
-        cancelled, subtree_stop = await _mark_cancelled_with_cascade_in_session(
-            session, job_id, "Operation cancelled by user request"
-        )
-        if not cancelled:
-            raise ValueError("Background task changed state while it was being cancelled")
-
-    if subtree_stop is not None and not joined:
-        subtree_job_id, request_payload, tenant_id, subtree_user_id = subtree_stop
-        schedule_subtree_cancellation(subtree_job_id, request_payload, tenant_id=tenant_id, user_id=subtree_user_id)
-    return "cancelled", status == "processing"
-
-
-async def _cancel_background_source_in_session(
-    session: Any, *, job_id: str, metadata: dict[str, Any], user_id: str | None
-) -> tuple[str, dict[str, Any], str, str] | None:
-    """Settle a cancelled background job's request row and queue its descendants' Stop.
-
-    No worker may remain to finalize a job cancelled here, so this transaction
-    commits its terminal row, its subtree Stop and a surviving manager's notice.
-    """
-    operation = metadata.get("operation")
-    if operation not in _BACKGROUND_COMPLETION_ROLES_BY_OPERATION:
-        return None
-    config = metadata["config"]
-    conversation_id = config.get("conversation_id")
-    if conversation_id is None:
-        return None
-    result = {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
-
-    async with cancelled_job_settlement_in_session(
-        session, job_id=job_id, owner_id=user_id, metadata=metadata
-    ) as completed_at:
-        if completed_at is None:
-            logger.warning(
-                "Cancelled background job has no retained transcript target",
-                event="batch.cancelled_source_target_missing",
-                data={"job_id": job_id, "conversation_id": conversation_id, "call_id": config["tool_call_id"]},
-            )
-        else:
-            await ExecutionService.complete_execution_part(
-                part_id=build_execution_part_id(conversation_id, config["tool_call_id"]),
-                output_data=background_result_output_data(result),
-                status="cancelled",
-                extra_metadata=background_result_extra_metadata(result),
-                session=session,
-                completed_at=completed_at,
-            )
-    if operation != "sub_agent_async":
-        return None
-    owner = require_trimmed_str(user_id, "background job owner")
-    tenant_id = require_resolved_tenant_name()
-    if completed_at is not None:
-        await enqueue_cancelled_child_notice_in_session(session, job_id=job_id, user_id=owner)
-    parent_call_id = config["tool_call_id"]
-    if config.get("delegation_task_id") is not None:
-        parent_call_id = await session.scalar(
-            sa.text("""SELECT metadata->'config'->>'tool_call_id' FROM batch_jobs
-                WHERE id=:task_id AND created_by_user_id=:user_id
-                  AND metadata->'config'->>'conversation_id'=:conversation_id"""),
-            {
-                "task_id": config["delegation_task_id"],
-                "user_id": owner,
-                "conversation_id": conversation_id,
-            },
-        )
-        if parent_call_id is None:
-            raise ValueError("Cancelled delegated conversation address is missing")
-    subtree_job_id, request_payload = await enqueue_subtree_cancellation_job_in_session(
-        session,
-        tenant_id=tenant_id,
-        user_id=owner,
-        conversation_id=conversation_id,
-        parent_call_id=parent_call_id,
-    )
-    return subtree_job_id, request_payload, tenant_id, owner
-
-
 async def _write_results_in_session(
     session: Any, job_id: str, results: list[dict[str, Any]], *, recount_progress: bool = True
 ) -> None:
@@ -2494,26 +2109,6 @@ async def _recount_progress_in_session(session: Any, job_id: str) -> None:
         ),
         {"job_id": job_id},
     )
-
-
-async def lock_processing_claim_in_session(session: Any, ownership: BatchJobOwnership) -> None:
-    """Fence caller-owned mutations and serialize them with cancellation or claim takeover."""
-    owned = await session.execute(
-        sa.text(
-            "SELECT id FROM batch_jobs WHERE id = :job_id AND status = 'processing' "
-            "AND claim_token = :claim_token AND claim_generation = :claim_generation "
-            "AND claim_owner_id = :claim_owner_id AND lease_expires_at > clock_timestamp() FOR UPDATE"
-        ),
-        {
-            **_ownership_params(ownership),
-            "claim_generation": ownership.generation,
-            "claim_owner_id": ownership.owner_id,
-        },
-    )
-    if owned.first() is None:
-        raise BatchJobClaimLost(
-            f"Batch job {ownership.job_id!r} no longer belongs to claim generation {ownership.generation}"
-        )
 
 
 async def save_results_in_session(
@@ -3105,50 +2700,6 @@ async def recover_stale_batch_jobs(
     return recovered + failed_managed + ambiguous_provider_jobs
 
 
-def _recovered_background_result(status: str, item_rows: list[Any], error: str | None) -> Any:
-    if status == "completed":
-        results = [_decode_json_column(getattr(item_row, "result", None)) for item_row in item_rows]
-        if len(results) == 1:
-            return results[0]
-        return {"results": results}
-    if status == "cancelled":
-        result = next(
-            (
-                _decode_json_column(getattr(item_row, "result", None))
-                for item_row in item_rows
-                if getattr(item_row, "result", None) is not None
-            ),
-            None,
-        )
-        if isinstance(result, dict):
-            return result
-        return {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
-
-    item_error = next(
-        (
-            str(item_row.error)
-            for item_row in item_rows
-            if getattr(item_row, "error", None) is not None and str(item_row.error)
-        ),
-        None,
-    )
-    message = item_error or error or "Recovered stale async job with terminal item state"
-    return {"error_message": message, "error_type": "RecoveredStaleAsyncJob"}
-
-
-def _classify_stale_async_items(
-    *, item_count: int, all_completed: bool | None, any_failed: bool | None, any_cancelled: bool | None
-) -> tuple[str | None, str | None]:
-    """Classify persisted item state without loading every row into memory."""
-    if item_count and all_completed:
-        return "completed", None
-    if any_failed:
-        return "failed", "Recovered stale async job with failed item state"
-    if any_cancelled:
-        return "cancelled", "Recovered stale async job with cancelled item state"
-    return None, None
-
-
 async def _select_stale_async_jobs_in_session(session: Any, *, limit: int) -> list[Any]:
     """Lock one bounded batch of expired async jobs, plus expired jobs whose metadata is corrupt."""
     invalid_metadata_sql = f"""(
@@ -3178,28 +2729,19 @@ async def _select_stale_async_jobs_in_session(session: Any, *, limit: int) -> li
 
 
 __all__ = [
-    "current_job_claim",
-    "job_claim_scope",
     "ASYNC_JOB_OPERATIONS",
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
     "SELF_MANAGED_JOB_MARKER",
     "FAIL_ON_STALE_RECOVERY_POLICY",
-    "SUB_AGENT_ASYNC_JOB_ID_PREFIX",
-    "TOOL_ASYNC_JOB_ID_PREFIX",
     "BatchJobAlreadyExists",
-    "BatchJobClaimLost",
-    "BatchJobOwnership",
     "ProviderPollOwnership",
     "SubmittedProviderJobClaim",
     "RetryProcessingOutcome",
     "JobMetadata",
-    "async_job_id",
-    "sub_agent_async_job_id",
     "PendingJobItem",
     "is_running_async_job_status",
     "is_terminal_async_job_status",
-    "is_internal_wake_operation",
     "parse_job_metadata",
     "public_async_job_status",
     "validate_async_job_access",
@@ -3226,8 +2768,6 @@ __all__ = [
     "mark_failed",
     "mark_provider_batch_submitted",
     "checkpoint_provider_batch_submission_intent",
-    "mark_cancelled",
-    "cancel_processing_sub_agent",
     "complete_provider_batch_poll",
     "fail_provider_batch_poll",
     "cancel_provider_batch_poll",
@@ -3235,7 +2775,6 @@ __all__ = [
     "run_with_processing_lease",
     "run_with_provider_poll_lease",
     "save_results",
-    "lock_processing_claim_in_session",
     "reset_failed_job_to_queued",
     "reset_failed_job_to_queued_in_session",
     "get_status",

@@ -4,8 +4,8 @@ from bs4 import BeautifulSoup
 import pytest
 from yarl import URL
 
+from framework.document_parsing.html_text import extract_html_text
 from framework.knowledge.chunking import get_document_type_config
-from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.security.url_safety import UnsafeUrlError
 

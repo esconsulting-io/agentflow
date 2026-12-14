@@ -9,6 +9,7 @@ _: Any = None
 
 DYNAMIC = (
     _.do_ping,  # SQLAlchemy dialect hook (framework/database/asyncpg_dialect.py) called by the pool's pre-ping
+    _.get_tenant_overview,  # called by the dynamically loaded prompts/dynamic/company_context/PROMPT.py
     _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
     _.model_post_init,  # pydantic model hook
     _.RETAINED_EVIDENCE_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported

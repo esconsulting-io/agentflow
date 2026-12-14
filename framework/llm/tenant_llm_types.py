@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-from typing import TypedDict
+from dataclasses import dataclass, field
+from typing import Any, Literal, TypedDict
 
+from framework.billing.provider_rate_cards import ProviderPricingAuthorization
 from framework.utils.json_types import JsonObject
+
+
+@dataclass(frozen=True)
+class ResolvedLiteLLMCredentials:
+    params: dict[str, Any] = field(default_factory=dict)
+    billing_scope_id: str | None = None
+    credential_version_id: str | None = None
+    billing_scope_kind: Literal["platform", "byo"] | None = None
+    pricing_authorization: ProviderPricingAuthorization | None = None
 
 
 class OpenRouterLiteLLMParams(TypedDict, total=False):

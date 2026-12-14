@@ -20,7 +20,7 @@ from framework.budget.funder_delivery import (
     require_batch,
     require_tenant,
 )
-from framework.budget.funder_rebuild import require_recovery_role
+from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
 
 RECLAIM_MAX_PAGES = 64

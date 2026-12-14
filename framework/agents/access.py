@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
-from framework.agents.agent_factory import AgentFactory
+from framework.agents.implementations import AgentImplementations
 from framework.database.base import AgentRef
 from framework.identity.authorization import (
     principal_can_administer_agent_resources as can_access_admin_agents,
@@ -25,7 +25,7 @@ def can_access_agent(access: AgentAccess, principal: AuthenticatedPrincipal | No
 
 
 def agent_is_accessible(agent_name: str, principal: AuthenticatedPrincipal | None) -> bool:
-    return can_access_agent(AgentFactory.agent_access(agent_name), principal)
+    return can_access_agent(AgentImplementations.agent_access(agent_name), principal)
 
 
 _Assigned = TypeVar("_Assigned", str, AgentRef)

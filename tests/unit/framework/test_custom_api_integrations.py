@@ -8,17 +8,15 @@ import pytest
 
 from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.integrations import custom_api_connection, custom_api_runtime
+from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import (
     build_custom_api_operation_configuration,
     validate_custom_api_auth_header,
     validate_custom_api_base_url,
 )
 from framework.integrations.custom_api_runtime import CustomApiTool
-from framework.integrations.custom_api_service import (
-    CustomApiRuntimeDefinition,
-    get_custom_api_integration_service,
-)
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import tool_runtime_from_data
 
 INTEGRATION_ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
 
@@ -139,7 +137,7 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
         is_active=True,
     )
     monkeypatch.setattr(
-        get_custom_api_integration_service(),
+        get_custom_api_catalog(),
         "get_runtime_definition",
         AsyncMock(return_value=definition),
     )

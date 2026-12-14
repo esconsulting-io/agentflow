@@ -36,18 +36,16 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.agents import history_rebuilder
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
-    MemoryCheckpoint,
-    SummaryRequest,
-    conversation_summary_message,
-)
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest, conversation_summary_message
 from framework.attachments.ingestion import get_attachment_metadata
+from framework.context.attached_document import attached_document
 from framework.context.tool_context import clear_context
+from framework.context.turn_input import build_turn_input_artifact
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
-from framework.execution.attachments import attached_document, build_user_content
+from framework.execution.attachments import build_user_content
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
@@ -66,7 +64,7 @@ from framework.llm.model_registry import (
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.services import llm_request_snapshot_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

@@ -6,7 +6,8 @@ import uuid
 
 import pytest
 
-from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService
+from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 

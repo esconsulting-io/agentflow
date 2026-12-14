@@ -16,7 +16,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
@@ -358,13 +358,14 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     processing_tenant, funded_processing_tenant, monkeypatch, blocking
 ):
     from framework.agents.agent import Agent
+    from framework.agents.standalone_writer import standalone_conversation_writer
     from framework.agents.tool_executor import ToolExecutor
     from framework.batch.processor import process_tool_job
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import ExecutionContext
     from framework.services.agent_chat_runtime import settle_conversation_run
     from framework.services.conversation_service import ConversationService
-    from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+    from framework.services.response_write_fences import bind_response_root
     from framework.tools.runtime_context import ToolRuntimeSnapshot
     from framework.utils.service_registry import ServiceRegistry
     from tests.fixtures.principals import set_full_context_fixture

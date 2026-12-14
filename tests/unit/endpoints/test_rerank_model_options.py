@@ -33,7 +33,7 @@ async def test_rerank_picker_returns_actual_tenant_availability_without_bedrock_
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(llm, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.resolve_provider_model_access",
+        "framework.services.tenant_llm_service.resolve_provider_model_access",
         AsyncMock(return_value={MODEL: ProviderModelAccess(accessible=True)}),
     )
     app = FastAPI()

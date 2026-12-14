@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_rebuild
+from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
@@ -18,7 +19,7 @@ from framework.budget.deployment_activation import inspect_tenant_activation
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.funder_rebuild import RebuildPending, _operator_text, require_recovery_role
+from framework.budget.funder_rebuild import RebuildPending, _operator_text
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.identity import (
@@ -27,11 +28,11 @@ from framework.budget.identity import (
     canonical_budget_subject_key_for,
 )
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_store import get_active_budget_policy_in_session
+from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
+from framework.database.scoped_config_lock import lock_scoped_config
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
 
 async def enroll_funder(
@@ -181,7 +182,7 @@ async def _require_scoped_cap_definition(
 ) -> None:
     """Lock the cap-owning scope and prove the manifest still matches its funding definition."""
     # Same scope -> policy -> authority lock order as a scoped edit.
-    await ScopedConfigOverrideService._lock(session, cap_scope.provider, cap_scope.scope_type, cap_scope.scope_id)
+    await lock_scoped_config(session, cap_scope.provider, cap_scope.scope_type, cap_scope.scope_id)
     document = await session.scalar(
         sa.text("""SELECT override_document FROM scoped_config_overrides
                     WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),

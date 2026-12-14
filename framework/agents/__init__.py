@@ -11,13 +11,13 @@ __all__ = ["Agent", "SubAgent"]
 
 def __getattr__(name: str):
     if name == "Agent":
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: lightweight agent package exports avoid loading the execution runtime
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1[public-export]: reading agent types must not initialize the execution runtime
             Agent,
         )
 
         return Agent
     if name == "SubAgent":
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: lightweight agent package exports avoid loading the execution runtime
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[public-export]: reading agent types must not initialize the execution runtime
             SubAgent,
         )
 

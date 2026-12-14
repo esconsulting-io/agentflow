@@ -60,6 +60,7 @@ from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
+from framework.models.tool_data import ToolData
 from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
 from framework.services.agent_lab_candidate_writes import (
@@ -76,7 +77,7 @@ from framework.services.agent_lab_recommendations import agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.services.tool_service import tool_runtime_from_data
 from framework.tool_catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.registry import tool_registry

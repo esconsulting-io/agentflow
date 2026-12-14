@@ -104,7 +104,9 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
 
     with (
         patch.object(memory_service, "get_memory_store", return_value=mock_db),
-        patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
+        patch(
+            "framework.memory.prompt_memory.current_personal_scope_partition", return_value="external:account:athens"
+        ),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
         await memory_service.create_memory("u1", "scoped", "core")
@@ -154,7 +156,9 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
 
     with (
         patch.object(memory_service, "get_memory_store", return_value=mock_db),
-        patch.object(memory_service, "current_personal_scope_partition", return_value="external:account:athens"),
+        patch(
+            "framework.memory.prompt_memory.current_personal_scope_partition", return_value="external:account:athens"
+        ),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
         await memory_service.list_memories("u1", partition=partition)

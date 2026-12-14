@@ -17,6 +17,8 @@ from framework.database.base import PendingApprovalPosition
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
 from framework.database.queue_claim import skip_locked_select
+from framework.execution import dispatch_wait_queries
+from framework.execution.dispatch_wait_queries import active_dispatch_wait_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
@@ -547,8 +549,6 @@ class ApprovalManager:
         durable = [request for request in pending if request.dispatch_wait_job_id is not None][:100]
         durable_orphaned = 0
         if durable:
-            from framework.services.approval_dispatch_waits import active_dispatch_wait_ids
-
             active_ids = await active_dispatch_wait_ids(durable)
             for request in durable:
                 if request.id not in active_ids and await self._mark_request_orphaned(request):
@@ -764,9 +764,7 @@ class ApprovalManager:
 
         self._require_editable_arguments(request, status, modified_arguments)
         if request.dispatch_wait_job_id is not None:
-            from framework.services.approval_dispatch_waits import dispatch_wait_is_active
-
-            if not await dispatch_wait_is_active(request):
+            if not await dispatch_wait_queries.dispatch_wait_is_active(request):
                 return ApprovalDecisionOutcome.REJECTED
             resolved = await self._resolve_request(
                 request,

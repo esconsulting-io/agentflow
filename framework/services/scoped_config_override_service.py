@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-import json
 from typing import TYPE_CHECKING, Any
 import uuid
 
@@ -13,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.migration_models import ScopedConfigOverrideModel
+from framework.database.scoped_config_lock import lock_scoped_config
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.extensions.contributions import extension_contribution_registry
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
@@ -74,14 +74,6 @@ class ScopedConfigOverrideService:
 
     def __init__(self, database_provider: DatabaseProvider = default_database_provider) -> None:
         self._database_provider = database_provider
-
-    @staticmethod
-    async def _lock(session: Any, provider: str, scope_type: str, scope_id: str) -> None:
-        # The transaction lock also serializes absent-row creates with PATCH/DELETE.
-        await session.execute(
-            sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": json.dumps(["scoped_config", provider, scope_type, scope_id])},
-        )
 
     @staticmethod
     def _changed_sections(old: dict[str, Any], new: dict[str, Any]) -> tuple[ScopedConfigSectionHandler, ...]:
@@ -184,7 +176,7 @@ class ScopedConfigOverrideService:
                 write_session,
                 (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
             )
-            await self._lock(write_session, provider, scope_type, scope_id)
+            await lock_scoped_config(write_session, provider, scope_type, scope_id)
             old = (
                 await write_session.execute(
                     sa.select(
@@ -261,7 +253,7 @@ class ScopedConfigOverrideService:
                 write_session,
                 (ScopeWriteRequest(scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)),),
             )
-            await self._lock(write_session, provider, scope_type, scope_id)
+            await lock_scoped_config(write_session, provider, scope_type, scope_id)
             row: Any = (
                 (
                     await write_session.execute(
@@ -428,7 +420,7 @@ class ScopedConfigOverrideService:
 
         db = await self._database_provider()
         async with write_scope(db, session) as write_session:
-            await self._lock(write_session, provider, scope_type, scope_id)
+            await lock_scoped_config(write_session, provider, scope_type, scope_id)
             result = await write_session.execute(stmt)
             deleted_id = result.scalar_one_or_none()
             changes = ()

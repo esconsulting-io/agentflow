@@ -6,44 +6,16 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 
 from typing import Any
 
-from framework.image_formats import VISION_FILE_TYPES
+from framework.context.attached_document import attached_document
+from framework.context.document_rendering import render_attached_document
 from framework.logging.enhanced_logger import get_logger
+from framework.vision.file_status import is_ready_vision_file
 
 logger = get_logger()
 
 
-def is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:
-    """Return True if attachment metadata declares an image file type."""
-    return str(metadata.get("file_type") or "").lower() in VISION_FILE_TYPES
-
-
-def is_vision_file(file_content: dict[str, Any]) -> bool:
-    """Return True if the attachment metadata declares an image file type."""
-    metadata = file_content.get("metadata", {})
-    return isinstance(metadata, dict) and is_vision_attachment_metadata(metadata)
-
-
-def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
-    """Return True when an image attachment is ready to send to a vision model."""
-    metadata = file_content.get("metadata", {})
-    if not isinstance(metadata, dict):
-        return False
-    processing_status = metadata.get("processing_status") or (
-        "processing" if metadata.get("processing", False) else "ready"
-    )
-    return processing_status == "ready" and is_vision_file(file_content)
-
-
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
     """Return ``text`` followed by each non-image attachment as an ``<attached_document>`` block."""
-    # Lazy: both modules import this one (attachments directly; context_aggregation via runtime_context).
-    from framework.execution.attachments import (  # noqa: PLC0415  # LAYER-1: cycle via framework.execution.attachments
-        attached_document,
-    )
-    from framework.prompts.context_aggregation import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.context_aggregation
-        render_attached_document,
-    )
-
     documents = (render_attached_document(attached_document(content)) for content in file_contents)
     return "\n\n".join(part for part in (text, *documents) if part)
 

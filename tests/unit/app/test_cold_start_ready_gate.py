@@ -29,6 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.tools.tenant_registry import tenant_tools
 
 
 @pytest.fixture(autouse=True)
@@ -582,7 +583,6 @@ async def _empty_mcp_catalog_session():
 @pytest.mark.asyncio
 async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch):
     from framework.bootstrap.startup import Application
-    from framework.tools.registry import tool_registry
 
     app = Application()
     app.registry = SimpleNamespace(
@@ -599,7 +599,7 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
     monkeypatch.setattr("framework.bootstrap.startup.probe_database", lambda database: database.health_check())
     monkeypatch.setattr("framework.bootstrap.startup.get_database", AsyncMock(return_value=db))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
-    monkeypatch.setattr(tool_registry, "get_tenant_state", AsyncMock(return_value=tool_state))
+    monkeypatch.setattr(tenant_tools, "get_tenant_state", AsyncMock(return_value=tool_state))
 
     await app._prewarm_tenant("tenant_a")
 

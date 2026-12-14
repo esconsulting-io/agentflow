@@ -22,8 +22,9 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ConversationPart
 from framework.llm.providers import litellm_transport
+from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsPatch, SettingsService
+from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.test_retrieval import (  # noqa: F401

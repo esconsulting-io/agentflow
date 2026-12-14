@@ -110,7 +110,7 @@ def client_with_stub_registry(app_dependency_overrides, monkeypatch):
     async def allow_provider_access(*, model_ids, **_kwargs):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
-    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", allow_provider_access)
+    monkeypatch.setattr("framework.services.tenant_llm_service.resolve_provider_model_access", allow_provider_access)
     monkeypatch.setattr("app.endpoints.agents.list_agent_catalog", AsyncMock(return_value=[]))
     app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
@@ -168,7 +168,7 @@ async def test_models_annotates_provider_access_without_removing_models(
             "xai/grok-4.3": ProviderModelAccess(accessible=False, reason="credential rejected"),
         }
     )
-    monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("framework.services.tenant_llm_service.resolve_provider_model_access", resolve_access)
 
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models")
@@ -228,7 +228,7 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
         raising=False,
     )
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.resolve_provider_model_access",
+        "framework.services.tenant_llm_service.resolve_provider_model_access",
         AsyncMock(return_value={profile_id: ProviderModelAccess(accessible=True)}),
     )
 
@@ -338,7 +338,7 @@ async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
             raising=False,
         )
         monkeypatch.setattr(
-            "framework.llm.provider_model_access.resolve_provider_model_access",
+            "framework.services.tenant_llm_service.resolve_provider_model_access",
             AsyncMock(return_value={model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}),
         )
 

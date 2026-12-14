@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection

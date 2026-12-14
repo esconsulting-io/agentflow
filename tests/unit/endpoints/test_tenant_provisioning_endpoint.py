@@ -15,7 +15,8 @@ from app.endpoints.tenant_provisioning import (
     provision_tenant,
 )
 from framework.database.tenant_provisioning import TenantDeprovisionResult
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.principal_ref import PrincipalRef
 
 
 def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = None, kind="service"):

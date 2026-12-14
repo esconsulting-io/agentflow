@@ -21,12 +21,8 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import (
-    ConversationMemoryManager,
-    MemoryCheckpoint,
-    OutboundContextBudgetExceeded,
-    conversation_summary_message,
-)
+from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
+from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
 from framework.llm.litellm_service import (
     LiteLLMService,
     ReasoningReplayScope,
@@ -873,7 +869,7 @@ async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, prov
 @pytest.mark.asyncio
 async def test_replayed_native_compaction_counts_every_item_dispatch_sends() -> None:
     """A provider-kept assistant item is counted like the user items; the compaction item at its billed size."""
-    from framework.agents.conversation_memory import (
+    from framework.agents.memory_checkpoint import (
         MemoryCheckpoint,
         NativeCompactionProvenance,
         NativeCompactionRecord,

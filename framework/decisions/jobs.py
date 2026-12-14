@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 import sqlalchemy as sa
 
 from framework import cancellation
-from framework.batch import job_store as store
+from framework.batch import job_cancellation, job_store as store
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.budget import budget_context_scope
 from framework.budget.run_budget import RunBudget
@@ -35,12 +35,13 @@ from framework.execution.model_policy_snapshot import (
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 from framework.utils.encryption import get_encryption_service
+from framework.utils.principal_ref import PrincipalRef
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -120,7 +121,7 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
         await _owned_job(job_id, principal)
         if existing["status"] not in {"queued", "processing"}:
             return await decision_status(job_id, principal)
-        await store.mark_cancelled(job_id, "Decision operation cancelled by its owner")
+        await job_cancellation.mark_cancelled(job_id, "Decision operation cancelled by its owner")
     else:
         metadata = store.JobMetadata(
             operation="decision",
@@ -136,7 +137,9 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
             await store.create_job_in_session(
                 session, job_id=job_id, user_id=principal.user_id, items=[], metadata=metadata
             )
-            await store.mark_cancelled_in_session(session, job_id, "Decision request suppressed before submission")
+            await job_cancellation.mark_cancelled_in_session(
+                session, job_id, "Decision request suppressed before submission"
+            )
     await cancellation.cancel_call(f"batch_{job_id}", tenant=principal.tenant_name, user_id=principal.user_id)
     return await decision_status(job_id, principal)
 
@@ -245,7 +248,7 @@ async def submit_decisions(
                 if response.status not in {"queued", "processing"}:
                     return response
                 if cancellation_token is not None and cancellation_token.is_set():
-                    await store.mark_cancelled(job_id)
+                    await job_cancellation.mark_cancelled(job_id)
                 await asyncio.sleep(0.2)
     return await decision_status(job_id, principal)
 
@@ -315,7 +318,7 @@ async def process_decision_job(
                         if registered_token.is_set() or (
                             cancellation_token is not None and cancellation_token.is_set()
                         ):
-                            await store.mark_cancelled(job_id)
+                            await job_cancellation.mark_cancelled(job_id)
                             return
                         request = DecisionRequest.model_validate(
                             request_payload["request"] | {"items": [item.data for item in pending]}
@@ -377,7 +380,7 @@ async def process_decision_job(
                         await asyncio.gather(*(evaluate(item) for item in pending))
                         await store.refresh_progress(ownership)
                     if registered_token.is_set() or (cancellation_token is not None and cancellation_token.is_set()):
-                        await store.mark_cancelled(job_id)
+                        await job_cancellation.mark_cancelled(job_id)
                     else:
                         await store.mark_completed(ownership)
 

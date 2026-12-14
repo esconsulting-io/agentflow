@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.batch import job_identity
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
@@ -421,7 +422,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
                         for slot in slots:
                             call_id = RealTestDataFactory.create_unique_id("compare-detached-child")
-                            job_id = job_store.sub_agent_async_job_id(owned_conversation.id, call_id)
+                            job_id = job_identity.sub_agent_async_job_id(owned_conversation.id, call_id)
                             with bind_response_root(slot.root_call_id):
                                 seq = await ConversationService.reserve_conversation_part_seq_block(
                                     owned_conversation.id, block_size=2
@@ -463,10 +464,10 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
                         cancellation_signals = []
                         if compare_outcome == "compare_selected" or legacy_source:
-                            from framework.batch import subtree_cancellation
+                            from framework.batch import job_cancellation, subtree_cancellation
 
                             old_call = RealTestDataFactory.create_unique_id("compare-old-cancelled")
-                            old_job = job_store.sub_agent_async_job_id(owned_conversation.id, old_call)
+                            old_job = job_identity.sub_agent_async_job_id(owned_conversation.id, old_call)
                             with bind_response_root(slots[0].root_call_id):
                                 old_seq = await ConversationService.reserve_conversation_part_seq_block(
                                     owned_conversation.id, block_size=2
@@ -502,7 +503,9 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                     )
                                     is None
                                 )
-                                assert await job_store.mark_cancelled(old_job, "Stopped before response selection")
+                                assert await job_cancellation.mark_cancelled(
+                                    old_job, "Stopped before response selection"
+                                )
                             old_cancelled = (old_call, old_job)
                             deliver = subtree_cancellation.deliver_call_cancellation
 
@@ -758,7 +761,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 *(job_id for job_id, _ in children.values()),
                 *([old_cancelled[1]] if old_cancelled is not None else []),
             }:
-                await job_store.mark_cancelled(job_id, reason="Compare fixture cleanup")
+                await job_cancellation.mark_cancelled(job_id, reason="Compare fixture cleanup")
                 await job_store.delete_job(job_id)
             if owned_conversation is not None:
                 await ConversationStore(await get_database()).delete_conversation(owned_conversation.id)

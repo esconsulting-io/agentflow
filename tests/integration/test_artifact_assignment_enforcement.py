@@ -28,7 +28,7 @@ from framework.context.tool_context import get_runtime_resources, set_agent_id, 
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
-from framework.prompts.block_registry import PromptBlockEmpty
+from framework.prompts.errors import PromptBlockEmpty
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.defaults import skill_id_for

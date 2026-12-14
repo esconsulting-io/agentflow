@@ -10,7 +10,7 @@ from app.endpoints import batch_helpers
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.models import CompletionRequest
 from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import PrincipalRef
+from framework.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.usefixtures("mini_model_policy"), pytest.mark.asyncio]
 

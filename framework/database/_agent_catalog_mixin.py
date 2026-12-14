@@ -24,6 +24,7 @@ from framework.models.agent_models import (
     AgentConfig,
 )
 from framework.observability.usage_context import is_reserved_usage_agent_name
+from framework.services import tenant_llm_service
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
@@ -54,11 +55,7 @@ async def require_agent_name_available(
 
 async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
     """Take the policy lock before any agent/resource locks in a selection write."""
-    from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: services.tenant_llm_service imports framework.database back (cycle)
-        get_tenant_llm_service,
-    )
-
-    await get_tenant_llm_service()._lock_model_policy_state_in_session(session)
+    await tenant_llm_service.get_tenant_llm_service()._lock_model_policy_state_in_session(session)
 
 
 class _AgentCatalogMixin(AgentCatalogHost):

@@ -243,7 +243,8 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
     from framework.execution.runtime_partition import current_runtime_scope_partition
     from framework.execution.runtime_scope_keys import canonical_scope_partition
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
+    from framework.identity.principal import AuthenticatedPrincipal
+    from framework.utils.principal_ref import parse_canonical_principal_id
 
     db, identity, user = maintenance_conversation
 

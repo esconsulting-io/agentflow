@@ -11,6 +11,12 @@ def parse(blob):
 
 
 def heavy():
-    import torch  # noqa: PLC0415  # LAYER-1: optional heavy dependency, loaded only by the GPU path  # expect: LAYER-1/PLC0415-waived
+    import torch  # noqa: PLC0415  # LAYER-1: optional heavy dependency, loaded only by the GPU path  # expect: LAYER-1/PLC0415
 
     return torch
+
+
+def cycle():
+    import other  # noqa: PLC0415  # LAYER-1[cycle]: circular dependency  # expect: LAYER-1/PLC0415
+
+    return other

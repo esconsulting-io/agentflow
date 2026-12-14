@@ -30,6 +30,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -40,18 +41,20 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.integrations import custom_api_runtime
-from framework.integrations.custom_api_service import CustomApiRuntimeDefinition, get_custom_api_integration_service
+from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
+from framework.integrations.custom_api_service import get_custom_api_integration_service
 from framework.mcp import client as mcp_client
 from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
+from framework.models.tool_data import ToolData
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.services.timeline_service import TimelineBuilder
-from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.slack.identity import slack_member_identity
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -216,7 +219,7 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
                 user_id=state.owner,
             )
             monkeypatch.setattr(
-                get_custom_api_integration_service(),
+                get_custom_api_catalog(),
                 "get_runtime_definition",
                 AsyncMock(
                     return_value=CustomApiRuntimeDefinition(

@@ -31,6 +31,7 @@ from framework.observability.trace_payloads import (
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
+from framework.services import conversation_root_turn_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
@@ -38,10 +39,7 @@ logger = get_logger()
 
 
 async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
-    # Deferred because connection.py imports this database implementation.
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
-
-    await fence_current_root_turn(session, conversation_id)
+    await conversation_root_turn_service.fence_current_root_turn(session, conversation_id)
 
 
 class _ConversationPartsMixin(ConversationPartsHost):

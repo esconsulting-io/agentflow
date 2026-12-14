@@ -44,7 +44,7 @@ async def test_upgrade_requires_a_durable_policy_before_retiring_saved_cap(monke
         await session.commit()
         async with database.begin() as conn:
             await conn.run_sync(upgrade_opening_ledger)
-        from framework.budget.policy_store import get_active_budget_policy_in_session
+        from framework.budget.active_policy import get_active_budget_policy_in_session
 
         policy = await get_active_budget_policy_in_session(session, policy_id="default")
         assert policy.document.monthly_cap_usd == Decimal("2000")

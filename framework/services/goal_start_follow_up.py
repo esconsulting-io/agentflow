@@ -7,7 +7,7 @@ from typing import Any
 
 from framework.budget.context import BudgetContext
 from framework.database.base import ConversationRunData
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger

@@ -28,7 +28,8 @@ from app.endpoints import (
 from app.endpoints.scope_selection import principal_with_verified_scope
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config import settings
-from framework.batch.job_store import current_job_claim, job_claim_scope
+from framework.batch import job_cancellation, job_identity
+from framework.batch.job_claim import current_job_claim, job_claim_scope
 from framework.cancellation import is_call_active
 from framework.context.tool_context import get_agent_id, get_auth_principal
 from framework.database.connection import get_database, tenant_context
@@ -52,6 +53,7 @@ from framework.services.delegation_events import inspect_delegation_event_target
 from framework.services.tool_service import ToolService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
+from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
@@ -305,7 +307,7 @@ async def native_scenario(
                     cache="never",
                 )
                 tool_registry.register_tool(tool)
-                await tool_registry.sync_system_tools_to_db(await get_database())
+                await tenant_tools.sync_system_tools_to_db(await get_database())
                 row = await ToolService.get_tool_by_name(tool.name)
                 assert row is not None
                 db = await get_database()
@@ -736,7 +738,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             # Explicit retained business history; the Stop source itself is the
             # actual admitted HTTP/runtime owner above, never this seeded row.
             old_call = f"old_cancelled_{uuid4().hex}"
-            old_job = job_store.sub_agent_async_job_id(harness.conversation_id, old_call)
+            old_job = job_identity.sub_agent_async_job_id(harness.conversation_id, old_call)
             source_job = await harness.job(before_children[0])
             source_config = source_job["metadata"]["config"]
             old_config = {
@@ -777,7 +779,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                         )
                         is None
                     )
-                    assert await job_store.mark_cancelled_in_session(
+                    assert await job_cancellation.mark_cancelled_in_session(
                         session, old_job, "Stopped before this Stop intent"
                     )
             old_cancelled = (old_call, old_job)

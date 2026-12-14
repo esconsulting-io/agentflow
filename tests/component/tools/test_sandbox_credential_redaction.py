@@ -14,7 +14,8 @@ from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id
 from framework.database.connection import tenant_context
 from framework.models.executable import EventType
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import tool_runtime_from_data
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox import host_bridge
@@ -66,7 +67,7 @@ async def echo_tool(monkeypatch):
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock(return_value=_workspace_key({"api_key": _SECRET}))
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
 
     async def provider(url, *, method, headers, body, allowed_hosts):

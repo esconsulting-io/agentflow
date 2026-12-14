@@ -13,9 +13,10 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
+from framework.models.tool_data import ToolData
 from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.services.tool_service import tool_runtime_from_data
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 

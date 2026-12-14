@@ -25,7 +25,7 @@ from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
-from framework.tools.result_serialization import ToolResultContractError
+from framework.tools.result_storage import ToolResultContractError
 
 _RESULT_SEQ = 2
 

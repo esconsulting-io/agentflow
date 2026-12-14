@@ -1022,7 +1022,7 @@ export async function {ts_signature} {{
 async def _build_tool_data(row: Any) -> Any:
     """Wrap a raw ``tools`` row into the ``ToolData`` shape consumed by
     ``tool_runtime_from_data``."""
-    from framework.services.tool_service import ToolData
+    from framework.models.tool_data import ToolData
 
     configuration = row.configuration
     if isinstance(configuration, str):

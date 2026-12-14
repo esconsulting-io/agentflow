@@ -29,8 +29,8 @@ from framework.services.slack_integration_service import (
 from framework.slack.commands import parse_slack_command
 from framework.slack.events import SlackTurn
 from framework.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
-from framework.slack.jobs import SlackTurnJob, queue_slack_turn
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
+from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
 from framework.tenant_discovery import resolve_business_tenants
 
 logger = get_logger()

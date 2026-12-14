@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.execution import runtime_sessions
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.asyncio]
 

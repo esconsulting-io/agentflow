@@ -22,9 +22,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.context.system_context import is_system_event_message
 from framework.database.connection import get_current_tenant
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm._prompt_cache import history_cache_ttl_seconds
@@ -36,6 +36,9 @@ from framework.observability.metrics import safe_histogram, safe_increment
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import tool_result_artifact_ids
+
+if TYPE_CHECKING:
+    from framework.agents.conversation_memory import ConversationMemoryManager
 
 logger = get_logger()
 
@@ -119,7 +122,7 @@ def counts_as_user_turn(message: dict[str, Any]) -> bool:
         return False
     if message.get(INJECTED_CONTINUATION_KEY):
         return False
-    return not ConversationMemoryManager._is_system_event_message(message)
+    return not is_system_event_message(message)
 
 
 def evictable_tool_results(history: list[dict[str, Any]]) -> list[int]:
@@ -281,7 +284,7 @@ async def evict_tool_results_at_turn_start(
     conversation_id: str,
     scope_key: str | None,
     model: str,
-    memory_manager: ConversationMemoryManager,
+    memory_manager: "ConversationMemoryManager",
 ) -> EvictionBatch | None:
     """Replay the scope's evictions, then evict every pending stale result if a batch pays.
 
@@ -343,7 +346,7 @@ async def evict_tool_results_for_compaction(
     conversation_id: str,
     scope_key: str | None,
     model: str,
-    memory_manager: ConversationMemoryManager,
+    memory_manager: "ConversationMemoryManager",
     compaction_forced: bool,
 ) -> EvictionBatch | None:
     """Evict every pending stale result before a compaction rewrites the request.

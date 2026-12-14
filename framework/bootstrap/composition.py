@@ -18,7 +18,7 @@ from framework.integrations import manifests, probes
 from framework.skills.defaults import load_skill_defaults
 from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
 from framework.tools.registry import tool_registry
-from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 
 def _validate_sub_agent_parents(registered_agents: Mapping[str, type]) -> None:

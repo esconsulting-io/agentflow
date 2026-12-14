@@ -12,10 +12,12 @@ from framework.connections.workspace_keys import IntegrationStatus, integration_
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, get_effective_user_subject
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals import dispatcher
-from framework.evals.context import active_eval_attempt, active_eval_tool_catalog
+from framework.evals.context import active_eval_tool_catalog
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations import custom_api_service
+from framework.integrations import custom_api_catalog
+from framework.integrations.availability_cache import resolve_request_cached_integration_availability
+from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
 from framework.integrations.tool_dependencies import (
@@ -23,6 +25,7 @@ from framework.integrations.tool_dependencies import (
     IntegrationToolDependency,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID, resolve_slack_availability_snapshot
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     IntegrationDependencySource,
@@ -34,12 +37,23 @@ from framework.tools.integration_dependencies import (
 )
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
-from framework.utils.shared_read import SharedRead
+
+
+async def resolve_slack_dependency_availability(
+    tenant_id: str | None,
+    dependency: ToolIntegrationDependency,
+) -> ToolIntegrationDependencyAvailability:
+    """Resolve one Slack tool dependency, preserving shared-grant capability detail."""
+    if dependency.provider_id != SLACK_APP_INTEGRATION_ID:
+        raise ValueError(f"Slack dependency resolver received {dependency.provider_id!r}.")
+
+    return await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
+
 
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.integrations.custom_api_service import CustomApiIntegrationRecord
+    from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
     from framework.services.slack_integration_service import SlackIntegrationAvailabilitySnapshot
 
 
@@ -49,18 +63,7 @@ class _NamedTool(Protocol):
 
 
 _NamedToolT = TypeVar("_NamedToolT", bound=_NamedTool)
-_AvailabilityT = TypeVar("_AvailabilityT")
 IntegrationDependencyKey = tuple[str | None, str | None]
-_REQUEST_CACHE_AVAILABILITY_TASKS_KEY = "integration_availability_tasks"
-
-
-@dataclass(frozen=True)
-class IntegrationAvailability:
-    integration_id: str
-    configured: bool
-    source: str
-    status: str
-    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,45 +103,6 @@ IntegrationDependencyAvailabilityResolver = Callable[
 _CUSTOM_AVAILABILITY_RESOLVERS: dict[str, IntegrationAvailabilityResolver] = {}
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by extension registration at startup
 _CUSTOM_DEPENDENCY_AVAILABILITY_RESOLVERS: dict[str, IntegrationDependencyAvailabilityResolver] = {}
-
-
-async def resolve_request_cached_integration_availability(
-    key: tuple[str, ...],
-    resolver: Callable[[], Awaitable[_AvailabilityT]],
-) -> _AvailabilityT:
-    """Share an owned availability lookup within the current request, including cancellation-safe in-flight work.
-
-    Extension keys must start with their owner namespace and include the exact
-    tenant and canonical requester when availability depends on that requester.
-    """
-    binding = active_eval_attempt()
-    if binding is not None:
-        key = (
-            binding.request.eval_environment,
-            binding.resources.lease_id,
-            str(binding.resources.generation),
-            *key,
-        )
-    request_cache = ensure_request_cache()
-    tasks = cast(
-        dict[tuple[str, ...], SharedRead[object]],
-        request_cache.setdefault(_REQUEST_CACHE_AVAILABILITY_TASKS_KEY, {}),
-    )
-    resolution = tasks.get(key)
-    if resolution is None or resolution.closing:
-
-        async def resolve() -> object:  # The request cache holds lookups of every availability type.
-            return await resolver()
-
-        resolution = SharedRead(asyncio.ensure_future(resolve()))
-        tasks[key] = resolution
-    try:
-        async with resolution.join() as availability:
-            return cast(_AvailabilityT, availability)
-    except BaseException:
-        if resolution.task.done() and tasks.get(key) is resolution:
-            tasks.pop(key, None)
-        raise
 
 
 def register_integration_availability_resolver(
@@ -240,7 +204,7 @@ async def _custom_api_record(integration_id: str, tenant_id: str | None) -> Cust
 
     return await resolve_request_cached_integration_availability(
         ("custom_api_record", tenant_id, integration_id),
-        lambda: custom_api_service.get_custom_api_integration_service().get_integration(tenant_id, integration_id),
+        lambda: custom_api_catalog.get_custom_api_catalog().get_integration(tenant_id, integration_id),
     )
 
 
@@ -298,9 +262,6 @@ async def _get_managed_oauth_integration_availability(
 async def _get_slack_availability_snapshot(
     tenant_id: str | None,
 ) -> SlackIntegrationAvailabilitySnapshot:
-    from framework.services.slack_integration_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slack_integration_service
-        resolve_slack_availability_snapshot,
-    )
 
     user_subject = get_effective_user_subject()
     return await resolve_request_cached_integration_availability(
@@ -665,6 +626,5 @@ __all__ = [
     "get_integration_dependency_availability",
     "toolkit_integration_dependencies",
     "register_integration_availability_resolver",
-    "resolve_request_cached_integration_availability",
     "ToolIntegrationAvailabilitySnapshot",
 ]

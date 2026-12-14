@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_store import BatchJobOwnership, current_job_claim
+from framework.batch.job_claim import BatchJobOwnership, current_job_claim
 from framework.evals.tool_behavior import (
     RecordedToolCall,
     ToolBehavior,

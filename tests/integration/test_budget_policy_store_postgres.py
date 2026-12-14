@@ -8,12 +8,12 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import (
     BudgetPolicyConflictError,
     append_budget_policy_version_in_session,
     ensure_budget_policy_in_session,
-    get_active_budget_policy_in_session,
 )
 from framework.database.connection import tenant_context
 from tests.fixtures.prerequisites import require_env

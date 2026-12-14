@@ -8,7 +8,7 @@ import pytest
 
 from framework.llm import model_registry
 from framework.llm.litellm_service import LiteLLMService
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 # Recorded text deltas exercise public/reasoning projection and carry no provider usage receipt.

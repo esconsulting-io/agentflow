@@ -19,7 +19,8 @@ from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_agent_knowledge_base_records
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
-from framework.knowledge.scope_policy import owner_scope_from_columns, runtime_principal_can_read_knowledge_base
+from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

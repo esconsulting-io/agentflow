@@ -9,7 +9,8 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id

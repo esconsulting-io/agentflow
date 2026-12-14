@@ -30,6 +30,12 @@ from app.endpoints.scope_selection import resolve_scoped_budget_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import LLM_BUDGET_PER_USER
 from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
+from framework.budget.active_policy import (
+    ActiveBudgetPolicy,
+    BudgetCapOverride,
+    BudgetPolicyNotProvisionedError,
+    get_active_budget_policy_in_session,
+)
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
@@ -43,18 +49,13 @@ from framework.budget.funder_policy_changes import finish_context_policy_change
 from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
 from framework.budget.partitions import next_month_reset_utc
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
+from framework.budget.policy_defaults import registered_budget_policy_default
 from framework.budget.policy_store import (
-    ActiveBudgetPolicy,
-    BudgetCapOverride,
     BudgetPolicyConflictError,
-    BudgetPolicyNotProvisionedError,
     append_budget_policy_version_in_session,
     ensure_budget_policy_in_session,
-    get_active_budget_policy_in_session,
     merge_budget_policy_in_session,
-    registered_budget_policy_default,
 )
-from framework.budget.principals import is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
 from framework.database.connection import get_current_tenant, get_database
@@ -68,6 +69,7 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.principal_ref import is_chat_bot_principal
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

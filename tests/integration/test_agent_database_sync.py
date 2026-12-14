@@ -50,7 +50,7 @@ async def isolated_catalog_tenant(monkeypatch):
                     f"Refusing catalog bootstrap write: expected {tenant!r}, connected to {actual_database!r}"
                 )
             from framework.tools.discovery import import_tool_modules
-            from framework.tools.registry import TenantToolState
+            from framework.tools.tenant_registry import TenantToolState
 
             import_tool_modules()
             await TenantToolState().sync_system_tools_to_db(db)

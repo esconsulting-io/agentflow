@@ -14,7 +14,7 @@ from framework.services import s3_service as module
 @pytest.fixture(autouse=True)
 def storage_control_plane(monkeypatch):
     # This layer proves executor cancellation; real intent persistence is covered with PostgreSQL.
-    monkeypatch.setattr("framework.knowledge.kb_storage_writes.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.services.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("original_filename", [None, "_Supplier résumé [final].txt"])

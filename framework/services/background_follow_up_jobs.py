@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.batch.background_follow_up import (
-    BACKGROUND_FOLLOW_UP_OPERATION,
     background_completion_prompt,
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
@@ -21,14 +20,9 @@ from framework.batch.background_follow_up import (
 )
 from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import (
-    BatchJobOwnership,
-    JobMetadata,
-    create_job_in_session,
-    is_terminal_async_job_status,
-    job_claim_scope,
-    lock_processing_claim_in_session,
-)
+from framework.batch.job_claim import BatchJobOwnership, job_claim_scope, lock_processing_claim_in_session
+from framework.batch.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
+from framework.batch.job_store import JobMetadata, create_job_in_session, is_terminal_async_job_status
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
 from framework.database.connection import get_database, tenant_write_scope

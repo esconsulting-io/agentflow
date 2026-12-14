@@ -9,8 +9,9 @@ import pytest
 
 from framework.billing.provider_billing_identity import platform_billing_identity
 from framework.llm.providers.bedrock import BedrockChatAdapter
-from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+from framework.llm.providers.chat import ChatRequest
 from framework.llm.providers.errors import ProviderConnectionError, ProviderRateLimitError, ProviderTransportError
+from framework.llm.providers.selection import chat_adapter_for_model
 from tests.fixtures.bedrock_events import bedrock_event_frame as _frame
 
 _MODEL = "bedrock/us.anthropic.claude-fixture-v1:0"

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture(autouse=True)

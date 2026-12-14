@@ -44,7 +44,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker
-from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
+from framework.workers.scheduled_job_registry import register_job_handler
+from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
 
 logger = get_logger()

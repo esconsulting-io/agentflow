@@ -1,6 +1,6 @@
 from bs4 import BeautifulSoup
 
-from framework.knowledge.sources.html_text import extract_html_text
+from framework.document_parsing.html_text import extract_html_text
 
 
 def _extract(html: str) -> str:

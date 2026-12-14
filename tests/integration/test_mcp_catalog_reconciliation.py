@@ -12,7 +12,8 @@ from sqlalchemy import event
 from framework.database.connection import get_database, tenant_context
 from framework.mcp import service as mcp_service_module
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.tool_service import ToolService

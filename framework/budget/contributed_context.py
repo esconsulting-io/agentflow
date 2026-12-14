@@ -16,7 +16,7 @@ from framework.budget.contributions import (
 )
 from framework.budget.funder_authority import usd_units
 from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import registered_budget_policy_default
+from framework.budget.policy_defaults import registered_budget_policy_default
 from framework.budget.providers import tenant_budget_context
 from framework.exceptions import ExtensionContributionError
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef

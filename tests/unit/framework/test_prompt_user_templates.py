@@ -6,13 +6,13 @@ from xml.etree import ElementTree
 import pytest
 
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.user_templates import (
     prompt_template_values,
     render_prompt_block_templates,
     render_user_prompt_template,
     validate_user_prompt_template,
 )
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 

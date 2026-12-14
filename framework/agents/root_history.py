@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from framework.agents import history_rebuilder
-from framework.agents.conversation_memory import (
+from framework.agents.memory_checkpoint import (
     MemoryCheckpoint,
     conversation_summary_message,
 )

@@ -8,6 +8,14 @@ import re
 # Artifact names double as XML tag names the LLM emits (``<my_type>...``)
 # and as keys for the Python summarizer registry — underscores keep both
 # uses clean; hyphens would force tag quoting + block Python identifier pairing.
+
+
+APPROVAL_ARTIFACT_TYPE = "approval_request"
+
+
+INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
+
+
 ARTIFACT_TYPE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 ARTIFACT_TYPE_MAX_LENGTH = 64
 

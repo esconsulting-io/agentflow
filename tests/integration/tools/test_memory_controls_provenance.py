@@ -16,10 +16,12 @@ from framework.execution.request_preparation import (
     build_request_context,
     load_follow_up_memory_capabilities,
 )
+from framework.execution.scoped_runtime import effective_memory_policy
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.sleep_time import _memory_learning_enabled
-from framework.models.memory_policy import MemoryPolicy, effective_memory_policy
-from framework.services.settings_service import SettingsPatch, SettingsService
+from framework.models.memory_policy import MemoryPolicy
+from framework.models.settings_patch import SettingsPatch
+from framework.services.settings_service import SettingsService
 from framework.tools.builtins.read_conversation import read_conversation
 from framework.tools.builtins.search_past_conversations import search_past_conversations
 from framework.tools.runtime_context import ToolRuntimeSnapshot

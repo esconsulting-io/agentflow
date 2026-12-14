@@ -4,8 +4,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from framework.context.turn_input import defer_next_attached_document
 from framework.models.enums import MessageRole
-from framework.prompts.context_aggregation import defer_next_attached_document
 
 
 @dataclass(frozen=True, slots=True)

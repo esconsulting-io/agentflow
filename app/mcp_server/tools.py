@@ -349,7 +349,7 @@ async def _get_skill(context: AgentMcpRequestContext, arguments: dict[str, Any])
 async def _list_knowledgebases(context: AgentMcpRequestContext, _arguments: dict[str, Any]) -> dict[str, Any]:
     if "retrieval" not in context.available_tool_names:
         return {"knowledge_bases": []}
-    from tools.internal.retrieval import (  # noqa: PLC0415  # LAYER-1: bundled tools package; app must compose without it (test_application_composition)
+    from tools.internal.retrieval import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled tools package; app must compose without it (test_application_composition)
         available_knowledge_bases_for_agent,
     )
 

@@ -15,7 +15,7 @@ import pytest
 from app.endpoints import chat_preparation as exec_mod
 from framework.execution_contract import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 
 _OPTIONS = resolve_agent_retrieval_options(KBRetrievalOptions(), None)
 

@@ -16,7 +16,6 @@ from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.channels.runtime import ChannelRuntimeService
 from framework.database.migration_models import SlackThreadBinding
-from framework.identity.principal import SLACK_BOT_PROVIDER
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
@@ -79,6 +78,7 @@ from framework.slack.stream_sink import (
 from framework.slack.workspace_access import SlackWorkspaceAccessService
 from framework.utils.conversation_links import conversation_url
 from framework.utils.http_client import create_http_client
+from framework.utils.principal_ref import SLACK_BOT_PROVIDER
 
 logger = get_logger()
 

@@ -17,7 +17,7 @@ import uuid
 import asyncpg
 
 from config.settings import settings
-from framework.batch.job_store import BatchJobClaimLost
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile_asyncpg
 from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
 from framework.knowledge.base import Document
@@ -25,9 +25,9 @@ from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS, TextSearchConfiguration
 from framework.knowledge.kb_object_purge import request_object_purge_on_connection
-from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.metadata_filters import compile_metadata_filters
 from framework.knowledge.source_files import SourceGenerationConflict, SourceRemoval, SourceVersion
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
@@ -35,7 +35,7 @@ from framework.observability.metrics import safe_histogram
 from framework.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
-    from framework.batch.job_store import BatchJobOwnership
+    from framework.batch.job_claim import BatchJobOwnership
 
 logger = get_logger()
 

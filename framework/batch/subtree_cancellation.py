@@ -25,14 +25,24 @@ from sqlalchemy.engine import RowMapping
 
 from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
+from framework.batch.job_identity import (
+    SUBTREE_CANCELLATION_OPERATION,
+    sub_agent_async_job_id,
+)
+from framework.batch.job_store import (
+    JobMetadata,
+    create_job_in_session,
+)
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.identity.principal import parse_canonical_principal_id
+from framework.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import WriterIntentTarget
 from framework.services.response_write_fences import (
@@ -43,15 +53,15 @@ from framework.services.response_write_fences import (
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_exact_str, is_unpadded_str, require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.batch.job_store import BatchJobOwnership
+    from framework.batch.job_claim import BatchJobOwnership
     from framework.services.response_write_fences import SelectedResponseWriter
 
-SUBTREE_CANCELLATION_OPERATION = "subtree_cancellation"
 SUBTREE_SETTLE_TIMEOUT_SECONDS = 5.0
 STOPPED_SENDER_DELIVERY_REASON = "Sender stopped before this update was delivered"
 logger = get_logger()
@@ -201,7 +211,6 @@ async def enqueue_retained_root_stops_in_session(
     this same transaction. Individual producer/drain work remains owned by
     the existing claimed internal-job executor.
     """
-    from framework.batch.job_store import JobMetadata  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
 
     if not 1 <= len(stops) <= 100:
         raise ValueError("Retained Stop delivery requires between one and 100 owned admissions")
@@ -287,10 +296,6 @@ async def enqueue_subtree_cancellation_job_in_session(
     retry_of_job_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Commit descendant cleanup; an explicit Stop also closes the retained conversation's input."""
-    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-        JobMetadata,
-        create_job_in_session,
-    )
 
     if root_scope is not None and root_scope.root_call_id != parent_call_id:
         raise ValueError("Root cancellation scope must match its exact parent handle")
@@ -666,7 +671,7 @@ def schedule_subtree_cancellation(
     job_id: str, request_payload: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> None:
     """Low-latency post-commit start; the batch worker recovers the queued job if this is lost."""
-    from framework.batch.processor import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.processor
+    from framework.batch.processor import (  # noqa: PLC0415  # LAYER-1[worker-dispatch]: load the agent and provider worker only for immediate dispatch after commit, never for enqueue or status reads
         process_async_job,
     )
 
@@ -1177,9 +1182,6 @@ async def _background_stop_started_at(
     user_id: str,
 ) -> Any:
     """Prove a native sub-agent Stop against its terminal source job and return the recorded Stop start."""
-    from framework.batch.job_store import (  # noqa: PLC0415  # LAYER-1: cycle via framework.batch.job_store
-        sub_agent_async_job_id,
-    )
 
     if root_scope is not None or source.task_id != sub_agent_async_job_id(conversation_id, parent_call_id):
         raise PermissionError("Retained cancellation source does not match its invocation")

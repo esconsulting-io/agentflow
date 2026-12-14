@@ -19,6 +19,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
@@ -39,7 +40,7 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe

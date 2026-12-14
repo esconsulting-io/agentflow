@@ -8,8 +8,9 @@ from pydantic import BaseModel
 import pytest
 
 from framework.batch import processor
-from framework.batch.background_follow_up import background_result_extra_metadata, is_cancelled_background_result
-from framework.batch.job_store import _recovered_background_result
+from framework.batch.background_follow_up import is_cancelled_background_result
+from framework.batch.background_result import background_result_extra_metadata
+from framework.batch.job_recovery import _recovered_background_result
 from framework.batch.processor import (
     _consume_background_runner_events,
     _execute_background_job,

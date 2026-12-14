@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy import RowMapping
 
 from framework.billing.canonical_json import canonical_json_digest
+from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
@@ -26,10 +27,11 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.budget.funder_opening import opening_settled_in_session
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.policy import require_single_funder_policy
-from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS
+from framework.budget.recovery_role import require_recovery_role
+from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.database.connection import get_current_tenant
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.database.scoped_config_lock import lock_scoped_config
 from framework.utils.redis_scripts import get_redis_script
 from framework.utils.validation import is_exact_str
 
@@ -44,17 +46,6 @@ class RebuildPending(AuthorityUnavailable):
     def __init__(self, run_id: uuid.UUID):
         self.run_id = run_id
         super().__init__(f"Rebuild checkpointed, authority closed; resume run {run_id}")
-
-
-async def require_recovery_role(session: Any) -> None:
-    allowed = await session.scalar(
-        sa.text("""
-        SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='agentflow_budget_recovery'
-                      AND pg_has_role(session_user, oid, 'MEMBER'))
-    """)
-    )
-    if not allowed:
-        raise PermissionError("Dedicated agentflow_budget_recovery role is required")
 
 
 def _operator_text(value: str) -> None:
@@ -197,7 +188,7 @@ async def _lock_repair_context(
         raise AuthorityUnavailable("Repair context subject changed")
     scope = context.allowance_override_scope or (context.override_path[-1] if context.override_path else None)
     if scope is not None:
-        await ScopedConfigOverrideService._lock(session, scope.provider, scope.scope_type, scope.scope_id)
+        await lock_scoped_config(session, scope.provider, scope.scope_type, scope.scope_id)
         document = await session.scalar(
             sa.text("""SELECT override_document FROM scoped_config_overrides
             WHERE provider=:provider AND scope_type=:type AND scope_id=:id"""),
@@ -809,10 +800,6 @@ async def _refresh_member_baselines(
     # Advancing the replay cutoff acknowledges these outcomes for every member
     # projection too. Publish their SQL baselines before READY, or an old-month
     # correction can disappear from user/run accounting without another delivery.
-    from framework.budget.user_reconciliation import (  # noqa: PLC0415  # LAYER-1: cycle via framework.budget.user_reconciliation
-        reconcile_runs,
-        reconcile_users,
-    )
 
     if member_refresh["users"] and not await reconcile_users(
         sessions, authority, tenant_id=tenant, shard=target.shard, period_start=target.period_start

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from config.settings import settings
 from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
 from framework.exceptions import ToolError
-from framework.integrations import custom_api_connection, custom_api_service
+from framework.integrations import custom_api_catalog, custom_api_connection
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_connection import CustomApiScopeDeniedError
 from framework.integrations.custom_api_identity import is_custom_api_reference
@@ -264,9 +264,7 @@ class SandboxHostBridge:
 
     async def _custom_api_credentials(self, integration_id: str, tenant_id: str) -> dict[str, str]:
 
-        definition = await custom_api_service.get_custom_api_integration_service().get_runtime_definition(
-            tenant_id, integration_id
-        )
+        definition = await custom_api_catalog.get_custom_api_catalog().get_runtime_definition(tenant_id, integration_id)
         if definition is None or not definition.is_active:
             raise ToolError(
                 "Custom API integration is not available in this tenant.",

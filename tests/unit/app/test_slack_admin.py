@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import slack_admin
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import canonical_test_user_id
 
 _ADMIN_SUBJECT = "auth0|admin"

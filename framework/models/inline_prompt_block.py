@@ -4,9 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.prompts.block_registry import (
-    default_prompt_block_message,
-    default_prompt_block_mode,
+from framework.prompts.block_registry import default_prompt_block_message, default_prompt_block_mode
+from framework.utils.prompt_validation import (
     validate_prompt_block_name,
     validate_prompt_block_placement,
     validate_prompt_mode,

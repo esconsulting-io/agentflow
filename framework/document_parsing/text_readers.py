@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
+from framework.document_parsing.html_text import extract_html_text
 from framework.document_parsing.preview import (
     MAX_PREVIEW_BYTES,
     MAX_PREVIEW_ROWS,
@@ -182,7 +183,7 @@ def _parse_html_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
 
 
 def _parse_csv_file(file_path: str, *, full: bool) -> dict[str, Any]:
-    import pandas as pd  # noqa: PLC0415  # LAYER-1: pandas loads only in the parser worker; text_readers is also imported in-process
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[optional-sdk]: pandas loads only in the parser worker; text_readers is also imported in-process
 
     if full:
         return {
@@ -246,11 +247,6 @@ def extract_website_links(soup: BeautifulSoup, base_url: str) -> list[str]:
 
 
 def read_website_html(file_path: str, *, base_url: str) -> dict:
-    # html_text loads the host parser stack, which plain-text and CSV workers do not need.
-    from framework.knowledge.sources.html_text import (  # noqa: PLC0415  # LAYER-1: website-only parser load
-        extract_html_text,
-    )
-
     content = Path(file_path).read_text(encoding="utf-8")
     soup = BeautifulSoup(content, "html.parser")
     links = extract_website_links(soup, base_url)

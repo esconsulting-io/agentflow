@@ -12,7 +12,8 @@ from app.endpoints.mcp_server_contracts import _require_mcp_admin
 from app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.error_codes import ErrorCode
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 
 router = APIRouter(tags=["mcp-servers"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 
 from framework.batch.background_follow_up import owned_background_source
-from framework.batch.job_store import sub_agent_async_job_id
+from framework.batch.job_identity import sub_agent_async_job_id
 from framework.cancellation import OperationCancelled
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database

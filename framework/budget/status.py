@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
+from framework.budget.active_policy import ActiveBudgetPolicy, get_active_budget_policy_in_session
 from framework.budget.context import BudgetContext
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
@@ -24,7 +25,6 @@ from framework.budget.funder_runtime import (
 )
 from framework.budget.identity import BudgetPeriod
 from framework.budget.policy import exact_usd
-from framework.budget.policy_store import ActiveBudgetPolicy, get_active_budget_policy_in_session
 
 BudgetRuntimeState = Literal["allowed", "near_exhaustion", "denied"]
 _NEAR_EXHAUSTION_RATIO = Decimal("0.80")

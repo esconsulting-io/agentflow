@@ -39,14 +39,9 @@ from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_metadata import parse_metadata_dict
-from framework.batch.job_store import (
-    BatchJobClaimLost,
-    get_status,
-    mark_completed,
-    mark_processing,
-    save_results,
-)
+from framework.batch.job_store import get_status, mark_completed, mark_processing, save_results
 from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch_attempts, usage_recording
 from framework.billing.dispatch_admission import _budget_context_for_provider_attempt
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge

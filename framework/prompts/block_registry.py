@@ -28,10 +28,10 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 import inspect
-import re
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
+from framework.agents.implementations import AgentImplementations
 from framework.content_sources import ContentSource
 from framework.context.tool_context import (
     get_agent_id,
@@ -46,12 +46,8 @@ from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
-from framework.prompts.agent_targets import (
-    prompt_block_targets_runtime_agent,
-    validate_prompt_block_agents,
-    validate_prompt_block_roles,
-)
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_roles
+from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.prompts.metadata_overrides import (
     prompt_block_available,
     prompt_block_order,
@@ -61,8 +57,19 @@ from framework.prompts.metadata_overrides import (
 from framework.security.redaction import exception_log_data
 from framework.utils import redis_pool
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
+from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_read_budget import prompt_database_reads
-from framework.utils.validation import is_unpadded_str, validate_unique_string_list
+from framework.utils.prompt_validation import (
+    PromptMessage,
+    PromptMode,
+    PromptScope,
+    validate_prompt_block_agents,
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_mode,
+    validate_prompt_tags,
+)
+from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -72,23 +79,15 @@ logger = get_logger()
 BlockValueT = TypeVar("BlockValueT")
 
 Category = Literal["core", "capabilities", "context"]
-PromptMessage = Literal["system", "user"]
 PromptBlockType = Literal["static", "dynamic"]
-PromptMode = Literal["cached", "real_time"]
-PromptScope = Literal["conversation", "turn"]
 PromptBlockCacheScope = Literal["user", "tenant"]
 PromptBlockAgentCacheScope = Literal["agent", "shared"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
 ScopeKeyGetter = Callable[[], str]
 
 _VALID_CATEGORIES: frozenset[str] = frozenset(get_args(Category))
-_VALID_MESSAGES: frozenset[str] = frozenset(get_args(PromptMessage))
-_VALID_MODES: frozenset[str] = frozenset(get_args(PromptMode))
-_VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
 _VALID_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockCacheScope))
 _VALID_AGENT_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockAgentCacheScope))
-_PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-_CONTEXT_SURFACE_PROMPT_BLOCK_NAMES = frozenset({"request_context", "system_reminders", "system_events"})
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
 _MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
@@ -143,35 +142,6 @@ def default_prompt_block_mode(scope: PromptScope) -> PromptMode:
     return "real_time" if scope == "turn" else "cached"
 
 
-def validate_prompt_mode(value: str | None, *, default: PromptMode) -> PromptMode:
-    """Validate prompt block mode values."""
-    if value is None:
-        return default
-    if value not in _VALID_MODES:
-        raise PromptBlockContractError(f"Invalid prompt block mode {value!r}. Expected one of: {sorted(_VALID_MODES)}")
-    return cast(PromptMode, value)
-
-
-def validate_prompt_block_placement(
-    *,
-    scope: Any,
-    message: Any,
-    block_name: str | None = None,
-) -> None:
-    """Reject prompt-block placement metadata that has no stable routing semantics."""
-    target = f" for block {block_name!r}" if block_name else ""
-    if scope not in _VALID_SCOPES:
-        raise PromptBlockContractError(
-            f"Invalid prompt block scope {scope!r}{target}. Expected one of: {sorted(_VALID_SCOPES)}"
-        )
-    if message not in _VALID_MESSAGES:
-        raise PromptBlockContractError(
-            f"Invalid prompt block message {message!r}{target}. Expected one of: {sorted(_VALID_MESSAGES)}"
-        )
-    if scope == "turn" and message == "system":
-        raise PromptBlockContractError("prompt block message must be 'user' when scope is 'turn'" + target)
-
-
 @dataclass(frozen=True, slots=True)
 class PromptBlockPlacement:
     """Resolved prompt block placement metadata."""
@@ -220,33 +190,6 @@ def resolve_prompt_block_placement(
     mode = validate_prompt_mode(cast(str | None, raw_mode), default=default_prompt_block_mode(scope))
 
     return PromptBlockPlacement(message=message, mode=mode, scope=scope)
-
-
-def validate_prompt_block_name(name: str) -> str:
-    """Validate a prompt block name: an XML-tag-compatible slug that is not a reserved context surface."""
-    if not isinstance(name, str):
-        raise PromptBlockContractError("prompt block name must be a string")
-    if not name:
-        raise PromptBlockContractError("prompt block name cannot be empty")
-    if name != name.strip():
-        raise PromptBlockContractError("prompt block name cannot contain leading or trailing whitespace")
-    if name in _CONTEXT_SURFACE_PROMPT_BLOCK_NAMES:
-        raise PromptBlockContractError(f"Prompt block name {name!r} is reserved for a context surface envelope")
-    if not _PROMPT_BLOCK_TAG_RE.fullmatch(name):
-        raise PromptBlockContractError(
-            f"Invalid prompt block name {name!r}. Names must be XML-tag-compatible "
-            "lowercase letters, digits, and underscores, and may not start with a digit."
-        )
-    return name
-
-
-def validate_prompt_tags(tags: Any) -> list[str]:
-    """Validate exact public prompt block tag lists."""
-    if tags is None:
-        return []
-    return validate_unique_string_list(
-        tags, list_label="prompt block tags", item_label="prompt block tag", error=PromptBlockContractError
-    )
 
 
 def prompt_block_is_wrapped(name: str, body: str) -> bool:
@@ -325,36 +268,6 @@ def prompt_block_name_context(name: str):
         yield
     finally:
         _current_prompt_block_name.reset(token)
-
-
-class SkipPromptBlockCache(BaseException):
-    """Control-flow signal: render this body but do NOT cache it.
-
-    Inherits from :class:`BaseException` so well-meaning ``except Exception:``
-    clauses in block builders cannot accidentally swallow the signal. Mirrors
-    Python's own control-flow exceptions (:class:`KeyboardInterrupt`,
-    :class:`SystemExit`, :class:`GeneratorExit`, :class:`StopIteration`).
-
-    Builders should raise this only for narrow, recognized transient states
-    where rendering can degrade gracefully but writing that degraded result
-    to the TTL cache would make future healthy requests stale.
-    """
-
-    def __init__(self, content: str | None = None, *, reason: str | None = None) -> None:
-        super().__init__(reason or "prompt block result should not be cached")
-        self.content = content
-        self.reason = reason
-
-
-class PromptBlockEmpty(BaseException):
-    """Control-flow signal: omit this block from the rendered prompt.
-
-    Inherits from :class:`BaseException` so block builders that wrap their
-    work in ``except Exception:`` cannot accidentally swallow the signal.
-
-    For cacheable blocks, an empty entry is still written to the per-block
-    cache so subsequent requests short-circuit without re-running the builder.
-    """
 
 
 @dataclass(slots=True)
@@ -605,11 +518,8 @@ class PromptBlockRegistry:
         # Agent implementation imports register the built-in ``*_role`` static
         # blocks, so register them first: the snapshot below is then complete
         # and ``self._blocks`` is not mutated mid-iteration. Idempotent.
-        from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
-            AgentFactory,
-        )
 
-        AgentFactory.ensure_implementations_registered()
+        AgentImplementations.ensure_implementations_registered()
         results = []
         for reg in list(self._blocks.values()):
             if block_type is not None and reg.block_type != block_type:

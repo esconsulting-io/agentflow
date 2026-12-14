@@ -27,7 +27,8 @@ from framework.database.migration_models import (
     ToolDefinitionVersion,
     ToolModel,
 )
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

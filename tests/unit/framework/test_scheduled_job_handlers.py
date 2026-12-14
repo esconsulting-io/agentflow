@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from framework.workers import scheduled_job_handlers as handlers
+from framework.workers import scheduled_job_catalog, scheduled_job_handlers as handlers
 from tests.fixtures.process_settings import configure_process_settings
 
 _TENANT_ID = "tenant-7"
@@ -146,7 +146,9 @@ async def test_system_kb_reindex_rejects_non_boolean_force_rebuild() -> None:
 
 
 def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:
-    spec = next(spec for spec in handlers.DEFAULT_SCHEDULED_JOBS if spec["job_type"] == "system_kb_reindex")
+    spec = next(
+        spec for spec in scheduled_job_catalog.DEFAULT_SCHEDULED_JOBS if spec["job_type"] == "system_kb_reindex"
+    )
 
     assert spec == {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"}
 
@@ -170,7 +172,7 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
         register_scheduled_job("z_customer_refresh", schedule="0 9 * * *", timezone="UTC", handler=z_handler)
         register_scheduled_job("a_customer_refresh", schedule="0 8 * * *", timezone="UTC", handler=a_handler)
 
-        specs = handlers.get_scheduled_job_specs()
+        specs = scheduled_job_catalog.get_scheduled_job_specs()
         handlers.register_all_handlers()
 
         assert [spec["job_type"] for spec in specs[-2:]] == ["a_customer_refresh", "z_customer_refresh"]
@@ -199,7 +201,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         register_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
 
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
-            handlers.get_scheduled_job_specs()
+            scheduled_job_catalog.get_scheduled_job_specs()
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.register_all_handlers()
 
@@ -308,11 +310,13 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
     scheduled_job_worker.job_handlers.clear()
     handlers.register_all_handlers()
 
-    seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
+    seeded_types = {spec["job_type"] for spec in scheduled_job_catalog.get_scheduled_job_specs()}
     # Optional topics dispatch is registered, but only its settings may create
     # or enable its job. Generic catalog seeding/repair must leave it alone.
     assert "conversation_topics" not in seeded_types
-    assert seeded_types | handlers.FEATURE_SCHEDULED_JOB_TYPES == set(scheduled_job_worker.job_handlers.keys())
+    assert seeded_types | scheduled_job_catalog.FEATURE_SCHEDULED_JOB_TYPES == set(
+        scheduled_job_worker.job_handlers.keys()
+    )
 
 
 @pytest.mark.asyncio
@@ -334,7 +338,7 @@ async def test_runtime_scope_policy_snapshot_reaper_runs_through_scheduled_lifec
         spec["job_type"] == "runtime_scope_policy_snapshot_reaper"
         and spec["schedule"] == "15 4 * * *"
         and spec["timezone"] == "UTC"
-        for spec in handlers.DEFAULT_SCHEDULED_JOBS
+        for spec in scheduled_job_catalog.DEFAULT_SCHEDULED_JOBS
     )
 
 

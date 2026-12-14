@@ -17,6 +17,7 @@ from framework.agents.sub_agent_progress_evidence import closed_task_evidence
 from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
 from framework.batch.subtree_cancellation import has_unfinished_background_descendants
 from framework.citations.egress import expand_visible_citation_parts
+from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
 from framework.execution_contract import (
@@ -26,7 +27,6 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import (

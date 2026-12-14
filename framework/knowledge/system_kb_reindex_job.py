@@ -9,10 +9,9 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
-    BatchJobClaimLost,
-    BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
     defer_processing_job,

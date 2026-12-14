@@ -20,10 +20,11 @@ import sqlalchemy as sa
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-from framework.citations.authority import CitationSourceResult, search_source_hint
+from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from framework.citations.authority import search_source_hint
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.citations.source_result import CitationSourceResult
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import ConversationPartData
@@ -64,9 +65,9 @@ from framework.tools.result_serialization import (
     historical_artifact_result_is_private,
     model_visible_tool_result,
     sub_agent_result_for_parent,
-    tool_result_from_storage,
     unique_active_result_source,
 )
+from framework.tools.result_storage import tool_result_from_storage
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

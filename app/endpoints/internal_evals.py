@@ -14,6 +14,7 @@ from app.authorization import authorize, machine_scope
 from app.endpoints.conversation_goals import start_authorized_conversation_goal
 from app.endpoints.conversation_principal import get_conversation_principal
 from app.endpoints.detached_stream import agent_turn_http_response
+from app.endpoints.eval_environment import validate_eval_environment_header
 from app.endpoints.execution import internal_router
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.meta import CatalogModelResponse, tenant_model_payloads
@@ -35,7 +36,6 @@ from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.context import EvalChatContext, eval_environment_scope
-from framework.evals.environment_registry import eval_environment_registry
 from framework.goals.wake_types import WakeReason
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
@@ -46,7 +46,7 @@ from framework.services.goal_continuation_runner import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.services.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name
 
@@ -87,24 +87,6 @@ async def get_eval_conversation_run_context(
         status=run.status,
         guardrails=guardrails,
     )
-
-
-def validate_eval_environment_header(eval_environment: str | None) -> str | None:
-    """Return the `X-AgentFlow-Eval-Environment` value when it names a registered eval environment; 422 otherwise."""
-    if eval_environment is None:
-        return None
-    if eval_environment_registry.get(eval_environment) is None:
-        raise ApiError(422, ErrorCode.EVALUATION_ENVIRONMENT_INVALID, f"Unknown eval environment {eval_environment!r}.")
-    return eval_environment
-
-
-def require_goal_seed_environment(principal: AuthenticatedPrincipal, environment: str) -> None:
-    require_scoped_machine_principal(
-        principal,
-        required_scope=MACHINE_EVAL_CHAT_SCOPE,
-        detail="Eval-backed goal seed requires a machine eval principal.",
-    )
-    validate_eval_environment_header(environment)
 
 
 @internal_router.post(

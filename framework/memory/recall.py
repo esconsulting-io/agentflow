@@ -20,7 +20,9 @@ from datetime import datetime
 import json
 from typing import Any, Literal
 
+from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.knowledge.document import Document
+from framework.knowledge.mixins.result_fusion import reciprocal_rank_fusion
 from framework.utils.validation import is_exact_str
 
 # Keep numpy out of callers that only need the recall data types.
@@ -102,10 +104,6 @@ def build_archival_memory_block(recall_items: list[dict[str, Any]]) -> str | Non
     """Render recalled archival memories for the agent prompt."""
     if not recall_items:
         return None
-    from framework.prompts.system_context import (  # noqa: PLC0415  # LAYER-1: prompts.system_context imports framework.memory back (cycle)
-        data_provenance_disclosure,
-        named_context_block,
-    )
 
     body = data_provenance_disclosure(
         json.dumps(recall_items, ensure_ascii=False),
@@ -154,9 +152,6 @@ def fuse_archival_matches(
     canonical scope/kind/agent/updated_at), with the RRF score replacing the
     per-branch relevance score. The result is truncated to ``limit``.
     """
-    from framework.knowledge.mixins.result_fusion import (  # noqa: PLC0415  # LAYER-1: defer optional heavy numpy import until result fusion
-        reciprocal_rank_fusion,
-    )
 
     matches_by_id: dict[str, MemoryRecallMatch] = {}
 

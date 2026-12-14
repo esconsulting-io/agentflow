@@ -11,10 +11,9 @@ import pytest
 from framework.connections.workspace_keys import IntegrationFieldStatus, IntegrationStatus
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope, guard_business_egress
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations import availability, shared_provider
 from framework.integrations.availability import (
-    IntegrationAvailability,
     agent_available_for_integrations,
     build_tool_integration_availability_snapshot,
     clear_integration_availability_resolvers,
@@ -23,6 +22,7 @@ from framework.integrations.availability import (
     get_required_integration_ids_for_agent,
     register_integration_availability_resolver,
 )
+from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.manifests import INTEGRATION_MANIFESTS, INTEGRATION_SPECS
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
@@ -33,6 +33,7 @@ from framework.integrations.shared_provider import (
     SharedIntegrationProviderRegistry,
 )
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -656,7 +657,7 @@ async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, con
             else None
         )
     )
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     tool = SimpleNamespace(name="call_api", integration_dependencies=[{"provider_id": integration_id}])
     result = (await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")).for_tool(tool.name)
     assert result.dependencies[0].configured is (configured and active and exists)

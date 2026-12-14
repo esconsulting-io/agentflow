@@ -4,7 +4,8 @@ from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.evals.improvement import eval_improvement_runtime_slot
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block, static_block
+from framework.prompts.block_registry import prompt_block, static_block
+from framework.prompts.errors import PromptBlockEmpty
 
 EVAL_IMPROVER_AGENT_ID = "7c07bebd-a1d8-4b35-8a93-f6a930e854df"
 EVAL_IMPROVER_AGENT_NAME = "EvalImproverAgent"

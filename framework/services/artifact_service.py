@@ -37,6 +37,7 @@ from framework.artifacts.custom_renderer import (
     is_generated_custom_artifact_type,
     validate_custom_artifact_runtime_data,
 )
+from framework.artifacts.dataset_views import dataset_view_name
 from framework.artifacts.defaults import (
     ArtifactAfterCreate,
     artifact_server_managed_content_keys,
@@ -61,6 +62,7 @@ from framework.artifacts.specs import (
     normalize_artifact_state,
 )
 from framework.artifacts.summarizers import artifact_title, get_summarizer
+from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE, INTERNAL_ARTIFACT_TYPES
 from framework.database.approval_artifact_store import list_pending_approval_artifacts
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import (
@@ -101,8 +103,6 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-APPROVAL_ARTIFACT_TYPE = "approval_request"
-INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 _APPROVAL_REQUEST_CONTENT_FIELDS = frozenset(
     {
         "tool_id",
@@ -1803,9 +1803,6 @@ class ArtifactService:
 
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
         current_state = artifact.state if isinstance(artifact.state, dict) else {}
-        from framework.artifacts.inline_visuals import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.inline_visuals imports this module at load time
-            dataset_view_name,
-        )
 
         dataset_view = dataset_view_name(artifact.artifact_type, current_content) is not None
         if dataset_view:

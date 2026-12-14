@@ -15,10 +15,10 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import tenant_context, tenant_write_scope
 from framework.exceptions import ToolError
-from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, reviewed_inventory
 from framework.tools.sandbox.credential_rollout import parse_runtime_rollout
+from framework.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 

@@ -10,13 +10,13 @@ import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from framework.citations.egress import expand_visible_citation_parts
+from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES
-from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
 from framework.streaming.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
 from framework.tools.runtime_context import ToolRuntimeContext

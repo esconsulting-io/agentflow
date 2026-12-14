@@ -29,7 +29,7 @@ from framework.tools.result_bounding import (
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
+from framework.tools.result_storage import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 

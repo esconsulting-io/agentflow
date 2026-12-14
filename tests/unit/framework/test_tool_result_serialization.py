@@ -7,11 +7,11 @@ from framework.models.core_models import ToolResponse
 from framework.tools import result_serialization
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 from framework.tools.result_serialization import (
-    ToolResultContractError,
     completed_without_output_tool_result,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
+from framework.tools.result_storage import ToolResultContractError
 
 
 def test_validate_retrieval_source_rejects_unknown_source():
@@ -236,7 +236,7 @@ def test_tool_history_serialization_preserves_json_supported_native_list_values(
     ],
 )
 def test_execution_storage_preserves_json_values_and_envelope_shaped_business_objects(value):
-    from framework.tools.result_serialization import (
+    from framework.tools.result_storage import (
         tool_result_from_storage,
         tool_result_storage_metadata,
         tool_result_to_storage,
@@ -247,7 +247,7 @@ def test_execution_storage_preserves_json_values_and_envelope_shaped_business_ob
 
 
 def test_unmarked_other_object_keeps_its_historical_business_shape():
-    from framework.tools.result_serialization import tool_result_from_storage
+    from framework.tools.result_storage import tool_result_from_storage
 
     business_value = {"type": "other", "result": ["preserve", "this", "object"]}
     assert tool_result_from_storage(business_value) == business_value

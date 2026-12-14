@@ -11,10 +11,10 @@ Core API (re-exported here):
 Everything else is imported from its specific submodule:
     framework.prompts.block_registry — block registration, @prompt_block
     framework.prompts.blocks — filesystem discovery bootstrap
-    framework.prompts.configuration — input validation
+    framework.utils.prompt_validation — input validation
     framework.prompts.context_aggregation — LLM input building with context tags and attachment rendering
     framework.prompts.templates — query-rewrite template
-    framework.prompts.utils — text utilities
+    framework.context.prompt_text — text utilities
 """
 
 from framework.prompts.agent_blocks import get_agent_blocks

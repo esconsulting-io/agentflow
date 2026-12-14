@@ -12,13 +12,12 @@ import pytest
 
 from framework.prompts.block_registry import (
     PromptBlockCacheKey,
-    PromptBlockEmpty,
     PromptBlockRegistration,
     PromptBlockRegistry,
-    SkipPromptBlockCache,
     _is_same_prompt_block_source,
     wrap_prompt_block,
 )
+from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 
 
 class TestCategoryValidation:

@@ -72,7 +72,7 @@ class StorageClient:
 def storage(monkeypatch):
     client = StorageClient()
     # These cache contracts own S3 conditional writes; PostgreSQL fencing has real integration coverage.
-    monkeypatch.setattr("framework.knowledge.kb_storage_writes.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.services.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
     def service(tenant):
         store = S3Service(tenant)

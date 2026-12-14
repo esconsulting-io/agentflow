@@ -65,8 +65,8 @@ async def test_teams_profile_authority_failure_keeps_http_503_without_provider_d
     import httpx
 
     from app.teams_operations import current_user_email
-    from framework.identity.principal import PrincipalRef
     from framework.teams import identity
+    from framework.utils.principal_ref import PrincipalRef
 
     principal_identity = PrincipalRef(
         provider="auth0", issuer="https://identity.example.test/", subject="member", kind="human"

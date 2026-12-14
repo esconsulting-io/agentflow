@@ -5,8 +5,8 @@ import aiohttp
 import pytest
 
 from framework.integrations import custom_api_connection as connection
+from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import validate_custom_api_test_config
-from framework.integrations.custom_api_service import CustomApiRuntimeDefinition, get_custom_api_integration_service
 from framework.security.url_safety import UnsafeUrlError
 
 ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
@@ -54,9 +54,7 @@ async def test_probe_uses_saved_auth_no_redirects_and_never_reads_body(monkeypat
         path,
         display_name="Example API",
     )
-    monkeypatch.setattr(
-        get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
-    )
+    monkeypatch.setattr(get_custom_api_catalog(), "get_runtime_definition", AsyncMock(return_value=definition))
     monkeypatch.setattr(connection, "resolve_custom_api_key", AsyncMock(return_value="secret"))
     monkeypatch.setattr(connection, "assert_url_fetch_allowed", AsyncMock())
     monkeypatch.setattr(connection.aiohttp, "TCPConnector", lambda **_kwargs: SimpleNamespace())
@@ -99,9 +97,7 @@ async def test_probe_blocks_unsafe_destinations_before_key_lookup(monkeypatch):
     definition = CustomApiRuntimeDefinition(
         ID, "https://api.example.com", "bearer", "Authorization", True, test_path="/health", display_name="Example API"
     )
-    monkeypatch.setattr(
-        get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
-    )
+    monkeypatch.setattr(get_custom_api_catalog(), "get_runtime_definition", AsyncMock(return_value=definition))
     monkeypatch.setattr(connection, "assert_url_fetch_allowed", AsyncMock(side_effect=UnsafeUrlError("unsafe")))
     key = AsyncMock()
     monkeypatch.setattr(connection, "resolve_custom_api_key", key)
@@ -113,9 +109,7 @@ async def test_probe_sanitizes_transport_errors(monkeypatch):
     definition = CustomApiRuntimeDefinition(
         ID, "https://api.example.com", "api_key", "X-Key", True, test_path="/health", display_name="Example API"
     )
-    monkeypatch.setattr(
-        get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
-    )
+    monkeypatch.setattr(get_custom_api_catalog(), "get_runtime_definition", AsyncMock(return_value=definition))
     monkeypatch.setattr(
         connection, "assert_url_fetch_allowed", AsyncMock(side_effect=aiohttp.ClientError("secret-key"))
     )

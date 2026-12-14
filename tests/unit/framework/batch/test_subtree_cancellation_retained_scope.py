@@ -17,7 +17,7 @@ from framework.batch.subtree_cancellation import (
     _stop_retained_producers,
 )
 from framework.cancellation import OperationCancelled
-from framework.identity.principal import canonical_principal_id
+from framework.utils.principal_ref import canonical_principal_id
 
 PRINCIPAL = canonical_principal_id(provider="auth0", issuer="https://issuer.test", subject="user-1", kind="human")
 SCOPE = RootCancellationScope(root_call_id="root-1", agent_id="agent-1", scope_partition_key=None)

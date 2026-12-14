@@ -19,7 +19,8 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import PrincipalRef, local_dev_principal_ref
+from framework.identity.principal import local_dev_principal_ref
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

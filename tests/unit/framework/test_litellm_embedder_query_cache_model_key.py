@@ -7,7 +7,7 @@ import pytest
 
 from framework.billing.provider_billing_identity import byo_billing_identity, platform_billing_identity
 import framework.knowledge.embedders.litellm_embedder as module
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.asyncio]
 

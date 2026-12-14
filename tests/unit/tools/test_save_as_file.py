@@ -583,8 +583,9 @@ async def test_cached_query_result_csv_round_trip(
         "fields": ["name", "arr", "tags"],
         "total": 2,
     }
-    with patch(
-        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+    with patch.object(
+        save_as_file_module,
+        "cached_tool_result_for_export",
         new=AsyncMock(return_value=cache_payload),
     ):
         result = await _save(
@@ -617,8 +618,9 @@ async def test_cached_query_result_xlsx_round_trip(
         "fields": ["id", "name"],
         "total": 2,
     }
-    with patch(
-        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+    with patch.object(
+        save_as_file_module,
+        "cached_tool_result_for_export",
         new=AsyncMock(return_value=cache_payload),
     ):
         result = await _save(
@@ -775,8 +777,9 @@ async def test_unknown_cache_id_raises_no_upload(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with (
-        patch(
-            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        patch.object(
+            save_as_file_module,
+            "cached_tool_result_for_export",
             new=AsyncMock(
                 side_effect=ToolError(
                     "Cached result 'cr_222222222222' was not found",
@@ -803,8 +806,9 @@ async def test_non_tabular_cache_raises(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with (
-        patch(
-            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        patch.object(
+            save_as_file_module,
+            "cached_tool_result_for_export",
             new=AsyncMock(return_value={"summary": "nope"}),
         ),
         pytest.raises(ToolError, match="no 'records' array"),
@@ -825,8 +829,9 @@ async def test_tabular_cache_export_rejects_excessive_rows(
         "fields": ["id"],
     }
     with (
-        patch(
-            "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+        patch.object(
+            save_as_file_module,
+            "cached_tool_result_for_export",
             new=AsyncMock(return_value=cache_payload),
         ),
         pytest.raises(ToolError, match="maximum is 50,000"),
@@ -1194,8 +1199,9 @@ async def test_csv_export_neutralizes_formula_injection(
         "fields": ["name", "note"],
         "total": 3,
     }
-    with patch(
-        "framework.tools.builtins.cached_result.cached_tool_result_for_export",
+    with patch.object(
+        save_as_file_module,
+        "cached_tool_result_for_export",
         new=AsyncMock(return_value=cache_payload),
     ):
         result = await _save(

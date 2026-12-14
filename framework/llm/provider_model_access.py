@@ -7,27 +7,29 @@ from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass
 import time
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import Any, Literal, Protocol, TypedDict
 
 import httpx
 
 from config import environment as envvars
 from framework.llm.model_registry import get_model_category, get_model_provider
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_metadata_http import get_provider_metadata_client
-from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import (
-    BEDROCK_PROVIDER_ID,
-    OPENROUTER_PROVIDER_ID,
-    ResolvedLiteLLMCredentials,
-    TenantProviderConfigurationSnapshot,
-    provider_entitlement_reason,
-    resolve_tenant_litellm_credentials,
-)
 
-if TYPE_CHECKING:
-    from framework.services.tenant_llm_service import TenantLLMService
+
+def provider_entitlement_reason(model_id: str) -> str:
+    """Name the credential the provider says does not carry this model."""
+    provider = get_model_provider(model_id, default="unknown") or "unknown"
+    return (
+        f"Provider credentials for '{provider}' do not include '{model_id.split('/', 1)[-1]}'. "
+        f"Grant the model to the {provider} project this tenant's credential belongs to, "
+        "or choose a model that credential can reach."
+    )
+
 
 PROVIDER_LIST_URLS: dict[str, str] = {
     "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
@@ -58,6 +60,17 @@ PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS = 3.0
 ProviderCredentialMode = Literal["active", "platform", "byo"]
 _CredentialScopeKey = tuple[str, str, str, ProviderCredentialMode]
 _ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode, bool]
+
+
+class CredentialResolver(Protocol):
+    async def __call__(
+        self,
+        tenant_id: str,
+        model: str,
+        *,
+        credential_mode: ProviderCredentialMode,
+        provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
+    ) -> ResolvedLiteLLMCredentials: ...
 
 
 class _DecisionModelsKwargs(TypedDict, total=False):
@@ -216,6 +229,7 @@ async def _request_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode = "active",
     credentials: ResolvedLiteLLMCredentials | None = None,
+    resolve_credentials: CredentialResolver | None = None,
     timeout_s: float = 10.0,
     decision_models: bool = False,
 ) -> set[str]:
@@ -224,8 +238,10 @@ async def _request_provider_model_ids(
         raise ProviderCredentialValidationError(f"Provider {provider!r} does not expose model discovery")
 
     if credentials is None:
+        if resolve_credentials is None:
+            raise ProviderCredentialValidationError("Provider credentials are unavailable")
         try:
-            credentials = await resolve_tenant_litellm_credentials(
+            credentials = await resolve_credentials(
                 tenant_id,
                 f"{provider}/probe",
                 credential_mode=credential_mode,
@@ -301,6 +317,7 @@ async def _fetch_provider_model_ids(
     provider: str,
     credential_mode: ProviderCredentialMode = "active",
     credentials: ResolvedLiteLLMCredentials | None = None,
+    resolve_credentials: CredentialResolver | None = None,
     timeout_s: float = 10.0,
     decision_models: bool = False,
 ) -> set[str] | None:
@@ -310,6 +327,7 @@ async def _fetch_provider_model_ids(
             provider=provider,
             credential_mode=credential_mode,
             credentials=credentials,
+            resolve_credentials=resolve_credentials,
             timeout_s=timeout_s,
             **_decision_models_kwargs(decision_models),
         )
@@ -439,6 +457,7 @@ def remember_target_model_access(
 
 
 async def _cached_target_model_access(
+    resolve_credentials: CredentialResolver,
     tenant_id: str,
     provider: str,
     model_ids: list[str],
@@ -449,7 +468,7 @@ async def _cached_target_model_access(
     if not any(key[0][0] == tenant_id and key[0][1] == provider for key in _access_caches.targets):
         return result
     try:
-        credentials = await resolve_tenant_litellm_credentials(
+        credentials = await resolve_credentials(
             tenant_id,
             f"{provider}/probe",
             credential_mode=credential_mode,
@@ -579,6 +598,7 @@ def _start_provider_model_access_probe(
 
 async def _cached_provider_model_ids(
     *,
+    resolve_credentials: CredentialResolver,
     tenant_id: str,
     provider: str,
     credential_mode: ProviderCredentialMode,
@@ -589,7 +609,7 @@ async def _cached_provider_model_ids(
         return None
 
     try:
-        credentials = await resolve_tenant_litellm_credentials(
+        credentials = await resolve_credentials(
             tenant_id,
             f"{provider}/probe",
             credential_mode=credential_mode,
@@ -637,6 +657,7 @@ def _provider_list_probe_result(result: set[str] | None | BaseException) -> set[
 
 async def _cached_only_provider_model_ids(
     *,
+    resolve_credentials: CredentialResolver,
     tenant_id: str,
     provider: str,
     credential_mode: ProviderCredentialMode,
@@ -663,7 +684,7 @@ async def _cached_only_provider_model_ids(
     ):
         return None
     try:
-        credentials = await resolve_tenant_litellm_credentials(
+        credentials = await resolve_credentials(
             tenant_id,
             f"{provider}/probe",
             credential_mode=credential_mode,
@@ -683,8 +704,9 @@ async def _cached_only_provider_model_ids(
     return _cache_entry_model_ids(entry)
 
 
-async def resolve_provider_model_access(
+async def probe_provider_model_access(
     *,
+    resolve_credentials: CredentialResolver,
     tenant_id: str,
     model_ids: list[str],
     credential_mode: ProviderCredentialMode = "active",
@@ -720,6 +742,7 @@ async def resolve_provider_model_access(
     probe_tasks = {
         (provider, native): asyncio.create_task(
             _cached_target_model_access(
+                resolve_credentials,
                 tenant_id,
                 provider,
                 [model_id for model_id in model_ids if _provider_name_for_model(model_id) == provider],
@@ -728,6 +751,7 @@ async def resolve_provider_model_access(
             )
             if provider == "bedrock"
             else probe(
+                resolve_credentials=resolve_credentials,
                 tenant_id=tenant_id,
                 provider=provider,
                 credential_mode=credential_mode,
@@ -778,87 +802,4 @@ async def resolve_provider_model_access(
             accessible=False,
             reason=provider_entitlement_reason(model_id),
         )
-    return access
-
-
-async def assert_model_provider_access(*, tenant_id: str, model_id: str) -> None:
-    """Raise ``ValueError`` when provider credentials cannot reach ``model_id``."""
-    access = await resolve_provider_model_access(tenant_id=tenant_id, model_ids=[model_id])
-    result = access.get(model_id)
-    if result is None or result.accessible is not False:
-        return
-    raise ValueError(result.reason or f"Model '{model_id}' is not accessible with configured provider credentials.")
-
-
-async def resolve_scope_provider_access(
-    service: TenantLLMService,
-    *,
-    tenant_id: str,
-    model_ids: list[str],
-    credential_mode: Literal["platform", "byo"],
-    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
-) -> dict[str, ProviderModelAccess]:
-    """Resolve credential-scoped inventory, including exact Bedrock inference targets.
-
-    Provider model-list probes and Bedrock target discovery are independent
-    network reads under the same picker deadline, so they run concurrently and
-    a cold request waits for the slower of the two rather than their sum.
-    """
-
-    provider_access = resolve_provider_model_access(
-        tenant_id=tenant_id,
-        model_ids=model_ids,
-        credential_mode=credential_mode,
-        provider_snapshot=provider_snapshot,
-        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-    )
-    bedrock_model_ids = [
-        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
-    ]
-    if not bedrock_model_ids:
-        return await provider_access
-
-    async def bedrock_accessible_ids() -> frozenset[str] | None:
-        """Return the exact accessible Bedrock targets, or ``None`` when discovery cannot verify them."""
-        try:
-            return await service.get_bedrock_accessible_model_ids(
-                tenant_id,
-                model_ids=bedrock_model_ids,
-                credential_mode=credential_mode,
-                provider_snapshot=provider_snapshot,
-                deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-            )
-        except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:
-            get_logger().warning(
-                "Bedrock access could not be verified for this credential scope",
-                event="model_access.bedrock_unverified",
-                data={"tenant_id": tenant_id, "credential_mode": credential_mode, "error": str(exc)},
-            )
-            return None
-
-    access, accessible_ids = await asyncio.gather(provider_access, bedrock_accessible_ids())
-    if accessible_ids is None:
-        access.update(
-            {
-                model_id: ProviderModelAccess(
-                    accessible=None,
-                    reason="Bedrock access could not be verified for this exact inference target.",
-                )
-                for model_id in bedrock_model_ids
-            }
-        )
-        return access
-    access.update(
-        {
-            model_id: ProviderModelAccess(
-                accessible=model_id in accessible_ids,
-                reason=(
-                    None
-                    if model_id in accessible_ids
-                    else "Bedrock did not list this exact inference target for the resolved credentials and region."
-                ),
-            )
-            for model_id in bedrock_model_ids
-        }
-    )
     return access

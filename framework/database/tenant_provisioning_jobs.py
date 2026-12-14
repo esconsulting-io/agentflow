@@ -1,10 +1,12 @@
 """Opt-in control-plane queue in existing database-owned provisioning receipts."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from framework.database.tenant_catalog import CATALOG_MARKER, CATALOG_QUERY, read_catalog
-from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
@@ -12,6 +14,9 @@ from framework.database.tenant_provisioning_state import (
     write_receipt,
 )
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from framework.database.tenant_provisioning import TenantProvisioner
 
 logger = get_logger()
 OPTIONS = ("run_migrations", "seed_data", "provision_s3_bucket")

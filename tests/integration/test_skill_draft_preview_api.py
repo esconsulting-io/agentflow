@@ -55,7 +55,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
     preview_registry,
     monkeypatch,
 ):
-    from framework.tools.registry import TenantToolState
+    from framework.tools.tenant_registry import TenantToolState
 
     state = funded_agent_runtime
     db = await get_database()

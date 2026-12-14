@@ -1,11 +1,9 @@
 """Requester-scoped integration availability and credentials for trusted installation code."""
 
 from framework.connections.workspace_keys import resolve_external_api_key
-from framework.integrations.availability import (
-    IntegrationAvailability,
-    register_integration_availability_resolver,
-    resolve_request_cached_integration_availability,
-)
+from framework.integrations.availability import register_integration_availability_resolver
+from framework.integrations.availability_cache import resolve_request_cached_integration_availability
+from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
 from framework.integrations.probes import get_registered_integration_probe
 from framework.integrations.shared_grants import (

@@ -6,8 +6,9 @@ from uuid import UUID
 import httpx
 
 from framework.domain_errors import DomainOperationError
-from framework.identity.principal import TEAMS_BOT_PROVIDER, AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.http_client import create_http_client
+from framework.utils.principal_ref import TEAMS_BOT_PROVIDER, PrincipalRef
 
 
 async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | None) -> str:

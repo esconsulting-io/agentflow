@@ -21,8 +21,9 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.memory import memory_service, sleep_time
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
+from framework.memory import memory_service, prompt_memory, sleep_time
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.prompt_memory import MemoryScopePartition
 from framework.memory.store import MemoryStore
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.settings import user_settings_fixture
@@ -132,7 +133,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"operations": operations})))]
         )
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
     monkeypatch.setattr(
         sleep_time.SettingsService,
@@ -175,13 +176,13 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
 ) -> None:
     """Native Titan vectors persist and search without mixing OpenAI or sibling rows."""
     from framework.memory import embedding
-    from framework.memory.memory_service import MemoryScopePartition
+    from framework.memory.prompt_memory import MemoryScopePartition
 
     database, user_id = memory_case.database, memory_case.user_id
     titan = "bedrock/amazon.titan-embed-text-v2:0"
     model_policy = AsyncMock(return_value=SimpleNamespace(model=titan, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(embedding, "resolve_tenant_model", model_policy)
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
 
     async def documents(_self, contents):
         return [[1.0, 0.0] + [0.0] * 1022 for _ in contents]
@@ -522,7 +523,7 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
 
     with (
         _capture_statements(database) as statements,
-        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
+        patch.object(prompt_memory, "get_database", new=AsyncMock(return_value=database)),
         patch.object(
             memory_service,
             "embed_memory_contents",
@@ -595,7 +596,7 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
     async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
 
@@ -712,7 +713,7 @@ async def test_concurrent_archival_batches_coalesce_in_one_row(
     async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
 
@@ -755,7 +756,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
     async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
 
@@ -787,7 +788,7 @@ async def test_core_budget_rejects_service_create_without_partial_write(memory_c
     )
 
     with (
-        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
+        patch.object(prompt_memory, "get_database", new=AsyncMock(return_value=database)),
         pytest.raises(ValueError, match="user core memory budget"),
     ):
         await memory_service.create_memory(user_id, content, "core")
@@ -1008,7 +1009,7 @@ async def test_duplicate_targets_fail_before_any_database_query(memory_case: Mem
 
     with (
         _capture_statements(database) as statements,
-        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
+        patch.object(prompt_memory, "get_database", new=AsyncMock(return_value=database)),
         pytest.raises(ValueError, match="duplicate memory operation"),
     ):
         await memory_service.apply_memory_operations(
@@ -1036,7 +1037,7 @@ async def test_safe_operation_cap_rejects_before_database_access(memory_case: Me
 
     with (
         _capture_statements(database) as statements,
-        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
+        patch.object(prompt_memory, "get_database", new=AsyncMock(return_value=database)),
         pytest.raises(ValueError, match="memory operations cannot exceed 20 items"),
     ):
         await memory_service.apply_memory_operations(user_id, operations)
@@ -1282,7 +1283,7 @@ async def test_archival_add_preserves_separate_facts_with_identical_embeddings(
     async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
     meetings = ["Meeting with Alex on November 20.", "Meeting with Alex on November 25."]
@@ -1309,7 +1310,7 @@ async def test_exact_archival_repeat_keeps_source_and_expiry_and_stays_in_its_ow
     async def embed(contents: list[str], *, model: str) -> list[list[float]]:
         return [_vector(0) for _ in contents]
 
-    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
     expiry = (utc_now_aware() + timedelta(days=14)).replace(microsecond=0)
@@ -1540,7 +1541,7 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
 ) -> None:
     """One live read preserves owner/partition/agent ceilings and policy toggles."""
     from framework.database.migration_models import Memory
-    from framework.memory.memory_service import MemoryScopePartition
+    from framework.memory.prompt_memory import MemoryScopePartition
 
     database, user_id = memory_case.database, memory_case.user_id
     foreign_user = user_id + "-foreign"
@@ -1575,7 +1576,7 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
         async with database.async_session_factory() as session:
             session.add_all(rows)
             await session.commit()
-        monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+        monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
         expected_user = await MemoryStore(database).list_memories(
             user_id, scope="user", kind="core", scope_partition_key=partition.scope_partition_key
         )
@@ -1593,7 +1594,7 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
             (False, True, None),
         ]:
             with _capture_statements(database) as statements:
-                actual = await memory_service.list_prompt_core_memories(
+                actual = await prompt_memory.list_prompt_core_memories(
                     user_id,
                     agent_id=agent_id,
                     include_user_core=include_user,
@@ -1611,7 +1612,7 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
         assert await MemoryStore(database).delete_memory(
             user_id, forgotten.id, scope_partition_key=partition.scope_partition_key
         )
-        after = await memory_service.list_prompt_core_memories(
+        after = await prompt_memory.list_prompt_core_memories(
             user_id, agent_id="agent-a", include_user_core=True, include_agent_core=True, partition=partition
         )
         assert after == expected_user[1:] + expected_agent

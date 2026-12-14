@@ -405,7 +405,7 @@ async def test_recovery_rejects_wrong_tenant_before_io(monkeypatch):
 
 
 async def test_unprivileged_session_cannot_rebuild(monkeypatch):
-    from framework.budget.funder_rebuild import require_recovery_role
+    from framework.budget.recovery_role import require_recovery_role
 
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, _), sessions() as session:
         # The disposable test login is a superuser; use a built-in read-only

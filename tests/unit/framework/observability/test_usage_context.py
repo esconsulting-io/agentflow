@@ -7,8 +7,9 @@ import asyncio
 import pytest
 
 from framework.context.tool_context import current_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_canonical_principal_id
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
+from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

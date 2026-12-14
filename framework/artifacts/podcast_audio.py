@@ -15,7 +15,7 @@ import warnings
 import httpx
 
 from framework.artifacts.defaults import ArtifactBackendActionRoute
-from framework.artifacts.progress import mark_artifact_cancelled, require_artifact_progress_state
+from framework.artifacts.progress import require_artifact_progress_state
 from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import ArtifactData
@@ -30,6 +30,15 @@ from framework.services.xai_tts_service import (
     synthesize_xai_tts_segment,
 )
 from framework.utils.http_client import create_http_client
+
+
+async def mark_artifact_cancelled(artifact_id: str) -> None:
+    """Persist the shared cancelled state for streaming artifact tools."""
+    await ArtifactService.update_artifact_state(
+        artifact_id,
+        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
+    )
+
 
 logger = get_logger()
 
@@ -110,7 +119,9 @@ def _resolve_ffmpeg_command() -> str | None:
     if system_ffmpeg:
         return system_ffmpeg
     try:
-        from imageio_ffmpeg import get_ffmpeg_exe  # noqa: PLC0415  # LAYER-1: optional podcast audio dependency
+        from imageio_ffmpeg import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: optional podcast audio dependency
+            get_ffmpeg_exe,
+        )
     except ImportError:
         return None
     try:
@@ -220,7 +231,7 @@ def stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Couldn't find ffmpeg or avconv", category=RuntimeWarning)
-            from pydub import AudioSegment  # noqa: PLC0415  # LAYER-1: optional podcast audio dependency
+            from pydub import AudioSegment  # noqa: PLC0415  # LAYER-1[optional-sdk]: optional podcast audio dependency
     except ImportError as exc:  # pragma: no cover - dependency is installed in the app environment
         raise ToolError("pydub is required to stitch podcast audio.", tool_name=ARTIFACT_TYPE) from exc
     _configure_audio_segment_backend(AudioSegment)

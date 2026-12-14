@@ -22,8 +22,9 @@ from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_PO
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.observability.usage_context import LLMUsageContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_available_guardrail_model_ids
+from framework.services.tenant_llm_service import get_available_guardrail_model_ids
 from framework.tenant_model_policy import TenantModelPolicy
 
 TENANT = "probe-funding-tenant"

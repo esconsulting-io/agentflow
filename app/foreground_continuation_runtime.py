@@ -13,12 +13,12 @@ from app.foreground_continuation import (
     _resumed_root_cancellation,
 )
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import BatchJobOwnership, lock_processing_claim_in_session
+from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import build_internal_proxy_principal, set_full_context
 from framework.database.connection import tenant_context, tenant_session_scope
 from framework.database.migration_models import ForegroundContinuation
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,

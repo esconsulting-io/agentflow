@@ -10,7 +10,8 @@ import pytest
 from app.mcp_server.oauth.config import load_oauth_server_config
 from app.mcp_server.oauth.upstream import Auth0Tokens, resolve_upstream_user
 from app.middleware import auth0_middleware
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.utils.principal_ref import PrincipalRef
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import AUTH0_ISSUER, TENANT
 
 SUBJECT = "google-oauth2|1234567890"

@@ -19,13 +19,10 @@ from framework.knowledge.knowledge_base_assignments import (
     runtime_visible_knowledge_base_ids,
 )
 from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from framework.models.settings_patch import SETTINGS_SECTION_MODELS
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.settings_service import (
-    SETTINGS_SECTION_MODELS,
-    SettingsDocument,
-    get_settings_service,
-)
+from framework.services.settings_service import SettingsDocument, get_settings_service
 from framework.tools.clean_validation import AppliesWhen
 from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values

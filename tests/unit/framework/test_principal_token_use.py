@@ -2,7 +2,8 @@
 
 import pytest
 
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, parse_token_use
+from framework.identity.principal import AuthenticatedPrincipal, parse_token_use
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

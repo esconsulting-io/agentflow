@@ -26,13 +26,13 @@ from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.agents import history_rebuilder
-from framework.agents.conversation_memory import SummaryRequest
-from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
+from framework.agents.memory_checkpoint import SummaryRequest
+from framework.batch.job_claim import BatchJobOwnership
+from framework.batch.job_store import run_with_processing_lease
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
 from framework.execution.request_preparation import load_run_memory_capabilities
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay, effective_memory_policy
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.models.memory_policy import effective_memory_policy
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (

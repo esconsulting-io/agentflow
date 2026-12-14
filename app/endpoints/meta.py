@@ -33,11 +33,12 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
     supports_vision,
 )
-from framework.llm.provider_model_access import ProviderModelAccess, resolve_scope_provider_access
+from framework.llm.provider_model_access import ProviderModelAccess
 from framework.llm.reasoning import (
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
+from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     TenantLLMService,

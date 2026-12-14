@@ -19,7 +19,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.agents.tool_executor import _background_child_context
-from framework.batch import async_job_recovery, job_store
+from framework.batch import async_job_recovery, job_identity, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.execution.recording import ExecutionService
@@ -91,7 +91,7 @@ def _tool_names(call: dict) -> set[str]:
 async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
     """Admit a real root and persist its dispatch before the real child worker claims it."""
     call_id = f"manager_{uuid.uuid4().hex}"
-    job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    job_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
     query = "MANAGE_TASK: collect both leaf findings and report their total."
     started_at = datetime.now(timezone.utc)
     with bound_scope_partition(state.partition):
@@ -356,13 +356,14 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
                 user_id=tree.state.owner,
                 agent_id=manager.id,
                 request_context=RuntimeContext(
-                    memory_enabled=False, background_task_id=job_store.sub_agent_async_job_id(tree.state.cid, call_id)
+                    memory_enabled=False,
+                    background_task_id=job_identity.sub_agent_async_job_id(tree.state.cid, call_id),
                 ),
             )
             for child_id in children:
                 child = await load_owned_sub_agent_job(child_id, runtime, tool_name="get_agent_progress")
                 assert child.conversation_task_id == child_id
-        latest_attempt = job_store.sub_agent_async_job_id(tree.state.cid, successors[-1])
+        latest_attempt = job_identity.sub_agent_async_job_id(tree.state.cid, successors[-1])
         progress = await get_agent_progress(latest_attempt, runtime=parent_control_runtime(tree.state))
         assert (progress["task_id"], progress["status"]) == (tree.manager_job, "completed")
     assert tree.capacity.active_count == 0

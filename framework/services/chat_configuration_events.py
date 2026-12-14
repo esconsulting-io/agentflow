@@ -14,7 +14,8 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     reasoning_config_label,
 )
-from framework.services.system_events import SystemEventKind, write_system_event
+from framework.models.system_events import SystemEventKind
+from framework.services.system_events import write_system_event
 
 # Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
 # apply, not just the effort selector. Budget-mode labels carry their token

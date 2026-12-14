@@ -15,8 +15,8 @@ import pytest
 from framework.attachments.ingestion import _attachment_metadata
 from framework.attachments.parsers import get_parser
 from framework.context import entity_resolvers
+from framework.context.attached_document import attached_document
 from framework.database.base import AttachmentData
-from framework.execution.attachments import attached_document
 from framework.knowledge.base import Document
 from framework.knowledge.multi_kb_search import _format_search_results
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags

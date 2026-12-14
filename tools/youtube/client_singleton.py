@@ -7,7 +7,7 @@ from typing import Any, NoReturn
 
 import httpx
 
-from framework.base_client import BaseClientSingleton, client
+from framework.base_client import BaseClientSingleton, client, get_client
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
@@ -391,7 +391,6 @@ class YouTubeClientSingleton(BaseClientSingleton[YouTubeClient]):
 
 
 async def get_youtube_client() -> YouTubeClient:
-    from framework.base_client import get_client
 
     client = await get_client("youtube")
     if client is None:

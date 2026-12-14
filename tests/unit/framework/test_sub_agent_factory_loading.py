@@ -14,15 +14,15 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.integrations.availability import (
-    IntegrationAvailability,
     clear_integration_availability_resolvers,
     register_integration_availability_resolver,
 )
+from framework.integrations.availability_types import IntegrationAvailability
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 
 
 @pytest.fixture(autouse=True)
@@ -189,7 +189,7 @@ async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkey
         return []
 
     monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
-    monkeypatch.setattr(tool_registry, "get_effective_tools_for_agent", _get_effective_tools_for_agent)
+    monkeypatch.setattr(tenant_tools, "get_effective_tools_for_agent", _get_effective_tools_for_agent)
 
     parent = await AgentFactory.create_from_db("parent")
 
@@ -592,7 +592,7 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
             build_counts[config.id] = build_counts.get(config.id, 0) + 1
             super().__init__(config=config, **kwargs)
 
-    monkeypatch.setattr("framework.agents.agent_factory.SubAgent", _CountingSubAgent)
+    monkeypatch.setattr("framework.agents.SubAgent", _CountingSubAgent)
 
     parent = await AgentFactory.create_from_db("parent")
 

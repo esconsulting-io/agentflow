@@ -13,13 +13,13 @@ from uuid import UUID, uuid4
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 import sqlalchemy as sa
 
-from framework.batch.job_store import current_job_claim
+from framework.batch.job_claim import current_job_claim
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.knowledge.source_files import SourceGenerationConflict
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.knowledge.storage_errors import S3PurgeIncomplete
 from framework.services.response_write_fences import fence_active_job_claim_in_session
-from framework.services.s3_service import S3PurgeIncomplete
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.db_session import session_scope
 

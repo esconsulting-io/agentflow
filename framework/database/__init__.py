@@ -37,19 +37,19 @@ if TYPE_CHECKING:
 
 def __getattr__(name: str) -> Any:
     if name in {"close_database", "get_current_tenant", "get_database", "health_check_database", "set_current_tenant"}:
-        from framework.database import (  # noqa: PLC0415  # LAYER-1: lazy facade; eager connection import cycles through every database module
+        from framework.database import (  # noqa: PLC0415  # LAYER-1[public-export]: database records load without connection pools, provisioning or PostgreSQL startup
             connection,
         )
 
         return getattr(connection, name)
     if name == "PostgreSQLDatabase":
-        from framework.database.postgresql import (  # noqa: PLC0415  # LAYER-1: lazy facade; eager PostgreSQLDatabase import cycles through every database module
+        from framework.database.postgresql import (  # noqa: PLC0415  # LAYER-1[public-export]: database records load without connection pools, provisioning or PostgreSQL startup
             PostgreSQLDatabase,
         )
 
         return PostgreSQLDatabase
     if name in {"TenantProvisioner", "provision_tenant_handler"}:
-        from framework.database import (  # noqa: PLC0415  # LAYER-1: lazy facade; eager tenant_provisioning import cycles through every database module
+        from framework.database import (  # noqa: PLC0415  # LAYER-1[public-export]: database records load without connection pools, provisioning or PostgreSQL startup
             tenant_provisioning,
         )
 

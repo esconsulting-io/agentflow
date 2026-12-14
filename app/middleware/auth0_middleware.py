@@ -57,7 +57,6 @@ from framework.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
-    PrincipalRef,
     local_dev_principal_ref,
     parse_token_use,
 )
@@ -82,6 +81,7 @@ from framework.security.jwks import AsyncJwksCache
 from framework.security.jwks_clients import jwks_clients as _jwks
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_service_tier
+from framework.utils.principal_ref import PrincipalRef
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

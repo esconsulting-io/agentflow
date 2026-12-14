@@ -16,9 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_markers
-from framework.citations.authority import CitationSourceResult, CitationSourceText
 from framework.citations.handles import CitationHandleContractError
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.knowledge.kb_search_model_view import (
     KB_SEARCH_TOOL_NAME,
@@ -39,6 +37,7 @@ from framework.tools.result_bounding import (
     truncated_envelope,
 )
 from framework.tools.result_preview import is_client_bounded_preview
+from framework.tools.result_storage import ToolResultContractError, tool_result_from_storage
 from framework.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
@@ -100,10 +99,6 @@ def historical_artifact_result_is_private(value: Any, part: ConversationPartData
     )
 
 
-class ToolResultContractError(ValueError):
-    """Raised when a reserved tool-result field violates its exact contract."""
-
-
 def tool_result_artifact_ids(result: Any) -> list[str] | None:
     """Return the exact reserved artifact IDs, rejecting malformed values."""
     if not isinstance(result, dict) or "artifact_ids" not in result:
@@ -154,51 +149,6 @@ def _is_compact_error_result(result: Any) -> bool:
         and "error_type" in result
         and set(result).issubset(_COMPACT_ERROR_RESULT_KEYS)
     )
-
-
-def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
-    """Encode a natural result in the execution row's object-valued output column."""
-    if isinstance(result, dict):
-        return dict(result)
-    if isinstance(result, str):
-        return {"result": result, "type": "string"}
-    if result is not None:
-        return {"result": safe_json_serialize(result), "type": "other"}
-    return None
-
-
-def tool_result_storage_metadata(result: Any) -> dict[str, Any]:
-    """Mark JSON values and envelope-shaped business objects without changing their data."""
-    metadata: dict[str, Any] = (
-        {CITATION_SOURCE_HINT_KEY: result.source_hint}
-        if isinstance(result, (CitationSourceResult, CitationSourceText))
-        else {}
-    )
-    if isinstance(result, dict):
-        if set(result) == {"result", "type"} and result.get("type") in ("string", "other"):
-            metadata["tool_result_encoding"] = "object"
-    elif result is not None and not isinstance(result, str):
-        metadata["tool_result_encoding"] = "json"
-    return metadata
-
-
-def tool_result_from_storage(output_data: Any, *, metadata: dict[str, Any] | None = None) -> Any:
-    """Decode persisted results using framework metadata, preserving unmarked historical rows."""
-    encoding = metadata.get("tool_result_encoding") if metadata is not None else None
-    if encoding == "object":
-        if not isinstance(output_data, dict):
-            raise ToolResultContractError("A stored object tool result must contain an object")
-        return output_data
-    is_envelope = isinstance(output_data, dict) and set(output_data) == {"result", "type"}
-    if encoding == "json":
-        if not is_envelope or output_data["type"] != "other":
-            raise ToolResultContractError("A stored JSON tool result must contain its value envelope")
-        return output_data["result"]
-    if encoding is not None:
-        raise ToolResultContractError(f"Unsupported tool-result encoding: {encoding!r}")
-    if is_envelope and output_data.get("type") in ("string", "other") and isinstance(output_data.get("result"), str):
-        return output_data["result"]
-    return output_data
 
 
 def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:

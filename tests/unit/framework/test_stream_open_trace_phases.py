@@ -24,8 +24,8 @@ from framework.agents.agent import (
 from framework.billing import usage_recording
 from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock

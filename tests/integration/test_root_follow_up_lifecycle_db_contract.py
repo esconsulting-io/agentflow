@@ -14,7 +14,7 @@ from app.endpoints.conversation_streams import (
     _build_conversation_stream_change_state,
     _build_conversation_stream_snapshot,
 )
-from framework.batch import background_follow_up
+from framework.batch import background_follow_up, job_identity
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_recovery import PENDING_ROOT_WAKE_SQL
 from framework.execution.runtime_partition import bound_scope_partition
@@ -74,7 +74,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
                 )
             ).one()
         assert job.created_by_user_id is None
-        assert job.metadata["operation"] == background_follow_up.BACKGROUND_FOLLOW_UP_OPERATION
+        assert job.metadata["operation"] == job_identity.BACKGROUND_FOLLOW_UP_OPERATION
         assert job.metadata["config"]["user_id"] == state.owner
         assert job.status == "processing" and job.claim_token is not None and job.lease_live is True
         run = await ConversationService.get_run(lease.run_id)

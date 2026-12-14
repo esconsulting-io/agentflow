@@ -17,7 +17,8 @@ from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
 from framework.services.outbox_service import OutboxQueue
 from framework.workers.outbox_worker import poll_tenant as poll_financial_outbox, run_financial_projection_worker
-from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
+from framework.workers.scheduled_job_registry import register_job_handler
+from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 
 logger = get_logger()
 

@@ -35,7 +35,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent, SlackBot, SlackInstallation
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
-from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.services.tenant_config_store import get_agent_display_name_overrides
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from framework.slack.user_links import slack_user_link_redirect_uris
 from framework.utils.datetime_utils import utc_now_aware

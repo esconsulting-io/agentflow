@@ -11,19 +11,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import TYPE_CHECKING
 import uuid
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch import job_claim
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import resolved_tenant_name, tenant_write_scope
 from framework.database.conversation_run_store import ConversationRunStore
 from framework.database.memory_checkpoint_store import MemoryCheckpointStore
 from framework.database.migration_models import ConversationRootTurnLease
-from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityLost,
@@ -45,6 +46,9 @@ from framework.services.response_write_fences import (
     resume_root_writer_for_continuation_in_session,
     seal_root_writer_in_session,
 )
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
 
 ROOT_TURN_LEASE_SECONDS = 60
 ROOT_TURN_RENEWAL_SECONDS = 20
@@ -136,9 +140,8 @@ async def acquire_root_turn(
     with root_turn_authority_errors():
         async with tenant_write_scope(session) as write_session:
             await _bound_transaction(write_session, joined=session is not None)
-            from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
-            actual_claim = current_job_claim()
+            actual_claim = job_claim.current_job_claim()
             if actual_claim is not None:
                 await fence_active_job_claim_in_session(write_session, actual_claim)
             # A rejected UPSERT still locks the conflicting row. Busy waiters must

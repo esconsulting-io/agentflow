@@ -2,7 +2,7 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
-from framework.identity.principal import DelegatedActor, PrincipalRef
+from framework.identity.principal import DelegatedActor
 from framework.integration_subject import SharedIntegrationSubject
 from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.integrations.shared_provider import (
@@ -13,6 +13,7 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantResult,
     shared_integration_provider_registry,
 )
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.asyncio]

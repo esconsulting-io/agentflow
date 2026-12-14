@@ -14,13 +14,14 @@ from app.endpoints import admin_scopes, budget, execution as execution_routes, s
 from framework.budget import BudgetContext, BudgetSubject
 from framework.database.connection import get_current_tenant
 from framework.execution.scoped_runtime import runtime_resource_decisions
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_effective_service import (
     EffectiveResourceDecision,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

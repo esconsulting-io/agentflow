@@ -68,7 +68,7 @@ async def test_finalize_rolls_back_all_writes_then_concurrent_retries_share_one_
     )
     db = await get_database()
     import_tool_modules()
-    await tools.tool_registry.sync_system_tools_to_db(db)
+    await tools.tenant_tools.sync_system_tools_to_db(db)
     agent_id, draft_id = f"catalog-agent-{suffix}", f"art_{suffix}"
     call_id, part_id = f"call-{suffix}", f"part-{suffix}"
     models = ["openai/gpt-5.4-mini"] if kind == "tool" else ["openai/gpt-5.4-mini", "anthropic/claude-sonnet-4-6"]

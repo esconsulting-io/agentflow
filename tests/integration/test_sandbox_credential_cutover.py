@@ -21,7 +21,8 @@ from framework.database.connection import get_current_tenant
 from framework.database.migration_models import AdminAuditEvent, AgentTools, ToolDefinitionVersion, ToolModel
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
-from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox import credential_policy as policy, host_bridge
 from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, inventory_rows

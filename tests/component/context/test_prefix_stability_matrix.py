@@ -72,14 +72,20 @@ from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._models import TurnBudget
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._turn_budget_note import build_turn_budget_note
-from framework.agents.conversation_memory import ConversationMemoryManager, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import (
     _HistoryRebuilder,
     build_sub_agent_scoped_history,
     stamp_user_message,
 )
 from framework.agents.hydration_retention import replay_tool_result_evictions
+from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.tool_executor import _with_replay_stable_arguments
+from framework.context.turn_input import (
+    TURN_INPUT_ENRICHMENT_KEY,
+    build_turn_input_artifact,
+    extract_turn_input_content,
+)
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
@@ -106,11 +112,7 @@ from framework.models.enums import (
     MessageRole,
     normalize_role,
 )
-from framework.prompts.context_aggregation import (
-    TURN_INPUT_ENRICHMENT_KEY,
-    build_turn_input_artifact,
-    extract_turn_input_content,
-)
+from framework.models.system_events import SystemEventKind, build_system_event
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
@@ -118,7 +120,6 @@ from framework.prompts.runtime_blocks import (
     extract_persisted_runtime_user_context_blocks,
     route_prompt_blocks,
 )
-from framework.services.system_events import SystemEventKind, build_system_event
 from framework.slack.agent_bridge import build_runtime_request
 from framework.slack.events import normalize_slack_event
 from framework.tools.result_serialization import tool_result_to_json_string

@@ -133,12 +133,12 @@ from framework.billing.usage_report_queries import (
     usage_rows_query,
     usage_summary_query,
 )
+from framework.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
 from framework.budget.diagnostics import human_remaining, read_admission_diagnostics
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import AuthorityNotEnrolled
-from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
-from framework.budget.principals import has_individual_budget, is_chat_bot_principal
+from framework.budget.principals import has_individual_budget
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
 from framework.database import PostgreSQLDatabase
@@ -159,6 +159,7 @@ from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
 from framework.utils.db_session import session_scope
 from framework.utils.decimal_format import canonical_decimal
+from framework.utils.principal_ref import is_chat_bot_principal
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

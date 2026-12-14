@@ -29,7 +29,8 @@ from framework.mcp import client as mcp_client_module, oauth_config
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.connection import McpSessionInfo
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
-from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImportedError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService, McpToolAlreadyImportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.mcp_contract import McpServerRecord, McpServerSummaryRecord
 from tests.fixtures.api_client import authenticated_client

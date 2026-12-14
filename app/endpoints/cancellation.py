@@ -30,15 +30,9 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.batch.job_store import (
-    SUB_AGENT_ASYNC_JOB_ID_PREFIX,
-    TOOL_ASYNC_JOB_ID_PREFIX,
-    async_job_id,
-    cancel_processing_sub_agent,
-    get_status,
-    mark_cancelled,
-    validate_async_job_access,
-)
+from framework.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
+from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from framework.batch.job_store import get_status, validate_async_job_access
 from framework.cancellation import (
     cancel_all_calls,
     cancel_call,
@@ -60,21 +54,22 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
-from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.models.executable import EventType
 from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
+from framework.models.system_events import SystemEventKind
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import conversation_interaction_marker_id
 from framework.services.approval_manager import get_approval_manager
 from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.services.conversation_service import ConversationService
 from framework.services.retained_run_cancellation import stop_retained_run
-from framework.services.system_events import SystemEventKind, write_system_event
+from framework.services.system_events import write_system_event
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
+from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

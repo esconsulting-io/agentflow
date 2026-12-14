@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent_factory import AgentFactory
+from framework.agents.implementations import AgentImplementations
 from framework.execution_contract import ExecutionType
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
@@ -18,7 +18,7 @@ from framework.prompts.catalog import (
     prompt_block_snapshots,
     prompt_catalog_revision,
 )
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 
@@ -495,9 +495,9 @@ def test_subagent_exclusion_filters_targeted_default_after_ordering_and_keeps_it
     monkeypatch.setitem(prompt_block_registry._blocks, block_id, registration)
     agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=(block_id,))
     implementation = SimpleNamespace(_agent_config=agent_config)
-    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(AgentImplementations, "ensure_implementations_registered", classmethod(lambda _cls: None))
     monkeypatch.setattr(
-        AgentFactory,
+        AgentImplementations,
         "list_implementations",
         classmethod(lambda _cls: {agent_name: implementation}),
     )
@@ -514,9 +514,9 @@ def test_subagent_exclusion_rejects_unknown_blocks(monkeypatch) -> None:
     agent_name = "recommendation_worker"
     agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=("unknown_recommendation_block",))
     implementation = SimpleNamespace(_agent_config=agent_config)
-    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(AgentImplementations, "ensure_implementations_registered", classmethod(lambda _cls: None))
     monkeypatch.setattr(
-        AgentFactory,
+        AgentImplementations,
         "list_implementations",
         classmethod(lambda _cls: {agent_name: implementation}),
     )
@@ -532,9 +532,9 @@ def test_subagent_exclusion_rejects_managed_blocks(monkeypatch) -> None:
     managed_id = next(item.id for item in catalog if not item.capabilities.can_remove)
     agent_config = AgentConfig(name=agent_name, exclude_prompt_block_ids=(managed_id,))
     implementation = SimpleNamespace(_agent_config=agent_config)
-    monkeypatch.setattr(AgentFactory, "ensure_implementations_registered", classmethod(lambda _cls: None))
+    monkeypatch.setattr(AgentImplementations, "ensure_implementations_registered", classmethod(lambda _cls: None))
     monkeypatch.setattr(
-        AgentFactory,
+        AgentImplementations,
         "list_implementations",
         classmethod(lambda _cls: {agent_name: implementation}),
     )

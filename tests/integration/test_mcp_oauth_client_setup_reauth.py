@@ -17,6 +17,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
     _DiscoveredAuthorizationServer,
@@ -24,11 +25,7 @@ from framework.mcp.oauth_flow import (
     start_authorization,
 )
 from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
-from framework.mcp.service import (
-    STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT,
-    McpService,
-    McpServiceError,
-)
+from framework.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService
 from framework.oauth.flow_states import state_hash
 from framework.utils.datetime_utils import utc_now_aware
 

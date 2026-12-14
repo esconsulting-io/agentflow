@@ -12,7 +12,8 @@ from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
     oauth_token_needs_refresh,

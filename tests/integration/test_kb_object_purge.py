@@ -12,7 +12,8 @@ from botocore.exceptions import ClientError
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job, mark_cancelled, recover_stale_batch_jobs
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_store import BatchJobDeletionConflict, delete_job, recover_stale_batch_jobs
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
 from framework.knowledge.base import Document

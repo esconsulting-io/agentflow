@@ -16,12 +16,13 @@ from app.middleware import auth0_middleware
 import config.settings as config_settings
 from framework.billing import usage_recording
 from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, local_dev_principal_ref
+from framework.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
 from framework.plugins.contracts import ScopeOption, ScopePath
 from framework.plugins.registry import ProviderKind, plugin_registry
 from framework.security.jwks import AsyncJwksCache
 from framework.security.jwks_clients import jwks_clients
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

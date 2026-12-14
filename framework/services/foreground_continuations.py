@@ -8,8 +8,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from config.settings import settings
-from framework.batch.job_store import JobMetadata, create_job_in_session, current_job_claim
-from framework.cancellation import owned_call_cancellation_outcome
+from framework.batch.job_claim import current_job_claim
+from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ConversationPart, ForegroundContinuation
@@ -187,47 +187,6 @@ async def begin_foreground_model_dispatch(context: ExecutionContext, *, session:
             if saved.issuer != writer.root_payload():
                 raise PermissionError("Foreground continuation writer was replaced")
             saved.phase = "model_dispatching"
-
-
-async def preserve_interrupted_foreground_join(
-    context: ExecutionContext, *, session: "AsyncSession | None" = None
-) -> bool:
-    """Cooperative system interruption may retain a join; an explicit Stop never does.
-
-    A caller that passes ``session`` joins its open transaction; the lease expiry takes
-    effect only when that caller commits.
-    """
-    lease, principal = current_root_turn(), get_auth_principal()
-    if (
-        not settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED
-        or context.parent_call_id is not None
-        or lease is None
-        or lease.run_id is None
-        or principal is None
-        or lease.root_call_id != context.call_id
-        or (context.cancellation_token is not None and context.cancellation_token.is_set())
-    ):
-        return False
-    if (
-        await owned_call_cancellation_outcome(context.call_id, tenant=principal.tenant_name, user_id=principal.user_id)
-        is not None
-    ):
-        return False
-    async with tenant_write_scope(session) as write_session:
-        writer = await capture_current_writer_in_session(
-            write_session,
-            WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id),
-        )
-        saved = await write_session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
-        if saved is None or saved.phase != "joined" or saved.issuer != writer.root_payload():
-            return False
-        # capture_current_writer locked and verified the exact live lease in this transaction.
-        await write_session.execute(
-            sa.text("UPDATE conversation_root_turn_leases SET expires_at=clock_timestamp() WHERE conversation_id=:id"),
-            {"id": context.conversation_id},
-        )
-    lease.preserved_for_recovery = True
-    return True
 
 
 foreground_continuation_processor_slot: StartupSlot[ForegroundApprovalProcessor] = StartupSlot(

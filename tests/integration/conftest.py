@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework.batch import job_identity
 from framework.database.connection import (
     _tenant_database_registry,
     close_database,
@@ -28,6 +29,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -44,7 +46,7 @@ _OWNED_TENANT_PREFIX = "owned-test-"
 async def processing_tool_catalog(processing_tenant):
     """Seed the production catalog for tests that converge agent resource grants."""
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import TenantToolState
+    from framework.tools.tenant_registry import TenantToolState
 
     import_tool_modules()
     await TenantToolState().sync_system_tools_to_db(await get_database())
@@ -352,7 +354,7 @@ async def create_completed_sub_agent_source(
     from framework.utils.datetime_utils import as_utc_aware
 
     call_id = f"completion_child_{uuid.uuid4().hex}"
-    source_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    source_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
     request_id = build_execution_part_id(state.cid, call_id)
     metadata = job_store.JobMetadata(
         operation="sub_agent_async",
@@ -629,10 +631,9 @@ async def completion_intent(funded_agent_runtime) -> CompletionIntent:
 
 async def assign_calculator(agent_id: str) -> None:
     """Give an agent the real calculator tool so a turn can make a second model call."""
-    from framework.tools.registry import tool_registry
 
     db = await get_database()
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     async with db.async_session_factory() as session:
         tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name='calculator'"))
     if tool_id is None:

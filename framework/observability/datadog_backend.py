@@ -66,7 +66,7 @@ def _log_correlation() -> dict[str, str]:
 
 def _load_llm_observability() -> tuple[Any | None, str | None]:
     try:
-        from ddtrace.llmobs import (  # noqa: PLC0415  # LAYER-1: optional ddtrace.llmobs component, loaded only when LLM traces are enabled
+        from ddtrace.llmobs import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: optional ddtrace.llmobs component, loaded only when LLM traces are enabled
             LLMObs,
         )
     except (ImportError, ValueError, TypeError, RuntimeError) as error:  # pragma: no cover - environment dependent

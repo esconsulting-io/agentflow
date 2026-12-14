@@ -10,20 +10,17 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from config.settings import AGENTFLOW_AGENT_PACKAGES, AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
-from framework.agents.agent import Agent
-from framework.agents.discovery import register_agent_package
-from framework.agents.sub_agent import SubAgent
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+import framework.agents as agent_types
+from framework.agents.implementations import AgentImplementations
 from framework.context.tool_context import ensure_request_cache
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.proposed_assignments import assignment_text
 from framework.execution_contract import ExecutionType
-from framework.extensions import loader
 from framework.integrations import availability
 from framework.integrations.availability import _required_integration_dependencies_for_tool
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentAccess
 from framework.models.approval_models import ApprovalConfig
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
@@ -46,7 +43,7 @@ class AgentNotFoundError(ValueError):
     """Raised when an agent row is absent from the tenant database."""
 
 
-class AgentFactory:
+class AgentFactory(AgentImplementations):
     """
     Factory for creating agent instances from database records.
 
@@ -54,13 +51,9 @@ class AgentFactory:
     It ensures all agents are created with proper database-backed configuration.
     """
 
-    # Mapping of agent name to implementation class
-    _implementations: dict[str, type[Agent]] = {}
-    _implementation_packages_loaded = False
-
     @staticmethod
     async def _resolve_assignment_tools(
-        agent: Agent, tool_names: list[str], *, snapshot: AgentBuildSnapshot | None = None
+        agent: agent_types.Agent, tool_names: list[str], *, snapshot: AgentBuildSnapshot | None = None
     ) -> list[Tool]:
         """Resolve one DB-authoritative assignment snapshot to runtime tools."""
 
@@ -76,56 +69,14 @@ class AgentFactory:
         return available_tools
 
     @classmethod
-    def ensure_implementations_registered(cls) -> None:
-        """
-        Ensure system agent implementations are registered in this process.
-
-        Worker processes do not run API lifespan startup, so they must bootstrap
-        agent implementations explicitly before create_from_db().
-        """
-
-        # The loader caches completed compositions and preserves failures. Extension
-        # callbacks may register individual agents before package discovery runs.
-        loader.load_configured_extensions()
-        if cls._implementation_packages_loaded:
-            return
-        for package_name in AGENTFLOW_AGENT_PACKAGES:
-            register_agent_package(package_name)
-        if not cls._implementations:
-            raise RuntimeError("Agent implementation bootstrap completed but no implementations were registered.")
-        cls._implementation_packages_loaded = True
-
-    @classmethod
-    def register_implementation(cls, agent_name: str, implementation_class: type[Agent]) -> None:
-        """
-        Register an agent implementation class.
-
-        Args:
-            agent_name: The agent name (e.g., 'MainAgent', 'RecordsAgent')
-            implementation_class: The Python class implementing this agent
-
-        Raises:
-            ValueError: If agent name is already registered
-        """
-        if agent_name in cls._implementations:
-            existing = cls._implementations[agent_name]
-            if existing != implementation_class:
-                raise ValueError(f"Agent '{agent_name}' already registered to {existing.__name__}")
-            # Same class, just return
-            return
-
-        cls._implementations[agent_name] = implementation_class
-        logger.debug(f"Registered agent implementation: {agent_name} -> {implementation_class.__name__}")
-
-    @classmethod
     async def create_from_db(
         cls,
         agent_id: str,
         llm_service: Any = None,
         _loading_path: tuple[str, ...] | None = None,
-        _build_cache: dict[str, asyncio.Future[Agent]] | None = None,
+        _build_cache: dict[str, asyncio.Future[agent_types.Agent]] | None = None,
         _snapshot: AgentBuildSnapshot | None = None,
-    ) -> Agent:
+    ) -> agent_types.Agent:
         """
         Create an agent instance from a database record.
 
@@ -196,9 +147,9 @@ class AgentFactory:
     @staticmethod
     async def _await_shared_build(
         agent_id: str,
-        build_task: asyncio.Future[Agent],
-        build_cache: dict[str, asyncio.Future[Agent]],
-    ) -> Agent:
+        build_task: asyncio.Future[agent_types.Agent],
+        build_cache: dict[str, asyncio.Future[agent_types.Agent]],
+    ) -> agent_types.Agent:
         """Await a per-tree build task without letting caller cancellation cancel it."""
         try:
             return await asyncio.shield(build_task)
@@ -220,9 +171,9 @@ class AgentFactory:
         agent_id: str,
         llm_service: Any,
         loading_path: tuple[str, ...],
-        build_cache: dict[str, asyncio.Future[Agent]],
+        build_cache: dict[str, asyncio.Future[agent_types.Agent]],
         snapshot: AgentBuildSnapshot | None = None,
-    ) -> Agent:
+    ) -> agent_types.Agent:
         """Construct one agent (and recurse into its sub-agents).
 
         Cycle detection and the per-tree de-duplication live in
@@ -245,7 +196,7 @@ class AgentFactory:
             # User-created agent: No Python class, use base SubAgent
             logger.info(f"Creating user-defined agent '{agent_data.name}' without Python class")
 
-            agent = SubAgent(
+            agent = agent_types.SubAgent(
                 config=agent_data,
                 llm_service=llm_service,
             )
@@ -303,12 +254,12 @@ class AgentFactory:
 
         # Store the database agent_id on the instance
         agent._db_agent_id = agent_id
-        if isinstance(agent, SubAgent):
+        if isinstance(agent, agent_types.SubAgent):
             agent._id = agent_id
 
         # Initialize the runtime container before authoritative assignment hydration.
         agent._ensure_initialized()
-        if isinstance(agent, SubAgent):
+        if isinstance(agent, agent_types.SubAgent):
             agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
         assignments_by_agent_id = snapshot.assignments
@@ -336,14 +287,14 @@ class AgentFactory:
         return agent
 
     @staticmethod
-    def _apply_tool_authority_snapshot(agent: Agent, assignments: Any) -> None:
+    def _apply_tool_authority_snapshot(agent: agent_types.Agent, assignments: Any) -> None:
         """Pin the assignment and agent-version snapshot used by cache validation and dispatch."""
         agent._active_tool_assignment_names, agent._active_tool_policy_fingerprints = active_tool_authority(assignments)
         agent._active_agent_updated_at = assignments.agent_updated_at
 
     @classmethod
     async def _load_tool_catalog_approval_defaults(
-        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+        cls, db: Any, agent: agent_types.Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
         """Load tenant-global catalog approval defaults below per-agent overrides."""
         tool_names = list(getattr(agent.tool_manager, "tools", {}).keys())
@@ -386,12 +337,12 @@ class AgentFactory:
         return rows
 
     @staticmethod
-    def _apply_tool_catalog_policies(agent: Agent, agent_id: str, rows) -> None:
+    def _apply_tool_catalog_policies(agent: agent_types.Agent, agent_id: str, rows) -> None:
         agent.tool_manager.apply_catalog_policies(agent_id, rows)
 
     @classmethod
     async def _load_tool_config_overrides(
-        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+        cls, db: Any, agent: agent_types.Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
         """Load per-agent tool execution overrides from agent_tools.config."""
         try:
@@ -433,7 +384,7 @@ class AgentFactory:
         if agent_data.is_system_agent:
             cls.ensure_implementations_registered()
             implementation = cls._implementations.get(agent_data.name)
-            if implementation is not None and issubclass(implementation, SubAgent):
+            if implementation is not None and issubclass(implementation, agent_types.SubAgent):
                 default_config = implementation._sub_agent_definition.approval_config
 
         if "require_approval" not in metadata:
@@ -449,7 +400,7 @@ class AgentFactory:
 
     @classmethod
     async def _load_agent_knowledge_bases(
-        cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
+        cls, db: Any, agent: agent_types.Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
         kb_ids = (
@@ -464,10 +415,10 @@ class AgentFactory:
     async def _load_sub_agents(
         cls,
         db: Any,
-        parent_agent: Agent,
+        parent_agent: agent_types.Agent,
         parent_id: str,
         loading_path: tuple[str, ...] | None = None,
-        build_cache: dict[str, asyncio.Future[Agent]] | None = None,
+        build_cache: dict[str, asyncio.Future[agent_types.Agent]] | None = None,
         snapshot: AgentBuildSnapshot | None = None,
     ) -> None:
         """
@@ -512,13 +463,13 @@ class AgentFactory:
             logger.info(f"Loading {len(child_ids)} sub-agents for '{parent_agent.name}'")
 
             to_load: list[str] = []
-            loaded_by_child_id: dict[str, Agent] = {}
+            loaded_by_child_id: dict[str, agent_types.Agent] = {}
             for child_id in child_ids:
                 parent_agent.register_sub_agent_id(child_id)
 
                 cached_sub_agent = parent_agent._sub_agents_cache.get(child_id)
                 registered = parent_agent.tool_manager.get_tool_by_id(child_id)
-                if isinstance(registered, SubAgent) and registered.role == ExecutionType.SUB_AGENT:
+                if isinstance(registered, agent_types.SubAgent) and registered.role == ExecutionType.SUB_AGENT:
                     cached_sub_agent = registered
 
                 if cached_sub_agent is not None:
@@ -547,7 +498,7 @@ class AgentFactory:
                 sub_agent = loaded_by_child_id[child_id]
                 sub_agent = cls._parent_scoped_sub_agent(parent_agent, sub_agent)
                 if not parent_agent.tool_manager.has_tool_id(child_id):
-                    if not isinstance(sub_agent, SubAgent):
+                    if not isinstance(sub_agent, agent_types.SubAgent):
                         raise TypeError(f"Agent '{sub_agent.name}' is not a sub-agent")
                     parent_agent.register_sub_agent(sub_agent)
                 parent_agent._sub_agents_cache[child_id] = sub_agent
@@ -560,7 +511,7 @@ class AgentFactory:
     @classmethod
     async def _filter_available_sub_agents(
         cls,
-        parent_agent: Agent,
+        parent_agent: agent_types.Agent,
         child_rows: list[tuple[str, str]],
     ) -> list[tuple[str, str]]:
         if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
@@ -590,7 +541,9 @@ class AgentFactory:
         return available_rows
 
     @classmethod
-    def _parent_scoped_sub_agent(cls, parent_agent: Agent, sub_agent: Agent) -> Agent:
+    def _parent_scoped_sub_agent(
+        cls, parent_agent: agent_types.Agent, sub_agent: agent_types.Agent
+    ) -> agent_types.Agent:
         """Return a parent-scoped sub-agent instance when it inherits parent tools.
 
         Most sub-agents are safe to share within one build tree. A default
@@ -605,7 +558,7 @@ class AgentFactory:
         parent_id = parent_agent._db_agent_id or parent_agent.config.id or parent_agent.name
         if getattr(sub_agent, "parent_agent_id", None) == parent_id:
             return sub_agent
-        if not isinstance(sub_agent, SubAgent):
+        if not isinstance(sub_agent, agent_types.SubAgent):
             raise RuntimeError(f"Agent '{sub_agent.name}' inherits parent tools but is not a sub-agent")
 
         scoped = type(sub_agent)(
@@ -644,7 +597,7 @@ class AgentFactory:
         )
 
     @classmethod
-    def _register_own_execution_tools(cls, sub_agent: Agent, scoped: Agent) -> None:
+    def _register_own_execution_tools(cls, sub_agent: agent_types.Agent, scoped: agent_types.Agent) -> None:
         """Keep the worker's own coordination grants and policies instead of the parent's."""
         own_names: set[str] = set()
         for tool in sub_agent.tool_manager.get_filtered_tools(format="objects"):
@@ -655,7 +608,7 @@ class AgentFactory:
         scoped._own_assignment_tool_names = frozenset(own_names)
 
     @classmethod
-    def _copy_parent_plain_tools(cls, parent_agent: Agent, sub_agent: Agent) -> None:
+    def _copy_parent_plain_tools(cls, parent_agent: agent_types.Agent, sub_agent: agent_types.Agent) -> None:
         for tool in parent_agent.tool_manager.get_filtered_tools(format="objects"):
             if tool.role != ExecutionType.TOOL:
                 continue
@@ -673,7 +626,7 @@ class AgentFactory:
             cls._copy_tool_registration(parent_agent, sub_agent, tool)
 
     @staticmethod
-    def _copy_tool_registration(source: Agent, target: Agent, tool: Tool) -> None:
+    def _copy_tool_registration(source: agent_types.Agent, target: agent_types.Agent, tool: Tool) -> None:
         target.register_tool(tool)
         if source.tool_manager.has_approval_override(tool.name):
             target.tool_manager.set_approval_override(tool.name, source.tool_manager.get_approval_override(tool.name))
@@ -682,66 +635,3 @@ class AgentFactory:
                 tool.name, source.tool_manager.get_execution_timeout_override(tool.name)
             )
         target.tool_manager.set_locked_arguments(tool.name, source.tool_manager.get_locked_arguments(tool.name))
-
-    @classmethod
-    def list_implementations(cls) -> dict[str, type[Agent]]:
-        """
-        Get all registered implementations.
-
-        Returns:
-            Dictionary mapping agent names to implementation classes
-        """
-        return cls._implementations.copy()
-
-    @classmethod
-    def is_registered(cls, agent_name: str) -> bool:
-        """
-        Check if an agent has a registered implementation.
-
-        Args:
-            agent_name: Agent name to check
-
-        Returns:
-            True if registered, False otherwise
-        """
-        return agent_name in cls._implementations
-
-    @classmethod
-    def is_sub_agent(cls, agent_name: str) -> bool:
-        """Return whether the registered code implementation is a sub-agent."""
-        cls.ensure_implementations_registered()
-        implementation = cls._implementations.get(agent_name)
-        return implementation is not None and issubclass(implementation, SubAgent)
-
-    @classmethod
-    def inherits_parent_tools(cls, agent_name: str) -> bool:
-        """Return whether the agent's implementation class inherits its parent's tools.
-
-        Agents flagged this way (e.g. ``DefaultSubAgent``) expose the
-        dispatching parent's plain-tool scope; of their own assignments they
-        keep only the background-only tools — so they are unusable as a
-        conversation root. Only code-based system agents
-        can set the flag; user-created sub-agents have no implementation class
-        and always return ``False``.
-        """
-        cls.ensure_implementations_registered()
-        impl_class = cls._implementations.get(agent_name)
-        return bool(getattr(impl_class, "_inherit_parent_tools", False))
-
-    @classmethod
-    def agent_access(cls, agent_name: str) -> AgentAccess:
-        """Read access restrictions from code, never mutable tenant metadata; database-only agents are open."""
-        cls.ensure_implementations_registered()
-        implementation = cls._implementations.get(agent_name)
-        return "everyone" if implementation is None else implementation._agent_definition.access
-
-    @classmethod
-    def clear_registrations_for_testing(cls) -> None:
-        """
-        Clear all registered implementations.
-
-        Useful for testing.
-        """
-        cls._implementations.clear()
-        cls._implementation_packages_loaded = False
-        logger.debug("Cleared all agent implementations")

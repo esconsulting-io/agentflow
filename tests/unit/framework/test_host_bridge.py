@@ -174,7 +174,7 @@ async def test_declared_custom_api_resolves_only_its_tenant_credentials(
         )
     )
     keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
@@ -217,7 +217,7 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
         )
     )
     keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
@@ -275,7 +275,7 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     definition = None if active is None else SimpleNamespace(is_active=active)
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock()
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",

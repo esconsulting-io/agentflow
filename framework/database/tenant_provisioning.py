@@ -29,10 +29,13 @@ from psycopg import sql
 from sqlalchemy.engine.url import URL
 
 from config import environment as envvars
+from framework.bootstrap import tenant_bootstrap
+from framework.database import connection
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.database.schema_readiness import current_lineages
 from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
+from framework.database.tenant_provisioning_jobs import operation
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
@@ -195,9 +198,6 @@ class TenantProvisioner:
         if settings is None:
             return False, False
         receipt = read_receipt(settings)
-        from framework.database.tenant_provisioning_jobs import (  # noqa: PLC0415  # LAYER-1: database.tenant_provisioning_jobs imports TenantProvisioner from this module
-            operation,
-        )
 
         queued_operation = operation(receipt)
         if queued_operation is not None and queued_operation["status"] != "completed":
@@ -314,18 +314,11 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
 
         try:
-            from framework.bootstrap.tenant_bootstrap import (  # noqa: PLC0415  # LAYER-1: bootstrap.tenant_bootstrap loads the runtime, which imports framework.database
-                bootstrap_tenant,
-            )
-            from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: database.connection composes PostgreSQLDatabase, which imports this module
-                get_database,
-            )
-
             async with tenant_context(tenant):
-                db = await get_database()
+                db = await connection.get_database()
 
                 logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
-                result = await bootstrap_tenant(db)
+                result = await tenant_bootstrap.bootstrap_tenant(db)
 
                 logger.info(
                     f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
@@ -444,10 +437,6 @@ class TenantProvisioner:
             "s3_bucket_created": False,
             "errors": [],
         }
-
-        from framework.database.tenant_provisioning_jobs import (  # noqa: PLC0415  # LAYER-1: database.tenant_provisioning_jobs imports TenantProvisioner from this module
-            operation,
-        )
 
         async with self.provisioning_session(tenant) as maintenance:
             # A discovered operation may have been removed before this worker acquired the lock.

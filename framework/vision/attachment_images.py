@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -43,7 +43,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services import s3_service
 from framework.utils.async_tasks import bounded_gather
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.file_status import is_ready_vision_file
+from framework.vision.image_parts import attachment_image_parts, is_attachment_image_part
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,7 +57,6 @@ _IMAGE_DETAILS: frozenset[str] = frozenset({"low", "high", "auto"})
 # Token budget charged for one image reference before its pixels are loaded: the most any provider charges for one
 # normalized image (Anthropic scales an image to about 1.15 megapixels, about 1,600 tokens; OpenAI high detail tops
 # out near 1,100 and Gemini near 1,000). History sizing therefore never undercounts an image.
-IMAGE_TOKEN_ESTIMATE = 1_600
 
 # Normalized images kept in process, keyed by the stored original's checksum, so the requests of one turn and the
 # following turns do not download, decode and re-encode the same image again. Normalized images are at most
@@ -113,10 +113,6 @@ def attachment_image_part(file_id: str, filename: str, detail: ImageDetail) -> d
     return AttachmentImageRef(validate_attachment_file_id(file_id), filename, detail).as_part()
 
 
-def is_attachment_image_part(part: Any) -> bool:
-    return isinstance(part, Mapping) and part.get("type") == ATTACHMENT_IMAGE_PART_TYPE
-
-
 def _parsed_ref(part: Mapping[str, Any]) -> AttachmentImageRef | None:
     """The reference a stored part names, or None for a malformed part (logged; it never stops a request)."""
     try:
@@ -135,23 +131,6 @@ def content_image_refs(content: Any) -> list[AttachmentImageRef]:
     if not isinstance(content, list):
         return []
     return [ref for part in content if is_attachment_image_part(part) and (ref := _parsed_ref(part)) is not None]
-
-
-def attachment_image_parts(content: Any) -> list[dict[str, Any]]:
-    """The image reference parts of one message content, as stored."""
-    return [dict(part) for part in content if is_attachment_image_part(part)] if isinstance(content, list) else []
-
-
-def count_attachment_images(messages: Iterable[Mapping[str, Any]]) -> int:
-    return sum(len(attachment_image_parts(message.get("content"))) for message in messages)
-
-
-def without_attachment_images(message: Mapping[str, Any]) -> dict[str, Any]:
-    """A copy of ``message`` without its image references, for counting the rest with a tokenizer."""
-    content = message.get("content")
-    if not isinstance(content, list):
-        return dict(message)
-    return {**message, "content": [part for part in content if not is_attachment_image_part(part)]}
 
 
 def image_placeholder_text(part: Mapping[str, Any]) -> str | None:
@@ -542,18 +521,15 @@ def render_summarized_images(images: Sequence[Mapping[str, str]]) -> str:
 
 
 __all__ = [
-    "IMAGE_TOKEN_ESTIMATE",
     "AttachmentImageRef",
     "ImageDetail",
     "attachment_image_part",
     "attachment_image_parts",
     "content_image_refs",
-    "count_attachment_images",
     "image_parts_as_references",
     "image_references_digest",
     "image_placeholder_text",
     "is_attachment_image_part",
     "render_summarized_images",
     "resolve_attachment_images",
-    "without_attachment_images",
 ]

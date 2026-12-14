@@ -7,6 +7,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from framework.mcp.runtime_cache import mcp_runtime_cache_key
 from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
 
 if TYPE_CHECKING:
@@ -17,7 +18,8 @@ from sqlalchemy import text
 from framework.database.proposed_assignments import assignment_text
 from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.services.tool_service import ToolData, ToolService
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import ToolService
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
 from framework.utils.db_session import session_scope
 
@@ -96,10 +98,6 @@ async def get_active_agent_tool_assignments(
     """
     rows = await _load_active_agent_tool_rows(db, agent_ids, session=session, mcp_runtime=mcp_runtime)
     if mcp_runtime is not None and rows:
-        from framework.mcp.runtime_tool import (  # noqa: PLC0415  # LAYER-1: cycle, framework.mcp.runtime_tool imports this module at load time
-            mcp_runtime_cache_key,
-        )
-
         mcp_runtime.mcp_runtime_cache.observe_authorization(
             mcp_runtime_cache_key(mcp_runtime, "")[:4],
             rows[0].mcp_authorization_generation,

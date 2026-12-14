@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints import cancellation
-from framework.batch import job_store
+from framework.batch import job_cancellation, job_claim, job_identity, job_store
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
 from framework.execution_contract import build_execution_part_id
@@ -23,7 +23,7 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
     agent_id, conversation_id = f"parent_{suffix}", f"conversation_{suffix}"
     call_id, parent_call_id = f"child_call_{suffix}", f"root_call_{suffix}"
     user_id = canonical_test_user_id(f"auth0|cancel-owner-{suffix}")
-    task_id = job_store.sub_agent_async_job_id(conversation_id, call_id)
+    task_id = job_identity.sub_agent_async_job_id(conversation_id, call_id)
     principal = authenticated_principal_fixture(user_id=user_id, tenant_name=processing_tenant)
     db = await get_database()
 
@@ -108,13 +108,13 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
             assert job["lease_expires_at"] is None
             assert job["heartbeat_at"] is None
             assert request_status == "cancelled"
-            with pytest.raises(job_store.BatchJobClaimLost):
-                await job_store.lock_processing_claim_in_session(session, old_claim)
+            with pytest.raises(job_claim.BatchJobClaimLost):
+                await job_claim.lock_processing_claim_in_session(session, old_claim)
             signal_observations.append((job["status"], request_status))
         return True
 
     monkeypatch.setattr(cancellation, "cancel_call", _signal)
-    monkeypatch.setattr(job_store, "schedule_subtree_cancellation", _schedule_subtree)
+    monkeypatch.setattr(job_cancellation, "schedule_subtree_cancellation", _schedule_subtree)
     response = await cancellation.cancel_background_task(task_id, current_user=principal)
 
     assert response == {

@@ -18,14 +18,16 @@ from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN
 from app.sub_agent_start_service import start_sub_agent
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
-from framework.batch.job_store import (
+from framework.batch.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
+from framework.batch.job_store import (
     defer_processing_job,
     expire_stopped_dispatch_claim,
     get_job,
-    job_claim_scope,
-    lock_processing_claim_in_session,
     mark_completed,
     mark_failed,
     mark_processing,

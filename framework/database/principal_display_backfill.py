@@ -8,8 +8,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.identity.display import ProfileObservation, record_profiles
-from framework.identity.principal import normalize_issuer, parse_canonical_principal_id
 from framework.plugins.principal_adapter import principal_kind_from_plugin_type
+from framework.utils.principal_ref import normalize_issuer, parse_canonical_principal_id
 
 
 async def backfill_profile_page(

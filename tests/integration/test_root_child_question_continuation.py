@@ -14,7 +14,8 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
+from framework.agents.standalone_writer import standalone_conversation_writer
+from framework.batch import job_claim, job_identity, job_store
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.recording import ExecutionService
@@ -24,7 +25,6 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import standalone_conversation_writer
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
@@ -49,13 +49,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 QUESTION = "Which fiscal year should the comparison use?"
 
 
-async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJobOwnership, str]:
+async def running_child(state: CompletionIntent) -> tuple[str, job_claim.BatchJobOwnership, str]:
     """Admit a real child request under its parent, then retain its actual worker claim."""
     from framework.budget.providers import tenant_budget_context
 
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     call_id = f"question_child_{uuid.uuid4().hex}"
-    job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    job_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
     with bound_scope_partition(state.partition):
         async with standalone_conversation_writer(
             conversation_id=state.cid,
@@ -111,7 +111,7 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJo
 async def ask_parent(
     state: CompletionIntent,
     child_call_id: str,
-    ownership: job_store.BatchJobOwnership,
+    ownership: job_claim.BatchJobOwnership,
     root_call_id: str,
 ) -> dict:
     """The child's own ``message_parent`` call; adds the id of the message part it saved, if any."""
@@ -128,10 +128,10 @@ async def ask_parent(
             memory_enabled=True,
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
             interactive_client=False,
-            background_task_id=job_store.sub_agent_async_job_id(state.cid, child_call_id),
+            background_task_id=job_identity.sub_agent_async_job_id(state.cid, child_call_id),
         ),
     )
-    with job_store.job_claim_scope(ownership), detached_root_turn(), bound_scope_partition(state.partition):
+    with job_claim.job_claim_scope(ownership), detached_root_turn(), bound_scope_partition(state.partition):
         result = await message_parent(QUESTION, runtime=runtime)
         saved = [
             part

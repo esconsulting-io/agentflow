@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.workers import scheduled_job_registry
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKER_PATH = _REPO_ROOT / "framework" / "workers" / "scheduled_job_worker.py"
 
@@ -26,8 +28,15 @@ def _load_scheduled_job_worker():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _isolate_scheduled_handlers(monkeypatch):
+    # The freshly loaded worker and its registration module must share the test's registry.
+    monkeypatch.setattr(scheduled_job_registry, "job_handlers", {})
+
+
 def test_scheduled_job_handler_registration_is_idempotent_and_rejects_replacement():
     scheduled_job_worker = _load_scheduled_job_worker()
+    assert scheduled_job_worker.job_handlers is scheduled_job_registry.job_handlers
 
     async def owner(_tenant_id, _config):
         return None
@@ -35,11 +44,11 @@ def test_scheduled_job_handler_registration_is_idempotent_and_rejects_replacemen
     async def replacement(_tenant_id, _config):
         return None
 
-    scheduled_job_worker.register_job_handler("customer_refresh", owner)
-    scheduled_job_worker.register_job_handler("customer_refresh", owner)
+    scheduled_job_registry.register_job_handler("customer_refresh", owner)
+    scheduled_job_registry.register_job_handler("customer_refresh", owner)
 
     with pytest.raises(ValueError, match="already registered"):
-        scheduled_job_worker.register_job_handler("customer_refresh", replacement)
+        scheduled_job_registry.register_job_handler("customer_refresh", replacement)
 
 
 def test_execution_key_uses_scheduled_occurrence_not_processing_minute():
@@ -214,7 +223,7 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
             }
         ]
 
-    scheduled_job_worker.register_job_handler("demo", _handler)
+    scheduled_job_registry.register_job_handler("demo", _handler)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
     monkeypatch.setattr(
@@ -272,7 +281,7 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
             }
         ]
 
-    scheduled_job_worker.register_job_handler("demo", _handler)
+    scheduled_job_registry.register_job_handler("demo", _handler)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
     monkeypatch.setattr(
@@ -329,7 +338,7 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
             }
         ]
 
-    scheduled_job_worker.register_job_handler("demo", _handler)
+    scheduled_job_registry.register_job_handler("demo", _handler)
     monkeypatch.setattr(scheduled_job_worker, "HANDLER_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
@@ -482,7 +491,7 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     async def _update_job_after_run(*_args, **_kwargs):
         return None
 
-    scheduled_job_worker.register_job_handler("demo-svc", _handler)
+    scheduled_job_registry.register_job_handler("demo-svc", _handler)
     # Use the REAL connection.tenant_context (it only sets a contextvar, no DB) so the
     # DB-routing tenant is actually established — otherwise this can't catch a scope
     # that wrongly drops it.
@@ -558,7 +567,7 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
             }
         ]
 
-    scheduled_job_worker.register_job_handler("isolation-reuse", _handler)
+    scheduled_job_registry.register_job_handler("isolation-reuse", _handler)
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
     monkeypatch.setattr(
         scheduled_job_worker,
@@ -641,7 +650,7 @@ async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
             }
         ]
 
-    scheduled_job_worker.register_job_handler("isolation-concurrent", _handler)
+    scheduled_job_registry.register_job_handler("isolation-concurrent", _handler)
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", AsyncMock(return_value=0))
     monkeypatch.setattr(
         scheduled_job_worker,

@@ -9,8 +9,9 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
 from framework.mcp.projection_refresh import refresh_projection_candidates
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.service import McpService
 from framework.services.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
@@ -241,14 +242,14 @@ async def test_catalog_notification_expires_only_bound_user_and_rejects_pre_noti
                 credential_grant_id=credential.oauth_grant_id,
                 discovery=discovery,
             )
-        await McpService.invalidate_notified_catalog(
+        await invalidate_notified_catalog(
             server_id=server.id, credential_id=credentials[0].id, endpoint="https://obsolete.example.com/mcp"
         )
         untouched = await McpService.get_runtime_credential(
             server_id=server.id, credential_scope="user", user_id=users[0]
         )
         assert untouched.tool_projection_refreshed_at is not None
-        await McpService.invalidate_notified_catalog(
+        await invalidate_notified_catalog(
             server_id=server.id, credential_id=credentials[0].id, endpoint=server.endpoint_url
         )
         expired = await McpService.get_runtime_credential(

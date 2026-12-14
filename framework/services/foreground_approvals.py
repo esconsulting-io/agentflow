@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import sqlalchemy as sa
@@ -15,14 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings
 from framework.agents._models import LLM_CALL_OVERRIDES_ADAPTER, _RunState
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.batch.job_store import (
-    BatchJobOwnership,
-    JobMetadata,
-    create_job_in_session,
-    current_job_claim,
-    lock_processing_claim_in_session,
-)
-from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
+from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
+from framework.batch.job_store import JobMetadata, create_job_in_session
+from framework.context.tool_context import get_auth_principal
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
@@ -34,8 +29,8 @@ from framework.database.migration_models import (
     ForegroundContinuation,
 )
 from framework.database.queue_claim import skip_locked_select
-from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.foreground_step_recovery import ForegroundStepRecovery
 from framework.execution.root_turn_authority import RootTurnLease, current_root_turn
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -52,19 +47,14 @@ from framework.services.approval_manager import (
     queue_resolved_dispatch_waits,
 )
 from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
-from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIssuer,
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,
 )
-from framework.tools.tool import Tool
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
-
-if TYPE_CHECKING:
-    from framework.tools.tool_manager import ToolManager
 
 FOREGROUND_APPROVAL_OPERATION = "foreground_approval"
 
@@ -217,41 +207,6 @@ def foreground_approval_context_is_eligible(request_context: RuntimeContext) -> 
         and principal.identity.kind == "human"
         and principal.runtime_budget_context is not None
     )
-
-
-def require_selected_foreground_approval_tools(
-    manager: "ToolManager",
-    selected_tools: list[str] | None,
-    request_context: RuntimeContext,
-    *,
-    call_id: str,
-) -> None:
-    """Reject a known impossible explicit selection before any model or prompt-preparation call."""
-    if selected_tools is None or not foreground_approval_context_is_eligible(request_context):
-        return
-
-    with bind_tool_runtime_scopes(
-        knowledge_bases=request_context.knowledge_bases,
-        knowledge_base_scope=request_context.knowledge_base_scope,
-        skills=request_context.skills,
-        artifacts=request_context.artifacts,
-        tool_approval_policies=request_context.tool_approval_policies,
-        goal_mode_active=request_context.goal_mode_active,
-    ):
-        for name in selected_tools:
-            tool = manager.get_tool(name)
-            if not isinstance(tool, Tool):
-                continue
-            policy = tool._effective_approval_config(manager.get_effective_approval_config(tool.name))
-            if policy is not None and policy.enabled and (tool.auth == "user" or policy.escalate_on_timeout):
-                raise ToolExecutionError(
-                    message=f"The selected tool '{tool.name}' cannot safely pause for approval in this execution mode.",
-                    tool_name=tool.name,
-                    inputs={},
-                    execution_id=call_id,
-                    is_retryable=False,
-                    error_type="DURABLE_APPROVAL_UNSUPPORTED",
-                )
 
 
 def foreground_tool_approval_scope(

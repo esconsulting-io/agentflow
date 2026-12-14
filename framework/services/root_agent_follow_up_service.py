@@ -15,7 +15,8 @@ from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
-from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
+from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.execution.background_turn_priority import background_turn_priority
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext

@@ -953,7 +953,8 @@ async def _insert_adjustment(*, usage_event_id: str, amount_usd: Decimal) -> Non
 async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, monkeypatch, tmp_path):
     from framework.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
     from framework.workers import provider_cost_reconciliation as billing_job
-    from framework.workers.scheduled_job_handlers import get_scheduled_job_specs, register_all_handlers
+    from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
+    from framework.workers.scheduled_job_handlers import register_all_handlers
     from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)

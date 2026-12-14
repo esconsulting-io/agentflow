@@ -30,9 +30,10 @@ from unittest.mock import patch
 
 import pytest
 
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.observability.metrics import MetricsClient
 from framework.services import tenant_llm_service
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, ResolvedTenantModel
+from framework.services.tenant_llm_service import ResolvedTenantModel
 from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 

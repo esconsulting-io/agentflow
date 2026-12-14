@@ -10,7 +10,6 @@ import pytest
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT
-from framework.identity.principal import PrincipalRef
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
 from framework.slack.file_ingest import SlackFileIngestError
 from framework.slack.interactive import (
@@ -29,6 +28,7 @@ from framework.slack.turn_handler import (
     _binding_route,
     _replace_assistant_context_refs,
 )
+from framework.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.asyncio]
 

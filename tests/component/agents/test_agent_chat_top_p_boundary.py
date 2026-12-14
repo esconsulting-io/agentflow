@@ -18,12 +18,9 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import ReasoningConfig
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
-    ResolvedLiteLLMCredentials,
-    ResolvedTenantModel,
-)
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel
 from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.fake_llm import in_memory_tenant_llm

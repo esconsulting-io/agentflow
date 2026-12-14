@@ -417,11 +417,11 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
 
     from framework.budget import unknown_holds
     from framework.budget.unknown_holds import settle_unknown_from_openrouter
-    from framework.services import tenant_llm_service
+    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
     async def credentials(tenant_id, model, **_):
         assert (tenant_id, model) == ("budget-disposable", "openrouter/deepseek/deepseek-v4-flash")
-        return tenant_llm_service.ResolvedLiteLLMCredentials(
+        return ResolvedLiteLLMCredentials(
             params={"api_key": "sk-or-test", "base_url": base_url}, credential_version_id="local-development"
         )
 

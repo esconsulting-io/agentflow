@@ -9,8 +9,8 @@ import pytest
 
 from framework.decisions import service
 from framework.decisions.models import DecisionItem, DecisionRequest
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.observability.usage_context import LLMUsageContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture

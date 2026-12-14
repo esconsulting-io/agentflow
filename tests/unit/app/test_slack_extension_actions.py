@@ -8,7 +8,7 @@ import pytest
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
 from framework.database.connection import tenant_context
-from framework.slack import actions, http_dispatcher, jobs
+from framework.slack import actions, http_dispatcher, turn_job
 from framework.slack.actions import normalize_registered_action, register_slack_action
 from framework.slack.http_dispatcher import SlackHttpDispatcher
 from framework.slack.turn_handler import SlackAgentTurnHandler
@@ -152,7 +152,7 @@ async def test_registered_callback_reaches_durable_job_with_stable_identity_and_
         get_installation=AsyncMock(return_value=SimpleNamespace(is_enabled=True, app_id="A123")),
         find_user_link_by_slack_user=AsyncMock(return_value=SimpleNamespace(principal_id="mapped-user")),
     )
-    monkeypatch.setattr(jobs, "get_slack_integration_service", lambda _bot_id: service)
+    monkeypatch.setattr(turn_job, "get_slack_integration_service", lambda _bot_id: service)
     persisted_callbacks, persisted_jobs = [], []
 
     async def save_callback(name, body):
@@ -162,7 +162,7 @@ async def test_registered_callback_reaches_durable_job_with_stable_identity_and_
         persisted_jobs.append(values)
 
     monkeypatch.setattr(http_dispatcher, "enqueue_outbox", save_callback)
-    monkeypatch.setattr(jobs, "create_job", save_job)
+    monkeypatch.setattr(turn_job, "create_job", save_job)
     body = {**payload(), "token": "legacy-test-token", "response_url": "https://hooks.slack.test/fixture"}
     await SlackHttpDispatcher(integration_service=service).enqueue_interactivity(body, "tenant_a")
     name, saved = persisted_callbacks[0]

@@ -6,7 +6,7 @@ import hashlib
 from typing import Any
 
 from framework.exceptions import ToolError
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger

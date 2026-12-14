@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.html_charts import html_canvas_export_source, html_chart_source_hash
+from framework.artifacts.html_chart_export import html_canvas_export_source
+from framework.artifacts.html_charts import html_chart_source_hash
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 
 

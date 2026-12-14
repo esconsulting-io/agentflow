@@ -11,12 +11,12 @@ import pytest
 from app.endpoints import conversation_inspection, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
-from framework.database.base import ConversationData, ConversationPartData
-from framework.database.conversation_timeline_store import ConversationTimelineData
-from framework.prompts.context_aggregation import (
+from framework.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
+from framework.database.base import ConversationData, ConversationPartData
+from framework.database.conversation_timeline_store import ConversationTimelineData
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

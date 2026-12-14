@@ -23,7 +23,8 @@ from framework.context.tool_context import clear_context, set_memory_policy, set
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import prompt_block_registry
-from framework.wiki.wiki_service import validate_wiki_directory, validate_wiki_page_path
+from framework.utils.wiki_paths import validate_wiki_page_path
+from framework.wiki.wiki_service import validate_wiki_directory
 from tools.internal.ask_question import ask_question
 from tools.memory.memory_tools import save_memory
 from tools.wiki.wiki_tools import load_wiki

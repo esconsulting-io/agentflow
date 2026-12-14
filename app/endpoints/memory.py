@@ -16,7 +16,6 @@ from framework.memory.listing import MemoryListPosition, decode_memory_cursor, e
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MemoryKind,
-    MemoryScopePartition,
     Scope,
     count_memories as count_memories_service,
     create_memory,
@@ -27,6 +26,7 @@ from framework.memory.memory_service import (
     parse_memory_version,
     update_memory,
 )
+from framework.memory.prompt_memory import MemoryScopePartition
 from framework.memory.provenance import accessible_memory_sources
 
 router = APIRouter(prefix="/memories", tags=["Memory"])

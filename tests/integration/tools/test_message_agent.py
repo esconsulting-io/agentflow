@@ -12,10 +12,10 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import sub_agent_async_job_id
+from framework.agents import message_queue
+from framework.batch.job_identity import sub_agent_async_job_id
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
-from framework.services import agent_message_service
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.process_settings import configure_process_settings
@@ -514,7 +514,7 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
     destination = ""
     configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
     receipts = []
-    queue = agent_message_service.queue_agent_message
+    queue = message_queue.queue_agent_message
 
     async def replayed_send(**kwargs):
         first = await queue(**kwargs)
@@ -526,7 +526,7 @@ async def test_root_update_recovers_lost_dispatch_and_deduplicates_a_replayed_se
 
     monkeypatch.setattr(message_tool, "queue_agent_message", replayed_send)
     # Only the best-effort dispatch is lost. The real batch worker must recover the committed row.
-    monkeypatch.setattr(agent_message_service, "fire_and_forget", lambda coroutine, **_: coroutine.close())
+    monkeypatch.setattr(message_queue, "fire_and_forget", lambda coroutine, **_: coroutine.close())
 
     def script(call: ProviderCall):
         assert "message_agent" in call.tool_names
@@ -984,7 +984,7 @@ async def test_fixture_updates_cannot_wake_a_real_chat_outside_the_eval_world(ch
     async with harness.parent_turn() as runtime:
         runtime = replace(runtime, client=replace(runtime.client, eval_environment="core"))
         with pytest.raises(ToolError) as failure:
-            await agent_message_service.queue_agent_message(
+            await message_queue.queue_agent_message(
                 conversation_id=destination, message="An update from a fixture world.", runtime=runtime
             )
     assert failure.value.error_type == "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE"

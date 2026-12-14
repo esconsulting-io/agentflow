@@ -17,8 +17,9 @@ from framework.context.tool_context import (
     get_tools,
     is_goal_mode_active,
 )
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
+from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_skill_catalog
 from framework.skills import filter_skills_for_runtime
 from framework.skills.runtime import list_runtime_skills

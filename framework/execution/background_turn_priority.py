@@ -9,10 +9,7 @@ from dataclasses import dataclass
 
 from framework.database.connection import get_database
 from framework.database.conversation_read_store import ConversationReadStore
-
-
-class BackgroundTurnDeferred(Exception):
-    """A background turn yielded; its durable job is deferred, not failed."""
+from framework.execution.background_errors import BackgroundTurnDeferred
 
 
 @dataclass(frozen=True)

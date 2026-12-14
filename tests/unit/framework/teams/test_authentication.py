@@ -70,8 +70,9 @@ async def test_access_token_email_is_resolved_only_from_the_matching_verified_pr
     import httpx
 
     from framework.domain_errors import DomainOperationError
-    from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+    from framework.identity.principal import AuthenticatedPrincipal
     from framework.teams.identity import current_user_email
+    from framework.utils.principal_ref import PrincipalRef
 
     identity = PrincipalRef(
         provider="auth0", issuer="https://identity.example.test/", subject="auth0|teams-user", kind="human"

@@ -7,7 +7,7 @@ from framework.execution_contract import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.services import question_manager as question_manager_module
-from framework.tools.registry import TenantToolState
+from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings

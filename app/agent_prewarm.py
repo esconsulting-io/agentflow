@@ -31,7 +31,8 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import agent_turn_reasoning, cheapest_supported_reasoning
 from framework.llm.utils import extract_provider
-from framework.prompts.db_blocks import load_db_prompt_blocks, registered_prompt_block_overrides
+from framework.prompts.block_selection import registered_prompt_block_overrides
+from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.loop_local import LoopLocal

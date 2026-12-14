@@ -63,6 +63,7 @@ from framework.database.base import (
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters
 from framework.database.conversation_recovery import ConversationRecoverySource
 from framework.database.conversation_timeline_store import ConversationTimelineData
+from framework.execution import root_turn
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
@@ -3874,7 +3875,7 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
             new=AsyncMock(return_value=["run_1"]),
         ) as cancel_runs_mock,
         patch.object(
-            conversations.ConversationService,
+            root_turn,
             "truncate_from_user_part",
             new=AsyncMock(return_value=(2, True)),
         ) as mark_replaced_mock,
@@ -3932,7 +3933,7 @@ def test_delete_conversation_messages_preserves_parts_when_cancellation_is_uncon
                 side_effect=HTTPException(status_code=409, detail="Previous turn cancellation is not confirmed."),
             ),
         ),
-        patch.object(conversations.ConversationService, "truncate_from_user_part", new=AsyncMock()) as replace,
+        patch.object(root_turn, "truncate_from_user_part", new=AsyncMock()) as replace,
     ):
         response = client.delete("/conversations/conv_delete/parts/p_user")
     assert response.status_code == 409
@@ -4005,7 +4006,7 @@ def test_delete_conversation_messages_from_part_reports_concurrent_replacement()
         ),
         patch.object(conversations, "cancel_active_runs_for_conversation", new=AsyncMock(return_value=[])),
         patch.object(
-            conversations.ConversationService,
+            root_turn,
             "truncate_from_user_part",
             new=AsyncMock(return_value=(0, False)),
         ),
@@ -6077,7 +6078,7 @@ def test_truncation_cannot_cancel_or_replace_a_turn_while_new_input_is_being_adm
         patch.object(conversations.ConversationService, "get_conversation_part", new=AsyncMock(return_value=part)),
         patch.object(conversations, "try_acquire_request_lock", new=AsyncMock(return_value=None)),
         patch.object(conversations, "cancel_active_runs_for_conversation", new=cancel),
-        patch.object(conversations.ConversationService, "truncate_from_user_part", new=truncate),
+        patch.object(root_turn, "truncate_from_user_part", new=truncate),
     ):
         response = client.delete("/conversations/conversation/parts/user")
     assert response.status_code == 409
@@ -6112,7 +6113,7 @@ def test_truncation_reports_lost_or_unavailable_authority_and_releases_admission
         patch.object(conversations, "try_acquire_request_lock", new=AsyncMock(return_value=admission)),
         patch.object(conversations, "cancel_active_runs_for_conversation", new=AsyncMock()),
         patch.object(
-            conversations.ConversationService,
+            root_turn,
             "truncate_from_user_part",
             new=AsyncMock(side_effect=error_type("Internal authority diagnostic")),
         ),

@@ -9,7 +9,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import PromptBlockData
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.evals.context import active_prompt_eval_environment, eval_environment_prompt_catalog_scope
-from framework.prompts import db_blocks
+from framework.prompts import block_selection, db_blocks
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,
@@ -98,7 +98,7 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
             prompt_block_row("disabled_role", agents=["Agent"], body="Tenant disabled role.", available=False),
         ]
 
-        assert db_blocks.registered_prompt_block_overrides(rows) == {
+        assert block_selection.registered_prompt_block_overrides(rows) == {
             "tenant_role": rows[0],
             "disabled_role": rows[2],
             "extra_context": rows[1],
@@ -125,7 +125,7 @@ def test_registered_prompt_block_overrides_ignores_type_mismatched_db_rows():
             prompt_block_row("code_dynamic", agents=["Agent"], body="Wrong kind."),
         ]
 
-        assert db_blocks.registered_prompt_block_overrides(rows) == {}
+        assert block_selection.registered_prompt_block_overrides(rows) == {}
     finally:
         prompt_block_registry._blocks = snapshot
 
@@ -397,7 +397,7 @@ async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
 
 async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty():
     """A builder that raises ``PromptBlockEmpty`` is dropped from the result."""
-    from framework.prompts.block_registry import PromptBlockEmpty
+    from framework.prompts.errors import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -419,7 +419,7 @@ async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty()
 
 async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_block_empty():
     """Cacheable blocks short-circuit on the next request via an empty cache entry."""
-    from framework.prompts.block_registry import PromptBlockEmpty
+    from framework.prompts.errors import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
@@ -448,7 +448,7 @@ async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_
 
 async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_error():
     """``raise_on_error=True`` re-raises real failures but still treats empty as a normal omit."""
-    from framework.prompts.block_registry import PromptBlockEmpty
+    from framework.prompts.errors import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))

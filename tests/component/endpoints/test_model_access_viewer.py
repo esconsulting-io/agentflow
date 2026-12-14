@@ -10,7 +10,8 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import llm
 from app.middleware import auth0_middleware
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from framework.utils.principal_ref import PrincipalRef
 
 
 def viewer_principal(**changes) -> AuthenticatedPrincipal:

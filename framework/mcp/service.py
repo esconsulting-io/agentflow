@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -16,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
 from framework.credential_binding import secret_associated_data
-from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
@@ -31,6 +29,7 @@ from framework.mcp.credentials import (
     encrypt_mcp_server_secret,
     validate_mcp_credential_payload,
 )
+from framework.mcp.notifications import McpServiceError, _mcp_session, _require_uuid
 from framework.mcp.server_updates import (
     require_reconnect_after_oauth_client_change,
     retire_credentials_after_server_update,
@@ -56,30 +55,14 @@ from framework.mcp_contract import (
     validate_https_url,
     validate_mcp_name_segment,
     validate_oauth_scopes_string,
-    validate_uuid_string,
 )
+from framework.models.tool_data import ToolData
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.services.tool_service import ToolData, ToolService
-from framework.tools.tool import reject_reserved_tool_parameters
+from framework.tools.persistence import ToolPersistence
+from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_aware
-
-
-@asynccontextmanager
-async def _mcp_session(session: AsyncSession | None, *, write: bool = False) -> AsyncIterator[AsyncSession]:
-    """Own only sessions opened here; caller transactions retain their commit boundary."""
-    if session is not None:
-        yield session
-        return
-    async with (await get_database()).async_session_factory() as owned:
-        yield cast(AsyncSession, owned)
-        if write:
-            await owned.commit()
-
-
-class McpServiceError(RuntimeError):
-    """Raised for MCP management contract violations."""
 
 
 class McpToolAlreadyImportedError(McpServiceError):
@@ -112,13 +95,6 @@ def _discovery_configuration_fingerprint(row: Any) -> str:
     catalog = getattr(row, "last_catalog", None)
     configuration.append(catalog.get("notification_token") if isinstance(catalog, dict) else None)
     return hashlib.sha256(json.dumps(configuration, separators=(",", ":")).encode()).hexdigest()
-
-
-def _require_uuid(value: str, *, field_name: str) -> str:
-    try:
-        return validate_uuid_string(value, field_name=field_name)
-    except ValueError as exc:
-        raise McpServiceError(str(exc)) from exc
 
 
 def _row_to_server(row: Any) -> McpServerRecord:
@@ -517,42 +493,6 @@ def _resolve_server_update(
 
 class McpService:
     """Management service for tenant-local MCP configuration."""
-
-    @staticmethod
-    async def invalidate_notified_catalog(
-        *, server_id: str, credential_id: str, endpoint: str, session: AsyncSession | None = None
-    ) -> None:
-        """Expire only the catalog authority bound to the notifying transport; never import or assign."""
-        async with _mcp_session(session, write=True) as scoped:
-            server = await scoped.execute(
-                sa.text("SELECT auth_type FROM mcp_servers WHERE id = :id AND endpoint_url = :endpoint FOR UPDATE"),
-                {"id": _require_uuid(server_id, field_name="server_id"), "endpoint": endpoint},
-            )
-            auth_type = server.scalar_one_or_none()
-            if auth_type is None:
-                return
-            if auth_type == "oauth":
-                await scoped.execute(
-                    sa.text("""
-                        UPDATE mcp_credentials SET tool_projection_refreshed_at = NULL, updated_at = :notified_at
-                        WHERE id = :credential_id AND server_id = :server_id
-                          AND auth_type = 'oauth' AND credential_scope = 'user'
-                    """),
-                    {
-                        "credential_id": _require_uuid(credential_id, field_name="credential_id"),
-                        "server_id": server_id,
-                        "notified_at": utc_now_aware(),
-                    },
-                )
-            else:
-                await scoped.execute(
-                    sa.text("""
-                        UPDATE mcp_servers SET last_catalog =
-                            COALESCE(last_catalog, '{}'::jsonb) || CAST(:notification AS jsonb)
-                        WHERE id = :server_id
-                    """),
-                    {"server_id": server_id, "notification": json.dumps({"notification_token": str(uuid.uuid4())})},
-                )
 
     @staticmethod
     async def list_notified_servers(*, limit: int, session: AsyncSession | None = None) -> list[McpServerRecord]:
@@ -1256,7 +1196,7 @@ class McpService:
                 """)
 
             result = await read_session.execute(statement, params)
-            return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+            return [ToolPersistence._row_to_tool_data(row) for row in result.fetchall()]
 
         async with _mcp_session(session) as db_session:
             return await fetch(db_session)
@@ -2413,7 +2353,7 @@ class McpService:
             if remote_tool_name in existing:
                 raise McpToolAlreadyImportedError(f"MCP tool '{remote_tool_name}' is already imported")
             tools = [
-                ToolService.build_mcp_tool(
+                ToolPersistence.build_mcp_tool(
                     user_id=created_by_user_id,
                     name=name,
                     description=remote.description,
@@ -2433,7 +2373,7 @@ class McpService:
                 for name, remote in candidates
                 if remote.remote_tool_name not in existing
             ]
-            await ToolService.insert_mcp_tools_in_session(write_session, tools)
+            await ToolPersistence.insert_mcp_tools_in_session(write_session, tools)
             if remote_tool_name is None:
                 await initial_assignment.complete_initial_server_assignments(
                     write_session,

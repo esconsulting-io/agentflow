@@ -26,6 +26,7 @@ from config import settings
 from framework.batch.job_store import get_status
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
+from framework.execution import dispatch_wait_queries
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
@@ -265,9 +266,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
         assert reloaded.id != tool.id
         tool_registry.register_tool(reloaded)
         if outcome == "cancel-race":
-            from framework.services import approval_dispatch_waits
-
-            observe = approval_dispatch_waits.dispatch_wait_is_active
+            observe = dispatch_wait_queries.dispatch_wait_is_active
 
             async def cancel_after_active_read(current, **kwargs):
                 active = await observe(current, **kwargs)
@@ -278,7 +277,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                     )
                 return active
 
-            monkeypatch.setattr(approval_dispatch_waits, "dispatch_wait_is_active", cancel_after_active_read)
+            monkeypatch.setattr(dispatch_wait_queries, "dispatch_wait_is_active", cancel_after_active_read)
         decision = await client.post(
             f"/api/v1/approvals/{request.id}/respond", json={"status": "denied" if denied else "approved"}
         )

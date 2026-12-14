@@ -1,16 +1,17 @@
 """Discover decorated agent implementations from an explicitly composed Python package."""
 
+from __future__ import annotations
+
 import importlib
 import inspect
 import pkgutil
 import sys
 
 from config.agent_identity import is_main_agent_name
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
+import framework.agents as agent_types
 
 
-def discover_agent_implementations(package_name: str) -> dict[str, type[Agent]]:
+def discover_agent_implementations(package_name: str) -> dict[str, type[agent_types.Agent]]:
     """Import the package's direct modules and return decorated Agent/SubAgent classes.
 
     Ordering: ``MainAgent`` first, then other root ``Agent`` classes, then
@@ -24,14 +25,14 @@ def discover_agent_implementations(package_name: str) -> dict[str, type[Agent]]:
             continue
         importlib.import_module(f"{package_name}.{module_name}")
 
-    implementations: dict[str, type[Agent]] = {}
+    implementations: dict[str, type[agent_types.Agent]] = {}
     for module_name, module in list(sys.modules.items()):
         if not module_name.startswith(f"{package_name}."):
             continue
         for _, candidate in inspect.getmembers(module, inspect.isclass):
             if candidate.__module__ != module_name:
                 continue
-            if not issubclass(candidate, Agent):
+            if not issubclass(candidate, agent_types.Agent):
                 continue
             configuration = candidate._agent_config
             if configuration is None:
@@ -49,7 +50,7 @@ def discover_agent_implementations(package_name: str) -> dict[str, type[Agent]]:
         sorted(
             implementations.items(),
             key=lambda item: (
-                issubclass(item[1], SubAgent),
+                issubclass(item[1], agent_types.SubAgent),
                 not is_main_agent_name(item[0]),
                 item[0],
             ),

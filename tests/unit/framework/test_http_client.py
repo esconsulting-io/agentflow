@@ -634,7 +634,8 @@ def test_transport_debug_uses_accepted_startup_setting_not_later_environment(mon
 async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(monkeypatch, operation):
     from config.settings import LITELLM_TIMEOUT
     from framework.llm.litellm_service import LiteLLMService
-    from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+    from framework.llm.providers.chat import ChatRequest
+    from framework.llm.providers.selection import chat_adapter_for_model
 
     LiteLLMService()
     assert http_client.shared_http_pool.client is None

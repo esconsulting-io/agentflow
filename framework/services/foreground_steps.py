@@ -4,42 +4,18 @@ Transcript bodies remain in conversation parts. Absence of this record never
 proves an old producer did not dispatch an effect.
 """
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ForegroundApprovalCheckpoint
+from framework.execution.foreground_step_recovery import ForegroundStepRecovery, StepPhase
 from framework.execution.root_turn_authority import current_root_turn
 from framework.outbox_contract import WriterIntentTarget
 from framework.services.response_write_fences import capture_current_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-StepPhase = Literal["prepared", "tool_dispatching", "tool_complete", "model_dispatching"]
-
-
-class ForegroundStepRecovery(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    version: Literal[1] = 1
-    phase: StepPhase
-    issuer: dict[str, Any]
-    claim_generation: int = Field(ge=1)
-    # Every committed adoption is retained, even if its Redis CAS never ran.
-    generations: list[int] = Field(min_length=2, max_length=4)
-
-    @model_validator(mode="after")
-    def validate_lineage(self):
-        if (
-            any(type(value) is not int or value < 1 for value in self.generations)
-            or self.generations != sorted(set(self.generations))
-            or self.issuer.get("generation") != self.generations[-1]
-        ):
-            raise ValueError("Foreground recovery requires its exact bounded root lineage")
-        return self
 
 
 async def advance_foreground_step(job_id: str, *, phase: StepPhase, session: "AsyncSession | None" = None) -> None:

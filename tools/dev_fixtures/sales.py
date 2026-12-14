@@ -26,6 +26,7 @@ from framework.tools.datasets import DatasetPeriods
 from framework.tools.progress import ToolProgress
 from framework.tools.registry import tool_registry
 from framework.tools.result_summarizers import dataset_profile_summarizer, register_cached_tool
+from tools.dev_fixtures.sales_names import TIMESERIES_TOOL_NAME, WAREHOUSE_TOOL_NAME
 
 REGIONS: tuple[str, ...] = (
     "North & Co",
@@ -42,10 +43,6 @@ _WEEKDAY_LIFT = (0, 50, 80, 60, 120, 200, -150)
 
 Grain = Literal["hour", "day", "week", "month", "total"]
 GroupBy = Literal["none", "region"]
-TIMESERIES_TOOL_NAME = "get_sales_timeseries"
-ORDERS_TOOL_NAME = "get_sales_orders"
-WAREHOUSE_TOOL_NAME = "query_sales_warehouse"
-SALES_FIXTURE_TOOL_NAMES = frozenset({TIMESERIES_TOOL_NAME, ORDERS_TOOL_NAME, WAREHOUSE_TOOL_NAME})
 SALES_PERIODS = DatasetPeriods(
     column="period",
     start_key="start",

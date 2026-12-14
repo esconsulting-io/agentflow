@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, TypedDict, get_args
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, BeforeValidator, Field
@@ -17,14 +17,12 @@ from framework.database.base import (
     MemoryMutationData,
     validate_memory_reviewed_version,
 )
-from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.listing import MemoryListPosition
 from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from framework.memory.prompt_memory import MemoryScopePartition, _resolved_partition_kwargs, get_memory_store
 from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
-from framework.memory.store import MemoryStore
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_aware
@@ -41,10 +39,6 @@ MEMORY_SCOPES: frozenset[str] = frozenset(get_args(Scope))
 MAX_MEMORY_CONTENT_CHARS = 4000
 MAX_MEMORY_QUERY_CHARS = 500
 MAX_MEMORY_OPERATIONS = 20
-
-
-async def get_memory_store() -> MemoryStore:
-    return MemoryStore(await get_database())
 
 
 def validate_memory_expiry(value: str, *, field_name: str = "valid_until") -> datetime:
@@ -100,30 +94,6 @@ MemoryExpiry = Annotated[
     BeforeValidator(_validate_expiry_input),
     Field(description="Expiry for an archival memory: ISO 8601 timestamp with timezone, or null."),
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryScopePartition:
-    """An explicit Memory partition for work that outlives request context."""
-
-    scope_partition_key: str | None
-
-    def __post_init__(self) -> None:
-        value = self.scope_partition_key
-        if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
-            raise ValueError("scope_partition_key must be a non-empty exact string or null")
-
-
-class _PartitionKwargs(TypedDict, total=False):
-    scope_partition_key: str | None
-
-
-def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> _PartitionKwargs:
-    """Database partition kwargs: the explicit partition, else the request's personal partition (omitted when none)."""
-    if partition is not None:
-        return {"scope_partition_key": partition.scope_partition_key}
-    runtime_partition = current_personal_scope_partition()
-    return {"scope_partition_key": runtime_partition} if runtime_partition is not None else {}
 
 
 @dataclass(kw_only=True)
@@ -441,29 +411,6 @@ async def list_core_memories(
 ) -> list[MemoryData]:
     """List the core memories of one scope."""
     return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
-
-
-async def list_prompt_core_memories(
-    user_id: str,
-    *,
-    agent_id: str | None,
-    include_user_core: bool,
-    include_agent_core: bool,
-    partition: MemoryScopePartition | None = None,
-) -> list[MemoryData]:
-    """Load enabled prompt memory scopes together; never retain mutable facts."""
-    if not include_user_core and not (include_agent_core and agent_id):
-        return []
-    partition_kwargs = _resolved_partition_kwargs(partition)
-    store = await get_memory_store()
-    async with prompt_database_read(store.db):
-        return await store.list_prompt_core_memories(
-            user_id,
-            agent_id=agent_id,
-            include_user_core=include_user_core,
-            include_agent_core=include_agent_core,
-            **partition_kwargs,
-        )
 
 
 async def select_archival_candidates(

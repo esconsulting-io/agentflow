@@ -29,7 +29,7 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
@@ -135,7 +135,7 @@ async def _fresh_db_with_kb_tools(requires_database):
         "tools.attachments.view_file",
     ):
         importlib.import_module(module)
-    await tool_registry.ensure_system_tools_synced_to_db(await get_database())
+    await tenant_tools.ensure_system_tools_synced_to_db(await get_database())
     yield
     await close_database()
 

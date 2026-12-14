@@ -24,6 +24,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
+from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import (
     ResolvedMention,
     UnavailableContextRef,
@@ -42,6 +43,7 @@ from framework.context.tool_context import (
     set_conversation_metadata,
     set_tools,
 )
+from framework.context.turn_input import build_turn_input_artifact
 from framework.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
@@ -57,7 +59,8 @@ from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_timezone
-from framework.execution.attachments import attached_document, build_user_content
+from framework.execution import root_turn
+from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _prompt_config_for_agent,
     build_request_context,
@@ -93,17 +96,15 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.personalization import response_preferences_override_block
 from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
+from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     build_registered_prompt_blocks,
-    filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
-    registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
 )
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     route_configured_registered_prompt_blocks,
@@ -130,9 +131,10 @@ from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.json_types import JsonObject
-from framework.vision.attachment_images import count_attachment_images
+from framework.utils.prompt_errors import PromptBlockContractError
 from framework.vision.content_parts import extract_text_from_content
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.file_status import is_ready_vision_file
+from framework.vision.image_parts import count_attachment_images
 from framework.vision.slide_selection import build_automatic_slide_context
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -1043,7 +1045,7 @@ async def _rebuild_chat_history_for_request(
             source_user=target_part, target_agent_id=agent._db_agent_id
         )
         try:
-            replaced_count, checkpoint_invalidated = await ConversationService.truncate_from_user_part(
+            replaced_count, checkpoint_invalidated = await root_turn.truncate_from_user_part(
                 conversation_id=conversation_id,
                 part_id=target_part.id,
                 preserve_part_id=admitted_input.message_id if admitted_input is not None else None,

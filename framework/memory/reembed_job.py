@@ -13,15 +13,11 @@ lost lease.
 from __future__ import annotations
 
 import asyncio
-from uuid import uuid4
 
-import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
-    BatchJobClaimLost,
-    JobMetadata,
-    create_job_in_session,
     mark_completed,
     mark_failed,
     mark_processing,
@@ -33,6 +29,7 @@ from framework.database.base import MemoryEmbeddingModelChanged
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
+from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
 from framework.memory.store import MemoryStore
 from framework.security.redaction import redact_text
 from framework.tenant_model_policy import TenantModelPolicyError
@@ -40,45 +37,7 @@ from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
-MEMORY_REEMBED_OPERATION = "memory_reembed"
 MEMORY_REEMBED_TIMEOUT_SECONDS = 3600
-
-
-async def enqueue_memory_reembed_in_session(session: AsyncSession, *, tenant_id: str) -> str:
-    """Queue one re-embed job in the caller's transaction unless one is already queued; return the queued job id."""
-    await session.execute(
-        sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-        {"lock_key": f"{tenant_id}:{MEMORY_REEMBED_OPERATION}"},
-    )
-    queued = (
-        await session.execute(
-            sa.text(
-                """
-                SELECT id
-                FROM batch_jobs
-                WHERE operation = :operation
-                  AND status = 'queued'
-                ORDER BY created_at, id
-                LIMIT 1
-                """
-            ),
-            {"operation": MEMORY_REEMBED_OPERATION},
-        )
-    ).scalar_one_or_none()
-    if queued is not None:
-        return str(queued)
-    job_id = f"{MEMORY_REEMBED_OPERATION}_{uuid4().hex}"
-    await create_job_in_session(
-        session,
-        job_id=job_id,
-        user_id=None,
-        items=[{}],
-        metadata=JobMetadata(
-            operation=MEMORY_REEMBED_OPERATION,
-            idempotency_key=job_id,
-        ),
-    )
-    return job_id
 
 
 async def queue_memory_reembed_if_needed(tenant_id: str, *, session: AsyncSession | None = None) -> bool:

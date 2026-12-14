@@ -159,7 +159,7 @@ from framework.llm.provider_request_ledger import (
     ProviderRequestLedger,
     attempt_usage_event_key,
 )
-from framework.llm.providers import chat as chat_adapters, litellm_transport
+from framework.llm.providers import litellm_transport, selection as chat_adapters
 from framework.llm.providers.chat import (
     JSON_OBJECT_INSTRUCTION,
     ChatRequest,
@@ -200,6 +200,7 @@ from framework.llm.reasoning import (
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import service_tier_for_model
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
 from framework.llm.usage_helpers import (
     TokenUsage,
@@ -231,7 +232,6 @@ from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
 from framework.services.llm_parameter_receipts import dispatched_generation_parameters
 from framework.services.tenant_llm_service import (
-    ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,

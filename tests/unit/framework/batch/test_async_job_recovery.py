@@ -19,7 +19,7 @@ from framework.batch.async_job_recovery import (
     _recovery_candidate,
     recover_stale_async_jobs,
 )
-from framework.batch.job_store import STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
+from framework.batch.job_recovery import STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
 

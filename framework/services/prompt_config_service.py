@@ -31,11 +31,11 @@ from framework.prompts.block_registry import (
     resolve_prompt_block_placement,
 )
 from framework.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
-from framework.prompts.configuration import (
-    validate_prompt_block_ids,
-)
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.utils.prompt_validation import (
+    validate_prompt_block_ids,
+)
 
 PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
 _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {

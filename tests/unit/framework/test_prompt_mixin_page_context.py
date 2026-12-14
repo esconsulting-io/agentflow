@@ -30,6 +30,7 @@ import pytest
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
+from framework.context.system_context import PromptPart
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
 from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import build_request_context
@@ -44,7 +45,6 @@ from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     route_registered_prompt_blocks,
 )
-from framework.prompts.system_context import PromptPart
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture
 

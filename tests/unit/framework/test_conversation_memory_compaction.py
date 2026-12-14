@@ -7,11 +7,12 @@ durable visibility event that surfaces compaction in the timeline.
 from datetime import datetime, timezone
 import types
 
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryCheckpoint, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
+from framework.context.system_context import system_event_block
 from framework.database.base import ConversationPartData
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
-from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 

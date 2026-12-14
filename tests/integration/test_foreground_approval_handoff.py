@@ -16,11 +16,12 @@ import sqlalchemy as sa
 from app.endpoints import conversations, runs
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
-from framework.batch.job_store import JobMetadata, create_job_in_session, job_claim_scope, mark_processing
+from framework.batch.job_claim import job_claim_scope
+from framework.batch.job_store import JobMetadata, create_job_in_session, mark_processing
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.detached_run_state import subscriber_count
 from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnLease, bind_root_turn
 from framework.models.agent_models import AgentConfig

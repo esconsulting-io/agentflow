@@ -5,11 +5,12 @@ import uuid
 import pytest
 
 from framework.budget import status as budget_status
+from framework.budget.active_policy import ActiveBudgetPolicy
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
 from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ActiveBudgetPolicy, budget_policy_digest
+from framework.budget.policy_store import budget_policy_digest
 from framework.budget.providers import tenant_budget_context
 from framework.plugins.contracts import ScopeRef
 

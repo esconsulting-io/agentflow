@@ -12,7 +12,7 @@ from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.operation_catalog import OperationPrice
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture(autouse=True)

@@ -1,9 +1,10 @@
 """User-owned wiki memory surface."""
 
+from framework.memory.wiki_summaries import list_wiki_directory_summaries, list_wiki_page_summaries
+from framework.utils.wiki_paths import MAX_WIKI_PATH_CHARS, validate_wiki_page_path
 from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
-    MAX_WIKI_PATH_CHARS,
     MAX_WIKI_SEARCH_LINE_CHARS,
     MAX_WIKI_SEARCH_MATCHES,
     MAX_WIKI_SEARCH_QUERY_CHARS,
@@ -27,8 +28,6 @@ from framework.wiki.wiki_service import (
     delete_wiki_page,
     edit_wiki_page,
     get_wiki_page,
-    list_wiki_directory_summaries,
-    list_wiki_page_summaries,
     list_wiki_tree_page,
     move_wiki_page,
     search_wiki,
@@ -36,7 +35,6 @@ from framework.wiki.wiki_service import (
     validate_wiki_directory,
     validate_wiki_expected_updated_at,
     validate_wiki_page_content,
-    validate_wiki_page_path,
     validate_wiki_search_limit,
     validate_wiki_search_query,
 )

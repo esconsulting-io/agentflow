@@ -32,7 +32,8 @@ from framework.context.tool_context import clear_context, set_auth_principal, se
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp import client as mcp_client_module
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from framework.models.executable import Event, EventType
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -548,7 +549,7 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
     from framework.database.connection import get_database
     from framework.database.migration_models import Agent
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import TenantToolState
+    from framework.tools.tenant_registry import TenantToolState
 
     import_tool_modules()
     db = await get_database()

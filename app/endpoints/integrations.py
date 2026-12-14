@@ -52,14 +52,12 @@ from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
-from framework.integrations.availability import IntegrationAvailability, get_integration_availability
+from framework.integrations.availability import get_integration_availability
+from framework.integrations.availability_types import IntegrationAvailability
+from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
 from framework.integrations.custom_api_connection import test_custom_api_connection
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
-from framework.integrations.custom_api_service import (
-    CustomApiIntegrationRecord,
-    CustomApiRevisionConflict,
-    get_custom_api_integration_service,
-)
+from framework.integrations.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
 from framework.integrations.manifests import (
     INTEGRATION_SPECS,
     IntegrationField,

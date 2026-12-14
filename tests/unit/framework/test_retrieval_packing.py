@@ -5,15 +5,15 @@ import litellm
 import pytest
 
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.context.attached_document import attached_document
+from framework.context.document_rendering import AttachedDocument
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
-from framework.execution.attachments import attached_document
-from framework.prompts.context_aggregation import (
-    AttachedDocument,
-    build_llm_input_with_context_tags,
+from framework.context.turn_input import (
     build_turn_input_artifact,
     defer_next_attached_document,
     extract_turn_input_content,
 )
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 
 
 def _attachment(

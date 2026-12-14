@@ -18,7 +18,7 @@ from framework.evals.context import active_eval_attempt
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
 from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations.availability import resolve_request_cached_integration_availability
+from framework.integrations.availability_cache import resolve_request_cached_integration_availability
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationConsumer,

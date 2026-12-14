@@ -17,7 +17,8 @@ from alembic.util import CommandError
 
 from config.settings import settings as config_settings
 from framework.content_sources.descriptors import _KEBAB_NAME_RE
-from framework.extensions.loader import ExtensionLoadError, discover_extensions
+from framework.content_sources.registry import ExtensionLoadError
+from framework.extensions.discovery import discover_extensions
 
 _CORE_TARGET_ID = "core"
 _SCHEMA_PREFIX = "agentflow_ext_"
@@ -212,7 +213,7 @@ def revision_backward_compatible(script: Script) -> bool:
     declared = getattr(script.module, "backward_compatible", None)
     if declared is None:
         # Bundled `migrations` content must stay unloaded for extension-only workers.
-        from migrations.reconciled_history import (  # noqa: PLC0415  # LAYER-1: bundled migrations content loads only for legacy revisions
+        from migrations.reconciled_history import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled migrations content loads only for legacy revisions
             legacy_backward_compatible,
         )
 

@@ -10,7 +10,9 @@ import pytest
 
 from framework.llm import provider_model_access as access
 from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantLLMService
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.services import tenant_llm_service
+from framework.services.tenant_llm_service import TenantLLMService
 from framework.tenant_model_policy import TenantModelPolicyError
 
 SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
@@ -95,7 +97,7 @@ async def test_targeted_discovery_preserves_other_model_dispatch(first: str, sec
     with (
         patch.object(service._bedrock_discovery, "discover_from_payload", side_effect=discover),
         patch.object(service, "resolve_litellm_credentials", AsyncMock(return_value=credentials)),
-        patch.object(access, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials)),
+        patch.object(tenant_llm_service, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials)),
     ):
         await service.get_bedrock_accessible_model_ids("tenant", model_ids=[first], credential_mode="platform")
         # Same gate used by resolve_model and resolve_helper_model. The other model
@@ -116,10 +118,12 @@ async def test_target_evidence_denial_expiry_rotation_and_late_results(monkeypat
     access.remember_target_model_access(
         **scope, checked_model_ids={HAIKU}, available_model_ids={HAIKU}, observed_at=110, expires_at=140
     )
-    with patch.object(access, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials)) as resolve:
+    with patch.object(
+        tenant_llm_service, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials)
+    ) as resolve:
 
         async def read(tenant="tenant", mode="platform"):
-            return await access.resolve_provider_model_access(
+            return await tenant_llm_service.resolve_provider_model_access(
                 tenant_id=tenant, model_ids=[SONNET, HAIKU], credential_mode=mode, cached_only=True
             )
 

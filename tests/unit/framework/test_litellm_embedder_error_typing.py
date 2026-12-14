@@ -16,7 +16,7 @@ from litellm.exceptions import RateLimitError
 import pytest
 
 from framework.context.tool_context import current_tenant_id
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.usefixtures("cleared_request_context")
 

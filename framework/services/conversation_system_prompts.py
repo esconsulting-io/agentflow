@@ -22,6 +22,7 @@ from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
+from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.prompts.catalog import (
     build_prompt_block_catalog,
     default_prompt_block_ids,
@@ -29,7 +30,6 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
 )
 from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
-from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.services.conversation_service import ConversationService
 from framework.utils.json_types import JsonObject
 

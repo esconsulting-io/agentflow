@@ -47,6 +47,7 @@ from framework.mcp.connection import (
     negotiate,
 )
 from framework.mcp.credentials import validate_mcp_header_map
+from framework.mcp.notifications import invalidate_notified_catalog
 from framework.mcp.session_pool import McpSessionScope, current_session_pool
 from framework.mcp_contract import (
     catalog_digest,
@@ -386,12 +387,8 @@ class StreamableHttpMcpClient:
         async def invalidate() -> None:
             async for _signal in event_signals(changed):
                 if self.session_scope is not None:
-                    from framework.mcp.service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.service
-                        McpService,
-                    )
-
                     async with connection.tenant_context(self.session_scope.tenant):
-                        await McpService.invalidate_notified_catalog(
+                        await invalidate_notified_catalog(
                             server_id=self.session_scope.server,
                             credential_id=self.credential_id,
                             endpoint=endpoint,

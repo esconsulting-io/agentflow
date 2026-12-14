@@ -16,8 +16,9 @@ from framework.execution.runtime_partition import (
     current_runtime_scope_partition,
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.memory import memory_service
+from framework.utils.principal_ref import PrincipalRef
 from framework.wiki import wiki_service
 
 _PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "fabrikam-fitness"}

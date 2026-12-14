@@ -71,7 +71,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/framework-mutual-pairs](#layer_1_framework_mutual_pairs) | two framework units import each other | ratchet | script |
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
-| [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | ratchet | ruff |
+| [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | block | ruff |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | ratchet | script |
 | [LAYER-3/api-snapshot](#layer_3_api_snapshot) | public extension API differs from its snapshot | block | script |
 | [LAYER-3/public-imports](#layer_3_public_imports) | example or extension doc imports a non-public first-party module | block | script |
@@ -3328,12 +3328,12 @@ def emit(metric) -> None:
 
 ## LAYER-1/PLC0415: import inside a function
 
-- Mode: ratchet
+- Mode: block
 - Detector: ruff `PLC0415`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; allowed cases: `bundled-content`: an installation can omit the bundled tools or migration history; `optional-sdk`: a feature loads its optional or heavyweight SDK only when used; `optional-telemetry`: reporting dropped log batches must not initialize request context at startup; `parser-worker`: the parser process must apply resource limits first and load only the selected reader; `provider-runtime`: native providers and extension discovery must work without the fallback LLM runtime; `public-export`: package exports must not start the execution or database runtime; `registration`: an explicitly selected extension or discovery step owns registration side effects; `worker-dispatch`: post-commit cancellation dispatch optionally starts the full agent worker in this process. A waiver without an allowed case is debt (a violation).
 - Why: A function-level import hides a dependency (often a cycle) and moves import failures to run time.
-- Fix: Move the import to module top. Type-only use goes under `if TYPE_CHECKING:`. A cycle inside your area is restructured. A cycle crossing areas, or a deliberate lazy import of a heavy optional dependency, keeps `# noqa: PLC0415  # LAYER-1: <reason>`.
+- Fix: Move imports to module scope and put type-only dependencies under TYPE_CHECKING. Break cycles by moving shared definitions into a lower module. For intentional lazy loading, name an allowed case and explain why the dependency must stay deferred at this site.
 - Good example in the tree: `config/agent_identity.py:1`
 
 Violation (`framework/rules_fixture.py`):
@@ -3355,6 +3355,12 @@ def heavy():
     import torch  # noqa: PLC0415  # LAYER-1: optional heavy dependency, loaded only by the GPU path
 
     return torch
+
+
+def cycle():
+    import other  # noqa: PLC0415  # LAYER-1[cycle]: circular dependency
+
+    return other
 ```
 
 Compliant (`framework/rules_fixture.py`):

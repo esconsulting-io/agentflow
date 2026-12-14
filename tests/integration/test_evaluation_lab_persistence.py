@@ -140,7 +140,7 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
 async def test_promotion_compares_latest_persisted_baseline_and_draft_verdicts(processing_tenant):
     from fastapi import HTTPException
 
-    from app.endpoints.agent_lab_evaluations import _require_paired_improvement
+    from app.agent_lab_winner import _require_paired_improvement
     from framework.database.connection import get_async_session
     from framework.evals.judge_contract import capture_judge_contract
     from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource

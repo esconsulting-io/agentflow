@@ -8,13 +8,12 @@ from botocore.exceptions import ClientError
 import pytest
 
 from framework.knowledge.kb_source_objects import (
-    InvalidKBSourceObjectKeyError,
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
     read_kb_source_object,
-    validate_kb_source_object_key,
 )
+from framework.knowledge.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
 
 
 class _SourceStore:

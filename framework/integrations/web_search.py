@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from config.settings import WEB_SEARCH_PROVIDER
+from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
 
 WEB_SEARCH_CAPABILITY = "web_search"
@@ -53,12 +54,6 @@ async def resolve_web_search_provider(selected: str | None, *, tenant_id: str | 
     ``WEB_SEARCH_PROVIDER``; else the only provider with a platform key. A named provider without a resolvable key is
     an error, never a switch to another provider.
     """
-    # Imported here: tenant_config_service imports this module for validation, and availability's import graph
-    # reaches tenant_config_service.
-    from framework.integrations.availability import (  # noqa: PLC0415  # LAYER-1: cycle via framework.integrations.availability
-        get_integration_availability,
-    )
-
     if selected is not None:
         if not (await get_integration_availability(selected, tenant_id=tenant_id)).configured:
             raise WebSearchProviderUnresolved(

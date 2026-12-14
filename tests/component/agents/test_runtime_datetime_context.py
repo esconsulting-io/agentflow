@@ -19,8 +19,8 @@ from uuid import uuid4
 import pytest
 
 from framework.agents.agent import Agent
+from framework.context.system_context import wrap_turn_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.prompts.system_context import wrap_turn_context
 from framework.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
 

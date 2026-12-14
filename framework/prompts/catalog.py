@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.agents.implementations import AgentImplementations
 from framework.catalog_scope_policy import can_manage_catalog_owner
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
@@ -17,10 +18,11 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     registration_placement,
 )
-from framework.prompts.configuration import validate_prompt_block_ids
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
+from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.prompt_validation import validate_prompt_block_ids
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -275,10 +277,6 @@ def build_agent_prompt_block_catalog(
     role: Any = None,
 ) -> list[PromptBlockCatalogItem]:
     """Project shared rows plus one agent's owned snapshots into its catalog."""
-    from framework.prompts.db_blocks import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.db_blocks
-        filter_db_prompt_blocks_for_agent,
-        registered_prompt_block_overrides,
-    )
 
     targeted_shared_rows = filter_db_prompt_blocks_for_agent(
         db_prompt_blocks,
@@ -463,12 +461,8 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
             )
         default_ids.insert(insert_at, item.id)
 
-    from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
-        AgentFactory,
-    )
-
-    AgentFactory.ensure_implementations_registered()
-    implementation = AgentFactory.list_implementations().get(agent_name)
+    AgentImplementations.ensure_implementations_registered()
+    implementation = AgentImplementations.list_implementations().get(agent_name)
     if implementation is None:
         return default_ids
     agent_config = getattr(implementation, "_agent_config", None)

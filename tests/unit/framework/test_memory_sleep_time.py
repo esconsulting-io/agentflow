@@ -10,7 +10,6 @@ import pytest
 
 from framework.context.tool_context import build_internal_proxy_principal
 from framework.database.base import ConversationPartData, ConversationPartType, MemoryData
-from framework.identity.principal import PrincipalRef
 from framework.llm.response_formats import (
     JsonSchemaResponseValidationError,
     validate_json_schema_response,
@@ -18,7 +17,8 @@ from framework.llm.response_formats import (
 )
 from framework.memory import sleep_time
 from framework.memory.maintenance_progress import PendingMaintenance
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.prompt_memory import MemoryScopePartition
 from framework.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
     _build_memory_operation_schema,
@@ -31,6 +31,7 @@ from framework.memory.sleep_time import (
     _scope_tag,
     schedule_memory_creation,
 )
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")

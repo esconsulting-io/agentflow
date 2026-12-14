@@ -47,9 +47,9 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.scoped_runtime import effective_memory_policy
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.models.memory_policy import effective_memory_policy
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     default_prompt_block_message,
@@ -58,18 +58,20 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     resolve_prompt_block_placement,
     validate_prompt_block_agents,
-    validate_prompt_block_name,
-    validate_prompt_block_placement,
-    validate_prompt_mode,
-    validate_prompt_tags,
     wrap_prompt_block,
 )
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.db_session import write_scope
+from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.prompt_validation import (
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_mode,
+    validate_prompt_tags,
+)
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

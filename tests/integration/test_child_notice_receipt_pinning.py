@@ -21,9 +21,9 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
-    SummaryRequest,
     build_memory_checkpoint_fingerprint,
 )
+from framework.agents.memory_checkpoint import SummaryRequest
 from framework.batch import background_follow_up
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
@@ -442,7 +442,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "next_start_seconds": None,
                 "duration_seconds": 60,
             }
-            from framework.batch.job_store import job_claim_scope
+            from framework.batch.job_claim import job_claim_scope
             from framework.execution.root_turn_authority import detached_root_turn
 
             with job_claim_scope(private_ownership), detached_root_turn():

@@ -8,7 +8,8 @@ import pytest
 
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, authenticated_profile_observation
-from framework.identity.principal import DelegatedActor, PrincipalRef
+from framework.identity.principal import DelegatedActor
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

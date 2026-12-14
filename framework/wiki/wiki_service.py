@@ -17,7 +17,6 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BeforeValidator
 
 from framework.database.base import (
-    WikiDirectorySummaryData,
     WikiPageData,
     WikiPageSummaryData,
     WikiPageWriteStatus,
@@ -28,12 +27,13 @@ from framework.database.wiki_store import WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from framework.memory.wiki_summaries import validate_wiki_list_limit
+from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.prompt_read_budget import prompt_database_read
 from framework.utils.text_edits import replace_exact_text
+from framework.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
 from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
 
-MAX_WIKI_PATH_CHARS = 500
 MAX_WIKI_PAGE_CHARS = 64_000
 MAX_WIKI_SEARCH_QUERY_CHARS = 500
 MAX_WIKI_SEARCH_MATCHES = 50
@@ -168,14 +168,6 @@ class WikiTreePage:
         validate_wiki_pagination(self.next_cursor, self.has_more)
 
 
-def validate_wiki_list_limit(limit: object) -> int:
-    if type(limit) is not int:
-        raise ValueError("limit must be an integer")
-    if limit < 1:
-        raise ValueError("limit must be at least 1")
-    return limit
-
-
 def validate_wiki_search_limit(limit: object) -> int:
     checked = validate_wiki_list_limit(limit)
     if checked > MAX_WIKI_SEARCH_MATCHES:
@@ -190,41 +182,6 @@ def validate_wiki_cursor(cursor: object) -> str:
     if len(cursor) > MAX_WIKI_CURSOR_CHARS:
         raise ValueError(f"cursor cannot exceed {MAX_WIKI_CURSOR_CHARS} characters")
     return cursor
-
-
-def _validate_virtual_path(value: object, *, require_markdown: bool) -> str:
-    if not isinstance(value, str):
-        raise ValueError("path must be a string")
-    if not value:
-        raise ValueError("path is required")
-    if value != value.strip():
-        raise ValueError("path cannot include leading or trailing whitespace")
-    if len(value) > MAX_WIKI_PATH_CHARS:
-        raise ValueError(f"path cannot exceed {MAX_WIKI_PATH_CHARS} characters")
-    if value.startswith("/"):
-        raise ValueError("path must be relative to the wiki root")
-    if "\\" in value:
-        raise ValueError("path must use '/' separators")
-    if any(char.isspace() for char in value):
-        raise ValueError("path cannot contain whitespace")
-    if "\x00" in value:
-        raise ValueError("path cannot contain NUL")
-    parts = value.split("/")
-    for index, segment in enumerate(parts):
-        if segment in {"", ".", ".."}:
-            raise ValueError("path cannot contain empty, '.', or '..' segments")
-        if segment.startswith("."):
-            raise ValueError("path cannot contain hidden segments")
-        if index < len(parts) - 1 and segment.endswith(".md"):
-            raise ValueError("path directories cannot end with .md")
-    if require_markdown and not value.endswith(".md"):
-        raise ValueError("wiki page paths must end with .md")
-    return value
-
-
-def validate_wiki_page_path(path: object) -> str:
-    """Validate a markdown page path relative to the wiki root."""
-    return _validate_virtual_path(path, require_markdown=True)
 
 
 def validate_wiki_directory(directory: object) -> str:
@@ -380,9 +337,6 @@ def _page_search_matches(page: WikiPageData, query_lower: str) -> list[WikiSearc
 
 
 def invalidate_wiki_prompt_cache(user_id: str) -> None:
-    from framework.prompts.block_registry import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.block_registry
-        invalidate_user_prompt_block_cache,
-    )
 
     invalidate_user_prompt_block_cache(user_id=user_id)
 
@@ -391,21 +345,6 @@ async def get_wiki_page(user_id: str, path: str, *, partition: PersonalScopePart
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
     return await WikiStore(db).get_wiki_page(user_id, validated_path, scope_partition_key=partition.scope_partition_key)
-
-
-async def list_wiki_page_summaries(
-    user_id: str,
-    *,
-    limit: int,
-    partition: PersonalScopePartition,
-) -> list[WikiPageSummaryData]:
-    """List the first ``limit`` pages, root pages first, then by path."""
-    validate_wiki_list_limit(limit)
-    db = await get_database()
-    async with prompt_database_read(db):
-        return await WikiStore(db).list_wiki_page_summaries(
-            user_id, limit=limit, scope_partition_key=partition.scope_partition_key
-        )
 
 
 def select_wiki_curation_terms(conversation_text: str) -> list[str]:
@@ -443,20 +382,6 @@ async def list_relevant_wiki_page_summaries(
         limit=limit,
         scope_partition_key=partition.scope_partition_key,
     )
-
-
-async def list_wiki_directory_summaries(
-    user_id: str,
-    *,
-    limit: int,
-    partition: PersonalScopePartition,
-) -> list[WikiDirectorySummaryData]:
-    validate_wiki_list_limit(limit)
-    db = await get_database()
-    async with prompt_database_read(db):
-        return await WikiStore(db).list_wiki_directory_summaries(
-            user_id, limit=limit, scope_partition_key=partition.scope_partition_key
-        )
 
 
 async def list_wiki_tree_page(

@@ -25,14 +25,11 @@ from framework.llm.litellm_service import admit_llm_request
 from framework.llm.model_registry import get_code_model_spec, validate_decision_model_id
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.providers.openrouter import request_decision
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import (
-    ResolvedLiteLLMCredentials,
-    TenantProviderConfigurationSnapshot,
-    get_tenant_llm_service,
-)
+from framework.services.tenant_llm_service import TenantProviderConfigurationSnapshot, get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.decimal_format import canonical_decimal
 

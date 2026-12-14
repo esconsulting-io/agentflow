@@ -34,8 +34,8 @@ from framework.agent_mcp.exposure_service import (
 from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
 from framework.database.admin_audit_store import record_audit_event
 from framework.error_codes import ErrorCode
-from framework.identity.principal import normalize_issuer
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from framework.utils.principal_ref import normalize_issuer
 from framework.utils.validation import is_exact_str
 
 _ADMIN_MESSAGE = "Tenant admin permission required for agent changes."

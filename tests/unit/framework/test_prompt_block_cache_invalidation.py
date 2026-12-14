@@ -27,11 +27,11 @@ from framework.prompts.block_registry import (
     PromptBlockCacheKey,
     PromptBlockRegistration,
     PromptBlockRegistry,
-    SkipPromptBlockCache,
     invalidate_user_prompt_block_cache,
     prompt_block_registry,
 )
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.errors import SkipPromptBlockCache
+from framework.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
 

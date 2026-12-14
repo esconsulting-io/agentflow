@@ -3,7 +3,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from framework.services.system_events import (
+from framework.models.system_events import (
     SYSTEM_EVENT_REGISTRY,
     SYSTEM_EVENT_VERSION,
     OpenArtifactSystemEventAction,

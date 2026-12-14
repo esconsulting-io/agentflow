@@ -20,6 +20,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
@@ -34,7 +35,7 @@ from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import enqueue_outbox_and_apply
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.services.response_write_fences import bind_response_root
 from framework.utils.datetime_utils import utc_now_aware
 from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 

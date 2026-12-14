@@ -38,7 +38,7 @@ async def test_integration_client_injects_saved_auth_on_host_and_redacts_respons
             )
         )
     )
-    monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
+    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr(
         "framework.integrations.custom_api_connection.resolve_custom_api_key", AsyncMock(return_value="synthetic-key")
     )

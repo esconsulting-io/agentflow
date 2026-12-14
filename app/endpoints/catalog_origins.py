@@ -27,9 +27,9 @@ from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.prompts.block_registry import validate_prompt_block_name
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.agent_lab_promotions import load_promotion_evidence
+from framework.utils.prompt_validation import validate_prompt_block_name
 
 router = APIRouter(prefix="/catalog", tags=["Catalog"], dependencies=[Depends(catalog_write_error_boundary)])
 CatalogResourceKind = Literal["tool", "skill", "artifact_type", "agent", "prompt_block"]

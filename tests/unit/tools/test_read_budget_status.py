@@ -11,8 +11,9 @@ from framework.budget.status import ContextBudgetStatus
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_sessions import RuntimeSessionReplayError
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.principal_ref import PrincipalRef
 from tools.settings import read_budget_status as read_budget_status_module
 
 pytestmark = [pytest.mark.asyncio]

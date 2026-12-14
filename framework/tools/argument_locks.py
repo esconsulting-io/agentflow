@@ -33,7 +33,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError, ToolValidationError
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm import model_registry, provider_model_access
+from framework.llm import model_registry
 from framework.llm.council_models import WorkspaceDefaultCouncilModels
 from framework.llm.image_generation import ImageGenerationError
 from framework.llm.model_registry import (
@@ -582,7 +582,7 @@ async def chat_model_choices() -> ChatModelChoices:
         and resolve_model_access_availability(model).available
     }
     if tenant_id and accepted:
-        access = await provider_model_access.resolve_provider_model_access(
+        access = await tenant_llm_service.resolve_provider_model_access(
             tenant_id=tenant_id, model_ids=sorted(accepted), credential_mode=policy.mode, cached_only=True
         )
         accepted -= {model for model, entry in access.items() if entry.accessible is False}

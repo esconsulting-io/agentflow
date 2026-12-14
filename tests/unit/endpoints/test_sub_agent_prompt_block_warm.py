@@ -20,7 +20,7 @@ import pytest
 
 from app.endpoints import chat_preparation as prep_mod
 from framework.evals.context import evaluation_prompt_active
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 
 
 def _agent(name: str, *, sub_agent_ids: list[str] | None = None) -> Any:

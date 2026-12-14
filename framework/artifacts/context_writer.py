@@ -11,12 +11,12 @@ from typing import Any
 
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
-from framework.services.artifact_store import ArtifactStore
-from framework.services.system_events import (
+from framework.models.system_events import (
     OpenArtifactSystemEventAction,
     SystemEventKind,
     build_system_event,
 )
+from framework.services.artifact_store import ArtifactStore
 
 ArtifactSystemEventPayload = dict[str, Any]
 

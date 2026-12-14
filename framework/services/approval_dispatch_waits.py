@@ -8,8 +8,7 @@ import sqlalchemy as sa
 
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
-from framework.batch.job_store import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
-from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
+from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
@@ -175,62 +174,6 @@ async def prepare_dispatch_approval(
         claim.job_id,
         protocol="foreground_v1" if metadata["operation"] == "foreground_approval" else "background_v1",
     )
-
-
-def _live_dispatch_protocol():
-    return sa.or_(
-        ApprovalDispatchWait.protocol == "background_v1",
-        sa.exists(foreground_dispatch_run_query(ApprovalDispatchWait.job_id).correlate(ApprovalDispatchWait, BatchJob)),
-    )
-
-
-async def dispatch_wait_is_active(
-    request: ApprovalRequest, *, claim: BatchJobOwnership | None = None, session: "AsyncSession | None" = None
-) -> bool:
-    """A protocol marker is not authority without its actual admitted job and record."""
-    predicate = sa.exists().where(
-        ApprovalDispatchWait.approval_id == request.id,
-        ApprovalDispatchWait.job_id == request.dispatch_wait_job_id,
-        BatchJob.id == ApprovalDispatchWait.job_id,
-        BatchJob.status.in_(("queued", "processing")),
-        _live_dispatch_protocol(),
-        BatchJob.created_by_user_id == request.user_id,
-        BatchJob.job_metadata["config"]["approval_wait_id"].astext == request.id,
-        BatchJob.job_metadata["config"]["conversation_id"].astext == request.conversation_id,
-        BatchJob.job_metadata["config"]["tool_call_id"].astext == request.call_id,
-    )
-    if claim is not None:
-        predicate = predicate.where(
-            BatchJob.id == claim.job_id,
-            BatchJob.status == "processing",
-            BatchJob.claim_token == claim.token,
-            BatchJob.claim_generation == claim.generation,
-            BatchJob.claim_owner_id == claim.owner_id,
-            BatchJob.lease_expires_at > sa.func.clock_timestamp(),
-        )
-    async with tenant_session_scope(session) as read_session:
-        return bool(await read_session.scalar(sa.select(predicate)))
-
-
-async def active_dispatch_wait_ids(
-    requests: list[ApprovalRequest], *, session: "AsyncSession | None" = None
-) -> set[str]:
-    """Check a bounded cleanup batch without probing one job per approval."""
-    pairs = [(request.id, request.dispatch_wait_job_id) for request in requests]
-    if not pairs:
-        return set()
-    async with tenant_session_scope(session) as read_session:
-        result = await read_session.scalars(
-            sa.select(ApprovalDispatchWait.approval_id)
-            .join(BatchJob, BatchJob.id == ApprovalDispatchWait.job_id)
-            .where(
-                sa.tuple_(ApprovalDispatchWait.approval_id, ApprovalDispatchWait.job_id).in_(pairs),
-                _live_dispatch_protocol(),
-                BatchJob.status.in_(("queued", "processing")),
-                BatchJob.job_metadata["config"]["approval_wait_id"].astext == ApprovalDispatchWait.approval_id,
-            )
-        )
-        return set(result.all())
 
 
 async def queue_drained_approval_wait(claim: BatchJobOwnership, *, session: "AsyncSession | None" = None) -> None:

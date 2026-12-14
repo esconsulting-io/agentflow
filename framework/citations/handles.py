@@ -38,8 +38,8 @@ import re
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 
+from framework.citations.wiki import parse_wiki_citation_locator
 from framework.knowledge.citation_locator import parse_kb_document_locator
-from framework.wiki.citation import parse_wiki_citation_locator
 
 CitationType = Literal["kb", "web", "file", "kb_document", "wiki"]
 

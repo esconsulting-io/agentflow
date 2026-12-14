@@ -16,6 +16,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+from framework.database import connection
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import (
     CHILD_NOTICE_RECEIPT_KEY,
@@ -24,11 +26,15 @@ from framework.database.child_notice_receipts import (
     is_root_receipt,
     unconsumed_receipt_seqs,
 )
+from framework.database.connection import tenant_write_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.message_seq import message_seq
+from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from framework.services import conversation_root_turn_service
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
@@ -39,9 +45,6 @@ if TYPE_CHECKING:
 
 def _bound_root_turn() -> RootTurnLease | None:
     """The bound root-turn lease, looked up at call time."""
-    from framework.execution.root_turn_authority import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
-        current_root_turn,
-    )
 
     return current_root_turn()
 
@@ -59,21 +62,12 @@ def child_notice_metadata(*, trigger_type: str, trigger_display: str, source: Ma
 
 def attach_child_notice_result(message: JsonObject, part: Any) -> None:
     """Project only a canonical persisted root receipt, never client message metadata."""
-    from framework.models.child_notice import (  # noqa: PLC0415  # LAYER-1: cycle with child_notice
-        CHILD_NOTICE_RESULT_KEY,
-        ChildNoticeResult,
-    )
 
     if part.extra_metadata is None or CHILD_NOTICE_RESULT_KEY not in part.extra_metadata:
         return
     if is_root_receipt(
         part_type=part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
     ):
-        from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
-            background_follow_up_call_id,
-            background_follow_up_seed_part_id,
-        )
-
         task_id = part.extra_metadata["task_id"]
         recipient_task_id = part.extra_metadata.get("recipient_task_id", task_id)
         result = ChildNoticeResult.model_validate(part.extra_metadata[CHILD_NOTICE_RESULT_KEY])
@@ -98,11 +92,6 @@ async def _upgrade_pre_receipt_completion_seed(
     metadata: dict[str, Any],
 ) -> ConversationPartData | None:
     """Upgrade only the deterministic seed emitted by the pre-receipt completion producer."""
-    from framework.batch.background_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle with background_follow_up
-        background_follow_up_call_id,
-        background_follow_up_seed_part_id,
-    )
-    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
     task_id = metadata.get("task_id")
     legacy_metadata = {key: metadata[key] for key in ("ui_hidden", "trigger_type", "trigger_display")}
@@ -119,7 +108,7 @@ async def _upgrade_pre_receipt_completion_seed(
     # All part mutations take the conversation lock first. Re-read afterward:
     # a public edit/replacement may have committed while this writer waited.
     await session.execute(sa.select(Conversation.id).where(Conversation.id == conversation_id).with_for_update())
-    db = await get_database()
+    db = await connection.get_database()
     current = await ConversationPartReadStore(db).get_conversation_part(part_id, session=session)
     if (
         current is None
@@ -181,9 +170,8 @@ async def persist_child_notice_in_session(
     Only a completion caller that validated its source may enable the exact
     pre-receipt seed upgrade; ordinary messages never use that transition.
     """
-    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
-    db = await get_database()
+    db = await connection.get_database()
     existing = await ConversationPartReadStore(db).get_conversation_part(part_id, session=session)
     if existing is not None:
         if upgrade_pre_receipt_completion:
@@ -280,10 +268,6 @@ async def pending_root_child_notices(
     session: AsyncSession | None = None,
 ) -> list[ConversationPartData]:
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
-        tenant_write_scope,  # noqa: PLC0415  # LAYER-1: cycle with connection
-    )
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
 
     lease = _bound_root_turn()
     if lease is None or lease.authority.conversation_id != conversation_id:
@@ -295,7 +279,7 @@ async def pending_root_child_notices(
         ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
     )
     async with tenant_write_scope(session) as write_session:
-        await fence_current_root_turn(write_session, conversation_id)
+        await conversation_root_turn_service.fence_current_root_turn(write_session, conversation_id)
         metadata = await write_session.scalar(
             sa.select(Conversation.extra_metadata).where(
                 Conversation.id == conversation_id,
@@ -419,8 +403,6 @@ async def consume_turn_receipts(*, session: AsyncSession | None = None) -> None:
     A caller-provided ``session`` joins the caller's open transaction; the caller calls
     ``note_turn_receipts_consumed(turn_input_receipts())`` after it commits.
     """
-    from framework.database.connection import tenant_write_scope  # noqa: PLC0415  # LAYER-1: cycle with connection
-    from framework.services.conversation_root_turn_service import fence_current_root_turn
 
     lease = _bound_root_turn()
     seqs = turn_input_receipts()
@@ -428,7 +410,7 @@ async def consume_turn_receipts(*, session: AsyncSession | None = None) -> None:
         return
     conversation_id = lease.authority.conversation_id
     async with tenant_write_scope(session) as write_session:
-        await fence_current_root_turn(write_session, conversation_id)
+        await conversation_root_turn_service.fence_current_root_turn(write_session, conversation_id)
         await consume_receipts_in_session(write_session, conversation_id=conversation_id, seqs=seqs)
     if session is None:
         note_turn_receipts_consumed(seqs)

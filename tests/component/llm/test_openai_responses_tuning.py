@@ -39,8 +39,8 @@ from framework.llm.service_tier import (
     get_chat_service_tier,
     service_tier_for_model,
 )
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.fake_llm import active_fake_tenant_llm
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
@@ -291,13 +291,13 @@ def _patched_chat_completion(
             return _stream()
         return fake_response
 
-    from framework.llm.providers.chat import chat_adapter_for_model
     from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
+    from framework.llm.providers.selection import chat_adapter_for_model
 
     active_fake_tenant_llm().credentials = ResolvedLiteLLMCredentials(params=credential_params or {})
     with (
         patch(
-            "framework.llm.providers.chat.chat_adapter_for_model",
+            "framework.llm.providers.selection.chat_adapter_for_model",
             side_effect=lambda model: (
                 LiteLLMChatAdapter() if model.startswith("xai/") else chat_adapter_for_model(model)
             ),

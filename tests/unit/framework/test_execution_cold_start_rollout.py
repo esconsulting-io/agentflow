@@ -651,7 +651,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     built_prompt_block_messages: list[str | None] = []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **kwargs):  # noqa: ARG001
-        from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
+        from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent
 
         built_prompt_block_messages.append(kwargs["message"])
         return {}, filter_db_prompt_blocks_for_agent(

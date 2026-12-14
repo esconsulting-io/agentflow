@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from framework.context.tool_context import ensure_request_cache
-from framework.integrations.availability import resolve_request_cached_integration_availability
+from framework.integrations.availability_cache import resolve_request_cached_integration_availability
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 pytestmark = [pytest.mark.asyncio]

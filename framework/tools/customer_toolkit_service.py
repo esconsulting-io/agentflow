@@ -15,10 +15,11 @@ from framework.database.connection import get_database, require_resolved_tenant_
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.models.tool_data import ToolData
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
-from framework.services.tool_service import ToolData, ToolService, validate_stored_argument_settings
+from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tool_catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
@@ -26,8 +27,8 @@ from framework.tools.jsdoc_tool_parser import (
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
+from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.sandbox.module_source import load_module_source
-from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()

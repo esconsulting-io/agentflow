@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from framework.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-from framework.batch.job_store import async_job_id
+from framework.batch.job_identity import async_job_id
 from framework.billing.assistant_metadata import build_assistant_metadata
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -51,10 +51,7 @@ from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from framework.models.events import Event, is_nonblocking_question_content
-from framework.security.redaction import exception_log_data
-from framework.services.chat_configuration_events import chat_configuration_event_part_id
-from framework.services.delegation_timeline import project_delegation_timelines
-from framework.services.system_events import (
+from framework.models.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,
     QUESTION_REQUEST_ID_METADATA_KEY,
     SystemEventTimelinePosition,
@@ -62,10 +59,13 @@ from framework.services.system_events import (
     project_system_event_timeline_metadata,
     system_event_timeline_position,
 )
+from framework.security.redaction import exception_log_data
+from framework.services.chat_configuration_events import chat_configuration_event_part_id
+from framework.services.delegation_timeline import project_delegation_timelines
 from framework.streaming.event_json import error_frame
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.progress import get_live_stream_content_type
-from framework.tools.result_serialization import tool_result_from_storage
+from framework.tools.result_storage import tool_result_from_storage
 from framework.tools.tool import bounded_tool_result_to_jsonable
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.json_types import JsonObject

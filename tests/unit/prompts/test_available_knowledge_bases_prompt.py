@@ -7,13 +7,14 @@ import pytest
 from framework.context.tool_context import set_knowledge_bases, set_tools
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
+from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import (
     _DOC_ACCESS_TOOLS,
     _knowledge_base_scope_key,
     render,
 )
 from framework.prompts.catalog_block import tools_available
+from framework.prompts.errors import PromptBlockEmpty
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 

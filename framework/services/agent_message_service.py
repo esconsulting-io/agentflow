@@ -2,49 +2,33 @@
 
 from __future__ import annotations
 
-import hashlib
-from typing import TYPE_CHECKING, Annotated, Literal, TypedDict
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    JobMetadata,
-    create_job_in_session,
-    lock_processing_claim_in_session,
-    parse_job_metadata,
-)
-from framework.batch.processor import process_async_job
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.subtree_cancellation import (
     cancel_delivery_from_stopped_sender_in_session,
     require_background_source_not_stopped,
 )
 from framework.batch.wake_throttle import (
-    conversation_wake_budget,
-    increment_conversation_wake_count_in_session,
     interim_wake_slot,
 )
-from framework.context.tool_context import get_agent_name, get_auth_principal
+from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, ToolRuntimeContext
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.agent_reply_service import await_delegated_reply
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import fence_generated_writer_in_session
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.services.sub_agent_continuation import continue_sub_agent
 from framework.services.sub_agent_messaging_service import (
@@ -59,14 +43,12 @@ from framework.services.sub_agent_messaging_service import (
     raise_task_error,
     require_runtime_scope,
 )
-from framework.utils.async_tasks import fire_and_forget
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-AGENT_MESSAGE_OPERATION = "agent_message_wake"
 ConversationId = Annotated[str, Field(strict=True, min_length=1, max_length=255, pattern=r"^\S(?:.*\S)?$")]
 
 
@@ -87,12 +69,6 @@ class AgentMessageDelivery(BaseModel):
     message: AgentMessage
 
 
-class AgentMessageReceipt(TypedDict):
-    status: Literal["queued", "delivered"]
-    delivery_id: str
-    conversation_id: str
-
-
 async def _require_recipient(conversation_id: str, user_id: str) -> str:
     if not await verify_conversation_access(conversation_id, user_id, required_access_level="editor"):
         raise ToolError(
@@ -102,120 +78,6 @@ async def _require_recipient(conversation_id: str, user_id: str) -> str:
     if conversation is None or conversation.agent_id is None or not conversation.is_active:
         raise ToolError("Chat is unavailable.", tool_name="message_agent", error_type="CONVERSATION_NOT_FOUND")
     return conversation.agent_id
-
-
-async def queue_agent_message(
-    *, conversation_id: str, message: str, runtime: ToolRuntimeContext, session: AsyncSession | None = None
-) -> AgentMessageReceipt:
-    """Publish one update per source tool call; the ordinary batch worker owns recovery and delivery.
-
-    A caller-provided ``session`` joins the caller's open transaction: the job and its wake count commit with the
-    caller, and the low-latency dispatch is not started here. The batch worker picks up the queued job.
-    """
-    if runtime.client.eval_environment is not None:
-        raise ToolError(
-            "Conversation delivery is unavailable in fixture evaluations. Use parent or task recipients "
-            "inside the evaluation chat.",
-            tool_name="message_agent",
-            error_type="EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
-            is_retryable=False,
-        )
-    user_id = require_trimmed_str(runtime.identity.user_id, "user_id")
-    tenant_id = require_trimmed_str(runtime.identity.tenant_id, "tenant_id")
-    source_conversation_id = require_trimmed_str(runtime.conversation.conversation_id, "source conversation")
-    source_root_call_id = require_trimmed_str(runtime.execution.root_call_id, "source root call")
-    chain_id = runtime.client.agent_message_chain_id
-    if chain_id is None:
-        if runtime.client.origin_type == "agent_message":
-            raise ValueError("A received agent update must retain its causal wake budget")
-        chain_id = source_root_call_id
-    request = AgentMessageDelivery(
-        conversation_id=conversation_id,
-        agent_id=await _require_recipient(conversation_id, user_id),
-        source_conversation_id=source_conversation_id,
-        source_agent_id=require_trimmed_str(runtime.identity.agent_id, "source agent"),
-        source_agent_name=require_trimmed_str(get_agent_name(), "source agent name"),
-        source_call_id=runtime.execution.call_id,
-        source_root_call_id=source_root_call_id,
-        source_task_id=runtime.execution.background_task_id,
-        wake_chain_id=chain_id,
-        message=message,
-    )
-    job_id = (
-        "agent_message_"
-        + hashlib.sha256(f"{source_conversation_id}\0{runtime.execution.call_id}".encode()).hexdigest()[:32]
-    )
-    budget = capture_current_runtime_budget_context_payload()
-    principal = get_auth_principal()
-    if principal is None:
-        raise ValueError("Agent messages require an authenticated principal")
-    overlay = RuntimeModelPolicyOverlay.from_payload(principal.runtime_model_policy_overlay)
-    scope = capture_current_runtime_scope_snapshot()
-    delivery_status: Literal["queued", "delivered"] = "queued"
-    async with tenant_write_scope(session) as write_session:
-        await fence_generated_writer_in_session(
-            write_session,
-            source_conversation_id,
-            call_id=runtime.execution.call_id,
-            root_call_id=runtime.execution.root_call_id,
-            parent_call_id=runtime.execution.parent_call_id,
-            required=True,
-        )
-        existing = await create_job_in_session(
-            write_session,
-            job_id=job_id,
-            user_id=user_id,
-            items=[{}],
-            metadata=JobMetadata(
-                operation=AGENT_MESSAGE_OPERATION,
-                config=request.model_dump(exclude_none=True),
-                idempotency_key=job_id,
-                budget_context=budget,
-                model_policy_overlay=overlay,
-                runtime_scope_snapshot=scope,
-            ),
-        )
-        if existing is not None:
-            if existing["created_by_user_id"] != user_id or parse_job_metadata(existing)[
-                "config"
-            ] != request.model_dump(exclude_none=True):
-                raise ValueError("Agent message conflicts with its persisted source call")
-            if existing["status"] == "completed":
-                delivery_status = "delivered"
-            elif existing["status"] in {"failed", "cancelled"}:
-                raise ToolError(
-                    f"Delivery {job_id} is {existing['status']}; no new message was queued.",
-                    tool_name="message_agent",
-                    error_type="AGENT_MESSAGE_NOT_DELIVERED",
-                    is_retryable=False,
-                )
-            elif existing["status"] not in {"queued", "processing"}:
-                raise ValueError("Unexpected saved agent-message status")
-        else:
-            count = await increment_conversation_wake_count_in_session(
-                write_session, conversation_id=conversation_id, chain_id=request.wake_chain_id
-            )
-            if count > conversation_wake_budget():
-                raise ToolError(
-                    "This sequence of agent updates has reached its wake limit. No update was sent.",
-                    tool_name="message_agent",
-                    error_type="AGENT_MESSAGE_BUDGET_EXCEEDED",
-                    is_retryable=False,
-                )
-    # Queued rows remain recoverable if this low-latency dispatch is lost.
-    payload = {
-        **request.model_dump(exclude_none=True),
-        "operation": AGENT_MESSAGE_OPERATION,
-        "budget_context": budget,
-        "model_policy_overlay": overlay.to_payload() if overlay is not None else None,
-        "runtime_scope_snapshot": scope.to_payload() if scope is not None else None,
-    }
-    if session is None and (existing is None or existing["status"] == "queued"):
-        fire_and_forget(
-            process_async_job(job_id, request_payload=payload, tenant_id=tenant_id, user_id=user_id),
-            description="agent_message.dispatch",
-        )
-    return {"status": delivery_status, "delivery_id": job_id, "conversation_id": conversation_id}
 
 
 async def _check_agent_message_source(

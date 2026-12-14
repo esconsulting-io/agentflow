@@ -67,7 +67,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         }
     )
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.resolve_provider_model_access",
+        "framework.services.tenant_llm_service.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]

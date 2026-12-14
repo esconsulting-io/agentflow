@@ -12,7 +12,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
 from framework.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,

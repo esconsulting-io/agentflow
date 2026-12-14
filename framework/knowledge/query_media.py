@@ -26,7 +26,7 @@ from framework.services.tenant_llm_service import resolve_task_model
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import attachment_image_part, resolve_attachment_images
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.file_status import is_ready_vision_file
 
 logger = get_logger()
 

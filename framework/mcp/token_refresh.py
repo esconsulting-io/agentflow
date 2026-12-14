@@ -13,12 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
+from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
     discover_authorization_server,
     invalidate_registered_oauth_client,
 )
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp_contract import McpServerRecord, parse_oauth_expires_at
 from framework.oauth.protocol import (
     OAuthClient,

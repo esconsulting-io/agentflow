@@ -20,7 +20,7 @@ def count_local_tokens(
     default_image_estimate: bool = False,
 ) -> int:
     """Estimate one local text or message payload, raising when measurement is unavailable."""
-    import litellm  # noqa: PLC0415  # LAYER-1: load LiteLLM only for SDK requests or errors
+    import litellm  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only for SDK requests or errors
 
     if (messages is None) == (text is None):
         raise ValueError("Token counting requires exactly one text or messages payload")

@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.prompts.block_registry import prompt_block_is_wrapped, prompt_block_registry
-from framework.prompts.configuration import validate_prompt_block_ids
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.prompt_validation import validate_prompt_block_ids
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition

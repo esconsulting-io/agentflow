@@ -69,7 +69,6 @@ from framework.knowledge.kb_persistence import (
     source_kb_metadata,
     update_knowledge_base_row,
 )
-from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.processing_status import with_processing_status
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
@@ -83,6 +82,7 @@ from framework.knowledge.source_files import (
     fail_source_processing,
     verify_local_source_file,
 )
+from framework.knowledge.source_keys import validate_kb_source_object_key
 from framework.knowledge.source_text import persist_source_text
 from framework.knowledge.sources.file import FileKnowledgeSource
 
@@ -98,7 +98,7 @@ from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.batch.job_store import BatchJobOwnership
+    from framework.batch.job_claim import BatchJobOwnership
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.image_text import file_image_text_config
 from framework.services.s3_service import get_s3_service, get_tenant_s3_bucket_name

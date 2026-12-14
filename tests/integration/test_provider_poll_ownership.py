@@ -11,15 +11,15 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import job_store
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
-    BatchJobClaimLost,
     JobMetadata,
     ProviderPollOwnership,
     checkpoint_provider_batch_submission_intent,
     claim_submitted_provider_jobs,
     complete_provider_batch_poll,
     create_job,
-    mark_cancelled,
     mark_processing,
     mark_provider_batch_submitted,
     refresh_provider_poll_lease,
@@ -37,7 +37,7 @@ from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
-from framework.identity.principal import PrincipalRef
+from framework.utils.principal_ref import PrincipalRef
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("funded_processing_tenant")]

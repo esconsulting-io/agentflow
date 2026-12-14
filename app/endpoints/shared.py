@@ -55,6 +55,7 @@ from framework.context.resolvers.agentflow_output import (
     ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
     parse_agentflow_artifact_ref,
 )
+from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -97,14 +98,7 @@ from framework.models.inline_prompt_block import (
 from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
-from framework.prompts.block_registry import (
-    validate_prompt_block_name,
-    validate_prompt_block_placement,
-    validate_prompt_tags,
-)
 from framework.prompts.catalog import PromptBlockCatalogItem
-from framework.prompts.configuration import validate_prompt_block_ids
-from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -117,6 +111,12 @@ from framework.tools.integration_dependencies import (
 from framework.tools.registry import tool_registry
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_validation import (
+    validate_prompt_block_ids,
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_tags,
+)
 
 logger = get_logger()
 

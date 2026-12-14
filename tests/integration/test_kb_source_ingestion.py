@@ -11,14 +11,14 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
     BatchJobAlreadyExists,
-    BatchJobClaimLost,
     JobMetadata,
     create_job_in_session,
     get_results,
     get_status,
-    mark_cancelled,
     mark_processing,
 )
 from framework.batch.processor import process_kb_ingest_job

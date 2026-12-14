@@ -28,7 +28,7 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import history_rebuilder
+from framework.agents import history_rebuilder, standalone_writer
 from framework.agents._models import (
     LLM_CALL_OVERRIDES_ADAPTER,
     ChatTurnPayload,
@@ -43,12 +43,14 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._streamed_tool_calls_mixin import StreamedToolCallsMixin
 from framework.agents._turn_budget_note import append_turn_budget_note, remove_turn_budget_note
 from framework.agents._turn_tools_mixin import TurnToolsMixin
+from framework.agents.access import can_access_agent
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.approval_selection import require_selected_foreground_approval_tools
 from framework.agents.context_window import fit_attachment_context
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     OutboundContextBudgetExceeded,
-    SummaryRequest,
 )
 from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.agents.foreground_catalog import foreground_catalog_is_resumable
@@ -65,6 +67,7 @@ from framework.agents.hydration_retention import (
     evict_tool_results_for_compaction,
 )
 from framework.agents.latency_stages import build_latency_stage_summary_ms
+from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
 from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
@@ -88,7 +91,8 @@ from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.artifacts.runtime import list_runtime_artifacts
-from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session, sub_agent_async_job_id
+from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
+from framework.batch.job_identity import sub_agent_async_job_id
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
@@ -98,6 +102,7 @@ from framework.citations.keys import (
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
+from framework.context.system_context import system_event_block
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
@@ -118,7 +123,8 @@ from framework.database.child_notice_receipts import is_root_receipt
 from framework.database.connection import get_database, tenant_write_scope
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
+from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState, resumed_delegation
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import (
@@ -130,6 +136,7 @@ from framework.execution.root_turn_authority import (
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
+    effective_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
     runtime_resource_is_enabled,
@@ -162,7 +169,7 @@ from framework.guardrails.review import guardrail_replacement_metadata
 from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
-from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
+from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     DiagnosticPhaseChannel,
@@ -198,6 +205,7 @@ from framework.llm.retry_manager import log_provider_retry_exhausted, provider_r
 from framework.llm.service_tier import get_chat_service_tier
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.enums import (
@@ -219,8 +227,15 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
-from framework.models.memory_policy import MEMORY_TOOL_NAMES, effective_memory_policy
+from framework.models.memory_policy import MEMORY_TOOL_NAMES
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.models.system_events import (
+    ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
+    SystemEventKind,
+    SystemEventTriggerType,
+    build_system_event,
+    project_system_event_timeline_metadata,
+)
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
@@ -232,7 +247,6 @@ from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
-from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_text
 from framework.services import (
     agent_chat_runtime,
@@ -262,7 +276,6 @@ from framework.services.foreground_approvals import (
     capture_agent_approval_events,
     captured_agent_approval_continuation,
     foreground_approval_context_is_eligible,
-    require_selected_foreground_approval_tools,
     resumed_foreground_agent_continuation,
     resumed_foreground_turn_budget,
 )
@@ -272,14 +285,7 @@ from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and
 from framework.services.resource_dependencies import ResourceGraph, resource_closure
 from framework.services.response_write_fences import bind_response_root
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
-from framework.services.system_events import (
-    ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
-    SystemEventKind,
-    SystemEventTriggerType,
-    build_system_event,
-    persist_built_system_event,
-    project_system_event_timeline_metadata,
-)
+from framework.services.system_events import persist_built_system_event
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
 from framework.skills import Skill
 from framework.skills.runtime import list_runtime_skills
@@ -299,8 +305,9 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
 from framework.utils.kwargs_utils import build_call_id
-from framework.vision.attachment_images import count_attachment_images, resolve_attachment_images
+from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.file_views import append_view_images
+from framework.vision.image_parts import count_attachment_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
@@ -1002,9 +1009,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         dispatch task's agent context. Bind at ``run`` entry so child tools resolve
         the child agent's resources, then restore the caller's context afterward.
         """
-        from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
-            can_access_agent,
-        )
 
         if not can_access_agent(type(self)._agent_definition.access, get_auth_principal()):
             raise PermissionError("Tenant admin permission required for this agent.")
@@ -1024,7 +1028,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             if conversation_id is not None and call_id is None:
                 call_id = build_call_id("agent")
                 kwargs["call_id"] = call_id
-            async with response_write_fences.standalone_conversation_writer(
+            async with standalone_writer.standalone_conversation_writer(
                 conversation_id=conversation_id,
                 call_id=call_id,
                 parent_call_id=kwargs.get("parent_call_id"),
@@ -1377,10 +1381,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 return self._sub_agents_cache[lookup]
 
             try:
-                from framework.agents.agent_factory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.agent_factory
-                    AgentFactory,
-                )
-
                 sub_agent = await AgentFactory.create_from_db(lookup, llm_service=self._llm_service)
                 if sub_agent:
                     if len(self._sub_agents_cache) >= 50:
@@ -1512,7 +1512,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             unavailable_tool_names |= MEMORY_TOOL_NAMES
         if request_context is None or not request_context.chat_search_enabled:
             unavailable_tool_names |= {"search_past_conversations"}
-        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         has_mcp_tools = any(
             isinstance(self.tool_manager.get_tool(name), McpTool) for name in self._tool_names_from_definitions(tools)
@@ -1582,7 +1581,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         *,
         user_id: str | None,
     ) -> set[str]:
-        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         mcp_tools = []
         for runtime_name in self._tool_names_from_definitions(tools):
@@ -1597,7 +1595,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         *,
         visible_mcp_tool_names: set[str],
     ) -> list[dict[str, Any]]:
-        from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: cycle via framework.mcp.runtime_tool
 
         filtered: list[dict[str, Any]] = []
         changed = False

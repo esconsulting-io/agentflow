@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from framework.database.connection import require_current_tenant, tenant_session_scope, tenant_write_scope
 from framework.utils.scheduled_job_time import calculate_next_run
-from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

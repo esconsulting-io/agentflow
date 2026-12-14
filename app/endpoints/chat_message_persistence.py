@@ -13,6 +13,7 @@ from app.endpoints.shared import (
     conflict_error,
     logger,
 )
+from framework.context.turn_input import build_turn_input_artifact
 from framework.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
@@ -30,7 +31,6 @@ from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging import runtime_events
 from framework.observability.metrics import safe_increment
-from framework.prompts.context_aggregation import build_turn_input_artifact
 from framework.prompts.runtime_blocks import (
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,

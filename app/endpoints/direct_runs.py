@@ -63,6 +63,7 @@ from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
+    effective_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
@@ -74,7 +75,7 @@ from framework.execution_contract import (
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.models.executable import Event, EventType
-from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
+from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
@@ -90,7 +91,8 @@ from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
+from framework.tools.result_serialization import sub_agent_result_for_parent
+from framework.tools.result_storage import tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather

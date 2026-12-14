@@ -4,8 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import ScopeRef
+from framework.utils.principal_ref import PrincipalRef
 
 
 class PreparedClientRequestScope(BaseModel):

@@ -16,18 +16,19 @@ import sqlalchemy as sa
 
 from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
 from framework.batch.background_follow_up import (
-    background_result_extra_metadata,
-    background_result_output_data,
     build_background_completion_follow_up_payload,
     knowledge_base_scope_from_async_job_config,
+)
+from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
+from framework.batch.job_recovery import (
+    STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
+    _classify_stale_async_items,
+    _recovered_background_result,
 )
 from framework.batch.job_store import (
     _ASYNC_RECOVERY_OPERATIONS,
     _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
-    STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
     STALE_RECOVERY_BATCH_SIZE,
-    _classify_stale_async_items,
-    _recovered_background_result,
     _select_stale_async_jobs_in_session,
 )
 from framework.database.connection import get_current_tenant, get_database

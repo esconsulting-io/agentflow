@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.services import tenant_config_service
+from framework.services import tenant_config_service, tenant_config_store
 
 
 class _Result:
@@ -43,9 +43,9 @@ async def test_get_agent_display_name_overrides_ignores_malformed_entries(monkey
             )
         )
 
-    monkeypatch.setattr(tenant_config_service, "get_database", fake_get_database)
+    monkeypatch.setattr(tenant_config_store, "get_database", fake_get_database)
 
-    assert await tenant_config_service.get_agent_display_name_overrides() == {"MainAgent": "Acme Copilot"}
+    assert await tenant_config_store.get_agent_display_name_overrides() == {"MainAgent": "Acme Copilot"}
 
 
 @pytest.mark.parametrize("agent_name", ["", " MainAgent", "MainAgent ", None])

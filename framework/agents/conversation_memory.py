@@ -11,54 +11,61 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import copy
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import hashlib
 import json
 import re
 import threading
-from typing import Any, Literal
+from typing import Any
 from weakref import WeakValueDictionary
 
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
+from framework.agents import checkpoint_source
+from framework.agents.memory_checkpoint import (
+    MemoryCheckpoint,
+    MemoryCheckpointFingerprint,
+    NativeCompactionProvenance,
+    NativeCompactionRecord,
+    SummarizedImage,
+    SummaryReference,
+    SummaryRequest,
+    compaction_request_digest,
+    conversation_summary_message,
+)
+from framework.agents.message_tokens import (
+    _count_message_tokens,
+    _encrypted_reasoning_billed_tokens,
+    _message_for_token_count,
+)
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
+from framework.context.prompt_text import sanitize_assistant_artifacts
+from framework.context.system_context import escape_context_body, is_system_event_message
 from framework.database.connection import tenant_session_scope
 from framework.execution.root_turn_authority import current_root_turn
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.message_seq import message_seq, strip_seq_keys
 from framework.llm.model_registry import get_model_spec
-from framework.llm.providers.reasoning import message_for_local_token_count
 from framework.llm.reasoning import (
     ReasoningReplayScope,
     background_reasoning_for_model,
-    native_compaction_replays_to,
-    reasoning_artifacts_replay_to,
 )
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
+from framework.models.system_events import SystemEventKind
 from framework.observability.usage_context import LLMUsageContext
 from framework.outbox_contract import WriterIntentTarget
-from framework.prompts.system_context import conversation_summary_event, escape_context_body, named_context_block
-from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.services import response_write_fences
 from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.conversation_service import ConversationService
-from framework.services.system_events import SystemEventKind, write_system_event
+from framework.services.system_events import write_system_event
 from framework.tools.result_bounding import fit_tool_messages_to_model
 from framework.vision.attachment_images import (
-    IMAGE_TOKEN_ESTIMATE,
     content_image_refs,
-    count_attachment_images,
     image_placeholder_text,
-    render_summarized_images,
-    without_attachment_images,
 )
 
 logger = get_logger()
@@ -150,117 +157,6 @@ class OutboundContextBudgetExceeded(_ContextPolicyError):
                 "Shorten the conversation or use a model with a larger context window."
             ),
         )
-
-
-_REASONING_MESSAGE_KEYS = (
-    "thinking_blocks",
-    "reasoning_items",
-    "reasoning_details",
-    "reasoning_content",
-    REASONING_PROVENANCE_KEY,
-)
-
-
-def _replayed_artifact_kind(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> str:
-    """The reasoning artifact kind ``message`` replays in a request with ``replay_scope``.
-
-    The dispatch fence's own predicate decides it, so an artifact the fence withholds (another model, provider
-    account or, for a prefix-bound model, tool set) is priced at nothing. Without a scope nothing replays.
-    """
-    if replay_scope is None or not reasoning_artifacts_replay_to(
-        message,
-        target_model=replay_scope.model,
-        provider_account=replay_scope.provider_account,
-        tools_digest=replay_scope.tools_digest,
-    ):
-        return "none"
-    spec = get_model_spec(replay_scope.model)
-    return spec.reasoning_artifact if spec is not None else "none"
-
-
-def _replayed_native_compaction(
-    message: dict[str, Any], replay_scope: ReasoningReplayScope | None
-) -> dict[str, Any] | None:
-    """The compaction record ``message`` sends in place of its text, by the dispatch fence's own predicate."""
-    if replay_scope is None or not native_compaction_replays_to(
-        message, target_model=replay_scope.model, provider_account=replay_scope.provider_account
-    ):
-        return None
-    return message[NATIVE_COMPACTION_KEY]
-
-
-def _message_for_token_count(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> dict[str, Any]:
-    """Fence persisted replay before using the provider-owned count projection.
-
-    Encrypted Responses items use their billed token count separately; their
-    ciphertext must not also enter the local text estimate.
-    """
-    message = render_child_notice_message(message)
-    if NATIVE_COMPACTION_KEY in message:
-        record = _replayed_native_compaction(message, replay_scope)
-        if record is None:
-            return {key: value for key, value in message.items() if key != NATIVE_COMPACTION_KEY}
-        # Every item dispatch sends is counted: the compaction item at its billed size
-        # (``_encrypted_reasoning_billed_tokens``), every other kept item as its text, or as JSON when it has none.
-        kept_text: list[str] = []
-        for item in record["items"]:
-            if item.get("role") in ("system", "developer") or item.get("type") == "compaction":
-                continue
-            texts = [
-                part["text"]
-                for part in item.get("content") or []
-                if isinstance(part, dict) and isinstance(part.get("text"), str)
-            ]
-            kept_text.append("\n\n".join(texts) if texts else json.dumps(item, sort_keys=True))
-        return {"role": message["role"], "content": "\n\n".join(kept_text)}
-    kind = _replayed_artifact_kind(message, replay_scope)
-    counted = {key: value for key, value in message.items() if key not in _REASONING_MESSAGE_KEYS}
-    if kind == "signed_block" and "thinking_blocks" in message:
-        counted["thinking_blocks"] = message["thinking_blocks"]
-    elif kind == "plaintext" and "reasoning_content" in message:
-        counted["reasoning_content"] = message["reasoning_content"]
-    return message_for_local_token_count(counted, replay_scope.model) if replay_scope is not None else counted
-
-
-def _encrypted_reasoning_billed_tokens(message: dict[str, Any], replay_scope: ReasoningReplayScope | None) -> int:
-    """Billed size of the encrypted reasoning a message replays to ``model``.
-
-    A replayed encrypted item is billed at the reasoning tokens that produced
-    it, which is far below its ciphertext length.
-    """
-    record = _replayed_native_compaction(message, replay_scope)
-    if record is not None:
-        return record["billed_tokens"]
-    if _replayed_artifact_kind(message, replay_scope) != "encrypted_item" or not message.get("reasoning_items"):
-        return 0
-    tokens = message["reasoning_items"].get("reasoning_tokens")
-    if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
-        raise ValueError(f"Encrypted reasoning has an invalid reasoning_tokens value: {tokens!r}")
-    return tokens
-
-
-def _count_message_tokens(
-    messages: list[dict[str, Any]], model: str, replay_scope: ReasoningReplayScope | None = None
-) -> int:
-    """Estimate token count for ``messages`` using LiteLLM's token counter.
-
-    ``replay_scope`` is the request the messages are sent in; its reasoning artifacts are priced only when the
-    dispatch fence would send them. Messages measured outside a request carry no replayed reasoning.
-
-    Synchronous tiktoken encoding. Callers on the event loop must offload this
-    via ``asyncio.to_thread`` — see ``count_message_tokens``.
-    """
-    # An image reference has no pixels until dispatch; charge each one a fixed provider-independent upper bound.
-    return (
-        count_local_tokens(
-            model=model,
-            messages=[
-                without_attachment_images(_message_for_token_count(message, replay_scope)) for message in messages
-            ],
-        )
-        + IMAGE_TOKEN_ESTIMATE * count_attachment_images(messages)
-        + sum(_encrypted_reasoning_billed_tokens(message, replay_scope) for message in messages)
-    )
 
 
 async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -363,86 +259,6 @@ def _per_message_token_counts(
     return counts
 
 
-class MemoryCheckpointFingerprint(BaseModel):
-    """Policy identity for a persisted local summary checkpoint.
-
-    Only inputs that can actually differ between two checkpoints belong here:
-    the model that wrote the summary, the prompt that shaped it, and the
-    retention policy that decided what it covers. A field with one possible
-    value can never make two fingerprints differ, so it cannot invalidate
-    anything — it only makes the identity look richer than it is.
-    """
-
-    summary_model: str
-    prompt_version: str
-    retention_policy: str
-
-
-class SummarizedImage(BaseModel):
-    """An uploaded image whose turn a checkpoint summarized; the model can reload it with view_file."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    file_id: str
-    filename: str
-
-
-class SummaryReference(BaseModel):
-    """A re-fetchable id from summarized turns, collected by code so it survives exactly."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str
-    kind: Literal["tool_call", "artifact", "cached_result", "attachment"]
-    label: str
-
-
-class NativeCompactionProvenance(BaseModel):
-    """The model, provider account and tool-set digest a provider compaction was produced under."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    model: str
-    account: str | None
-    tools_digest: str
-
-
-class NativeCompactionRecord(BaseModel):
-    """The provider's own compaction of a checkpoint's covered messages.
-
-    ``items`` are the provider's output items verbatim; ``billed_tokens`` is the
-    output the compact call billed, which is what replaying the items costs.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    provenance: NativeCompactionProvenance
-    items: list[dict[str, Any]] = Field(min_length=1)
-    billed_tokens: int = Field(ge=0)
-
-
-class MemoryCheckpoint(BaseModel):
-    """Persisted checkpoint for incremental conversation summarization.
-
-    ``summary_text`` is the model-written handoff for every message up to
-    ``covered_until_seq``. ``recent_user_messages`` and ``references`` are
-    collected by code from the same messages and rendered beside it verbatim.
-    Checkpoints written before those fields existed load with them empty.
-    """
-
-    summary_text: str = ""
-    covered_until_seq: int = 0
-    summarized_images: list[SummarizedImage] = Field(default_factory=list)
-    references: list[SummaryReference] = Field(default_factory=list)
-    recent_user_messages: list[str] = Field(default_factory=list)
-    # The provider's own compaction of the covered messages, when the model offers
-    # it (``ModelSpec.native_compaction``). The same model and provider account
-    # receive its items in place of ``summary_text``.
-    native_compaction: NativeCompactionRecord | None = None
-    fingerprint: MemoryCheckpointFingerprint | None = None
-    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-
-
 # Bump when the summarization prompt changes in a way that makes existing
 # summaries no longer represent what the current prompt would produce — which
 # includes a change to the persisted checkpoint shape, since that is what a
@@ -455,57 +271,6 @@ MAX_SUMMARY_REFERENCES = 200
 
 _ARTIFACT_OR_CACHE_ID_RE = re.compile(r"\b(?:art|cr)_[0-9a-f]{12}\b")
 _ATTACHMENT_REF_RE = re.compile(r'<attached_document\b(?=[^>]*\bid="(?P<id>[^"]+)")(?=[^>]*\bfile="(?P<file>[^"]+)")')
-_REFERENCE_KIND_HINTS = {
-    "tool_call": "re-fetch its result with get_cached_result(cache_id=<id>)",
-    "artifact": "read it with read_artifact",
-    "cached_result": "re-fetch it with get_cached_result(cache_id=<id>)",
-    "attachment": "read it with read_attachment",
-}
-
-
-def conversation_summary_message(checkpoint: MemoryCheckpoint) -> dict[str, Any]:
-    """The user-role message that stands for every message a checkpoint covers.
-
-    It holds the model-written handoff, then the code-collected references and
-    images, then the recent user messages verbatim. The current turn follows it
-    directly, so no earlier assistant turn or reasoning precedes the new request.
-    """
-    content = conversation_summary_event(checkpoint.summary_text)
-    if checkpoint.references:
-        lines = [
-            f"- {reference.id} ({reference.label}): {_REFERENCE_KIND_HINTS[reference.kind]}"
-            for reference in checkpoint.references
-        ]
-        content += "\n\n" + named_context_block(
-            "summary_references",
-            "Ids from the summarized turns, copied exactly:\n" + "\n".join(lines),
-        )
-    if checkpoint.summarized_images:
-        content += "\n\n" + named_context_block(
-            "summarized_images",
-            render_summarized_images([image.model_dump() for image in checkpoint.summarized_images]),
-        )
-    if checkpoint.recent_user_messages:
-        content += "\n\n" + named_context_block(
-            "recent_user_messages",
-            "The user's most recent earlier messages, verbatim and oldest first:\n\n"
-            + "\n\n".join(named_context_block("user_message", message) for message in checkpoint.recent_user_messages),
-        )
-    message: dict[str, Any] = {"role": MessageRole.USER, "content": content}
-    if checkpoint.native_compaction is not None:
-        message[NATIVE_COMPACTION_KEY] = checkpoint.native_compaction.model_dump(mode="json")
-    return message
-
-
-def compaction_request_digest(messages: list[dict[str, Any]]) -> str:
-    """Digest of the history a provider compaction request carried, in the root checkpoint's source serialization.
-
-    Recorded when the request is sent and recomputed by the source-verified checkpoint commit from the history it
-    rebuilds; a different digest means the compacted history is not the stored one.
-    """
-    from framework.agents.checkpoint_source import checkpoint_source_json
-
-    return hashlib.sha256(checkpoint_source_json(strip_seq_keys(messages)).encode("utf-8")).hexdigest()
 
 
 def summarized_images_after(
@@ -585,24 +350,6 @@ def checkpoint_extends_incrementally(checkpoint: MemoryCheckpoint, *, keep_messa
     return fingerprint is not None and fingerprint == build_memory_checkpoint_fingerprint(
         keep_messages=keep_messages, summary_model=summary_model
     )
-
-
-@dataclass(frozen=True)
-class SummaryRequest:
-    """The model call that writes a handoff.
-
-    It is the conversation's own request shape: the model that receives the
-    compacted history, its stored system messages and its tool schemas (offered
-    with ``tool_choice="none"``), so the summary request shares the
-    conversation's cached prefix. ``prefix_tokens`` is the measured size of the
-    system messages plus tool schemas; it is withheld from every summary
-    prompt's budget.
-    """
-
-    model: str
-    system_messages: list[dict[str, Any]] = field(default_factory=list)
-    tools: list[dict[str, Any]] | None = None
-    prefix_tokens: int = 0
 
 
 class ConversationMemoryManager:
@@ -1061,9 +808,8 @@ class ConversationMemoryManager:
                 parent_call_id=trace_parent_call_id,
             ):
                 if root_source is not None:
-                    from framework.agents.checkpoint_source import compare_and_set_root_memory_checkpoint_source
-
-                    outcome = await compare_and_set_root_memory_checkpoint_source(
+                    outcome = await checkpoint_source.compare_and_set_root_memory_checkpoint_source(
+                        manager_type=ConversationMemoryManager,
                         conversation_id=conversation_id,
                         checkpoint=checkpoint.model_dump(),
                         expected_checkpoint=existing_checkpoint.model_dump() if existing_checkpoint else None,
@@ -1138,7 +884,7 @@ class ConversationMemoryManager:
         """
         for index in range(len(body_msgs) - 1, -1, -1):
             message = body_msgs[index]
-            if normalize_role(message.get("role")) == "user" and not cls._is_system_event_message(message):
+            if normalize_role(message.get("role")) == "user" and not is_system_event_message(message):
                 return index
         return -1
 
@@ -1161,7 +907,7 @@ class ConversationMemoryManager:
             # rows but are not the user's words; they compact like any history.
             if (
                 normalize_role(message.get("role")) != "user"
-                or self._is_system_event_message(message)
+                or is_system_event_message(message)
                 or CHILD_NOTICE_RESULT_KEY in message
                 or message.get(INJECTED_CONTINUATION_KEY)
             ):
@@ -1588,23 +1334,12 @@ class ConversationMemoryManager:
                 index == 0
                 and first_system is None
                 and not ConversationMemoryManager._is_conversation_summary_message(message)
-                and (
-                    message.get("role") in (MessageRole.SYSTEM, "system")
-                    or ConversationMemoryManager._is_system_event_message(message)
-                )
+                and (message.get("role") in (MessageRole.SYSTEM, "system") or is_system_event_message(message))
             ):
                 first_system = message
             else:
                 body.append(message)
         return first_system, body
-
-    @staticmethod
-    def _is_system_event_message(message: dict[str, Any]) -> bool:
-        # Durable system-event parts replay as user-role messages for provider
-        # compatibility, but they must not count as actual user turns for
-        # pruning or summarization.
-        content = message.get("content")
-        return isinstance(content, str) and "<system_events>" in content and "</system_events>" in content
 
     @staticmethod
     def _is_conversation_summary_message(message: dict[str, Any]) -> bool:

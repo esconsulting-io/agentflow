@@ -19,23 +19,25 @@ from sqlalchemy import text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history, format_tool_response_content, rebuild
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.integrations import custom_api_runtime
+from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import build_custom_api_operation_configuration
-from framework.integrations.custom_api_service import CustomApiRuntimeDefinition, get_custom_api_integration_service
 from framework.integrations.failure_ledger import record_integration_failure
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.mcp import client as mcp_client
 from framework.mcp.service import McpService
 from framework.models.executable import EventType, ExecutionContext
+from framework.models.tool_data import ToolData
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.services.response_write_fences import bind_response_root
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
@@ -127,9 +129,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
                 auth_header_name=None,
                 is_active=True,
             )
-            monkeypatch.setattr(
-                get_custom_api_integration_service(), "get_runtime_definition", AsyncMock(return_value=definition)
-            )
+            monkeypatch.setattr(get_custom_api_catalog(), "get_runtime_definition", AsyncMock(return_value=definition))
             monkeypatch.setattr(custom_api_runtime, "assert_url_fetch_allowed", AsyncMock())
             config = build_custom_api_operation_configuration(
                 integration_id=integration_id,
@@ -168,7 +168,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
 
         from framework.mcp.server_assignment import assign_integration_to_agent
         from framework.tools.discovery import import_tool_modules
-        from framework.tools.registry import TenantToolState
+        from framework.tools.tenant_registry import TenantToolState
         from tools.mcp.resource_tools import read_mcp_resource
 
         uri = "resource://fixture/document"

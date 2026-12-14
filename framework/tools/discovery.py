@@ -67,7 +67,7 @@ def _load_tool_registration_hooks() -> None:
     # Import for registration side effects: cached-result descriptions are
     # attached before code tools register during discovery. Enabled connection
     # providers then register their manifests and tools.
-    from framework.tools import (  # noqa: F401, PLC0415  # LAYER-1: register summarizers only during tool discovery
+    from framework.tools import (  # noqa: F401, PLC0415  # LAYER-1[registration]: install result summarizers only during tool discovery, before registering code tools
         result_summarizers as _result_summarizers,
     )
 

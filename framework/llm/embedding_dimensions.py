@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from types import MappingProxyType
 
+from framework.llm.platform_models import platform_models
+
 # Width of ``kb_documents.embedding`` and ``memories.content_embedding``. A model that accepts a ``dimensions``
 # request parameter is asked for exactly this width; a narrower native vector is zero-extended to it, which leaves
 # cosine distance unchanged.
@@ -90,12 +92,9 @@ class EmbeddingDimensionError(RuntimeError):
 
 
 def embedding_model_capabilities(model: str) -> EmbeddingCapabilities | None:
-    from framework.extensions.contributions import (  # noqa: PLC0415  # LAYER-1: cycle via framework.extensions.contributions
-        extension_contribution_registry,
-    )
 
     # Registration validates route/provider ownership. Extensions declare only their exact contributed identity.
-    specification = extension_contribution_registry.platform_model_spec(model)
+    specification = platform_models.platform_model_spec(model)
     if specification is not None and specification.embedding is not None:
         return specification.embedding
     # Preserve the historical case-insensitive lookup for known Core routes, without suffix/name inference.

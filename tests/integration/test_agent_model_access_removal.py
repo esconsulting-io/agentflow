@@ -22,7 +22,7 @@ from framework.services import tenant_llm_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
-from framework.tools.registry import TenantToolState
+from framework.tools.tenant_registry import TenantToolState
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

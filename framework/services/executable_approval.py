@@ -17,6 +17,7 @@ from typing import Any
 
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
+from framework.batch import job_claim
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     approval_can_reach_approver,
@@ -48,6 +49,7 @@ from framework.models.approval_models import (
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import exception_log_data, redact_text, redact_value
+from framework.services.approval_dispatch_waits import prepare_dispatch_approval
 from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
@@ -327,9 +329,8 @@ def _snapshot_approval_server_evidence(
 
 
 def _durable_approval_required() -> bool:
-    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
-    claim = current_job_claim()
+    claim = job_claim.current_job_claim()
     return (
         settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED and claim is None and current_root_turn() is not None
     ) or (
@@ -354,9 +355,6 @@ async def _register_approval_request(
     event_call_id: str,
 ) -> tuple[DurableDispatchApproval | None, ApprovalRequest, asyncio.Future[ApprovalResponse]]:
     """Persist a durable dispatch wait or register an in-process one; returns (durable, request, future)."""
-    from framework.services.approval_dispatch_waits import (  # noqa: PLC0415  # LAYER-1: cycle via approval_dispatch_waits
-        prepare_dispatch_approval,
-    )
 
     durable_required = _durable_approval_required()
 

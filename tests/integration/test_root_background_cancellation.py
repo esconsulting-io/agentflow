@@ -26,7 +26,7 @@ from app.endpoints.cancellation import (
 )
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework import cancellation
-from framework.batch import job_store
+from framework.batch import job_cancellation, job_identity, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import get_auth_principal
@@ -39,11 +39,12 @@ from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.services import agent_message_service, retained_run_cancellation
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.redis_pool import get_shared_redis
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -83,7 +84,7 @@ async def background_child(
     by today's follow-up consumer; Stop-only legacy rows retain their original metadata.
     """
     call_id = f"stop_child_{uuid.uuid4().hex}"
-    job_id = job_store.sub_agent_async_job_id(state.cid, call_id)
+    job_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
     metadata = job_store.JobMetadata(
         operation="sub_agent_async",
         config={
@@ -314,7 +315,7 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
     }
 
     # A completion that reaches the root after Stop is cancelled, never delivered.
-    await job_store.mark_cancelled(delivery_job)
+    await job_cancellation.mark_cancelled(delivery_job)
     async with get_async_session() as session:
         await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": delivery_job})
         await session.commit()
@@ -341,7 +342,7 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
     state = completion_intent
     run_id = await root_run(state, status="completed")
     _, old_job = await background_child(state, status="queued")
-    assert await job_store.mark_cancelled(old_job)
+    assert await job_cancellation.mark_cancelled(old_job)
     await drain_background_tasks(timeout=10)
     redis = await get_shared_redis()
     prior_cancel_marker = await redis.get(cancellation._cancel_key(old_job))
@@ -364,7 +365,7 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     run_id = await root_run(state, status="completed")
     _, old_job = await background_child(state, status="queued")
     _, pending_job = await background_child(state, status="queued")
-    assert await job_store.mark_cancelled(old_job)
+    assert await job_cancellation.mark_cancelled(old_job)
     await drain_background_tasks(timeout=10)
     redis = await get_shared_redis()
     old_marker = await redis.get(cancellation._cancel_key(old_job))
@@ -391,8 +392,8 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     assert first_receipt["status"] == "UNKNOWN" and first_receipt["reason_code"] == "DELIVERY_UNAVAILABLE"
     [first_stop] = dispatches
     assert first_receipt["stop_job_id"] == first_stop
-    assert await job_store.mark_cancelled(first_stop)
-    assert await job_store.mark_cancelled(pending_job)
+    assert await job_cancellation.mark_cancelled(first_stop)
+    assert await job_cancellation.mark_cancelled(pending_job)
     await drain_background_tasks(timeout=10)
     pending_marker = await redis.get(cancellation._cancel_key(pending_job))
     assert pending_marker is None

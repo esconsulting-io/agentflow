@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-import framework.agents.conversation_memory as conv_memory
+from framework.agents import conversation_memory, message_tokens
 from framework.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
 from framework.llm.message_seq import SEQ_KEY
 
@@ -43,12 +43,13 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(mon
     manager._token_count_memo = memo
     manager._token_memo_lock = memo_lock
     monkeypatch.setattr(
-        conv_memory,
+        conversation_memory,
         "count_local_tokens",
         lambda *, model, messages=None, text=None, tools=None: (  # noqa: ARG005
             _count_provider_payload(messages or [], model) + (len(str(tools)) if tools else 0)
         ),
     )
+    monkeypatch.setattr(message_tokens, "count_local_tokens", conversation_memory.count_local_tokens)
 
     first_total = await manager.count_outbound_context_tokens(
         first_messages,
@@ -118,12 +119,13 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
     for its message, and the memo stays within its bound.
     """
     monkeypatch.setattr(
-        conv_memory,
+        conversation_memory,
         "count_local_tokens",
         lambda *, model, messages=None, text=None, tools=None: sum(  # noqa: ARG005
             len(message.get("content") or "") for message in messages or []
         ),
     )
+    monkeypatch.setattr(message_tokens, "count_local_tokens", conversation_memory.count_local_tokens)
     # Stable persisted seq values exercise both the hit and eviction paths.
     base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1)), SEQ_KEY: i + 1} for i in range(40)]
     expected_counts = [len(m["content"]) for m in base_messages]

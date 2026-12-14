@@ -61,7 +61,7 @@ async def _render_in_task(
     ``scope`` value that reached ``list_<r>s`` — empty-state signal is
     swallowed here so the gather doesn't tear down sibling tasks.
     """
-    from framework.prompts.block_registry import PromptBlockEmpty
+    from framework.prompts.errors import PromptBlockEmpty
 
     set_tenant_context("tenant-test")
     set_agent_id(agent_id)
@@ -133,8 +133,8 @@ class TestAvailableSkillsConcurrency:
         assert sorted(map(tuple, observed_scopes)) == sorted([("task-a-skill",), ("task-b-1", "task-b-2")])
 
     async def test_unbound_agent_id_short_circuits(self, _bind_tenant):
-        from framework.prompts.block_registry import PromptBlockEmpty
         from framework.prompts.builtins.dynamic.available_skills import PROMPT as block_module
+        from framework.prompts.errors import PromptBlockEmpty
 
         bind_runtime_artifact_types_fixture(frozenset())
         # No set_agent_id() — block must signal empty without touching the DB.

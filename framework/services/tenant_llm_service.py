@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import cache
 import json
 import time
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import Any, Literal, cast
 import uuid
 
 import sqlalchemy as sa
@@ -50,7 +50,9 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.knowledge.index_state import mark_active_knowledge_bases_need_reindex
 from framework.llm.council_models import validate_council_models
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -79,6 +81,14 @@ from framework.llm.model_registry import (
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.provider_model_access import (
+    ProviderCredentialMode,
+    ProviderModelAccess,
+    is_provider_model_access_probe_supported,
+    probe_provider_model_access,
+    provider_entitlement_reason,
+    remember_target_model_access,
+)
 from framework.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -113,9 +123,10 @@ from framework.llm.tenant_default_models import (
     TenantProviderConfigurationSnapshot,
     set_credentialed_default,
 )
-from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig
+from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig, ResolvedLiteLLMCredentials
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
 from framework.observability.metrics import safe_increment
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.secrets_manager import (
@@ -125,11 +136,6 @@ from framework.services.secrets_manager import (
 from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
-
-if TYPE_CHECKING:
-    # provider_model_access imports this module for credential resolution, so
-    # the dependency only runs one way at import time.
-    from framework.llm.provider_model_access import ProviderModelAccess
 
 logger = get_logger()
 
@@ -203,7 +209,6 @@ __all__ = [
     "BedrockDiscoveredModel",
     "ModelAccessAvailability",
     "ModelPricingMode",
-    "ResolvedLiteLLMCredentials",
     "ResolvedModelPricing",
     "ResolvedTenantModel",
     "SUPPORTED_EMBEDDING_MODEL_IDS",
@@ -216,7 +221,6 @@ __all__ = [
     "get_tenant_llm_service",
     "is_supported_provider_id",
     "openrouter_litellm_params",
-    "provider_entitlement_reason",
     "resolve_model_access_availability",
     "resolve_chat_model_from_policy",
     "resolved_agent_llm_config",
@@ -281,15 +285,6 @@ class ResolvedTenantModel:
 
 
 @dataclass(frozen=True)
-class ResolvedLiteLLMCredentials:
-    params: dict[str, Any] = field(default_factory=dict)
-    billing_scope_id: str | None = None
-    credential_version_id: str | None = None
-    billing_scope_kind: Literal["platform", "byo"] | None = None
-    pricing_authorization: ProviderPricingAuthorization | None = None
-
-
-@dataclass(frozen=True)
 class ResolvedModelPricing:
     priceable: bool
     # Why an unpriceable model cannot be dispatched; set whenever ``priceable``
@@ -305,16 +300,6 @@ class ResolvedModelPricing:
 ModelPricingMode = Literal["provider_receipt", "rate_card", "unavailable"]
 _UNVERIFIED_TOOL_SUPPORT_REASON = "AgentFlow has not verified tool-calling support for this provider model."
 _UNVERIFIED_PROVIDER_ACCESS_REASON = "Provider access could not be verified for this model."
-
-
-def provider_entitlement_reason(model_id: str) -> str:
-    """Name the credential the provider says does not carry this model."""
-    provider = get_model_provider(model_id, default="unknown") or "unknown"
-    return (
-        f"Provider credentials for '{provider}' do not include '{model_id.split('/', 1)[-1]}'. "
-        f"Grant the model to the {provider} project this tenant's credential belongs to, "
-        "or choose a model that credential can reach."
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,19 +332,18 @@ def resolve_model_access_availability(
         return ModelAccessAvailability(
             False, provider_access.reason or provider_entitlement_reason(model_id), "unavailable"
         )
-    if require_provider_access:
-        from framework.llm.provider_model_access import is_provider_model_access_probe_supported
-
-        if is_provider_model_access_probe_supported(model_id) and (
-            provider_access is None or provider_access.accessible is not True
-        ):
-            return ModelAccessAvailability(
-                False,
-                provider_access.reason
-                if provider_access is not None and provider_access.reason
-                else _UNVERIFIED_PROVIDER_ACCESS_REASON,
-                "unavailable",
-            )
+    if (
+        require_provider_access
+        and is_provider_model_access_probe_supported(model_id)
+        and (provider_access is None or provider_access.accessible is not True)
+    ):
+        return ModelAccessAvailability(
+            False,
+            provider_access.reason
+            if provider_access is not None and provider_access.reason
+            else _UNVERIFIED_PROVIDER_ACCESS_REASON,
+            "unavailable",
+        )
     # Enabling, listing and dispatching a model must agree: a model dispatch
     # would refuse for want of a price is not available to select.
     pricing = resolve_model_pricing(model_id)
@@ -1424,7 +1408,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
         enabled_model_ids = self._validate_enabled_embedding_model_ids(enabled_embedding_models)
         async with self._tenant_scope(tenant_id, session, write=True, invalidate=True) as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
-            from framework.llm.provider_model_access import ProviderModelAccess, resolve_provider_model_access
 
             model_id = enabled_model_ids[0]
             if get_model_provider(model_id) == BEDROCK_PROVIDER_ID:
@@ -1450,9 +1433,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
                 )
 
             if frozenset(enabled_model_ids) != policy_state.enabled_embedding_models:
-                from framework.knowledge.index_state import mark_active_knowledge_bases_need_reindex
-                from framework.memory.reembed_job import enqueue_memory_reembed_in_session
-
                 await mark_active_knowledge_bases_need_reindex(session)
                 await enqueue_memory_reembed_in_session(session, tenant_id=tenant_id)
 
@@ -1916,7 +1896,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
         cache only, so dispatch performs no new provider or database I/O and
         proceeds when no cached verdict exists.
         """
-        from framework.llm.provider_model_access import resolve_provider_model_access
 
         access = await resolve_provider_model_access(
             tenant_id=tenant_id,
@@ -1954,7 +1933,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
             if not tenant_id:
                 raise TenantModelPolicyError("A model request needs an explicit model when no tenant is active.")
             policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
-            from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
             policy = merge_runtime_effective_model_policy(policy, principal)
             return policy, chat_model_waterfall(
@@ -1970,8 +1948,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
         requested = model
         required = (require_vision, require_tools, require_json_object, require_json_schema)
         if not tenant_id:
-            from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-
             policy = merge_runtime_effective_model_policy(
                 TenantModelPolicy("platform", frozenset(), frozenset()),
                 principal,
@@ -1997,8 +1973,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
                 f"Unsupported model '{requested}' for tenant '{tenant_id}'. "
                 "Choose a supported provider-qualified model id."
             )
-
-        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
         policy = merge_runtime_effective_model_policy(policy, principal)
 
@@ -2080,7 +2054,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
         if principal is None:
             principal = get_auth_principal()
         policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
-        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
         policy = merge_runtime_effective_model_policy(policy, principal)
         if self.helper_model_for_policy(policy, helper_models, helper) is None:
@@ -2303,8 +2276,6 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
         accessible_ids = bedrock_discovered_model_id_set(list(evidence.models))
         credential_version_id = resolved.credential_version_id
         if isinstance(credential_version_id, str) and credential_version_id.strip():
-            from framework.llm.provider_model_access import remember_target_model_access
-
             remember_target_model_access(
                 tenant_id=tenant_id,
                 provider=BEDROCK_PROVIDER_ID,
@@ -3128,6 +3099,27 @@ async def resolve_tenant_litellm_credentials(
         tenant_id,
         model,
         credential_mode=credential_mode,
+        provider_snapshot=provider_snapshot,
+    )
+
+
+async def resolve_provider_model_access(
+    *,
+    tenant_id: str,
+    model_ids: list[str],
+    credential_mode: ProviderCredentialMode = "active",
+    cached_only: bool = False,
+    deadline_s: float | None = None,
+    provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
+) -> dict[str, ProviderModelAccess]:
+    """Probe provider access using the same tenant credential resolution as dispatch."""
+    return await probe_provider_model_access(
+        resolve_credentials=resolve_tenant_litellm_credentials,
+        tenant_id=tenant_id,
+        model_ids=model_ids,
+        credential_mode=credential_mode,
+        cached_only=cached_only,
+        deadline_s=deadline_s,
         provider_snapshot=provider_snapshot,
     )
 

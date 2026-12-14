@@ -21,8 +21,9 @@ from framework.models.approval_models import (
     ApprovalStatus,
 )
 from framework.models.executable import Event, EventMetadata, EventType
+from framework.models.tool_data import ToolData
 from framework.services.approval_manager import get_approval_manager
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.services.tool_service import tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

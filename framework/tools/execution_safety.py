@@ -43,6 +43,7 @@ from framework.exceptions import ToolError
 from framework.execution_contract import ToolOperation
 from framework.integrations.manifests import get_connection_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
@@ -330,7 +331,6 @@ def directory_values(result: Any, path: str) -> list[str]:
 def _first_party_tool(tool_name: str | None) -> Any:
     """The registered first-party tool that produced a result, or ``None`` for an external runtime (MCP, custom API,
     toolkit) or an untraceable call."""
-    from framework.tools.registry import tool_registry  # noqa: PLC0415  # LAYER-1: cycle via framework.tools.registry
 
     if tool_name is None:
         return None

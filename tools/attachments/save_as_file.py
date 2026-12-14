@@ -24,6 +24,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
+from framework.tools.builtins.cached_result import cached_tool_result_for_export
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"
@@ -152,8 +153,6 @@ async def _build_from_cache(
             f"Format '{fmt}' is not valid for cached query results. Legal formats: {legal}.",
             tool_name=_TOOL_NAME,
         )
-
-    from framework.tools.builtins.cached_result import cached_tool_result_for_export
 
     if runtime.conversation.conversation_id != conversation_id:
         raise ToolError("Cached result export requires the current conversation.", tool_name=_TOOL_NAME)

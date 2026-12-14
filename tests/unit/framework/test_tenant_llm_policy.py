@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     ModelSpec,
@@ -29,6 +29,7 @@ from framework.services.tenant_llm_service import (
     openrouter_litellm_params,
 )
 from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"
@@ -1187,7 +1188,7 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     from framework.llm.provider_model_access import ProviderModelAccess
 
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.resolve_provider_model_access",
+        "framework.services.tenant_llm_service.resolve_provider_model_access",
         AsyncMock(return_value={model: ProviderModelAccess(accessible=accessible)}),
     )
     service = TenantLLMService()
@@ -1234,7 +1235,7 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
     enqueue_reembed = AsyncMock(return_value="memory_reembed_job")
-    monkeypatch.setattr("framework.memory.reembed_job.enqueue_memory_reembed_in_session", enqueue_reembed)
+    monkeypatch.setattr("framework.services.tenant_llm_service.enqueue_memory_reembed_in_session", enqueue_reembed)
 
     if accessible is not True:
         with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):

@@ -9,7 +9,7 @@ import pytest
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
-from framework.batch.job_store import async_job_id
+from framework.batch.job_identity import async_job_id
 from framework.context.tool_context import clear_context
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, ExecutionType, build_execution_part_id
 from framework.models.enums import MessageRole

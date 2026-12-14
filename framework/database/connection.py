@@ -5,6 +5,8 @@ This module provides a centralized way to get database instances and manage
 tenant-scoped PostgreSQL connections. Database is required for all operations.
 """
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 import contextlib
@@ -12,6 +14,7 @@ from contextvars import Token
 from typing import cast
 
 import asyncpg
+from sqlalchemy import text
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,9 +24,9 @@ from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, 
 from config.env_types import env_bool
 from config.settings import settings
 from framework.context.tool_context import get_auth_principal, get_tenant_id
+import framework.database as database
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
-from framework.database.postgresql import PostgreSQLDatabase, probe_database
 from framework.database.schema_readiness import (
     database_migrations_current,
     fleet_migrations_current,
@@ -35,7 +38,7 @@ from framework.extensions.migrations import ExtensionMigrationError, build_migra
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.tenant_scope import CURRENT_TENANT
-from framework.utils.db_session import require_open_transaction
+from framework.utils.db_session import require_open_transaction, session_scope
 from framework.utils.startup_slot import StartupSlot
 
 logger = get_logger()
@@ -182,14 +185,14 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     )
 
 
-def create_database_instance(config: DatabaseConfig) -> PostgreSQLDatabase:
+def create_database_instance(config: DatabaseConfig) -> database.PostgreSQLDatabase:
     """Create the configured PostgreSQL database instance."""
     if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
-    return PostgreSQLDatabase(config)
+    return database.PostgreSQLDatabase(config)
 
 
-def _create_tenant_database(tenant_name: str) -> PostgreSQLDatabase:
+def _create_tenant_database(tenant_name: str) -> database.PostgreSQLDatabase:
     tenant_url = _build_tenant_database_url(tenant_name)
     return create_database_instance(parse_database_url(tenant_url))
 
@@ -240,9 +243,9 @@ class ReadinessDatabase:
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self.instance: PostgreSQLDatabase | None = None
+        self.instance: database.PostgreSQLDatabase | None = None
 
-    async def get(self) -> PostgreSQLDatabase:
+    async def get(self) -> database.PostgreSQLDatabase:
         async with self._lock:
             if self.instance is None:
                 instance = create_database_instance(_parse_healthcheck_database_config())
@@ -268,7 +271,7 @@ class ReadinessDatabase:
 readiness_database = ReadinessDatabase()
 
 
-async def _healthcheck_database() -> PostgreSQLDatabase:
+async def _healthcheck_database() -> database.PostgreSQLDatabase:
     """Return the unscoped readiness database instance."""
     return await readiness_database.get()
 
@@ -341,7 +344,7 @@ def require_current_tenant(message: str, *, error: type[Exception] = RuntimeErro
     return tenant
 
 
-async def get_database() -> PostgreSQLDatabase:
+async def get_database() -> database.PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.
 
@@ -359,7 +362,7 @@ async def get_database() -> PostgreSQLDatabase:
 
     try:
         return cast(
-            PostgreSQLDatabase,
+            database.PostgreSQLDatabase,
             await acquire_with_retry(lambda: _active_tenant_database_registry().get_or_create(tenant_name)),
         )
     except Exception as e:
@@ -497,7 +500,7 @@ async def health_check_database() -> bool:
         return False
 
 
-async def _readiness_database() -> PostgreSQLDatabase:
+async def _readiness_database() -> database.PostgreSQLDatabase:
     try:
         return await get_database()
     except RuntimeError as exc:
@@ -559,3 +562,14 @@ __all__ = [
     "get_current_tenant",
     "get_initialized_tenants",
 ]
+
+
+async def probe_database(database_instance: database.PostgreSQLDatabase) -> bool:
+    """Check if the database is healthy and reachable."""
+    try:
+        async with session_scope(database_instance, None) as session:
+            result = await session.execute(text("SELECT 1"))
+            return result.scalar() == 1
+    except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
+        logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
+        return False

@@ -30,7 +30,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, bootstrapped_agents, root_answers
@@ -160,7 +160,7 @@ async def test_upgrading_a_seeded_main_agent_keeps_create_artifact_through_the_t
         )
         await session.commit()
 
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
 
     async with db.async_session_factory() as session:
         row = (

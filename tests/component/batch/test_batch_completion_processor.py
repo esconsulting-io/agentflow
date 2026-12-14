@@ -8,15 +8,15 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 
 from framework.batch import job_store, processor as processor_module
-from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.budget.context import budget_context_scope, get_current_budget_context
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_auth_principal
-from framework.identity.principal import canonical_principal_id
 from framework.llm.task_executor import OperationConfig
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from framework.utils.principal_ref import canonical_principal_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 _process_batch_job = process_batch_job

@@ -21,6 +21,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -97,7 +98,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     await bootstrap_tenant(db)
     isolate_tool_registry()
     tool_registry.register_tool(tool)
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     assert await AgentCatalogStore(db).assign_tool_to_agent(
         child.id if kind == "queued_child" else agent_id, str(tool.id)
     )

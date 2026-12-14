@@ -50,9 +50,6 @@ from framework.batch.async_job_payloads import (
     _runtime_context_payload,
 )
 from framework.batch.background_follow_up import (
-    BACKGROUND_FOLLOW_UP_OPERATION,
-    background_result_extra_metadata,
-    background_result_output_data,
     build_background_completion_follow_up_payload,
     is_cancelled_background_result,
 )
@@ -62,10 +59,17 @@ from framework.batch.background_job_steps import (
     _enqueue_unfinished_manager_subtree_stop,
     _log_background_finalize_failure,
 )
+from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
 from framework.batch.checkpoint_results import _format_checkpoint_results
-from framework.batch.job_store import (
+from framework.batch.job_cancellation import mark_cancelled
+from framework.batch.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
+from framework.batch.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
+from framework.batch.job_store import (
     PendingJobItem,
     ProviderPollOwnership,
     RetryProcessingOutcome,
@@ -77,10 +81,7 @@ from framework.batch.job_store import (
     fail_provider_batch_poll,
     get_pending_items,
     get_status,
-    job_claim_scope,
-    lock_processing_claim_in_session,
     mark_async_job_terminal_in_session,
-    mark_cancelled,
     mark_completed,
     mark_failed,
     mark_processing,
@@ -126,10 +127,7 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
-from framework.batch.subtree_cancellation import (
-    SUBTREE_CANCELLATION_OPERATION,
-    schedule_subtree_cancellation,
-)
+from framework.batch.subtree_cancellation import schedule_subtree_cancellation
 from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
 from framework.billing import usage_recording
 from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
@@ -160,7 +158,7 @@ from framework.database.migration_models import BatchJob
 from framework.evals.context import job_setup_scope, optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.delegation_events import (
     DelegationParked,
     DelegationResumeUnavailable,
@@ -222,7 +220,13 @@ from framework.services import (
     goal_wake,
 )
 from framework.services.access_control_service import verify_conversation_access
+from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
+from framework.services.background_follow_up_jobs import (
+    BackgroundCompletion,
+    persist_background_completion_receipt_in_session,
+    process_background_follow_up_job,
+)
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
@@ -1569,11 +1573,6 @@ async def _dispatch_internal_async_operation(
             )
         return True
     if operation == "agent_message_wake":
-        from framework.services.agent_message_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.agent_message_service
-            AgentMessageDelivery,
-            process_agent_message_job,
-        )
-
         overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
         request = AgentMessageDelivery.model_validate(
             {
@@ -1868,10 +1867,6 @@ async def process_async_job(
 
     operation = require_trimmed_str(request_payload.get("operation"), "operation")
     if operation == BACKGROUND_FOLLOW_UP_OPERATION:
-        from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
-            process_background_follow_up_job,
-        )
-
         await process_background_follow_up_job(
             job_id=job_id,
             request_payload=request_payload,
@@ -2912,10 +2907,6 @@ async def _persist_root_background_completion_receipt(
     session: Any, *, job_id: str, follow_up_payload: dict[str, Any], terminal_status: str
 ) -> None:
     """Record a root-level background result's input receipt in the terminal transaction."""
-    from framework.services.background_follow_up_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.background_follow_up_jobs
-        BackgroundCompletion,
-        persist_background_completion_receipt_in_session,
-    )
 
     metadata = (await session.execute(select(BatchJob.job_metadata).where(BatchJob.id == job_id))).scalar_one()
     config = metadata["config"]

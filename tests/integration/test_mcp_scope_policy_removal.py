@@ -13,7 +13,8 @@ from sqlalchemy import text
 from framework.database.connection import get_async_session
 from framework.mcp.catalog import get_mcp_catalog_manifest
 from framework.mcp.client import McpClientError
-from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.notifications import McpServiceError
+from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service

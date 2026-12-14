@@ -35,6 +35,7 @@ from framework.llm.model_registry import (
     is_provider_qualified_catalog_model_id,
     validate_model_specs,
 )
+from framework.llm.platform_models import PlatformModelView, platform_models
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
 from framework.security.redaction import redact_text
 from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
@@ -211,7 +212,8 @@ class ExtensionContributionState:
 class ExtensionContributionRegistry:
     """Process-wide contributions from explicitly configured extensions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, models: PlatformModelView | None = None) -> None:
+        self._models = models if models is not None else PlatformModelView()
         self._state = ExtensionContributionState()
         self._lock = threading.RLock()
         self._refresh_read_views()
@@ -240,23 +242,7 @@ class ExtensionContributionRegistry:
         model_policies = [
             self._state.platform_model_policies[policy_id] for policy_id in sorted(self._state.platform_model_policies)
         ]
-        self._model_specs = MappingProxyType(
-            {model_id: spec for policy in model_policies for model_id, spec in policy.model_specs.items()}
-        )
-        self._model_pricing = MappingProxyType(
-            {
-                model_id: provenance
-                for policy in model_policies
-                for model_id, provenance in policy.production_model_pricing.items()
-            }
-        )
-        self._model_replacements = MappingProxyType(
-            {
-                source_id: target_id
-                for policy in model_policies
-                for source_id, target_id in policy.platform_model_replacements.items()
-            }
-        )
+        self._models.refresh(model_policies)
         catalog_policies = self._state.catalog_exposure_policies.values()
         self._hidden_catalog_tools = frozenset(name for policy in catalog_policies for name in policy.hidden_tools)
         self._hidden_catalog_artifacts = frozenset(
@@ -790,16 +776,16 @@ class ExtensionContributionRegistry:
             return tuple(sorted(self._state.shutdown_hooks.items()))
 
     def platform_model_specs(self) -> dict[str, ModelSpec]:
-        return dict(self._model_specs)
+        return self._models.platform_model_specs()
 
     def platform_model_spec(self, model_id: str) -> ModelSpec | None:
-        return self._model_specs.get(model_id)
+        return self._models.platform_model_spec(model_id)
 
     def production_model_pricing_for_model(self, model_id: str) -> ExtensionModelPricingProvenance | None:
-        return self._model_pricing.get(model_id)
+        return self._models.production_model_pricing_for_model(model_id)
 
     def platform_model_replacements(self) -> dict[str, str]:
-        return dict(self._model_replacements)
+        return self._models.platform_model_replacements()
 
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
@@ -946,7 +932,7 @@ class ExtensionContributionRegistry:
             self._refresh_read_views()
 
 
-extension_contribution_registry = ExtensionContributionRegistry()
+extension_contribution_registry = ExtensionContributionRegistry(models=platform_models)
 
 
 def register_resource_policy(

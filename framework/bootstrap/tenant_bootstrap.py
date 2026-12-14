@@ -62,7 +62,6 @@ from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
-from framework.prompts.configuration import validate_prompt_block_ids
 from framework.security.redaction import exception_log_data
 from framework.services import brand_profile_service
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -76,10 +75,11 @@ from framework.services.tenant_llm_service import (
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 from framework.tools.discovery import import_tool_modules
-from framework.tools.registry import tool_registry
+from framework.tools.tenant_registry import tenant_tools
 from framework.utils.db_session import session_scope
+from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.utils.scheduled_job_time import calculate_next_run
-from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 logger = get_logger()
 
@@ -609,7 +609,7 @@ async def _sync_resource_catalog(db: PostgreSQLDatabase, tenant: str) -> tuple[i
 
     await converge_agent_control_approvals()
     # The tool step snapshotted assignments before these requirement grants were written.
-    await tool_registry.reload_tenant_assignments(db)
+    await tenant_tools.reload_tenant_assignments(db)
     invalidate_tenant_prompt_block_cache(tenant)
     return len(skills), len(artifacts)
 
@@ -863,7 +863,7 @@ async def bootstrap_tenant(
         ("system agents", lambda: _upsert_system_agents(db)),
         ("budget policies", lambda: _initialize_budget_policies(db)),
         ("relationships", lambda: _sync_relationships(db)),
-        ("tools", lambda: tool_registry.sync_system_tools_to_db(db)),
+        ("tools", lambda: tenant_tools.sync_system_tools_to_db(db)),
         ("platform keys", lambda: _sync_platform_api_keys(db, tenant)),
         ("resource catalog", lambda: _sync_resource_catalog(db, tenant)),
         ("knowledge bases", lambda: _sync_knowledge_bases(db, tenant)),

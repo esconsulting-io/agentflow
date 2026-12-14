@@ -61,7 +61,6 @@ from framework.prompts.catalog import (
     prompt_block_snapshots,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.errors import PromptBlockContractError
 from framework.services import evaluation_config_integrity
 from framework.services.agent_catalog_access import (
     require_agent_catalog_read_access,
@@ -92,6 +91,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_errors import PromptBlockContractError
 
 # Workspace-created agents compose their prompt in the sub-agent role, whatever agent they were cloned from.
 CREATED_AGENT_PROMPT_ROLE = ExecutionType.SUB_AGENT

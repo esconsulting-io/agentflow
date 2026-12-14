@@ -7,7 +7,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.history_rebuilder import rebuild
-from framework.batch.job_store import JobMetadata, create_job_in_session, sub_agent_async_job_id
+from framework.batch.job_identity import sub_agent_async_job_id
+from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_tool_approval_policy
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database

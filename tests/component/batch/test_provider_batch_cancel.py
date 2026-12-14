@@ -6,7 +6,7 @@ import pytest
 
 from framework.batch import provider_batches
 from framework.batch.provider_batches import ProviderBatchCredentialUnavailableError, ProviderBatchError
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.asyncio]
 

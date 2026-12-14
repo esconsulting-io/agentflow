@@ -160,13 +160,30 @@ def test_ruff_rules_are_ratcheted(repo: FakeRepo, capsys: pytest.CaptureFixture[
             return json
         """,
     )
-    rules = {**_family("QRY-5/S608", ratchet=True), **_family("LAYER-1/PLC0415")}
+    rules = {**_family("QRY-5/S608", ratchet=True), **_family("LAYER-1/PLC0415", ratchet=True)}
     current = core.measure(core.collect(repo, list(rules.values())), rules)
     assert current == {"QRY-5/S608": {"framework/q.py": 1}, "LAYER-1/PLC0415": {"framework/q.py": 1}}
 
     core.write_baseline(repo.root / cli.BASELINE, {}, rules)
     assert _run(repo, "--paths", "framework/q.py", "--rule", "QRY-5/S608", rules=rules) == 1
     assert "[QRY-5/S608] framework/q.py" in capsys.readouterr().out
+
+
+def test_function_imports_block_except_for_documented_lazy_cases(repo: FakeRepo) -> None:
+    rule = RULES["LAYER-1/PLC0415"]
+    assert rule.mode == "block"
+    _write(
+        repo.root,
+        "framework/export.py",
+        """
+        def workbook():
+            import openpyxl  # noqa: PLC0415  # LAYER-1[optional-sdk]: load Excel support only for spreadsheet export
+            return openpyxl.Workbook()
+        """,
+    )
+    findings = core.collect(repo, [rule])
+    assert [(finding.rule, finding.line) for finding in findings] == [("LAYER-1/PLC0415-allowed", 3)]
+    assert _run(repo, rules={rule.id: rule}) == 0
 
 
 def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are_counted() -> None:
@@ -190,7 +207,7 @@ def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are
         (finding.rule, finding.line)
         for rule_id in ("QRY-5/S608", "ORG-1/C901", "LAYER-1/PLC0415", "ASYNC-1/ASYNC")
         for finding in core.ruff_waivers(
-            file, {**RULES, **S608_RATCHET, **_family("ASYNC-1/ASYNC", ratchet=True)}[rule_id]
+            file, {**RULES, **S608_RATCHET, **_family("ASYNC-1/ASYNC", "LAYER-1/PLC0415", ratchet=True)}[rule_id]
         )
     )
     assert found == [

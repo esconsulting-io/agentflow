@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.endpoints.integrations import _runtime_availability_response
-from framework.integrations.availability import IntegrationAvailability
+from framework.integrations.availability_types import IntegrationAvailability
 
 
 def test_runtime_availability_response_preserves_shared_source() -> None:

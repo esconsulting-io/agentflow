@@ -6,14 +6,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.agents.message_queue import queue_agent_message
 from framework.artifacts import ProgressPhrase
 from framework.decorators.tool import tool
-from framework.services.agent_message_service import (
-    ConversationId,
-    queue_agent_message,
-    send_parent_message,
-    send_task_message,
-)
+from framework.exceptions import ToolError
+from framework.services.agent_message_service import ConversationId, send_parent_message, send_task_message
 from framework.services.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
@@ -84,8 +81,6 @@ async def message_agent(
 ) -> dict[str, Any]:
     """Send through the addressed agent's existing delivery and reply contract."""
     if runtime.execution.blocking and not isinstance(recipient, TaskRecipient):
-        from framework.exceptions import ToolError
-
         raise ToolError(
             "Only task recipients support blocking replies. Send this update with blocking=false.",
             tool_name="message_agent",

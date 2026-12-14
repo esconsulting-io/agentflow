@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.attachments import extracted_text as extracted_text_module, ingestion as ingestion_module
+from framework.attachments import (
+    extracted_text as extracted_text_module,
+    ingestion as ingestion_module,
+    slide_deck_queue,
+)
 from framework.attachments.policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     MAX_ATTACHMENT_CONTEXT_TOKENS,
@@ -91,7 +95,6 @@ def test_build_attachment_excerpt_walks_only_the_prefix_it_can_use():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("suffix", [".txt", ".pptx"])
 async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path, suffix):
-    from framework.attachments import slide_deck_jobs
 
     source_path = tmp_path / f"pricing{suffix}"
     source_path.write_text("Enterprise pricing and onboarding details. " * 20)
@@ -102,7 +105,7 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
         assert stored_rows[-1].metadata["processing_status"] == "ready"
         queued_decks.append((file_id, tenant, user_id))
 
-    monkeypatch.setattr(slide_deck_jobs, "enqueue_slide_deck", enqueue)
+    monkeypatch.setattr(slide_deck_queue, "enqueue_slide_deck", enqueue)
 
     class _FakeParser:
         async def parse(self, _file_path: str):

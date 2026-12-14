@@ -11,6 +11,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 
+from framework.agents.access import agent_is_accessible
 from framework.content_sources.registry import extension_registry
 from framework.context import tool_context
 from framework.execution.model_policy_snapshot import (
@@ -21,10 +22,40 @@ from framework.extensions import contributions
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
 from framework.plugins.registry import is_builtin_provider
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.json_merge import merge_json_objects
 from framework.utils.validation import exact_str_or_none
+
+
+def effective_memory_policy(
+    agent_policy: MemoryPolicy,
+    request_override: MemoryPolicy | None,
+    principal: AuthenticatedPrincipal | None,
+    *,
+    memory_enabled: bool,
+    chat_search_enabled: bool = False,
+) -> MemoryPolicy:
+    """The policy one agent run uses.
+
+    The request override replaces the agent's policy; the result is bounded by the principal's scoped maximum.
+    Saved-memory and past-chat recall are each bounded by their independent run permission.
+    """
+
+    policy = constrain_runtime_memory_policy(
+        request_override if request_override is not None else agent_policy,
+        principal,
+    )
+    return policy.model_copy(
+        update={
+            "archival_auto_recall": policy.archival_auto_recall and memory_enabled,
+            "include_user_core": policy.include_user_core and memory_enabled,
+            "include_agent_core": policy.include_agent_core and memory_enabled,
+            "conversation_auto_recall": policy.conversation_auto_recall and chat_search_enabled,
+        }
+    )
+
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
 _EFFECTIVE_RESOURCE_BINDINGS_KEY = "effectiveResourceBindings"
@@ -139,10 +170,6 @@ def constrain_runtime_memory_policy(policy: MemoryPolicy, principal: Authenticat
 
 def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[str, Any]:
     """Validate settings embedded in a signed runtime effective config."""
-    from framework.services.settings_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.settings_service
-        SETTINGS_SECTION_MODELS,
-        SettingsPatch,
-    )
 
     normalized_config = _migrate_legacy_scoped_show_reasoning(effective_config)
     misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & normalized_config.keys())
@@ -611,10 +638,6 @@ def executable_is_enabled_by_runtime_decisions(
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
     if role_value in {"agent", "sub_agent"}:
-        from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
-            agent_is_accessible,
-        )
-
         if not executable.config.available:
             return False
         if not agent_is_accessible(resource_name, tool_context.get_auth_principal()):

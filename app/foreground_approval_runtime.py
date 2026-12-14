@@ -20,7 +20,8 @@ from app.foreground_continuation import (
 )
 from framework.agents.agent_factory import AgentFactory
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import BatchJobOwnership, lock_processing_claim_in_session, mark_failed
+from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
+from framework.batch.job_store import mark_failed
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import read_admission_headroom
 from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
@@ -35,7 +36,8 @@ from framework.database.connection import get_async_session, get_database, tenan
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
 from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.execution.foreground_step_recovery import ForegroundStepRecovery
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -61,7 +63,7 @@ from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
-from framework.services.foreground_steps import ForegroundStepRecovery, advance_foreground_step
+from framework.services.foreground_steps import advance_foreground_step
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context

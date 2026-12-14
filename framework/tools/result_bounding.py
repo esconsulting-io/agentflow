@@ -27,6 +27,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from framework.agents.message_tokens import _count_message_tokens
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
@@ -69,9 +70,6 @@ def tool_result_budget_tokens(model: str) -> int:
 
 def count_tool_message_tokens(message: dict[str, Any], *, model: str) -> int:
     """Use the existing local model-aware estimator; never accept an unavailable zero count."""
-    from framework.agents.conversation_memory import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.conversation_memory
-        _count_message_tokens,
-    )
 
     tokens = _count_message_tokens([message], model)
     if tokens <= 0:

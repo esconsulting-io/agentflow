@@ -93,7 +93,7 @@ def sub_agent(
     """
 
     def decorator(cls: SubAgentClass) -> SubAgentClass:
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
+        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             SubAgent,
             SubAgentDefinition,
         )
@@ -141,7 +141,7 @@ def sub_agent(
             )
         except (ValueError, TypeError) as exc:
             raise InvalidDefinitionError("sub-agent", agent_name, str(exc)) from exc
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1: provider runtime stays cold until first call (test_package_import_order)
+        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             AgentDefinition,
         )
 

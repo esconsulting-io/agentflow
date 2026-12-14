@@ -29,14 +29,16 @@ from framework.execution.runtime_scope_snapshot import require_runtime_scope_sna
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import action_request_id, parse_action_request_id
 from framework.integrations.directory import get_integration_directory
+from framework.integrations.integration_follow_up_tasks import stop_local_integration_follow_up
 from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
+from framework.models.system_events import SystemEventKind
 from framework.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import enqueue_outbox_in_session
-from framework.services.system_events import SystemEventKind, write_system_event_in_session
+from framework.services.system_events import write_system_event_in_session
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 
@@ -436,9 +438,6 @@ async def stop_integration_action(*, request_id: str, principal: AuthenticatedPr
             sa.text("UPDATE integration_action_requests SET dismissed_at = :now WHERE id = :id"),
             {"id": row.id, "now": utc_now_aware()},
         )
-    from framework.services.integration_connected_follow_up import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.integration_connected_follow_up
-        stop_local_integration_follow_up,
-    )
 
     stop_local_integration_follow_up(request_id)
     root_id = integration_follow_up_call_id(request_id)

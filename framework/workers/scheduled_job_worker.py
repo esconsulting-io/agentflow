@@ -25,6 +25,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data
 from framework.utils.scheduled_job_time import calculate_next_run
+from framework.workers.scheduled_job_registry import job_handlers
+from framework.workers.scheduled_job_service import find_catalog_drift
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,11 +35,7 @@ logger = get_logger()
 # Where this worker reports execution and drift metrics; tests install a recorder here.
 metrics_client = MetricsClient.get()
 
-JobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
-# The handler for each job type. Filled through ``register_job_handler`` at startup; tests scope their own.
-# allow[ASYNC-3/module-global-state:import-time-registry]: filled by scheduled_job_handlers registration at startup
-job_handlers: dict[str, JobHandler] = {}
 CLAIM_LIMIT = 10
 HANDLER_TIMEOUT_SECONDS = 900
 STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
@@ -82,15 +80,6 @@ _LANE_CLAIM_LIMITS: dict[ScheduledJobLane, int] = {
     ScheduledJobLane.FUNDER_RECOVERY: 2,
     ScheduledJobLane.REPORTING: 1,
 }
-
-
-def register_job_handler(job_type: str, handler: JobHandler) -> None:
-    existing = job_handlers.get(job_type)
-    if existing is handler:
-        return
-    if existing is not None:
-        raise ValueError(f"scheduled job handler {job_type!r} is already registered")
-    job_handlers[job_type] = handler
 
 
 def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
@@ -350,9 +339,6 @@ execution_store = ScheduledJobExecutionStore(
 
 async def _warn_catalog_drift(tenant_id: str) -> None:
     """Emit one WARN + counter when catalog job types are missing or inactive."""
-    from framework.workers.scheduled_job_service import (  # noqa: PLC0415  # LAYER-1: cycle via framework.workers.scheduled_job_service
-        find_catalog_drift,
-    )
 
     try:
         drift = await find_catalog_drift(tenant_id)

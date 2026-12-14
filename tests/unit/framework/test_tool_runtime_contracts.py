@@ -5,7 +5,8 @@ import pytest
 
 from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import EventType
-from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.models.tool_data import ToolData
+from framework.services.tool_service import tool_runtime_from_data
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

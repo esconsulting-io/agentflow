@@ -19,7 +19,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
-from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext

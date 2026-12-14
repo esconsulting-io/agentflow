@@ -19,7 +19,7 @@ import pytest_asyncio
 from sqlalchemy import event
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch.job_store import BatchJobOwnership
+from framework.batch.job_claim import BatchJobOwnership
 from framework.database.connection import get_database
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError

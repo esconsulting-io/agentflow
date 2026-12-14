@@ -543,10 +543,8 @@ async def test_identity_scoped_alias_and_combined_settings_save_share_audit_tran
     from sqlalchemy import delete
 
     from framework.database.migration_models import TenantConfigModel
-    from framework.services.tenant_config_service import (
-        get_agent_display_name_overrides,
-        set_agent_display_name_override,
-    )
+    from framework.services.tenant_config_service import set_agent_display_name_override
+    from framework.services.tenant_config_store import get_agent_display_name_overrides
 
     client, owner, actor = history_api
     created = await create(client, parent_ids=[], prompt_block_ids=[])

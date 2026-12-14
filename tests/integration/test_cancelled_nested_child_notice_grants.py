@@ -10,8 +10,8 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
-from framework.batch.subtree_cancellation import SUBTREE_CANCELLATION_OPERATION
+from framework.batch import job_cancellation, job_store
+from framework.batch.job_identity import SUBTREE_CANCELLATION_OPERATION
 from framework.database.connection import get_async_session
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
@@ -60,7 +60,7 @@ async def test_cancelled_nested_child_of_editor_manager_notifies_only_with_a_liv
             )
             await session.commit()
 
-    assert await job_store.mark_cancelled(child_job) is True
+    assert await job_cancellation.mark_cancelled(child_job) is True
 
     saved = await notices(child_job)
     if grant == "revoked":
@@ -86,8 +86,8 @@ async def test_cancelled_root_child_and_orphaned_child_send_no_notice(completion
         )
         await session.commit()
 
-    assert await job_store.mark_cancelled(root_child_job) is True
-    assert await job_store.mark_cancelled(orphan_job) is True
+    assert await job_cancellation.mark_cancelled(root_child_job) is True
+    assert await job_cancellation.mark_cancelled(orphan_job) is True
 
     assert await notices(root_child_job) == []
     assert await notices(orphan_job) == []
@@ -107,7 +107,7 @@ async def test_cancelled_root_child_and_orphaned_child_send_no_notice(completion
                 # actual Conversation deletion cascades its transcript rows.
                 await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": state.cid})
             await session.commit()
-        assert await job_store.mark_cancelled(job_id) is True
+        assert await job_cancellation.mark_cancelled(job_id) is True
         assert (await job_store.get_status(job_id))["status"] == "cancelled"
         assert await notices(job_id) == []
         async with get_async_session() as session:

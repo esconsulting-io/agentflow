@@ -10,7 +10,8 @@ import pytest
 from app.endpoints import attachment_access, attachments
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.identity.principal import DelegatedActor, parse_canonical_principal_id
+from framework.identity.principal import DelegatedActor
+from framework.utils.principal_ref import parse_canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

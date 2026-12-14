@@ -89,6 +89,7 @@ from framework.models.approval_models import (
     ApprovalTimeoutSeconds,
     validate_approval_timeout_seconds,
 )
+from framework.models.tool_data import ToolData
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -110,7 +111,6 @@ from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.tool_service import (
     _UNSET,
     ToolCatalogRow,
-    ToolData,
     ToolInUseByOtherAgents,
     ToolRevisionConflict,
     ToolService,
@@ -150,6 +150,7 @@ from framework.tools.registry import tool_registry
 from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
 from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
+from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.display_name import resolve_tool_display_name
@@ -677,7 +678,7 @@ async def _require_tool(tool_id: UUID, *, session: DbSession | None = None) -> T
 
 async def _sync_system_tools() -> None:
     """Converge decorator-defined system tools into the tenant catalog before an admin read or write."""
-    await tool_registry.ensure_system_tools_synced_to_db(await get_database(), raise_on_error=False)
+    await tenant_tools.ensure_system_tools_synced_to_db(await get_database(), raise_on_error=False)
 
 
 # =============================================================================

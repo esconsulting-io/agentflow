@@ -32,8 +32,9 @@ from framework.memory.auto_recall import auto_recall_conversations
 from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsPatch, SettingsService
+from framework.services.settings_service import SettingsService
 from framework.tools.builtins.read_conversation import read_conversation
 from framework.tools.builtins.search_current_conversation import search_current_conversation
 from framework.tools.builtins.search_past_conversations import search_past_conversations

@@ -24,6 +24,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.first_party.brand.overview import _SINGLETON_ID as PROFILE_SINGLETON
 from framework.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandLinkSuggestion,
@@ -33,11 +34,8 @@ from framework.first_party.brand.website import (
     WebsiteSuggestion,
 )
 from framework.integrations import web_search as web_search_selection
-from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
-from framework.services.tenant_config_service import (
-    _SINGLETON_ID as CONFIG_SINGLETON,
-    invalidate_tenant_cache,
-)
+from framework.integrations.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
+from framework.services.tenant_config_service import invalidate_tenant_cache
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace
 

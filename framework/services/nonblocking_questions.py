@@ -33,18 +33,18 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
+from framework.models.system_events import (
+    QUESTION_ANSWERS_METADATA_KEY,
+    QUESTION_REQUEST_ID_METADATA_KEY,
+    SystemEventKind,
+    build_system_event,
+)
 from framework.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.question_manager import validate_question_answers
-from framework.services.system_events import (
-    QUESTION_ANSWERS_METADATA_KEY,
-    QUESTION_REQUEST_ID_METADATA_KEY,
-    SystemEventKind,
-    build_system_event,
-)
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

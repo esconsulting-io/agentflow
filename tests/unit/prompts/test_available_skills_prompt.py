@@ -9,8 +9,8 @@ from framework.context.tool_context import clear_context, set_agent_id, set_runt
 from framework.extensions import register_resource_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.prompts import catalog_block
-from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
 from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
+from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

@@ -48,7 +48,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
-from framework.identity.principal import PrincipalKind, parse_canonical_principal_id
+from framework.identity import PrincipalKind, parse_canonical_principal_id
 
 # Reserved attribution name for platform/background LLM work that is not any
 # agent's job (KB ingestion enrichment, vision captioning, brand autofill,

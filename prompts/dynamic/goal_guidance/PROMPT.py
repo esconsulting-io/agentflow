@@ -7,8 +7,9 @@ agent that cannot start a goal.
 
 from __future__ import annotations
 
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
+from framework.prompts.errors import PromptBlockEmpty
 
 _GOAL_TOOL = "start_goal"
 

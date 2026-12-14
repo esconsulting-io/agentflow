@@ -19,6 +19,7 @@ from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.connection import get_current_tenant
 from framework.error_codes import ErrorCode
+from framework.integrations.tenant_web_search import get_tenant_web_search_provider
 from framework.integrations.web_search import (
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
@@ -28,7 +29,6 @@ from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_se
 from framework.security.url_safety import UnsafeUrlError, normalize_user_url
 from framework.services.tenant_config_service import (
     get_tenant_service_tier,
-    get_tenant_web_search_provider,
     set_tenant_service_tier,
     set_tenant_web_search_provider,
     update_brand_assets,

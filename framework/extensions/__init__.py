@@ -101,7 +101,6 @@ if TYPE_CHECKING:
         durable_workflow_event_provider,
         register_workflow_event_provider,
     )
-    from framework.identity.principal import PrincipalRef
     from framework.integration_subject import SharedIntegrationSubject
     from framework.integrations.manifests import (
         IntegrationAgentBinding,
@@ -149,6 +148,7 @@ if TYPE_CHECKING:
         RuntimeSessionResult,
         issue_machine_runtime_session,
     )
+    from framework.utils.principal_ref import PrincipalRef
 
 __all__ = [
     # Extension descriptor
@@ -391,7 +391,7 @@ _EXPORT_MODULES: dict[str, str] = {
         ],
         "framework.extensions.workflow_events",
     ),
-    **dict.fromkeys(["PrincipalRef"], "framework.identity.principal"),
+    **dict.fromkeys(["PrincipalRef"], "framework.utils.principal_ref"),
     **dict.fromkeys(
         [
             "IntegrationAgentBinding",

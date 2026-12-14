@@ -23,8 +23,8 @@ from app.schemas.internal_evals import (
 )
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.goals.wake_types import WakeReason
-from framework.identity.principal import PrincipalRef
 from framework.services.goal_service import GoalContinuationRequestRecord
+from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

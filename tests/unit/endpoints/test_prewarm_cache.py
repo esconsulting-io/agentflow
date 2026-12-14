@@ -90,7 +90,7 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
 @pytest.mark.usefixtures("isolated_prompt_block_registry")
 async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeypatch) -> None:
     from framework.prompts.block_registry import static_block
-    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
+    from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent
 
     host = _PrefixHost()
     # A block name no bundled content registers, so the framework fallback is this test's own.

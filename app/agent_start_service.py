@@ -139,6 +139,7 @@ from framework.execution.root_turn_authority import (
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.scoped_runtime import (
+    effective_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
@@ -148,7 +149,6 @@ from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.memory_policy import effective_memory_policy
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.budget_warning_service import (

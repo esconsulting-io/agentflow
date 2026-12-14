@@ -146,7 +146,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
     from framework.services.execution_guard import execution_guard
     from framework.services.tool_service import ToolService, tool_runtime_from_data
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import TenantToolState
+    from framework.tools.tenant_registry import TenantToolState
     from tests.fixtures.mcp_wire import SCHEMA, wire
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

@@ -31,8 +31,9 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.tools.registry import TenantToolState, tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tenant_registry import TenantToolState
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -588,8 +589,9 @@ async def test_live_model_indirect_need_dispatches_durable_card(
 
     from framework.context.tool_context import current_auth_principal
     from framework.llm.litellm_service import LiteLLMService
+    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
     from framework.models.executable import EventType
-    from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_tenant_llm_service
+    from framework.services.tenant_llm_service import get_tenant_llm_service
     from framework.tenant_model_policy import TenantModelPolicy
     from tools.internal.suggest_integrations import suggest_integrations
 

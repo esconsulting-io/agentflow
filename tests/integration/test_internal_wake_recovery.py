@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import async_job_recovery, job_store
+from framework.batch import async_job_recovery, job_recovery, job_store
 from framework.database.connection import get_async_session
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -71,7 +71,7 @@ async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(proce
             assert all(
                 row["status"] == "failed"
                 and row["abandonment_reason"] == "stale_recovery_exhausted"
-                and row["error"] == job_store.STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
+                and row["error"] == job_recovery.STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
                 for row in recovered
             )
             assert [await job_store.mark_processing(job_id) for job_id in jobs] == [None] * len(jobs)

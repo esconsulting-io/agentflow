@@ -58,7 +58,6 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
-from framework.identity.principal import PrincipalRef
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -78,6 +77,7 @@ from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.principal_ref import PrincipalRef
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

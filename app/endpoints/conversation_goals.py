@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.endpoints import eval_environment as eval_environment_guards
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_principal import (
     ConversationWriter,
@@ -118,11 +119,8 @@ async def start_conversation_goal(
     """Start and activate a goal for the conversation side panel."""
     if eval_environment is not None:
         # Older runners use this route with the machine-only eval header.
-        from app.endpoints.internal_evals import (  # noqa: PLC0415  # LAYER-1: cycle, internal_evals imports conversations; guard can't move without a new HTTPException (ERR-1 deferred)
-            require_goal_seed_environment,
-        )
 
-        require_goal_seed_environment(current_user, eval_environment)
+        eval_environment_guards.require_goal_seed_environment(current_user, eval_environment)
     return await start_authorized_conversation_goal(
         http_request, payload, conversation_id, current_user, eval_environment
     )

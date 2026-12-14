@@ -12,6 +12,7 @@ from typing import Any
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
+from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
@@ -49,11 +50,8 @@ from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
-from framework.prompts.block_registry import (
-    CONTEXT_BLOCKS_TIMEOUT_SECONDS,
-    PromptMessage,
-    prompt_block_registry,
-)
+from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
+from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.prompts.catalog import build_prompt_block_catalog, managed_system_block_names, project_prompt_block_ids
 from framework.prompts.company_context_deltas import (
     COMPANY_CONTEXT_COMPONENT,
@@ -61,13 +59,7 @@ from framework.prompts.company_context_deltas import (
     append_company_context_update,
     company_context_provenance,
 )
-from framework.prompts.db_blocks import (
-    PromptBlockRowsLoadError,
-    filter_db_prompt_blocks_for_agent,
-    registered_prompt_block_overrides,
-    runtime_db_prompt_blocks,
-)
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.db_blocks import PromptBlockRowsLoadError, runtime_db_prompt_blocks
 from framework.prompts.invocation import invocation_overlay_parts
 from framework.prompts.resource_catalog_deltas import (
     RESOURCE_CATALOG_COMPONENT_NAMES,
@@ -83,7 +75,6 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.prompts.system_context import PromptPart
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
@@ -100,6 +91,8 @@ from framework.services.conversation_system_prompts import (
     system_prompt_agent_key,
     system_prompt_scope,
 )
+from framework.utils.prompt_errors import PromptBlockContractError
+from framework.utils.prompt_validation import PromptMessage
 
 logger = get_logger()
 

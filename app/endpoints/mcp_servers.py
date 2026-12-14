@@ -66,10 +66,11 @@ from framework.mcp.catalog import (
 )
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
+from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
     revoke_oauth_credentials,
 )
-from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImportedError
+from framework.mcp.service import McpService, McpToolAlreadyImportedError
 from framework.mcp.token_refresh import (
     McpTokenRefreshError,
     oauth_refresh_lock_key,

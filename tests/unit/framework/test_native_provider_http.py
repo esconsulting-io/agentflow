@@ -130,8 +130,9 @@ async def test_native_redirect_cannot_create_a_second_dispatch_on_a_shared_clien
 )
 @pytest.mark.parametrize("stream", [False, True])
 async def test_native_credentials_cannot_be_replaced_by_extra_headers(model, header, stream):
-    from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+    from framework.llm.providers.chat import ChatRequest
     from framework.llm.providers.errors import ProviderRequestNotSent
+    from framework.llm.providers.selection import chat_adapter_for_model
 
     async def must_not_send(request):
         pytest.fail("An alternate credential must not dispatch under the resolved payer")
@@ -218,7 +219,8 @@ async def test_native_openrouter_operations_keep_the_resolved_account(monkeypatc
     "model", ["anthropic/claude-sonnet-4-6", "openrouter/anthropic/claude-sonnet-4.6", "xai/grok-4"]
 )
 async def test_unread_native_stream_close_releases_response_and_preserves_shared_client(model):
-    from framework.llm.providers.chat import ChatRequest, chat_adapter_for_model
+    from framework.llm.providers.chat import ChatRequest
+    from framework.llm.providers.selection import chat_adapter_for_model
 
     class Body(httpx.AsyncByteStream):
         closed = False

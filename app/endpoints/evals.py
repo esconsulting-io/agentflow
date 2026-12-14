@@ -67,9 +67,8 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
     PendingJobItem,
     get_status,
     mark_completed,

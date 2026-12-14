@@ -18,7 +18,7 @@ from framework.exceptions import ToolExecutionError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
 from framework.streaming.event_json import event_to_public_dict
-from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
+from framework.tools.result_storage import tool_result_storage_metadata, tool_result_to_storage
 
 
 def _part(

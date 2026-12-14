@@ -22,6 +22,7 @@ from framework.database.migration_models import ArtifactInstance, Attachment, Co
 from framework.services import resource_drafts
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.conversation_service import ConversationService
+from framework.tools.tenant_registry import tenant_tools
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_kb_source_creation import pipeline as pipeline
@@ -86,11 +87,10 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
     from framework.agents import shared_registry
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import tool_registry
 
     import_tool_modules()
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
-    await tool_registry.sync_system_tools_to_db(db)
+    await tenant_tools.sync_system_tools_to_db(db)
     definition = definitions[kind]
     if source_type == "files":
         file_id = str(uuid4())

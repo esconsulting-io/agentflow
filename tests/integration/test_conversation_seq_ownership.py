@@ -30,13 +30,13 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
+from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
 from framework.execution.recording import ExecutionService
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import standalone_conversation_writer
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.tools.background_children import (

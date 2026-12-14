@@ -122,6 +122,7 @@ from framework.database.conversation_pages import ConversationPageFilters, Conve
 from framework.database.conversation_timeline_store import ConversationTimelineStore
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
+from framework.execution import root_turn
 from framework.execution.request_lock import (
     CONVERSATION_TURN_LOCK_MESSAGE,
     RequestLockUnavailable,
@@ -1269,7 +1270,7 @@ async def delete_conversation_messages_from_part(
             require_settled=True,
         )
         try:
-            replaced_count, _ = await ConversationService.truncate_from_user_part(conversation_id, part_id)
+            replaced_count, _ = await root_turn.truncate_from_user_part(conversation_id, part_id)
         except ConversationTruncationBlocked as exc:
             raise ApiError(409, ErrorCode.CONVERSATION_TRUNCATION_BLOCKED, str(exc)) from exc
         except RootTurnBusy as exc:

@@ -6,10 +6,10 @@ import pytest
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
 from app.teams_runtime import run_teams_turn
-from framework.identity.principal import PrincipalRef
 from framework.slack.identity import slack_bot_identity
 from framework.teams.events import TeamsChannelMessage
 from framework.teams.identity import teams_bot_identity
+from framework.utils.principal_ref import PrincipalRef
 
 ACTOR = PrincipalRef(provider="auth0", issuer="https://tenant.auth0.test", subject="alice", kind="human").user_id
 BOT_ID = UUID("d9d5388a-4160-4fb5-8891-671823419cb1")

@@ -26,7 +26,8 @@ from framework.extensions import (
     EvalEnvironmentReferenceGuidance,
     register_eval_environment,
 )
-from framework.extensions.loader import discover_extensions, load_extensions
+from framework.extensions.discovery import discover_extensions
+from framework.extensions.loader import load_extensions
 from framework.extensions.migrations import build_migration_plan
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher

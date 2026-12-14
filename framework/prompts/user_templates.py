@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from framework.context.tool_context import get_user_id
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.errors import PromptBlockContractError
+from framework.utils.prompt_errors import PromptBlockContractError
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition

@@ -35,7 +35,6 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
-from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -53,6 +52,7 @@ from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )
 from framework.utils.json_types import JsonObject
+from framework.utils.principal_ref import PrincipalRef
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

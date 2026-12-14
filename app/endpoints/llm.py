@@ -85,7 +85,6 @@ from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
 from framework.integrations.manifests import is_external_api_key_provider
-from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.llm_config import (
     LLMGenerationConfig,
@@ -115,7 +114,6 @@ from framework.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
     ProviderModelAccess,
-    resolve_scope_provider_access,
     validate_candidate_provider_credentials,
 )
 from framework.llm.providers.bedrock_access import (
@@ -137,12 +135,14 @@ from framework.llm.reasoning import (
     supported_reasoning_efforts_payload,
 )
 from framework.llm.response_formats import strict_json_schema
+from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.llm.usage_helpers import usage_field
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.services import tenant_llm_service
 from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.image_generation_service import (
     available_image_generation_models,
@@ -1132,7 +1132,7 @@ async def _model_options_for_tenant(
         # Bedrock discovery must not prevent editing this search-only setting.
         model_ids = get_decision_model_ids() if category == "decision" else sorted(SUPPORTED_RERANK_MODEL_IDS)
         policy = await service.get_model_policy(tenant_id)
-        access = await provider_model_access.resolve_provider_model_access(
+        access = await tenant_llm_service.resolve_provider_model_access(
             tenant_id=tenant_id,
             model_ids=model_ids,
             credential_mode="active",

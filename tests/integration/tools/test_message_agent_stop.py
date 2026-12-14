@@ -25,9 +25,9 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import agent as agent_module
+from framework.agents import agent as agent_module, message_queue
 from framework.batch import subtree_cancellation
-from framework.batch.job_store import cancel_processing_sub_agent
+from framework.batch.job_cancellation import cancel_processing_sub_agent
 from framework.cancellation import cancel_call
 from framework.database.connection import get_async_session
 from framework.services import agent_message_service
@@ -125,7 +125,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
             )
         ]
 
-    real_send = agent_message_service.queue_agent_message
+    real_send = message_queue.queue_agent_message
 
     async def send_and_stay_running(**kwargs: Any) -> Any:
         receipt = await real_send(**kwargs)

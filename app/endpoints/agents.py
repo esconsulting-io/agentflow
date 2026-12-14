@@ -115,7 +115,6 @@ from framework.personalization import (
     validate_voice,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.prompts.configuration import validate_prompt_block_ids
 from framework.services.agent_catalog_access import (
     AgentCatalogAccessDenied,
     AgentNotConfigurable,
@@ -129,6 +128,7 @@ from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry
 from framework.utils.json_types import JsonObject
+from framework.utils.prompt_validation import validate_prompt_block_ids
 
 router = APIRouter(tags=["agents"])
 

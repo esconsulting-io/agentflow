@@ -27,7 +27,7 @@ from framework.slack.http_events import (
     parse_slack_json_body,
     verify_slack_http_signature,
 )
-from framework.slack.jobs import SlackTurnJob, queue_slack_turn
+from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
 
 logger = get_logger()
 router = APIRouter(prefix="/slack", tags=["slack"])

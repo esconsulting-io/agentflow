@@ -1,10 +1,10 @@
-"""Unit tests for the ``framework/prompts/system_context.py`` wrappers."""
+"""Unit tests for the ``framework/context/system_context.py`` wrappers."""
 
 from __future__ import annotations
 
 from xml.etree import ElementTree
 
-from framework.prompts.system_context import (
+from framework.context.system_context import (
     named_context_block,
     system_event_block,
     wrap_system_reminders,

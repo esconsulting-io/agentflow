@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from sqlalchemy import Engine, event
 
+from framework.database import connection
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.tracing import start_span
 
@@ -29,12 +30,8 @@ def install_connection_metrics(
 ) -> str:
     """Install once on a newly created engine, before its first connection."""
 
-    from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: database.connection composes PostgreSQLDatabase, which imports this module
-        get_current_tenant,
-    )
-
     pool_id = uuid4().hex
-    tenant = get_current_tenant()
+    tenant = connection.get_current_tenant()
     tags: dict[str, str | int | float | bool | None] = {"db.pool.id": pool_id}
     if tenant is not None:
         tags["db.pool.tenant_scope_hash"] = hashlib.blake2b(tenant.encode(), digest_size=16).hexdigest()

@@ -109,10 +109,10 @@ async def run_bolt_socket_mode_worker(
         raise ValueError("Slack Socket Mode bot_token is required")
 
     try:
-        from slack_bolt.adapter.socket_mode.async_handler import (  # noqa: PLC0415  # LAYER-1: ImportError becomes the worker's install error
+        from slack_bolt.adapter.socket_mode.async_handler import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: ImportError becomes the worker's install error
             AsyncSocketModeHandler,
         )
-        from slack_bolt.async_app import (  # noqa: PLC0415  # LAYER-1: ImportError becomes the worker's install error
+        from slack_bolt.async_app import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: ImportError becomes the worker's install error
             AsyncApp,
         )
     except ImportError as exc:

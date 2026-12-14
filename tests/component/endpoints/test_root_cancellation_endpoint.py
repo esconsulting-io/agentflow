@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.endpoints import cancellation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.batch.job_store import async_job_id
+from framework.batch.job_identity import async_job_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

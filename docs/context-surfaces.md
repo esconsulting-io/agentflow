@@ -88,7 +88,7 @@ current-turn reminder.
 
 - Prompt Block scope and lane metadata remain the source of truth for reusable
   prompt material. Do not add a second persistence rule in a consumer.
-- `framework/prompts/system_context.py` owns the canonical wrappers. New writes
+- `framework/context/system_context.py` owns the canonical wrappers. New writes
   use `turn_context`; context-usage reads retain the old `system_context` tag
   as a turn-context alias for persisted history.
 - `request_context`, `system_reminders`, and `system_events` are reserved

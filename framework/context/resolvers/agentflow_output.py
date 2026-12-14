@@ -34,10 +34,10 @@ from framework.context.entity_resolvers import (
     build_unresolved_ref,
     entity_resolver,
 )
+from framework.context.prompt_text import xml_attr
 from framework.context.tool_context import get_user_id
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.utils import xml_attr
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.artifact_service import ArtifactService

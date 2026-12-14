@@ -21,7 +21,7 @@ from framework.services.slack_integration_service import (
     SlackIntegrationService,
     get_slack_integration_service,
 )
-from framework.slack import jobs
+from framework.slack import turn_job
 from framework.slack.actions import SlackMessageAction, normalize_registered_action
 from framework.slack.commands import SlackCommand
 from framework.slack.events import SlackTurn, normalize_slack_event
@@ -31,8 +31,8 @@ from framework.slack.http_events import (
     interactivity_team_id,
 )
 from framework.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
-from framework.slack.jobs import SlackTurnJob
 from framework.slack.tenant_config import configured_slack_tenants
+from framework.slack.turn_job import SlackTurnJob
 from framework.utils.startup_slot import StartupSlot
 
 logger = get_logger()
@@ -438,7 +438,7 @@ async def _handle_slack_event_callback_outbox(payload: dict[str, Any], *, sessio
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     event_payload = _outbox_payload(payload.get("payload"))
     async with tenant_context(tenant_id):
-        await jobs.queue_slack_turn(
+        await turn_job.queue_slack_turn(
             tenant_id=tenant_id,
             request=SlackTurnJob(bot_id=uuid.UUID(payload["bot_id"]), kind="event", payload=event_payload),
             delivery_id=event_payload["event_id"],
@@ -456,7 +456,7 @@ async def _handle_slack_interactivity_outbox(payload: dict[str, Any], *, session
         )
         if action is None:
             return
-        await jobs.queue_slack_turn(
+        await turn_job.queue_slack_turn(
             tenant_id=tenant_id,
             request=SlackTurnJob(
                 bot_id=uuid.UUID(payload["bot_id"]), kind="interactivity", payload=interactivity_payload

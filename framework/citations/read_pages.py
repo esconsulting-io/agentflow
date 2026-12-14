@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING
 
-from framework.citations.authority import CitationSourceText
 from framework.citations.handles import Citation, citation_handle_ordinal
+from framework.citations.source_result import CitationSourceText
 from framework.citations.store import assign_citation_handles, citation_source_key
 
 if TYPE_CHECKING:

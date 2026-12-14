@@ -2,12 +2,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
 from framework.database.base import ArtifactData
-from framework.services.artifact_service import (
-    APPROVAL_ARTIFACT_TYPE,
-    ArtifactPresentationContractError,
-    ArtifactService,
-)
+from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 
 pytestmark = [pytest.mark.asyncio]
 

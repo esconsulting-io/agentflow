@@ -16,10 +16,10 @@ Raise ``PromptBlockEmpty`` to omit this block for the current request.
 from __future__ import annotations
 
 from framework.prompts.block_registry import (  # noqa: F401 — used after uncommenting decorator
-    PromptBlockEmpty,
     PromptContext,
     prompt_block,
 )
+from framework.prompts.errors import PromptBlockEmpty
 
 
 # When copying this template, uncomment the decorator below and customize.

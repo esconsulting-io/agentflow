@@ -16,13 +16,13 @@ from framework.connections.workspace_keys import (
 from framework.context.tool_context import get_auth_principal
 from framework.evals.context import guard_business_egress
 from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
-from framework.integrations import custom_api_service
+from framework.integrations import custom_api_catalog
 from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.http_client import create_http_session
 
 if TYPE_CHECKING:
-    from framework.integrations.custom_api_service import CustomApiRuntimeDefinition
+    from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition
 
 
 async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_id: str) -> str | None:
@@ -69,9 +69,7 @@ def custom_api_auth(definition: CustomApiRuntimeDefinition, key: str | None) -> 
 
 async def test_custom_api_connection(tenant_id: str, integration_id: str) -> tuple[bool, str | None]:
 
-    definition = await custom_api_service.get_custom_api_integration_service().get_runtime_definition(
-        tenant_id, integration_id
-    )
+    definition = await custom_api_catalog.get_custom_api_catalog().get_runtime_definition(tenant_id, integration_id)
     if definition is None or not definition.is_active:
         return False, "Integration is not active in this tenant."
     try:
