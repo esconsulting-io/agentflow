@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from app.api_errors import ApiError, legacy_detail_message
+from app.conversations.chat_configuration_events import (
+    chat_configuration_event_part_id,
+    write_model_chat_configuration_change_event,
+    write_root_agent_chat_configuration_change_event,
+)
 from app.endpoints.shared import (
     BaseAgentRequest,
     ModelChatConfigurationChangeRequest,
@@ -23,11 +28,6 @@ from framework.llm.reasoning import (
 )
 from framework.llm.utils import extract_provider
 from framework.security.redaction import redact_value
-from framework.services.chat_configuration_events import (
-    chat_configuration_event_part_id,
-    write_model_chat_configuration_change_event,
-    write_root_agent_chat_configuration_change_event,
-)
 from framework.services.conversation_service import ConversationService
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.display_name import resolve_agent_display_name

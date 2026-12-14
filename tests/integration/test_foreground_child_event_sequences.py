@@ -7,11 +7,11 @@ import uuid
 import pytest
 
 from app import agent_chat_execution
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.connection import get_database
 from framework.database.conversation_timeline_store import ConversationTimelineStore
-from framework.services.timeline_service import TimelineBuilder
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.background_children import ProviderCall, ToolUse, background_children

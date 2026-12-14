@@ -7,11 +7,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select, text
 
+from app.conversations import root_turn
 from app.endpoints import conversations
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationPart
 from framework.execution.root_turn import hold_root_turn
-from framework.services import root_turn
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

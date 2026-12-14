@@ -332,7 +332,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     patch_root_turn_ownership(monkeypatch, execution_module)
     from tests.fixtures.root_turn import owned_root_turn
 
-    monkeypatch.setattr("framework.services.root_turn.hold_root_turn", owned_root_turn)
+    monkeypatch.setattr("app.conversations.root_turn.hold_root_turn", owned_root_turn)
 
     async def conversation_for_truncation(_conversation_id):
         return _make_conversation(metadata=captured["conversation_metadata"])

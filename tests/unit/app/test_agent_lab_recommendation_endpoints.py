@@ -12,6 +12,7 @@ from fastapi import HTTPException
 import pytest
 
 from app import agent_lab_sessions, candidate_config
+from app.conversations import conversation_trace_service
 from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.agent_lab.agent_lab_resource_reads import AgentLabResourceCatalog
 from framework.conversations.system_events import SystemEventStore
@@ -20,7 +21,6 @@ from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabFeedback
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.tool_data import ToolData
-from framework.services import conversation_trace_service
 from framework.services.llm_request_snapshot_service import RequestSnapshot
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.workers.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS

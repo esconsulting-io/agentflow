@@ -34,6 +34,7 @@ import pytest
 import sqlalchemy as sa
 import tiktoken
 
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import (
     conversation_streams,
     conversations,
@@ -68,7 +69,6 @@ from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import get_result_cache

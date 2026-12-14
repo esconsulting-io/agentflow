@@ -5,8 +5,8 @@ from uuid import UUID
 
 import pytest
 
+from app.conversations import conversation_trace_service
 from framework.database.base import ConversationPartData
-from framework.services import conversation_trace_service
 from framework.services.llm_request_snapshot_service import RequestSnapshotMetadata
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 

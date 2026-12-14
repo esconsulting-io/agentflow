@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
+from app.conversations import root_turn
 from app.endpoints import (
     conversation_goals,
     conversation_inspection,
@@ -74,7 +75,7 @@ from framework.goals.metadata import (
 )
 from framework.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
 from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.services import conversation_service, root_turn
+from framework.services import conversation_service
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive

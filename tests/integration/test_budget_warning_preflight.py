@@ -6,8 +6,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import event
 
+from app.conversations import budget_warning_service
 from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.services import budget_warning_service
 from tests.integration.test_budget_hold_release import admitted
 from tests.integration.test_funder_recovery import recovery_stack
 

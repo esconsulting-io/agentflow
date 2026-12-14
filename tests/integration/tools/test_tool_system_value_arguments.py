@@ -24,6 +24,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent import Agent
@@ -51,7 +52,6 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.services.timeline_service import TimelineBuilder
 from framework.slack.identity import slack_member_identity
 from framework.tools import custom_api_runtime
 from framework.tools.argument_locks import configured_locked_arguments

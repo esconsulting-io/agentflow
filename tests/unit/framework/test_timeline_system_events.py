@@ -2,8 +2,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.conversations.timeline_service import TimelineBuilder
 from framework.database.base import ConversationPartData
-from framework.services.timeline_service import TimelineBuilder
 
 
 def _system_event_part(

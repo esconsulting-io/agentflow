@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
+from app.conversations import conversation_trace_service
 from app.endpoints import eval_question_set_listing, eval_run_responses, evals
 from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -42,7 +43,6 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import EvaluationJudgeAttemptUpdate, EvaluationQuestionInput
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from framework.utils.principal_ref import PrincipalRef

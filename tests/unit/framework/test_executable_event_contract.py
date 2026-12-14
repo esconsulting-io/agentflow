@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 from litellm.exceptions import APIError
 import pytest
 
+from app.conversations.timeline_service import TimelineBuilder, _execution_error_content
 from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
@@ -29,7 +30,6 @@ from framework.models.executable import (
     ExecutionContext,
     ExecutionMetrics,
 )
-from framework.services.timeline_service import TimelineBuilder, _execution_error_content
 from framework.streaming import event_json
 from framework.streaming.event_collection import collect_events_to_json, visible_text_delta
 from framework.streaming.event_json import event_to_base_dict, event_to_public_dict

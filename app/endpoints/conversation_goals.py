@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.conversation_title_generation import generate_title_background, log_title_generation_error
 from app.endpoints import eval_environment as eval_environment_guards
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_principal import (
@@ -49,7 +50,6 @@ from framework.goals.knowledge_base_context import (
 from framework.goals.models import GoalSnapshot
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import (
     ActiveGoalConflictError,

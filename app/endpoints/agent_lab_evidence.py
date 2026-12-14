@@ -10,6 +10,11 @@ from typing import Any
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.conversation_trace_service import (
+    RequestSnapshotWithheld,
+    get_conversation_trace,
+    get_public_request_snapshot,
+)
 from app.endpoints.agent_lab_models import AgentLabSeedAudit
 from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
 from app.endpoints.meta import tenant_model_payloads
@@ -34,11 +39,6 @@ from framework.models.agent_lab_recommendations import (
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import (
-    RequestSnapshotWithheld,
-    get_conversation_trace,
-    get_public_request_snapshot,
-)
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.invariants import present

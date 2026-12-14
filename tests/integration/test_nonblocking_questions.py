@@ -20,6 +20,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import questions as questions_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework import conversation_part_store
@@ -42,7 +43,6 @@ from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
 from framework.outbox_service import drain_outbox
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.timeline_service import TimelineBuilder
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

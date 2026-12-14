@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
+from app.conversations.timeline_service import TimelineBuilder
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.services.timeline_service import TimelineBuilder
 
 
 def test_timeline_attaches_viewer_budget_warning_to_the_assistant_turn() -> None:

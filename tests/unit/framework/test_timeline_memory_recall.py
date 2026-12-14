@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.conversations.timeline_service import TimelineBuilder
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.services.timeline_service import TimelineBuilder
 
 RECALL_OWNER_USER_ID = "auth0|memory-owner"
 

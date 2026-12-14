@@ -7,6 +7,7 @@ durable visibility event that surfaces compaction in the timeline.
 from datetime import datetime, timezone
 import types
 
+from app.conversations.timeline_service import TimelineBuilder
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import system_event_block
@@ -15,7 +16,6 @@ from framework.database.base import ConversationPartData
 from framework.llm.memory_config import MemoryConfig
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
-from framework.services.timeline_service import TimelineBuilder
 
 
 class _FakeLLMService:
@@ -433,7 +433,7 @@ def test_timeline_builder_logs_when_compaction_marker_fields_malformed(monkeypat
     event, so a non-int (or bool) value signals a write-side defect the SPA
     would otherwise render as a contentless divider with no server-side trace.
     """
-    import framework.services.timeline_service as timeline_service
+    import app.conversations.timeline_service as timeline_service
 
     warnings: list[str] = []
     monkeypatch.setattr(

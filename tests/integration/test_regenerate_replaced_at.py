@@ -23,6 +23,8 @@ import uuid
 
 import pytest
 
+from app.conversations.chat_configuration_events import write_root_agent_chat_configuration_change_event
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints.chat_configuration_events import (
     load_regenerated_root_agent_event_best_effort,
     persist_applied_chat_configuration_changes_best_effort,
@@ -35,9 +37,7 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_store import ConversationStore
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import ExecutionType
-from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
 from framework.services.conversation_service import ConversationService
-from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 

@@ -358,8 +358,8 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
     # The timeline response is the source for retry after reloading the page.
     from datetime import datetime, timezone
 
+    from app.conversations.timeline_service import TimelineBuilder
     from framework.database.base import ConversationPartData
-    from framework.services.timeline_service import TimelineBuilder
 
     part = ConversationPartData(
         id="kb-mode-test",

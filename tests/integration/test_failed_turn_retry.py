@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from app import agent_chat_execution, agent_start_service as execution_endpoint
 from app.api_errors import ApiError, api_error_handler
+from app.conversations.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from app.endpoints import (
     chat_message_persistence,
     execution as execution_routes,
@@ -36,7 +37,6 @@ from framework.execution.root_turn_leases import acquire_root_turn, release_root
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.query_budget import measure_queries

@@ -30,6 +30,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import (
     agent_lab,
     agent_lab_evaluations,
@@ -50,7 +51,6 @@ from framework.request_capture import (
     record_llm_request_snapshot,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.llm_request_snapshot_service import (
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,

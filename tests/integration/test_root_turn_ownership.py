@@ -13,6 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.agent_start_service import _schedule_auto_title_if_needed
+from app.conversations import conversation_title_generation
 from framework.agents import root_agent_follow_up_service
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.conversation_part_store import ConversationPartStore
@@ -29,7 +30,6 @@ from framework.execution.run_callback_registry import read_run_callback_for_test
 from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
-from framework.services import conversation_title_generation
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService

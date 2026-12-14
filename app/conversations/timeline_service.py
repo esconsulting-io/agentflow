@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from app.conversations.chat_configuration_events import chat_configuration_event_part_id
 from framework.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.artifacts.result_preview import bounded_tool_result_to_jsonable
@@ -63,7 +64,6 @@ from framework.models.system_events import (
 )
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.stored_tool_results import tool_result_from_storage
 from framework.streaming.event_json import error_frame
 from framework.utils.display_name import resolve_tool_display_name

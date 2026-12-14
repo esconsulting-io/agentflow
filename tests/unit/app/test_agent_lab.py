@@ -1435,7 +1435,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         "app.endpoints.agent_lab_session_state.generate_title_background", fake_generate_title_background
     )
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", fake_fire_and_forget)
-    monkeypatch.setattr("framework.services.conversation_title_generation.logger.warning", warning)
+    monkeypatch.setattr("app.conversations.conversation_title_generation.logger.warning", warning)
 
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),

@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, text
 
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import evals as evals_endpoint
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
@@ -30,7 +31,6 @@ from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.utils.datetime_utils import as_utc_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

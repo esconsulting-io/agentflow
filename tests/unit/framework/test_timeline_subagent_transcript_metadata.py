@@ -12,9 +12,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.conversations import timeline_service
+from app.conversations.timeline_service import TimelineBuilder, _interaction_event_type
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.services import timeline_service
-from framework.services.timeline_service import TimelineBuilder, _interaction_event_type
 
 ROOT_CALL_ID = "root_call"
 SUB_CALL_ID = "sub_call_1"

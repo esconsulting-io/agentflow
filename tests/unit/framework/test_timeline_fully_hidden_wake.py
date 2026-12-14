@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.conversations.timeline_service import TimelineBuilder
 from framework.batch.child_notice_receipts import child_notice_metadata
 from framework.database.base import ConversationPartData
-from framework.services.timeline_service import TimelineBuilder
 
 
 def _part(

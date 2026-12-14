@@ -28,6 +28,16 @@ from app.agent_tool_preflight import (
 )
 from app.api_errors import ApiError, legacy_detail_message
 from app.conversation_access import require_conversation_access
+from app.conversations.budget_warning_service import (
+    BudgetWarningPreflight,
+    project_completed_turn,
+)
+from app.conversations.conversation_title_generation import (
+    generate_title_background,
+    log_title_generation_error,
+    refresh_title_background,
+)
+from app.conversations.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_preparation import (
     AdmittedChatInput,
@@ -136,10 +146,6 @@ from framework.observability import runtime_events
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
-from framework.services.budget_warning_service import (
-    BudgetWarningPreflight,
-    project_completed_turn,
-)
 from framework.services.client_request_cancellation import (
     ClientRequestAdmission,
     admit_client_request_root,
@@ -147,12 +153,6 @@ from framework.services.client_request_cancellation import (
     record_client_request_producer_drained,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_generation import (
-    generate_title_background,
-    log_title_generation_error,
-    refresh_title_background,
-)
-from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
 from framework.settings.run_preferences import load_user_settings
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease

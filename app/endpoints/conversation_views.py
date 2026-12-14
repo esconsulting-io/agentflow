@@ -13,6 +13,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_valida
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.budget_warning_service import BudgetWarningPayload
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
     is_tenant_admin_principal,
@@ -84,10 +86,8 @@ from framework.identity.display import PrincipalDisplay
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.services.artifact_service import ArtifactService
-from framework.services.budget_warning_service import BudgetWarningPayload
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
-from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
@@ -711,7 +711,7 @@ def _build_timeline_from_parts(
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
-    Delegates to TimelineBuilder (see framework/services/timeline_service.py).
+    Delegates to TimelineBuilder (see app/conversations/timeline_service.py).
     """
     return TimelineBuilder(
         parts,

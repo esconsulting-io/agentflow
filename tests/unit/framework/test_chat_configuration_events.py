@@ -1,8 +1,8 @@
 from unittest.mock import AsyncMock
 
+from app.conversations import chat_configuration_events
 from framework.conversations.system_events import SystemEventStore
 from framework.llm.reasoning import ReasoningConfig
-from framework.services import chat_configuration_events
 
 
 async def test_chat_configuration_event_uses_canonical_timeline_only_system_event(monkeypatch):

@@ -10,6 +10,8 @@ from typing import Any, Literal, NamedTuple
 from fastapi import HTTPException
 
 from app.api_errors import ApiError
+from app.conversations import root_turn
+from app.conversations.failed_turn_retry import admit_failed_turn_retry
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
@@ -118,10 +120,9 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.services import agent_chat_runtime, root_turn
+from framework.services import agent_chat_runtime
 from framework.services.agent_chat_runtime import conversation_run_freshness
 from framework.services.conversation_service import ConversationService
-from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget

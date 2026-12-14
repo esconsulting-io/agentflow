@@ -23,6 +23,7 @@ from app.agent_lab.agent_lab_reads import (
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.conversation_title_generation import generate_title_background, log_title_generation_error
 from app.endpoints.agent_lab_models import (
     AGENT_LAB_PROMPT_MAX_CHARS,
     AGENT_LAB_SESSION_MESSAGE_PART_LIMIT,
@@ -76,7 +77,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.tool_catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.registry import tool_registry

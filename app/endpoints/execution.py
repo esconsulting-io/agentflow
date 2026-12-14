@@ -9,6 +9,7 @@ from starlette.requests import Request as StarletteRequest
 from app import agent_chat_execution, agent_prewarm
 from app.authorization import authorize, user_or_machine_scope
 from app.conversation_access import require_conversation_access
+from app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_failed_turn_retry_target
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.failed_turn_retry import (
@@ -19,7 +20,6 @@ from app.endpoints.failed_turn_retry import (
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
-from framework.services.failed_turn_retry import FailedTurnRetryRefused, load_failed_turn_retry_target
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 
 router = APIRouter(

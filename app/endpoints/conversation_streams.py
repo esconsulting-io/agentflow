@@ -14,6 +14,10 @@ from fastapi.responses import StreamingResponse
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.budget_warning_service import (
+    BudgetWarningPayload,
+    list_for_viewer as list_budget_warnings_for_viewer,
+)
 from app.endpoints import conversation_stream_projection as stream_projection
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
 from app.endpoints.conversation_principal import get_conversation_principal
@@ -70,10 +74,6 @@ from framework.guardrails.settlement import recover_stale_settlements, run_has_p
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.budget_warning_service import (
-    BudgetWarningPayload,
-    list_for_viewer as list_budget_warnings_for_viewer,
-)
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.streaming.artifact_draft_projection import (
     artifact_control_parts_changed,

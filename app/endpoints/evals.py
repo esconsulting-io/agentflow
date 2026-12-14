@@ -23,6 +23,7 @@ from app import candidate_config
 from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError, legacy_detail_message
 from app.candidate_setup import attempt_setup, require_unchanged_setup
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_replay import existing_chat_response_payload
 from app.endpoints.detached_stream import agent_turn_http_response
@@ -163,7 +164,6 @@ from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.artifact_service import ArtifactService
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,

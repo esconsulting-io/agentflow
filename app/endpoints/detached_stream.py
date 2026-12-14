@@ -9,6 +9,11 @@ from typing import Any
 from redis.exceptions import RedisError
 from starlette.responses import JSONResponse, StreamingResponse
 
+from app.conversations.budget_warning_service import (
+    BudgetWarningPayload,
+    BudgetWarningPreflight,
+    project_completed_turn,
+)
 from app.endpoints.chat_replay import _existing_chat_stream_event, existing_chat_response_payload
 from app.endpoints.shared import _persist_error_assistant_message, logger
 from app.endpoints.sse_event_shapes import (
@@ -23,11 +28,6 @@ from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services import agent_chat_runtime
-from framework.services.budget_warning_service import (
-    BudgetWarningPayload,
-    BudgetWarningPreflight,
-    project_completed_turn,
-)
 from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease

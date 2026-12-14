@@ -69,7 +69,7 @@ class _Dispatched:
 
     def shown_input(self) -> dict[str, Any]:
         """The input of the conversation's latest tool call (this one) as the reloaded timeline shows it."""
-        from framework.services.timeline_service import TimelineBuilder
+        from app.conversations.timeline_service import TimelineBuilder
 
         *_earlier, start = [
             event

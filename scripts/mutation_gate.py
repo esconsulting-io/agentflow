@@ -662,7 +662,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M57-background-title-funding-context",
-        "framework/services/conversation_title_generation.py",
+        "app/conversations/conversation_title_generation.py",
         "with budget_context_scope(budget_context):\n"
         "                title = await title_service.generate_title(\n"
         "                    seed_message,",

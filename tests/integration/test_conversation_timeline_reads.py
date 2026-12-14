@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import conversation_streams
 from framework.conversations.system_events import SystemEventStore
 from framework.database.attachment_store import AttachmentStore
@@ -28,7 +29,6 @@ from framework.database.migration_models import (
 )
 from framework.execution.run_writes import conversation_run_store
 from framework.observability.trace_payloads import encode_trace_phase_payload
-from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -7,6 +7,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.conversations.timeline_service import is_visible_feedback_assistant_part
 from app.endpoints import conversations
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_current_tenant, get_database
@@ -17,7 +18,6 @@ from framework.execution_contract import RootTurnAuthorityLost
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
-from framework.services.timeline_service import is_visible_feedback_assistant_part
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -116,8 +116,8 @@ async def test_feedback_save_reload_and_clear_do_not_grant_generated_write_autho
 async def test_feedback_visibility_reads_only_turn_metadata_and_preserves_timeline_representatives(historical_turns):
     from sqlalchemy import event
 
+    from app.conversations.timeline_service import TimelineBuilder
     from framework.database.base import ConversationPartData
-    from framework.services.timeline_service import TimelineBuilder
 
     db = await get_database()
     conversation = await ConversationService.create_conversation(

@@ -10,6 +10,7 @@ from starlette.requests import Request
 from app import agent_chat_execution
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
 from app.endpoints.chat_preparation import validate_regenerate_target
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution import AgentChatPrincipal, router
@@ -25,7 +26,6 @@ from app.middleware.auth0_middleware import security
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.error_codes import ErrorCode
 from framework.services.conversation_service import ConversationService
-from framework.services.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.inline_prompt_block import InlinePromptBlock
 

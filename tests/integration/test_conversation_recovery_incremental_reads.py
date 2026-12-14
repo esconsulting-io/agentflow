@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete
 
+from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import (
     conversation_stream_projection as stream_projection,
     conversation_streams,
@@ -18,7 +19,6 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
-from framework.services.timeline_service import TimelineBuilder
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

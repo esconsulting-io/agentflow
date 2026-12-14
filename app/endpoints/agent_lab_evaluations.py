@@ -14,6 +14,7 @@ from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
 from app.candidate_config import load_candidate_resolution_context, resolve_candidate_overrides
 from app.candidate_setup import require_saved_setup
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
@@ -33,7 +34,6 @@ from framework.models.candidate_config_overrides import (
 )
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.invariants import present

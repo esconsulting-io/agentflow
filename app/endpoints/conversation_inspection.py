@@ -9,6 +9,11 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.conversations.conversation_trace_service import (
+    RequestSnapshotWithheld,
+    get_conversation_trace,
+    get_public_request_snapshot,
+)
 from app.endpoints.conversation_context_usage import (
     context_metadata_redaction_limits,
     context_usage_assistant_call_ids,
@@ -46,11 +51,6 @@ from framework.error_codes import ErrorCode
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import (
-    RequestSnapshotWithheld,
-    get_conversation_trace,
-    get_public_request_snapshot,
-)
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_model_messages,

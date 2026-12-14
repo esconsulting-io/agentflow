@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app import agent_start_service as execution
+from app.conversations import conversation_title_generation
 from app.endpoints.chat_preparation import ChatRunPreparation
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
@@ -19,7 +20,6 @@ from framework.plugins.budget_context import (
     budget_context_scope,
     get_current_budget_context,
 )
-from framework.services import conversation_title_generation
 from framework.services.conversation_service import ConversationData
 from framework.services.conversation_title_service import ConversationTitleService
 

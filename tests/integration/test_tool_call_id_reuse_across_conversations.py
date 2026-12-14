@@ -19,6 +19,7 @@ import pytest
 import sqlalchemy as sa
 
 from app import agent_chat_execution
+from app.conversations.conversation_trace_service import get_conversation_trace
 from app.endpoints import conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.shared import BaseAgentRequest
@@ -33,7 +34,6 @@ from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
