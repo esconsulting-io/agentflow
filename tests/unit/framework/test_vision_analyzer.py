@@ -268,6 +268,7 @@ def stored_original(monkeypatch):
             rows[-1].metadata = metadata
             return True
 
+    monkeypatch.setattr(ingestion_module, "AttachmentStore", lambda db: db)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=Database()))
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", AsyncMock(return_value=1))

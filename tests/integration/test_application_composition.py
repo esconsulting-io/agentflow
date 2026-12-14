@@ -65,7 +65,7 @@ with TestClient(app) as client:
         assert prompt_block_registry.get_block('evaluation_judge_role') is not None
     else:
         assert list(AgentFactory.list_implementations()) == ['CompositionAgent']
-        from framework.tools.catalog import BASELINE_TOOL_LABELS
+        from framework.tool_catalog import BASELINE_TOOL_LABELS
         expected = set(BASELINE_TOOL_LABELS) | {'composition_probe'}
         assert {tool.name for tool in tool_registry.list_all_tools()} == expected
         assert prompt_block_registry.get_block('composition_role').agents == ['CompositionAgent']
@@ -166,7 +166,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.tools.catalog import BASELINE_TOOL_LABELS
+from framework.tool_catalog import BASELINE_TOOL_LABELS
 
 async def run():
     try:

@@ -17,12 +17,13 @@ from framework.batch.job_store import (
 from framework.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
 from framework.database.base import ConversationData, ConversationGrantData
 from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
@@ -142,10 +143,10 @@ async def enqueue_lane_in_session(
         raise DomainOperationError("conflict", "Lab dispatch failed or stopped. Use Retry to request a new attempt.")
 
     db = await get_database()
-    if not await db.verify_conversation_access(
+    if not await ConversationGrantStore(db).verify_conversation_access(
         conversation_id, principal.user_id, required_access_level="editor", session=session
     ):
-        await db.upsert_conversation_grant(
+        await ConversationGrantStore(db).upsert_conversation_grant(
             ConversationGrantData(
                 conversation_id=conversation_id,
                 grantee_type="user",

@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.budget.context import BudgetContext
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database
 from framework.database.migration_models import IntegrationActionRequest, visible_root_message_sql
 from framework.exceptions import ToolError
@@ -20,7 +21,6 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.attention import record_unattended_integration_attention
 from framework.integrations.states import IntegrationEntryState, resolve_integration_states
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.execution_locks import acquire_locks
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.db_session import write_scope

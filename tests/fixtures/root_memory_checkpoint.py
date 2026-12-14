@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 from typing import Any
 
-from framework.services.conversation_service import ConversationService
+from framework.agents import checkpoint_source
 
 
 def install_root_checkpoint_boundary(
@@ -79,7 +79,7 @@ def install_root_checkpoint_boundary(
             _capture_fence,
         )
     monkeypatch.setattr(
-        ConversationService,
+        checkpoint_source,
         "compare_and_set_root_memory_checkpoint_source",
-        staticmethod(_compare_and_set),
+        _compare_and_set,
     )

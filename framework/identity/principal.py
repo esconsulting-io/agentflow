@@ -243,3 +243,14 @@ class AuthenticatedPrincipal(BaseModel):
     @property
     def principal_kind(self) -> PrincipalKind:
         return self.identity.kind
+
+
+# Owns every evaluation candidate and judge conversation. It never executes or funds a turn: the run owner still
+# funds dispatch and the eval-environment persona still acts for tools; humans read these conversations only
+# through the viewer share each evaluation dispatch grants.
+EVALUATION_SERVICE_IDENTITY = PrincipalRef(
+    provider="agentflow",
+    issuer="agentflow://evaluations",
+    subject="evaluation-runner",
+    kind="service",
+)

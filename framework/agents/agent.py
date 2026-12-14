@@ -110,11 +110,13 @@ from framework.context.tool_context import (
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
+from framework.database.child_notice_receipts import is_root_receipt
 from framework.database.connection import get_database, tenant_write_scope
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import (
     RootTurnAuthorityLost,
     RootTurnAuthorityUnavailable,
@@ -222,12 +224,10 @@ from framework.services.artifact_service import (
 )
 from framework.services.child_notice_receipts import (
     attach_child_notice_result,
-    is_root_receipt,
     pending_root_child_notices,
     record_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.outbox_handler_names import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
@@ -247,7 +247,7 @@ from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_t
 from framework.skills import Skill
 from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.tools.catalog import MCP_RESOURCE_TOOL_NAMES
+from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
@@ -1461,7 +1461,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 tool_filter = list(selected_tools)
                 selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
                 from framework.services.resource_dependencies import ResourceGraph, resource_closure
-                from framework.tools.catalog import TOOL_COMPANIONS
 
                 graph: ResourceGraph = {
                     ("tool", name): {("tool", companion) for companion in companions}

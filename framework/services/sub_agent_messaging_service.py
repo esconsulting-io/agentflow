@@ -52,7 +52,6 @@ from framework.batch.wake_throttle import (
     increment_conversation_wake_count_in_session,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
 from framework.database.connection import (
     get_current_tenant,
@@ -61,9 +60,11 @@ from framework.database.connection import (
     tenant_session_scope,
     tenant_write_scope,
 )
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -73,7 +74,6 @@ from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, K
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
@@ -293,7 +293,7 @@ def owned_background_jobs(
             Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
             sa.or_(
                 Conversation.owner_user_id == scope.user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
             ),
             parent_scope,
             *(

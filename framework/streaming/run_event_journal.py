@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from framework.execution import root_turn_authority
 from framework.models.executable import Event
-from framework.services.artifact_draft_projection import LiveDraftWithholder
+from framework.streaming.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
 from framework.utils.redis_scripts import get_redis_script
 from framework.utils.serialization import safe_json_serialize

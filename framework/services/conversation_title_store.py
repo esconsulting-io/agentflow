@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import visible_root_message_sql
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

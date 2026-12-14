@@ -1,4 +1,4 @@
-"""Unit tests for PostgreSQLDatabase.mark_conversation_read.
+"""Unit tests for ConversationGrantStore.mark_conversation_read.
 
 Read state now lives in ``conversation_user_state`` and is gated by
 conversation grants. These tests pin that storage/access contract at the SQL
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from framework.database.conversation_grant_store import ConversationGrantStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -76,7 +77,7 @@ async def test_mark_conversation_read_returns_stamped_timestamp():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_1")
 
-    result = await db.mark_conversation_read("conv_1", "auth0|user_a")
+    result = await ConversationGrantStore(db).mark_conversation_read("conv_1", "auth0|user_a")
 
     assert isinstance(result, datetime)
     assert captured["committed"] is True
@@ -100,7 +101,7 @@ async def test_mark_conversation_read_returns_none_when_no_row_matches():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id=None)
 
-    result = await db.mark_conversation_read("conv_missing", "auth0|user_b")
+    result = await ConversationGrantStore(db).mark_conversation_read("conv_missing", "auth0|user_b")
 
     assert result is None
     # Even on miss we still commit (the txn is a no-op but we don't want
@@ -115,7 +116,7 @@ async def test_mark_conversation_read_sql_scopes_to_viewer_grants():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id=None)
 
-    await db.mark_conversation_read("conv_test", "auth0|viewer")
+    await ConversationGrantStore(db).mark_conversation_read("conv_test", "auth0|viewer")
 
     stmt = captured["access_stmt"]
     sql = str(stmt)
@@ -131,7 +132,7 @@ async def test_mark_conversation_read_requires_exact_runtime_partition():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id=None)
 
-    result = await db.mark_conversation_read(
+    result = await ConversationGrantStore(db).mark_conversation_read(
         "conv_sibling",
         "auth0|viewer",
         scope_partition_key="fake:product:demo/fake:account:athens",
@@ -148,7 +149,7 @@ async def test_verify_conversation_access_ignores_soft_delete_filter():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
 
-    result = await db.verify_conversation_access(
+    result = await ConversationGrantStore(db).verify_conversation_access(
         "conv_exists",
         "auth0|owner",
         required_access_level="owner",
@@ -165,7 +166,7 @@ async def test_conversation_exists_ignores_soft_delete_filter():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
 
-    result = await db.conversation_exists("conv_exists")
+    result = await ConversationGrantStore(db).conversation_exists("conv_exists")
 
     assert result is True
     sql = str(captured["access_stmt"])
@@ -178,7 +179,7 @@ async def test_verify_conversation_access_requires_exact_runtime_partition_when_
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_exists")
 
-    assert await db.verify_conversation_access(
+    assert await ConversationGrantStore(db).verify_conversation_access(
         "conv_exists",
         "auth0|owner",
         scope_partition_key="fake:product:demo-product/fake:account:demo-account",
@@ -193,7 +194,7 @@ async def test_verify_artifact_mutation_access_uses_one_bounded_authorization_qu
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, access_conversation_id="conv_workflow")
 
-    result = await db.verify_artifact_mutation_access(
+    result = await ConversationGrantStore(db).verify_artifact_mutation_access(
         "conv_workflow",
         "art_review",
         "auth0|reviewer",

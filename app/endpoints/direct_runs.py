@@ -58,6 +58,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolExecutionError
+from framework.execution.recording import ExecutionService
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
@@ -82,7 +83,6 @@ from framework.services.agent_tool_assignment_service import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
-from framework.services.execution_service import ExecutionService
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
 from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import (
     BatchJob,
     Conversation,
@@ -76,7 +77,7 @@ async def load_integration_request_snapshots(
         .render_derived(name="requested")
     )
     action = IntegrationActionRequest.__table__
-    database = await get_database()
+    grants = ConversationGrantStore(await get_database())
     source_query = (
         sa.select(
             action.c.id,
@@ -98,7 +99,7 @@ async def load_integration_request_snapshots(
         .where(
             action.c.user_id == principal.user_id,
             action.c.agent_id == agent_id,
-            database._conversation_grant_exists(user_id=principal.user_id, required_access_level="viewer"),
+            grants.conversation_grant_exists(user_id=principal.user_id, required_access_level="viewer"),
         )
     )
     partition = current_runtime_scope_partition()

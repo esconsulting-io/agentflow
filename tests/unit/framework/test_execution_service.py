@@ -1,4 +1,4 @@
-"""Unit tests for ``framework.services.execution_service.ExecutionService``.
+"""Unit tests for ``framework.execution.recording.ExecutionService``.
 
 The service is a thin orchestration layer over ``PostgreSQLDatabase`` —
 these tests mock the DB surface and pin each public method's behavior:
@@ -19,9 +19,9 @@ from framework.database.base import (
     ConversationPartData,
     ExecutionMetricData,
 )
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.models.executable import ExecutionMetrics
-from framework.services.execution_service import ExecutionService
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -125,13 +125,14 @@ def mock_db():
     notify = AsyncMock()
     db.notify_conversation_stream_changed = notify
     with (
-        patch("framework.services.execution_service.ExecutionMetricStore", side_effect=lambda owner: owner),
-        patch("framework.services.execution_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.execution.recording.ExecutionMetricStore", side_effect=lambda owner: owner),
+        patch("framework.execution.recording.ConversationPartReadStore", return_value=db),
+        patch("framework.execution.recording.get_database", new=AsyncMock(return_value=db)),
         patch(
             "framework.database.conversation_call_store.ConversationCallStore.get_parts_by_call_id",
             new=db.get_parts_by_call_id,
         ),
-        patch("framework.services.execution_service.notify_conversation_stream_changed", new=notify),
+        patch("framework.execution.recording.notify_conversation_stream_changed", new=notify),
     ):
         yield db
 

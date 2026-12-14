@@ -46,6 +46,8 @@ from framework.batch.job_store import (
 )
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
@@ -54,7 +56,6 @@ from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -113,7 +114,7 @@ async def _live_writer(conversation_id: str, call_id: str) -> AsyncIterator[None
 
 async def _part(conversation_id: str, call_id: str) -> Any:
     db = await get_database()
-    return await db.get_conversation_part(build_execution_part_id(conversation_id, call_id))
+    return await ConversationPartReadStore(db).get_conversation_part(build_execution_part_id(conversation_id, call_id))
 
 
 # ── approval gates: the approver's think-time is not the tool's runtime ──
@@ -179,7 +180,7 @@ async def _run_approved_tool(
 
 async def _start_gated_tool_row(monkeypatch: pytest.MonkeyPatch, conversation_id: str, call_id: str) -> None:
     """Write the request row the way the tool executor does: at dispatch."""
-    monkeypatch.setattr("framework.services.execution_service.utc_now_aware", lambda: DISPATCHED_AT)
+    monkeypatch.setattr("framework.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
     await ExecutionService.start_execution_part(
         call_id=call_id,
         conversation_id=conversation_id,
@@ -309,7 +310,7 @@ async def test_approval_restamp_preserves_the_rows_dispatch_metadata(
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     async with _live_writer(conversation_id, call_id):
         with monkeypatch.context() as patch:
-            patch.setattr("framework.services.execution_service.utc_now_aware", lambda: DISPATCHED_AT)
+            patch.setattr("framework.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
             await ExecutionService.start_execution_part(
                 call_id=call_id,
                 conversation_id=conversation_id,
@@ -581,7 +582,7 @@ async def test_recovery_marks_a_row_it_cannot_date_instead_of_inventing_one() ->
 
     assert await recover_stale_async_jobs(tenant_id=get_current_tenant()) == 1
     db = await get_database()
-    response_row = await db.get_conversation_part(
+    response_row = await ConversationPartReadStore(db).get_conversation_part(
         build_execution_response_part_id(build_execution_part_id(conversation_id, call_id))
     )
     assert response_row.extra_metadata["completed_at_source"] == "stale_recovery_sweep", (

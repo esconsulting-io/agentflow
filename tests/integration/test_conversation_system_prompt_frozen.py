@@ -34,6 +34,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.prompt_store import PromptStore
 from framework.evals.context import EvalChatContext
 from framework.execution import request_preparation
@@ -145,7 +146,7 @@ class _Conversation:
         self.principal = _principal("Ada Lovelace")
 
     async def share_with(self, conversation_id: str, member: AuthenticatedPrincipal) -> None:
-        await (await get_database()).upsert_conversation_grant(
+        await ConversationGrantStore(await get_database()).upsert_conversation_grant(
             ConversationGrantData(
                 conversation_id=conversation_id,
                 grantee_type="user",

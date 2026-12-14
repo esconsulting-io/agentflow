@@ -10,8 +10,8 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._grants_mixin import conversation_grant_id
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, CONVERSATION_OWNER_GRANT_SOURCE
+from framework.database.conversation_grant_store import conversation_grant_id
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject

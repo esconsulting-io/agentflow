@@ -32,30 +32,30 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_async_session, get_database
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
-from framework.services.artifact_draft_projection import (
-    LiveDraftWithholder,
-    load_artifact_privacy_context,
-    withhold_drafts_from_parts,
-)
 from framework.services.artifact_service import (
     ArtifactDraftConflictError,
     ArtifactPresentationContractError,
     ArtifactService,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,
     _sha256,
     get_request_snapshot,
 )
 from framework.services.outbox_handlers import _record_llm_request_snapshot
+from framework.streaming.artifact_draft_projection import (
+    LiveDraftWithholder,
+    load_artifact_privacy_context,
+    withhold_drafts_from_parts,
+)
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.event_json import event_to_public_dict
 from framework.streaming.response import create_sse_response

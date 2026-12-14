@@ -16,7 +16,8 @@ class _AvailabilityDb:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_resolvers():
+def _isolate_resolvers(monkeypatch):
+    monkeypatch.setattr(entity_resolvers, "MentionTypeStore", lambda db: db)
     snapshot = dict(entity_resolvers._resolvers)
     entity_resolvers._resolvers.clear()
     yield

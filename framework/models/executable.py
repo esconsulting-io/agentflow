@@ -23,12 +23,12 @@ from framework.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.agents import trace_phases
-from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
+from framework.execution import recording as execution_service
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
@@ -59,10 +59,11 @@ from framework.models.executable_run_steps import (
 )
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.security.redaction import redact_text, redact_value
-from framework.services import execution_service, outbox_service
+from framework.services import outbox_service
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.decimal_format import canonical_decimal
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads

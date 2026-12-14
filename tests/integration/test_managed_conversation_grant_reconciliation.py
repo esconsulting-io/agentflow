@@ -9,9 +9,9 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.exc import DBAPIError
 
-from framework.database._grants_mixin import conversation_grant_id
 from framework.database.base import ConversationGrantData
 from framework.database.connection import parse_database_url
+from framework.database.conversation_grant_store import conversation_grant_id
 from framework.database.migration_models import Conversation, ConversationGrant
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.conversation_service import ConversationService

@@ -17,7 +17,7 @@ from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.skills import filter_skills_for_runtime, get_skill_by_id
-from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
+from framework.tool_catalog import SKILL_LOADER_TOOL_NAME
 
 pytestmark = [
     pytest.mark.usefixtures("requires_database", "fresh_database_instance"),

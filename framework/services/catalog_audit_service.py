@@ -6,9 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.migration_models import ArtifactInstance
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.catalog_origin_service import record_catalog_origin
 from framework.skills.content_review import SkillReviewFlag

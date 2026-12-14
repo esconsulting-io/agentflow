@@ -12,6 +12,7 @@ from framework.artifacts.context_writer import build_artifact_action_event_paylo
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import (
     ArtifactInstance,
     ArtifactModel,
@@ -89,7 +90,9 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
     # Two deliveries of one client intent produce one response and one follow-up.
     assert sorted(await asyncio.gather(submit("accepted"), submit("accepted"))) == [False, True]
     assert await submit("accepted", "an older snapshot") is False
-    saved = await db.get_conversation_part(event("accepted")["part_id"], conversation_id=conversation_id)
+    saved = await ConversationPartReadStore(db).get_conversation_part(
+        event("accepted")["part_id"], conversation_id=conversation_id
+    )
     assert saved.content == event("accepted")["content"]
     async with db.async_session_factory() as session:
         intents = (
@@ -109,7 +112,9 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
         )
         await session.commit()
     assert await submit("accepted", "an older snapshot") is False
-    archived_receipt = await db.get_conversation_part(event("accepted")["part_id"], conversation_id=conversation_id)
+    archived_receipt = await ConversationPartReadStore(db).get_conversation_part(
+        event("accepted")["part_id"], conversation_id=conversation_id
+    )
     assert archived_receipt.replaced_at is not None
     assert archived_receipt.content == event("accepted")["content"]
 
@@ -158,8 +163,18 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
             await session.scalar(sa.select(Conversation.replay_version).where(Conversation.id == conversation_id))
             == replay_before
         )
-    assert await db.get_conversation_part(event("stale")["part_id"], conversation_id=conversation_id) is None
-    assert await db.get_conversation_part(event("not_accepted")["part_id"], conversation_id=conversation_id) is None
+    assert (
+        await ConversationPartReadStore(db).get_conversation_part(
+            event("stale")["part_id"], conversation_id=conversation_id
+        )
+        is None
+    )
+    assert (
+        await ConversationPartReadStore(db).get_conversation_part(
+            event("not_accepted")["part_id"], conversation_id=conversation_id
+        )
+        is None
+    )
 
 
 async def test_content_snapshot_guard_serializes_competing_board_edits():

@@ -21,6 +21,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
 from framework.guardrails.catalog import create_guardrail
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from framework.services.conversation_service import ConversationService
@@ -61,7 +62,7 @@ async def _response_guardrail(monkeypatch: pytest.MonkeyPatch) -> str:
         stage="response",
         execution_mode="blocking",
         policy="Never state the result of a calculation.",
-        model=(await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"],
+        model=(await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"],
         replacement_message=_REPLACEMENT,
         cadence="every_turn",
         check_every_n_messages=1,

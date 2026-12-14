@@ -11,6 +11,7 @@ from framework.batch.job_store import JobMetadata, create_job_in_session, sub_ag
 from framework.context.tool_context import get_tool_approval_policy
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution_contract import (
@@ -57,7 +58,9 @@ async def continue_sub_agent(
         raise ValueError("Background sub-agent saved history must be a list")
     history = list(saved_history)
     history.extend(await rebuild(conversation_id, parent_call_id=previous_call_id))
-    previous_request = await db.get_conversation_part(build_execution_part_id(conversation_id, previous_call_id))
+    previous_request = await ConversationPartReadStore(db).get_conversation_part(
+        build_execution_part_id(conversation_id, previous_call_id)
+    )
     if previous_request is None or not isinstance(previous_request.input_data, dict):
         raise ValueError("Background sub-agent execution request arguments are missing")
     tool_args = dict(previous_request.input_data)

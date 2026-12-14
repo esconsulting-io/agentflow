@@ -17,13 +17,13 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch import async_job_recovery, background_follow_up, job_store
+from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_database
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm.providers import litellm_transport
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import start_conversation_run
-from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox

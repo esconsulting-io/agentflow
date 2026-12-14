@@ -14,6 +14,7 @@ from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.migration_models import (
     Agent,
     Conversation,
@@ -301,7 +302,7 @@ async def test_history_cursor_is_fresh_scoped_and_skips_ui_summaries(processing_
         raise AssertionError("History cursor fetched UI summaries or a full conversation")
 
     monkeypatch.setattr(db, "get_conversation", forbidden)
-    monkeypatch.setattr(db, "_conversation_page_summaries", forbidden)
+    monkeypatch.setattr(ConversationReadStore, "conversation_page_summaries", forbidden)
     monkeypatch.setattr("framework.services.conversation_service.current_runtime_scope_partition", lambda: partition)
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:

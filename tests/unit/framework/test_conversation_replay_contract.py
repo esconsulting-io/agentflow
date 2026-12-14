@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 import framework.services.conversation_service as conversation_service_module
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -88,6 +90,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
     async def _fake_get_database():
         return _FakeDb()
 
+    monkeypatch.setattr(conversation_service_module, "ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr(conversation_service_module, "get_database", _fake_get_database)
 
     result = await conversation_service_module.ConversationService.get_conversation_parts("conv_test")
@@ -116,7 +119,7 @@ async def test_postgresql_reader_omits_limit_clause_when_unbounded():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
-    parts = await db.get_conversation_parts("conv_test", limit=None)
+    parts = await ConversationPartReadStore(db).get_conversation_parts("conv_test", limit=None)
 
     assert parts == []
     stmt = captured["stmt"]
@@ -137,7 +140,7 @@ async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
-    await db.get_conversation_parts("conv_test", min_seq=42)
+    await ConversationPartReadStore(db).get_conversation_parts("conv_test", min_seq=42)
 
     # The SQL statement should contain ``seq > 42`` (strict greater), not
     # ``seq >= 42``. Compile the where clause and inspect the operator.
@@ -153,7 +156,7 @@ async def test_verify_conversation_access_scopes_to_viewer_grants_when_user_id_p
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
-    allowed = await db.verify_conversation_access("conv_test", user_id="auth0|viewer")
+    allowed = await ConversationGrantStore(db).verify_conversation_access("conv_test", user_id="auth0|viewer")
 
     assert allowed is False
     stmt = captured["stmt"]
@@ -172,7 +175,7 @@ async def test_conversation_exists_checks_only_the_tenant_local_row():
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured)
 
-    exists = await db.conversation_exists("conv_test")
+    exists = await ConversationGrantStore(db).conversation_exists("conv_test")
 
     assert exists is False
     stmt = captured["stmt"]
@@ -189,6 +192,6 @@ async def test_verify_conversation_access_rejects_missing_identity():
     db._async_session_factory = _FakeSessionFactory(captured)
 
     with pytest.raises(ValueError, match="grantee_id is required"):
-        await db.verify_conversation_access("conv_test", user_id=None)  # type: ignore[arg-type]
+        await ConversationGrantStore(db).verify_conversation_access("conv_test", user_id=None)  # type: ignore[arg-type]
 
     assert "stmt" not in captured

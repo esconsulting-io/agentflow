@@ -68,7 +68,11 @@ from framework.billing.provider_dispatch_attempt import (
 )
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
@@ -82,7 +86,6 @@ from framework.services.child_message_wake_jobs import (
     enqueue_child_message_wake_job,
     resolve_child_message_part_id,
 )
-from framework.services.execution_service import ExecutionService
 from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
 from framework.services.llm_request_snapshot_service import (
     SNAPSHOT_FORMAT_MANIFEST,
@@ -113,7 +116,6 @@ from framework.services.outbox_service import (
 )
 from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
-from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
 
@@ -228,7 +230,7 @@ async def _validate_artifact_action_user(
     *, conversation_id: str, user_id: str, artifact_action_part_id: str, session: AsyncSession
 ) -> None:
     db = await get_database()
-    has_access = await db.verify_conversation_access(
+    has_access = await ConversationGrantStore(db).verify_conversation_access(
         conversation_id,
         user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
@@ -237,7 +239,9 @@ async def _validate_artifact_action_user(
     if not has_access:
         raise PermissionError("Artifact action user cannot access the conversation")
 
-    artifact_action_part = await db.get_conversation_part(artifact_action_part_id, session=session)
+    artifact_action_part = await ConversationPartReadStore(db).get_conversation_part(
+        artifact_action_part_id, session=session
+    )
     if artifact_action_part is None:
         raise ValueError("Artifact action context part was not found")
     if artifact_action_part.conversation_id != conversation_id:

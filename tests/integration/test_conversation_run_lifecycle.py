@@ -19,6 +19,7 @@ from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
+from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
@@ -92,7 +93,9 @@ async def test_first_terminal_outcome_is_immutable(run_row) -> None:
     assert db.engine is not None
     sa.event.listen(db.engine.sync_engine, "checkout", checkout)
     try:
-        cancelled = await db.finalize_conversation_run_if_open(run_id, status="cancelled", error_info=None)
+        cancelled = await conversation_run_store(db).finalize_conversation_run_if_open(
+            run_id, status="cancelled", error_info=None
+        )
     finally:
         sa.event.remove(db.engine.sync_engine, "checkout", checkout)
     assert len(checkouts) == 1
@@ -284,10 +287,10 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
         from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
         from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
+        from framework.execution.recording import ExecutionService
         from framework.execution.root_turn import hold_root_turn
         from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
         from framework.services.agent_chat_runtime import consume_agent_chat_stream
-        from framework.services.execution_service import ExecutionService
         from framework.services.response_write_fences import bind_response_root
         from framework.services.retained_run_cancellation import stop_retained_run
 

@@ -238,6 +238,7 @@ def cancellation_harness(app_dependency_overrides, monkeypatch):
     monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
     monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
     monkeypatch.setattr(cancellation_endpoints, "ConversationCallStore", lambda db: db)
+    monkeypatch.setattr(cancellation_endpoints, "ConversationPartReadStore", lambda db: db)
     monkeypatch.setattr(
         cancellation_endpoints,
         "mark_active_execution_children_cancelled",
@@ -408,6 +409,7 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
 
     monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
     monkeypatch.setattr(cancellation_endpoints, "ConversationCallStore", lambda db: db)
+    monkeypatch.setattr(cancellation_endpoints, "ConversationPartReadStore", lambda db: db)
     monkeypatch.setattr(cancellation_endpoints, "get_status", _get_status)
     monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
     monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)

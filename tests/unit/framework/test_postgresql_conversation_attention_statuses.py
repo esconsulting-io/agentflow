@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.migration_models import Conversation
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
@@ -39,7 +40,7 @@ async def test_conversation_attention_statuses_prefers_highest_priority_visible_
         ]
     )
 
-    statuses, goal_attention_since = await db._conversation_attention_projection(
+    statuses, goal_attention_since = await ConversationReadStore(db)._conversation_attention_projection(
         session,  # type: ignore[arg-type]
         ["conv_priority", "conv_review"],
         user_id="auth0|viewer",
@@ -64,7 +65,7 @@ async def test_conversation_attention_statuses_without_viewer_limits_to_global_m
     episode_started_at = datetime(2026, 7, 1, 12, 0, 0)
     session = _CapturingSession([("conv_global", "needs_reply", "goal", episode_started_at)])
 
-    statuses = await db._conversation_attention_statuses(
+    statuses = await ConversationReadStore(db)._conversation_attention_statuses(
         session,  # type: ignore[arg-type]
         ["conv_global"],
     )
@@ -79,7 +80,7 @@ async def test_conversation_attention_statuses_without_viewer_limits_to_global_m
 def test_attention_status_filter_needs_reply_excludes_needs_approval() -> None:
     db = make_postgresql_db()
     stmt = select(Conversation.id).where(
-        *db._conversation_list_filters(
+        *ConversationReadStore(db)._conversation_list_filters(
             attention_status="needs_reply",
             attention_user_id="auth0|viewer",
         )
@@ -95,7 +96,7 @@ def test_attention_status_filter_needs_reply_excludes_needs_approval() -> None:
 def test_attention_status_filter_needs_review_excludes_higher_priority_markers() -> None:
     db = make_postgresql_db()
     stmt = select(Conversation.id).where(
-        *db._conversation_list_filters(
+        *ConversationReadStore(db)._conversation_list_filters(
             attention_status="needs_review",
             attention_user_id="auth0|viewer",
         )

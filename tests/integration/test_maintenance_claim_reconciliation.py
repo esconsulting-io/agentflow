@@ -23,6 +23,7 @@ from framework.budget.identity import TenantShardIdentity, canonical_budget_subj
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.memory import maintenance_progress as progress
 from framework.memory.store import MemoryStore
 from tests.fixtures.principals import canonical_test_user_id
@@ -64,7 +65,7 @@ async def reconciliation_conversation():
 
 async def _freeze(db, claim):
     """Run the real pre-dispatch freeze the worker performs before any provider call."""
-    parts = await db.get_conversation_parts(
+    parts = await ConversationPartReadStore(db).get_conversation_parts(
         claim.conversation_id,
         parent_call_id=None,
         limit=1000,

@@ -3,8 +3,8 @@
 import json
 from types import TracebackType
 
-from framework.database._grants_mixin import conversation_grant_id
 from framework.database.base import ConversationGrantData
+from framework.database.conversation_grant_store import ConversationGrantStore, conversation_grant_id
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -59,7 +59,7 @@ async def test_reconcile_managed_conversation_grants_uses_two_set_based_statemen
     session = _RecordingSession()
     database.install_session_factory(lambda: _SessionContext(session))
 
-    await database.reconcile_managed_conversation_grants(
+    await ConversationGrantStore(database).reconcile_managed_conversation_grants(
         "conv_query_shape",
         [
             ConversationGrantData(

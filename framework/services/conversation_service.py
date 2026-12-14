@@ -21,10 +21,14 @@ from framework.conversation_list_filters import (
 from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
+from framework.services.conversation_root_turn_service import conversation_run_store, memory_checkpoint_store
 from framework.services.conversation_title_store import (
     DEFAULT_TITLE,
     TITLE_STATE_KEY,
@@ -80,6 +84,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_current_tenant, require_canonical_tenant_session
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
@@ -100,7 +105,6 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
@@ -665,7 +669,7 @@ class ConversationService:
             list_kwargs["created_before"] = created_before
         if session is not None:
             list_kwargs["session"] = session
-        return await db.list_conversations(**list_kwargs)
+        return await ConversationReadStore(db).list_conversations(**list_kwargs)
 
     @staticmethod
     async def list_conversation_page(
@@ -701,7 +705,7 @@ class ConversationService:
         validate_conversation_list_read_filters(
             access_level=filters.access_level, unread=filters.unread, viewer_user_id=filters.viewer_user_id
         )
-        return await (await get_database()).list_conversation_page(
+        return await ConversationReadStore(await get_database()).list_conversation_page(
             filters=filters,
             limit=limit,
             after=after,
@@ -789,7 +793,7 @@ class ConversationService:
             count_kwargs["created_before"] = created_before
         if session is not None:
             count_kwargs["session"] = session
-        return await db.count_conversations(**count_kwargs)
+        return await ConversationReadStore(db).count_conversations(**count_kwargs)
 
     @staticmethod
     async def count_conversation_inbox(
@@ -822,7 +826,7 @@ class ConversationService:
             viewer_user_id=resolved_viewer_user_id,
         )
         db = await get_database()
-        return await db.count_conversation_inbox(
+        return await ConversationReadStore(db).count_conversation_inbox(
             user_id=user_id,
             agent_id=agent_id,
             origin_type=origin_type,
@@ -905,8 +909,7 @@ class ConversationService:
     @staticmethod
     async def list_grants(conversation_id: str) -> list[ConversationGrantData]:
         """List active access grants for a conversation."""
-        db = await get_database()
-        return await db.list_conversation_grants(conversation_id)
+        return await ConversationGrantStore(await get_database()).list_conversation_grants(conversation_id)
 
     @staticmethod
     async def upsert_grant(
@@ -919,8 +922,7 @@ class ConversationService:
         granted_by_user_id: str | None = None,
     ) -> ConversationGrantData:
         """Create or update an active access grant."""
-        db = await get_database()
-        return await db.upsert_conversation_grant(
+        return await ConversationGrantStore(await get_database()).upsert_conversation_grant(
             ConversationGrantData(
                 conversation_id=conversation_id,
                 grantee_type=grantee_type,
@@ -934,8 +936,7 @@ class ConversationService:
     @staticmethod
     async def revoke_grant(conversation_id: str, grant_id: str) -> bool:
         """Soft-revoke an active conversation access grant."""
-        db = await get_database()
-        return await db.revoke_conversation_grant(conversation_id, grant_id)
+        return await ConversationGrantStore(await get_database()).revoke_conversation_grant(conversation_id, grant_id)
 
     @staticmethod
     async def sync_managed_access_grants(
@@ -985,8 +986,7 @@ class ConversationService:
                 }
             )
 
-        db = await get_database()
-        await db.reconcile_managed_conversation_grants(
+        await ConversationGrantStore(await get_database()).reconcile_managed_conversation_grants(
             conversation_id,
             list(desired.values()),
             managed_sources=managed_source_set,
@@ -1011,8 +1011,7 @@ class ConversationService:
         conversation is missing or not accessible to the caller. The endpoint
         layer maps ``None`` to a 404.
         """
-        db = await get_database()
-        return await db.mark_conversation_read(
+        return await ConversationGrantStore(await get_database()).mark_conversation_read(
             conversation_id,
             user_id,
             scope_partition_key=current_runtime_scope_partition(),
@@ -1037,8 +1036,7 @@ class ConversationService:
         ``ts_rank`` threshold; title-only matches bypass it.
         """
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
-        db = await get_database()
-        return await db.search_conversations(
+        return await ConversationReadStore(await get_database()).search_conversations(
             query,
             limit,
             user_id=user_id,
@@ -1076,8 +1074,7 @@ class ConversationService:
             raise ValueError("exclude_conversation_id cannot be combined with exact conversation_id scope")
         if parent_call_id is not None and conversation_id is None:
             raise ValueError("parent_call_id requires exact conversation_id scope")
-        db = await get_database()
-        return await db.search_conversations_for_recall(
+        return await ConversationReadStore(await get_database()).search_conversations_for_recall(
             query,
             user_id=user_id,
             agent_id=agent_id,
@@ -1096,7 +1093,7 @@ class ConversationService:
     async def get_attention_status(conversation_id: str, user_id: str | None = None) -> str | None:
         """Return the priority active attention marker for one conversation."""
         db = await get_database()
-        statuses = await db.conversation_attention_statuses([conversation_id], user_id=user_id)
+        statuses = await ConversationReadStore(db).conversation_attention_statuses([conversation_id], user_id=user_id)
         return statuses.get(conversation_id)
 
     @staticmethod
@@ -1136,8 +1133,7 @@ class ConversationService:
         if PRIVATE_WRITER_METADATA_KEYS.intersection(metadata_value):
             raise ValueError("Writer authority metadata is server-owned")
         now = utc_now_aware()
-        db = await get_database()
-        return await db.create_conversation_run(
+        return await conversation_run_store(await get_database()).create_conversation_run(
             ConversationRunData(
                 id=run_id or f"run_{uuid.uuid4().hex[:12]}",
                 conversation_id=conversation_id,
@@ -1155,19 +1151,18 @@ class ConversationService:
     @staticmethod
     async def get_run(run_id: str) -> ConversationRunData | None:
         """Get a conversation run by ID."""
-        db = await get_database()
-        return await db.get_conversation_run(run_id)
+        return await conversation_run_store(await get_database()).get_conversation_run(run_id)
 
     @staticmethod
     async def has_active_foreground_run(conversation_id: str) -> bool:
-        db = await get_database()
-        return await db.has_active_foreground_conversation_run(conversation_id)
+        return await conversation_run_store(await get_database()).has_active_foreground_conversation_run(
+            conversation_id
+        )
 
     @staticmethod
     async def get_run_by_root_call_id(root_call_id: str) -> ConversationRunData | None:
         """Lookup the conversation run whose ``root_call_id`` matches."""
-        db = await get_database()
-        return await db.get_conversation_run_by_root_call_id(root_call_id)
+        return await conversation_run_store(await get_database()).get_conversation_run_by_root_call_id(root_call_id)
 
     @staticmethod
     async def record_run_guardrail_evaluation(
@@ -1178,8 +1173,7 @@ class ConversationService:
         """Atomically persist one guardrail outcome without losing peer audits."""
         if not evaluation_key or evaluation_key != evaluation_key.strip():
             raise ValueError("evaluation_key must be a non-empty canonical string")
-        db = await get_database()
-        await db.record_conversation_run_guardrail_evaluation(
+        await conversation_run_store(await get_database()).record_conversation_run_guardrail_evaluation(
             run_id,
             evaluation_key,
             json_object_arg(payload, "payload"),
@@ -1188,8 +1182,7 @@ class ConversationService:
     @staticmethod
     async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
-        db = await get_database()
-        return await db.refresh_conversation_run_activity(run_id)
+        return await conversation_run_store(await get_database()).refresh_conversation_run_activity(run_id)
 
     @staticmethod
     async def finalize_run(
@@ -1206,8 +1199,7 @@ class ConversationService:
         ConversationService._validate_run_status(status)
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
-        db = await get_database()
-        settled = await db.finalize_conversation_run_if_open(
+        settled = await conversation_run_store(await get_database()).finalize_conversation_run_if_open(
             run_id, status=status, error_info=error_info, consume_receipt_seqs=consume_receipt_seqs
         )
         await _notify_run_terminal(settled)
@@ -1222,7 +1214,7 @@ class ConversationService:
         """
         db = await get_database()
         with detached_root_turn():
-            settled = await db.fail_orphaned_conversation_run(
+            settled = await conversation_run_store(db).fail_orphaned_conversation_run(
                 run.id,
                 expected_status=run.status,
                 expected_updated_at=run.updated_at,
@@ -1261,8 +1253,7 @@ class ConversationService:
         """
         if limit <= 0:
             raise ValueError("limit must be > 0")
-        db = await get_database()
-        return await db.fail_orphaned_conversation_runs(
+        return await conversation_run_store(await get_database()).fail_orphaned_conversation_runs(
             stale_before=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER,
             error_info=dict(ORPHANED_RUN_ERROR_INFO),
             limit=limit,
@@ -1282,8 +1273,9 @@ class ConversationService:
         updates = json_object_arg(evaluation_updates, "evaluation_updates")
         if session is not None:
             await require_canonical_tenant_session(session)
-        db = await get_database()
-        return await db.update_conversation_run_guardrail_evaluation_if_status(
+        return await conversation_run_store(
+            await get_database()
+        ).update_conversation_run_guardrail_evaluation_if_status(
             run_id,
             evaluation_key=evaluation_key,
             expected_status=expected_status,
@@ -1323,8 +1315,7 @@ class ConversationService:
         message_ids_tuple = tuple(message_ids) if message_ids is not None else None
         if message_ids_tuple == ():
             return []
-        db = await get_database()
-        return await db.list_conversation_runs(
+        return await conversation_run_store(await get_database()).list_conversation_runs(
             conversation_id,
             status=status,
             statuses=statuses_tuple,
@@ -1346,8 +1337,9 @@ class ConversationService:
         """Count conversation runs matching the same filters as ``list_runs``."""
         if status is not None:
             ConversationService._validate_run_status(status)
-        db = await get_database()
-        return await db.count_conversation_runs(conversation_id, status=status)
+        return await conversation_run_store(await get_database()).count_conversation_runs(
+            conversation_id, status=status
+        )
 
     @staticmethod
     async def count_goal_background_turns(
@@ -1358,8 +1350,7 @@ class ConversationService:
         exclude_seed_part_id: str | None = None,
     ) -> GoalBackgroundTurnCountsData:
         """Count prior hidden goal runs for rolling and lifetime budgets."""
-        db = await get_database()
-        return await db.count_goal_background_turns(
+        return await conversation_run_store(await get_database()).count_goal_background_turns(
             conversation_id,
             since=since,
             exclude_root_call_id=exclude_root_call_id,
@@ -1676,7 +1667,9 @@ class ConversationService:
         metadata[TURN_INPUT_ENRICHMENT_KEY] = turn_input
         db = await get_database()
         async with write_scope(db, session) as write_session:
-            part = await db.get_conversation_part(message_id, conversation_id=conversation_id, session=write_session)
+            part = await ConversationPartReadStore(db).get_conversation_part(
+                message_id, conversation_id=conversation_id, session=write_session
+            )
             if (
                 part is None
                 or part.part_type != "user"
@@ -1892,8 +1885,7 @@ class ConversationService:
         still be running. LLM replay skips diagnostic payload hydration while
         retaining every row for cache cursor accounting.
         """
-        db = await get_database()
-        return await db.get_conversation_parts(
+        return await ConversationPartReadStore(await get_database()).get_conversation_parts(
             conversation_id,
             parent_call_id=parent_call_id,
             limit=limit,
@@ -1914,8 +1906,8 @@ class ConversationService:
     @staticmethod
     async def count_scope_execution_requests_by_status(conversation_id: str, parent_call_id: str) -> dict[str, int]:
         """Tool and sub-agent calls made directly in one execution scope, counted by status."""
-        db = await get_database()
-        return await db.count_scope_execution_requests_by_status(conversation_id, parent_call_id)
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.count_scope_execution_requests_by_status(conversation_id, parent_call_id)
 
     @staticmethod
     async def get_first_conversation_part_contents(
@@ -1928,8 +1920,7 @@ class ConversationService:
         """Return the earliest matching active part content for each conversation."""
         if not conversation_ids:
             return {}
-        db = await get_database()
-        return await db.get_first_conversation_part_contents(
+        return await ConversationPartReadStore(await get_database()).get_first_conversation_part_contents(
             conversation_ids,
             part_type=part_type,
             extra_metadata_contains=extra_metadata_contains,
@@ -1945,8 +1936,7 @@ class ConversationService:
         parent_call_id: str | None = None,
     ) -> list[ConversationPartData]:
         """Load bounded all-scope or exact-execution windows around current-recall anchors in one query."""
-        db = await get_database()
-        return await db.get_conversation_parts_around_seqs(
+        return await ConversationPartReadStore(await get_database()).get_conversation_parts_around_seqs(
             conversation_id,
             anchor_seqs,
             radius=radius,
@@ -1959,8 +1949,8 @@ class ConversationService:
         before_seq: int,
     ) -> ConversationPartData | None:
         """Get the latest visible root user part before ``before_seq``."""
-        db = await get_database()
-        return await db.get_latest_root_user_part_before_seq(conversation_id, before_seq)
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.get_latest_root_user_part_before_seq(conversation_id, before_seq)
 
     @staticmethod
     async def list_conversation_message_parts(
@@ -1972,15 +1962,15 @@ class ConversationService:
         legacy_offset: int = 0,
     ) -> tuple[list[ConversationPartData], int]:
         """Flat user/assistant message parts in ``seq`` order after ``after_seq``, or the newest ``limit``."""
-        return await (await get_database()).list_conversation_message_parts(
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.list_conversation_message_parts(
             conversation_id, limit=limit, after_seq=after_seq, newest=newest, legacy_offset=legacy_offset
         )
 
     @staticmethod
     async def count_visible_root_message_parts(conversation_id: str) -> int:
         """Count active root user/assistant message parts visible to users."""
-        db = await get_database()
-        return await db.count_visible_root_message_parts(conversation_id)
+        return await ConversationPartReadStore(await get_database()).count_visible_root_message_parts(conversation_id)
 
     # Most recent user/agent turns the conversation-aware KB query rewriter consumes.
     REWRITE_HISTORY_TURNS = 6
@@ -2047,8 +2037,8 @@ class ConversationService:
         exclude_part_ids: set[str] | None = None,
     ) -> list[ConversationPartData]:
         """Read incoming conversation input in the retained execution scope."""
-        db = await get_database()
-        return await db.get_pending_conversation_inputs(conversation_id, parent_call_id, exclude_part_ids)
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.get_pending_conversation_inputs(conversation_id, parent_call_id, exclude_part_ids)
 
     @staticmethod
     async def get_root_deliverable_system_event_parts_after_seq(
@@ -2063,8 +2053,7 @@ class ConversationService:
         actions, plan actions) and non-blocking ``question_answered`` events to
         a running root agent mid-turn, excluding already-appended part IDs.
         """
-        db = await get_database()
-        return await db.get_root_deliverable_system_event_parts_after_seq(
+        return await ConversationPartReadStore(await get_database()).get_root_deliverable_system_event_parts_after_seq(
             conversation_id,
             after_seq,
             trigger_types,
@@ -2085,8 +2074,8 @@ class ConversationService:
         conversation_id: str | None = None,
     ) -> ConversationPartData | None:
         """Fetch a single conversation part, optionally scoped to a conversation."""
-        db = await get_database()
-        return await db.get_conversation_part(part_id, conversation_id=conversation_id)
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.get_conversation_part(part_id, conversation_id=conversation_id)
 
     @staticmethod
     async def get_latest_conversation_part_by_id_prefix(
@@ -2094,8 +2083,8 @@ class ConversationService:
         id_prefix: str,
     ) -> ConversationPartData | None:
         """Newest part in a conversation whose id starts with ``id_prefix``."""
-        db = await get_database()
-        return await db.get_latest_conversation_part_by_id_prefix(conversation_id, id_prefix)
+        parts = ConversationPartReadStore(await get_database())
+        return await parts.get_latest_conversation_part_by_id_prefix(conversation_id, id_prefix)
 
     @staticmethod
     async def get_execution_request_by_call_id(
@@ -2314,41 +2303,10 @@ class ConversationService:
         Returns True if checkpoint was written, False if compare condition failed.
         """
         db = await get_database()
-        return await db.compare_and_set_memory_checkpoint(
+        return await memory_checkpoint_store(db).compare_and_set_memory_checkpoint(
             conversation_id=conversation_id,
             checkpoint=checkpoint,
             expected_updated_at=expected_updated_at,
-        )
-
-    @staticmethod
-    async def compare_and_set_root_memory_checkpoint_source(
-        *,
-        conversation_id: str,
-        checkpoint: JsonObject,
-        expected_checkpoint: JsonObject | None,
-        issuer: JsonObject,
-        scope_partition_key: str | None,
-        covered_prefix: list[JsonObject],
-        summary_material: JsonObject,
-        compacted_count: int,
-        parent_call_id: str | None,
-        root_call_id: str | None,
-        trigger_reason: str | None,
-    ) -> str:
-        """Atomically persist a root checkpoint proven against its captured source."""
-        db = await get_database()
-        return await db.compare_and_set_root_memory_checkpoint_source(
-            conversation_id=conversation_id,
-            checkpoint=checkpoint,
-            expected_checkpoint=expected_checkpoint,
-            issuer=issuer,
-            scope_partition_key=scope_partition_key,
-            covered_prefix=covered_prefix,
-            summary_material=summary_material,
-            compacted_count=compacted_count,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            trigger_reason=trigger_reason,
         )
 
     @staticmethod
@@ -2365,7 +2323,7 @@ class ConversationService:
         """
         ConversationService._validate_scope_key(scope_key)
         db = await get_database()
-        return await db.compare_and_set_scoped_memory_checkpoint(
+        return await memory_checkpoint_store(db).compare_and_set_scoped_memory_checkpoint(
             conversation_id=conversation_id,
             scope_key=scope_key,
             checkpoint=checkpoint,
@@ -2404,10 +2362,12 @@ class ConversationService:
         if scope_key is not None:
             ConversationService._validate_scope_key(scope_key)
         db = await get_database()
-        await db.advance_tool_result_eviction_watermark(conversation_id, scope_key, through_seq)
+        await memory_checkpoint_store(db).advance_tool_result_eviction_watermark(
+            conversation_id, scope_key, through_seq
+        )
 
     @staticmethod
     async def seconds_since_last_model_dispatch(conversation_id: str, model_name: str) -> float | None:
         """Seconds since this conversation last dispatched to ``model_name``; ``None`` if it never has."""
         db = await get_database()
-        return await db.seconds_since_last_model_dispatch(conversation_id, model_name)
+        return await memory_checkpoint_store(db).seconds_since_last_model_dispatch(conversation_id, model_name)

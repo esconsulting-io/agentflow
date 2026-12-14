@@ -40,6 +40,7 @@ def saved_artifact(monkeypatch):
         return artifact
 
     monkeypatch.setattr("framework.services.artifact_service.ArtifactService.get_artifact", get_artifact)
+    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(
         "tools.internal.read_artifact.get_database",
         AsyncMock(return_value=SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))),
@@ -99,6 +100,7 @@ async def test_missing_or_revoked_reader_cannot_load_artifact(saved_artifact, mo
     artifact, lookups = saved_artifact
     verify = AsyncMock(return_value=False)
     database = AsyncMock(return_value=SimpleNamespace(verify_conversation_access=verify))
+    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr("tools.internal.read_artifact.get_database", database)
     runtime = build_tool_runtime_context(
         call_id="call_denied",

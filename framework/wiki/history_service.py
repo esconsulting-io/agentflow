@@ -12,12 +12,12 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from framework.citations.read_pages import source_text_sha256
 from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
 from framework.database.connection import get_database
 from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.text_digest import source_text_sha256
 from framework.wiki.citation import parse_wiki_citation_locator
 from framework.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
 from framework.wiki.wiki_service import (

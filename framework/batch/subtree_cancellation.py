@@ -27,6 +27,7 @@ from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
@@ -40,7 +41,6 @@ from framework.services.response_write_fences import (
     _parsed_run_fence,
     _run_fence,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str, is_unpadded_str, require_trimmed_str

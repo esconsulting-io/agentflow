@@ -44,6 +44,7 @@ from framework.goals.models import (
     merge_json_objects,
 )
 from framework.goals.store import GoalStore
+from framework.goals.wake_types import WakeReason
 from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
@@ -51,7 +52,6 @@ from framework.services.goal_service import (
     _GoalContinuationMutation,
 )
 from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
-from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

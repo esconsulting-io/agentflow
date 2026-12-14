@@ -43,6 +43,7 @@ async def test_replacement_requires_confirmed_cancellation_settlement(
         ),
     )
     monkeypatch.setattr(cancellation, "cancel_call", AsyncMock(return_value=delivered))
+    monkeypatch.setattr(cancellation, "ConversationPartReadStore", lambda db: db)
     monkeypatch.setattr(cancellation, "get_database", AsyncMock(return_value=_database_without_child_parts()))
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=False))
     with pytest.raises(HTTPException) as error:
@@ -133,6 +134,7 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr(cancellation, "cancel_call", cancel_call)
     database = _database_without_child_parts()
+    monkeypatch.setattr(cancellation, "ConversationPartReadStore", lambda db: db)
     monkeypatch.setattr(cancellation, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
 

@@ -16,7 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.observability.metrics import MetricsClient as _SSEMetrics
 from framework.security.redaction import exception_log_data
-from framework.services.artifact_draft_projection import LiveDraftWithholder
+from framework.streaming.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import create_error_event, event_to_public_dict, is_trace_phase_event
 from framework.utils.async_tasks import cancel_and_drain

@@ -10,8 +10,8 @@ from framework.agents.conversation_memory import (
     conversation_summary_message,
 )
 from framework.database.base import ConversationData
+from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.logging.enhanced_logger import get_logger
-from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 
 logger = get_logger()

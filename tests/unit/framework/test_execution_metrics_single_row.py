@@ -154,7 +154,7 @@ async def test_early_agent_failure_without_body_finalizer_still_persists_one_row
         writes.append(kwargs)
 
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        "framework.execution.recording.ExecutionService.log_execution_metrics",
         capture_log_execution_metrics,
     )
 
@@ -177,7 +177,7 @@ async def test_early_agent_failure_respects_disabled_metrics(monkeypatch):
         writes.append(kwargs)
 
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        "framework.execution.recording.ExecutionService.log_execution_metrics",
         capture_log_execution_metrics,
     )
 

@@ -10,10 +10,10 @@ import sqlalchemy as sa
 from app.endpoints import conversations
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Conversation, ConversationPart
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import standalone_conversation_writer
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

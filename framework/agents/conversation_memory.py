@@ -558,11 +558,9 @@ def compaction_request_digest(messages: list[dict[str, Any]]) -> str:
     Recorded when the request is sent and recomputed by the source-verified checkpoint commit from the history it
     rebuilds; a different digest means the compacted history is not the stored one.
     """
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.agents.checkpoint_source import checkpoint_source_json
 
-    return hashlib.sha256(
-        PostgreSQLDatabase._checkpoint_source_json(strip_seq_keys(messages)).encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(checkpoint_source_json(strip_seq_keys(messages)).encode("utf-8")).hexdigest()
 
 
 def summarized_images_after(
@@ -1125,9 +1123,9 @@ class ConversationMemoryManager:
                 parent_call_id=trace_parent_call_id,
             ):
                 if root_source is not None:
-                    from framework.services.conversation_service import ConversationService
+                    from framework.agents.checkpoint_source import compare_and_set_root_memory_checkpoint_source
 
-                    outcome = await ConversationService.compare_and_set_root_memory_checkpoint_source(
+                    outcome = await compare_and_set_root_memory_checkpoint_source(
                         conversation_id=conversation_id,
                         checkpoint=checkpoint.model_dump(),
                         expected_checkpoint=existing_checkpoint.model_dump() if existing_checkpoint else None,

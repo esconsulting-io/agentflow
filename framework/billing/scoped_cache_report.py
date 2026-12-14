@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 import sqlalchemy as sa
 
-from framework.billing.execution_charges import canonical_decimal
 from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, reporting_scope_predicate
 from framework.billing.usage_cache_metrics import RANGE_DAYS, UsageRange, cache_usage_fields, usage_since
 from framework.billing.usage_summary import reporting_windows_cte
@@ -22,6 +21,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, get_database
 from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
+from framework.utils.decimal_format import canonical_decimal
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

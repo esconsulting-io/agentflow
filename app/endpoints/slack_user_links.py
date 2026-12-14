@@ -11,9 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.api_errors import ApiError
 from app.authorization import HUMAN_USER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.database.admin_audit_store import record_audit_event
 from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.slack.records import SlackUserLinkRecord
 from framework.slack.user_links import (
     SlackUserLinkConfigurationError,

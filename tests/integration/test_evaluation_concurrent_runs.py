@@ -17,6 +17,7 @@ from config import settings as config
 from framework.database import connection
 from framework.database.admission_retry import retrying_database_admission
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.tenant_registry import background_admission_limit
 from framework.workers.batch_worker import BatchJobWorker
 from tests.integration.test_evaluation_bulk_actions import _Harness, evaluation_harness
@@ -311,7 +312,7 @@ async def test_one_run_at_full_concurrency_leaves_a_chat_turn_and_page_loads_fre
     assert page_loads > 1
     assert chatted["run_status"] == "completed", chatted
     async with tenant_context(harness.tenant):
-        parts = await (await get_database()).get_conversation_parts(chatted["conversation_id"])
+        parts = await ConversationPartReadStore(await get_database()).get_conversation_parts(chatted["conversation_id"])
     assert [(part.part_type, part.status) for part in parts if part.part_type == "tool_response"] == [
         ("tool_response", "completed")
     ]

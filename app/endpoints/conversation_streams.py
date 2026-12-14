@@ -42,6 +42,7 @@ from app.schemas.conversation_stream import (
 )
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.citations.egress import expand_visible_citation_parts
+from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_OPEN_STATUSES,
@@ -50,29 +51,34 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.database.connection import get_database
-from framework.database.conversation_recovery import ConversationRecoverySource, get_conversation_recovery_source
+from framework.database.conversation_recovery import (
+    ConversationChangeToken,
+    ConversationRecoverySource,
+    ConversationStreamStore,
+    get_conversation_recovery_source,
+)
+from framework.database.conversation_stream_notifications import (
+    ConversationStreamWakeCursor,
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
+from framework.database.conversation_stream_signatures import pending_execution_signature
 from framework.error_codes import ErrorCode
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
-from framework.services.artifact_draft_projection import (
-    artifact_control_parts_changed,
-    load_artifact_privacy_context,
-    withhold_drafts_from_parts,
-)
 from framework.services.budget_warning_service import (
     BudgetWarningPayload,
     list_for_viewer as list_budget_warnings_for_viewer,
 )
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
-from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_tail_projection import incremental_tail_parts, tail_scope
-from framework.streaming.conversation_stream_notifications import (
-    ConversationStreamWakeCursor,
-    capture_conversation_stream_wake_cursor,
-    wait_for_conversation_stream_change,
+from framework.streaming.artifact_draft_projection import (
+    artifact_control_parts_changed,
+    load_artifact_privacy_context,
+    withhold_drafts_from_parts,
 )
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 from framework.utils.async_tasks import bounded_gather
@@ -163,7 +169,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
 
     db = await get_database()
     parts_stats, run_result, markers = await asyncio.gather(
-        db.get_conversation_parts_stats(conversation_id),
+        ConversationStreamStore(db).get_conversation_parts_stats(conversation_id),
         _list_conversation_stream_runs(conversation_id),
         ConversationService.list_markers(
             conversation_id,
@@ -257,7 +263,7 @@ async def _build_conversation_stream_snapshot(
         else None
     )
     if pending_collaboration is None:
-        pending_collaboration = await db.has_pending_root_wake(conversation_id)
+        pending_collaboration = await ConversationStreamStore(db).has_pending_root_wake(conversation_id)
     run_result_source: Awaitable[tuple[list[ConversationRunData], list[ConversationRunData]]]
     if run_result is None:
         run_result_source = _list_conversation_stream_runs(conversation_id)
@@ -280,7 +286,7 @@ async def _build_conversation_stream_snapshot(
     ) = await asyncio.gather(
         asyncio.gather(
             _ready_result(sorted(recovery_source.metrics.values(), key=lambda metric: (metric.timestamp, metric.id))),
-            db.get_conversation_attachments(conversation_id),
+            AttachmentStore(db).get_conversation_attachments(conversation_id),
             _ready_result(recovery_source.hydrated_parts),
             run_result_source,
             marker_source,
@@ -509,7 +515,7 @@ async def _conversation_stream_events(
     """
     last_snapshot_signature: str | None = None
     last_change_state_signature: str | None = None
-    last_change_token: dict[str, Any] | None = None
+    last_change_token: ConversationChangeToken | None = None
     last_emitted_snapshot: dict[str, Any] | None = None
     snapshot = initial_snapshot
     if resume_cursor is not None:
@@ -571,7 +577,7 @@ async def _conversation_stream_events(
                 previous_source = (
                     last_emitted_snapshot.get("_recovery_source") if last_emitted_snapshot is not None else None
                 )
-                change_token = await db.get_conversation_stream_change_token(
+                change_token = await ConversationStreamStore(db).get_conversation_stream_change_token(
                     conversation_id, recovery_snapshot=previous_source.snapshot if previous_source is not None else None
                 )
                 if change_token is None:

@@ -49,9 +49,11 @@ from framework.cancellation import (
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_part_statuses import read_part_statuses
 from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
 from framework.error_codes import ErrorCode
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -68,7 +70,6 @@ from framework.services.agent_chat_runtime import conversation_interaction_marke
 from framework.services.approval_manager import get_approval_manager
 from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_aware
@@ -588,7 +589,9 @@ async def mark_active_execution_children_cancelled(
     # Cancellation cares about runtime execution state, not UI visibility:
     # rows whose turn was just cascade-replaced by a regenerate may still
     # be queued/running and need their cancel tokens flipped.
-    turn_parts = await db.get_conversation_parts(conversation_id, root_call_id=root_call_id, include_replaced=True)
+    turn_parts = await ConversationPartReadStore(db).get_conversation_parts(
+        conversation_id, root_call_id=root_call_id, include_replaced=True
+    )
     all_children_confirmed = True
     approval_call_ids: set[str] = set()
     settled_request_ids: list[str] = []

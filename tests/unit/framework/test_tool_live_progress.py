@@ -11,9 +11,9 @@ from framework.artifacts.progress import (
     ArtifactResultDelta,
 )
 from framework.exceptions import FrameworkError
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType
-from framework.services.execution_service import ExecutionService
 from framework.tools.progress import (
     TOOL_PROGRESS_CONTENT_TYPE,
     TOOL_RESULT_DELTA_CONTENT_TYPE,

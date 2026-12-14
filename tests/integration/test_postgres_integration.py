@@ -20,12 +20,12 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

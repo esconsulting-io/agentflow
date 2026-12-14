@@ -25,7 +25,9 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, K
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
+from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbRow
 from framework.error_codes import ErrorCode
@@ -39,7 +41,6 @@ from framework.knowledge.scope_policy import (
 )
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.plugins.contracts import ScopeRef
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

@@ -16,9 +16,9 @@ from app.endpoints.conversation_views import ConversationSummary, _conversation_
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.services.conversation_service import ConversationService
 

@@ -10,6 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
+from framework.database.attachment_store import AttachmentStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.migration_models import (
     Attachment,
     Conversation,
@@ -140,7 +143,7 @@ def test_attachment_search_visibility_is_scoped_inside_the_correlated_conversati
     db = make_postgresql_db()
     viewer_user_id = canonical_test_user_id("auth0|viewer")
     stmt = select(Attachment.id).where(
-        *db._attachment_search_filters(
+        *AttachmentStore(db)._attachment_search_filters(
             query="",
             file_type=None,
             file_types=None,
@@ -168,7 +171,7 @@ def test_attachment_search_visibility_is_scoped_inside_the_correlated_conversati
 def test_attachment_search_with_empty_viewer_id_fails_closed() -> None:
     db = make_postgresql_db()
     stmt = select(Attachment.id).where(
-        *db._attachment_search_filters(
+        *AttachmentStore(db)._attachment_search_filters(
             query="",
             file_type=None,
             file_types=None,
@@ -190,7 +193,7 @@ def test_attachment_search_with_empty_viewer_id_fails_closed() -> None:
 def test_attachment_search_supports_exact_metadata_filters() -> None:
     db = make_postgresql_db()
     stmt = select(Attachment.id).where(
-        *db._attachment_search_filters(
+        *AttachmentStore(db)._attachment_search_filters(
             query="",
             file_type=None,
             file_types=None,
@@ -216,7 +219,7 @@ async def test_list_conversations_origin_type_filter_uses_promoted_column() -> N
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(origin_type="embedded_chat", exclude_origin_type="workflow_chat")
+    await ConversationReadStore(db).list_conversations(origin_type="embedded_chat", exclude_origin_type="workflow_chat")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type = 'embedded_chat'" in sql
@@ -230,7 +233,7 @@ async def test_list_conversations_filters_by_exact_runtime_partition() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(scope_partition_key="external:account:athens")
+    await ConversationReadStore(db).list_conversations(scope_partition_key="external:account:athens")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.scope_partition_key = 'external:account:athens'" in sql
@@ -242,7 +245,7 @@ async def test_list_conversations_can_include_multiple_origin_types() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(origin_type="user_chat,workflow_chat")
+    await ConversationReadStore(db).list_conversations(origin_type="user_chat,workflow_chat")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type IN ('user_chat', 'workflow_chat')" in sql
@@ -254,7 +257,7 @@ async def test_list_conversations_filters_by_metadata_key() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(origin_type="agent_lab", metadata_key="agent_lab")
+    await ConversationReadStore(db).list_conversations(origin_type="agent_lab", metadata_key="agent_lab")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type = 'agent_lab'" in sql
@@ -267,7 +270,7 @@ async def test_list_conversations_filters_by_metadata_containment() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(
+    await ConversationReadStore(db).list_conversations(
         origin_type="agent_lab",
         metadata_contains={"agent_lab": {"record_type": "session"}},
     )
@@ -287,7 +290,7 @@ async def test_list_and_count_conversations_share_admin_review_filters() -> None
     list_session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(list_session)  # type: ignore[assignment]
 
-    await db.list_conversations(
+    await ConversationReadStore(db).list_conversations(
         owner_user_id=owner_user_id,
         agent_id="agent_review",
         feedback="positive",
@@ -301,7 +304,7 @@ async def test_list_and_count_conversations_share_admin_review_filters() -> None
 
     count_session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(count_session)  # type: ignore[assignment]
-    await db.count_conversations(
+    await ConversationReadStore(db).count_conversations(
         owner_user_id=owner_user_id,
         agent_id="agent_review",
         feedback="positive",
@@ -327,7 +330,7 @@ def test_conversation_feedback_filter_has_expected_existence_semantics(
     unexpected: str,
 ) -> None:
     db = make_postgresql_db()
-    stmt = select(Conversation.id).where(*db._conversation_list_filters(feedback=feedback))
+    stmt = select(Conversation.id).where(*ConversationReadStore(db)._conversation_list_filters(feedback=feedback))
     sql = compile_postgresql_sql(stmt)
 
     assert expected in sql
@@ -345,7 +348,7 @@ async def test_list_conversations_can_exclude_multiple_origin_types() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(exclude_origin_type="embedded_chat,system_chat")
+    await ConversationReadStore(db).list_conversations(exclude_origin_type="embedded_chat,system_chat")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type NOT IN ('embedded_chat', 'system_chat')" in sql
@@ -358,7 +361,7 @@ async def test_list_conversations_rejects_non_canonical_excluded_origin_types() 
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="exclude_origin_type"):
-        await db.list_conversations(exclude_origin_type="embedded_chat, system_chat")
+        await ConversationReadStore(db).list_conversations(exclude_origin_type="embedded_chat, system_chat")
 
 
 @pytest.mark.asyncio
@@ -367,7 +370,7 @@ async def test_list_conversations_filters_by_exact_viewer_access_level() -> None
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(user_id="auth0|alice", access_level="viewer")
+    await ConversationReadStore(db).list_conversations(user_id="auth0|alice", access_level="viewer")
 
     sql = compile_postgresql_sql(session.statement)
     assert "max(CASE" in sql
@@ -385,7 +388,7 @@ async def test_list_conversations_rejects_distinct_attention_and_viewer_users() 
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
-        await db.list_conversations(
+        await ConversationReadStore(db).list_conversations(
             user_id="auth0|viewer",
             attention_status="needs_review",
             attention_user_id="auth0|reviewer",
@@ -400,15 +403,17 @@ def test_conversation_access_level_filter_rejects_unknown_levels() -> None:
     db = make_postgresql_db()
 
     with pytest.raises(ValueError, match="Unsupported conversation access level"):
-        db._conversation_access_level_filter_clause(user_id="auth0|alice", access_level="admin")
+        ConversationReadStore(db)._conversation_access_level_filter_clause(user_id="auth0|alice", access_level="admin")
 
 
 def test_conversation_read_filter_helpers_compile_to_sql_clauses() -> None:
     db = make_postgresql_db()
 
     stmt = select(Conversation.id).where(
-        db._conversation_access_level_filter_clause(user_id="auth0|alice", access_level="viewer"),
-        db._conversation_unread_filter_clause(user_id="auth0|alice", unread=True),
+        ConversationReadStore(db)._conversation_access_level_filter_clause(
+            user_id="auth0|alice", access_level="viewer"
+        ),
+        ConversationReadStore(db)._conversation_unread_filter_clause(user_id="auth0|alice", unread=True),
     )
 
     sql = compile_postgresql_sql(stmt)
@@ -423,7 +428,7 @@ async def test_list_conversations_filters_by_unread_state() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(user_id="auth0|alice", unread=True)
+    await ConversationReadStore(db).list_conversations(user_id="auth0|alice", unread=True)
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversation_user_state.last_read_at" in sql
@@ -441,7 +446,7 @@ async def test_count_conversation_inbox_uses_single_conditional_aggregate() -> N
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.count_conversation_inbox(
+    await ConversationReadStore(db).count_conversation_inbox(
         user_id="auth0|alice",
         origin_type="user_chat,workflow_chat",
         exclude_origin_type="system_chat",
@@ -485,7 +490,7 @@ async def test_count_conversation_inbox_maps_every_conditional_aggregate_bucket(
     session = BucketSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    result = await db.count_conversation_inbox(
+    result = await ConversationReadStore(db).count_conversation_inbox(
         user_id="auth0|alice",
         attention_user_id="auth0|alice",
         viewer_user_id="auth0|alice",
@@ -518,7 +523,7 @@ async def test_count_conversation_inbox_applies_unread_filter_to_base_scope() ->
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.count_conversation_inbox(
+    await ConversationReadStore(db).count_conversation_inbox(
         user_id="auth0|alice",
         viewer_user_id="auth0|alice",
         unread=True,
@@ -545,7 +550,7 @@ async def test_count_conversation_inbox_annotates_when_aggregate_query_returns_n
     monkeypatch.setattr(postgresql_module.logger, "error", log_error)
 
     with pytest.raises(InvalidRequestError, match="conversation inbox count query returned no row") as excinfo:
-        await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
+        await ConversationReadStore(db).count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
 
     # OBS-1: the failure is re-raised for the caller to log once; the scope travels as an exception note.
     log_error.assert_not_called()
@@ -559,7 +564,7 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
     db = make_postgresql_db()
 
     with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
-        await db.count_conversation_inbox(
+        await ConversationReadStore(db).count_conversation_inbox(
             user_id="auth0|viewer",
             attention_user_id="auth0|reviewer",
             viewer_user_id="auth0|viewer",
@@ -571,12 +576,12 @@ async def test_count_conversation_inbox_requires_user_scope_or_explicit_tenant_s
     db = make_postgresql_db()
 
     with pytest.raises(ValueError, match="tenant scope is explicit"):
-        await db.count_conversation_inbox(viewer_user_id="auth0|alice")
+        await ConversationReadStore(db).count_conversation_inbox(viewer_user_id="auth0|alice")
 
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.count_conversation_inbox(viewer_user_id="auth0|alice", allow_tenant_scope=True)
+    await ConversationReadStore(db).count_conversation_inbox(viewer_user_id="auth0|alice", allow_tenant_scope=True)
 
     assert len(session.statements) == 1
 
@@ -596,7 +601,7 @@ async def test_count_conversation_inbox_annotates_sqlalchemy_errors(monkeypatch)
     monkeypatch.setattr(postgresql_module.logger, "error", log_error)
 
     with pytest.raises(SQLAlchemyError, match="boom") as excinfo:
-        await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
+        await ConversationReadStore(db).count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
 
     log_error.assert_not_called()
     (note,) = excinfo.value.__notes__
@@ -610,7 +615,7 @@ async def test_list_conversations_filters_by_context_ref() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(
+    await ConversationReadStore(db).list_conversations(
         context_ref_filter={
             "ref_system": "contoso",
             "ref_type": "journey",
@@ -633,7 +638,9 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="auth0|user_test", exclude_origin_type="system_chat")
+    await ConversationReadStore(db).search_conversations(
+        "renewal", user_id="auth0|user_test", exclude_origin_type="system_chat"
+    )
 
     # Two statements run: the FTS rank query (raw SQL) and the final
     # Conversation SELECT (SQLAlchemy ORM). Both must apply the same scope
@@ -672,7 +679,7 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", user_id="auth0|user_test", limit=20)
+    await ConversationReadStore(db).search_conversations("renewal", user_id="auth0|user_test", limit=20)
 
     fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
     assert "LIMIT :limit" in str(fts_statement)
@@ -689,7 +696,7 @@ async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> 
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal", user_id="auth0|user_test", agent_id="MainAgent", limit=7, min_score=0.05
     )
 
@@ -706,7 +713,7 @@ async def test_search_conversations_for_recall_filters_current_conversation_and_
     started_after = datetime(2026, 7, 1)
     started_before = datetime(2026, 8, 1)
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id="MainAgent",
@@ -731,7 +738,7 @@ async def test_exact_current_recall_searches_tool_payloads_and_can_scope_to_a_su
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id=None,
@@ -766,7 +773,7 @@ async def test_fts_rank_excludes_inactive_and_filtered_origin_types_at_rank_step
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id="MainAgent",
@@ -795,7 +802,7 @@ async def test_fts_rank_accepts_multiple_excluded_origin_types() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id="MainAgent",
@@ -816,7 +823,7 @@ async def test_fts_rank_treats_empty_exclude_origin_type_as_no_filter() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id="MainAgent",
@@ -831,7 +838,7 @@ async def test_fts_rank_treats_empty_exclude_origin_type_as_no_filter() -> None:
 def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
     db = make_postgresql_db()
     stmt = select(Conversation.id).where(
-        *db._conversation_list_filters(
+        *ConversationReadStore(db)._conversation_list_filters(
             attention_status="needs_review",
             attention_user_id="auth0|user_test",
         )
@@ -848,7 +855,7 @@ def test_attention_status_filter_uses_priority_and_viewer_scope() -> None:
 def test_attention_status_none_excludes_any_active_attention_marker() -> None:
     db = make_postgresql_db()
     stmt = select(Conversation.id).where(
-        *db._conversation_list_filters(
+        *ConversationReadStore(db)._conversation_list_filters(
             attention_status="none",
             attention_user_id="auth0|user_test",
         )
@@ -863,7 +870,9 @@ def test_attention_status_none_excludes_any_active_attention_marker() -> None:
 
 def test_attention_status_without_viewer_only_considers_global_markers() -> None:
     db = make_postgresql_db()
-    stmt = select(Conversation.id).where(*db._conversation_list_filters(attention_status="needs_reply"))
+    stmt = select(Conversation.id).where(
+        *ConversationReadStore(db)._conversation_list_filters(attention_status="needs_reply")
+    )
 
     sql = compile_postgresql_sql(stmt)
     assert "conversation_markers.user_id IS NULL" in sql
@@ -930,7 +939,8 @@ async def test_search_conversations_returns_high_score_over_recent_low_score() -
 
     db = make_postgresql_db()
     # FTS rank: A wins on score even though it's older.
-    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+    store = ConversationReadStore(db)
+    store._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
         return_value=[
             {"conversation_id": "conv_old_high", "anchor_seq": 11, "score": 0.95},
             {"conversation_id": "conv_new_low", "anchor_seq": 22, "score": 0.10},
@@ -938,7 +948,7 @@ async def test_search_conversations_returns_high_score_over_recent_low_score() -
     )
     # Make ``_list_conversation_data_with_run_flags`` a no-op pass-through so
     # we can inspect the ordering decided by ``search_conversations``.
-    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+    store._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda _session, conversations, **_kwargs: [
             SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
         ]
@@ -950,7 +960,7 @@ async def test_search_conversations_returns_high_score_over_recent_low_score() -
     session = _ProgrammableSession([[conv_new_low, conv_old_high]])
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    result = await db.search_conversations("renewal", limit=1, user_id="auth0|user_test")
+    result = await store.search_conversations("renewal", limit=1, user_id="auth0|user_test")
 
     assert len(result) == 1
     assert result[0].id == "conv_old_high", "high FTS score must beat a more-recent low-score row"
@@ -971,14 +981,15 @@ async def test_search_conversations_does_not_cap_ranked_pool_by_recency() -> Non
     worst_new = _conversation_row("conv_worst_new", updated_at=now)
 
     db = make_postgresql_db()
-    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+    store = ConversationReadStore(db)
+    store._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
         return_value=[
             {"conversation_id": "conv_best_old", "anchor_seq": 1, "score": 0.90},
             {"conversation_id": "conv_mid", "anchor_seq": 2, "score": 0.50},
             {"conversation_id": "conv_worst_new", "anchor_seq": 3, "score": 0.05},
         ]
     )
-    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+    store._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda _session, conversations, **_kwargs: [
             SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
         ]
@@ -989,7 +1000,7 @@ async def test_search_conversations_does_not_cap_ranked_pool_by_recency() -> Non
     session = _ProgrammableSession([[worst_new, mid, best_old]])
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    result = await db.search_conversations("renewal", limit=2, user_id="auth0|user_test")
+    result = await store.search_conversations("renewal", limit=2, user_id="auth0|user_test")
 
     assert [conv.id for conv in result] == ["conv_best_old", "conv_mid"]
 
@@ -1005,10 +1016,11 @@ async def test_search_conversations_title_fallback_excludes_already_displayed() 
     both_match = _conversation_row("conv_both", updated_at=now, title="renewal notes")
 
     db = make_postgresql_db()
-    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+    store = ConversationReadStore(db)
+    store._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
         return_value=[{"conversation_id": "conv_both", "anchor_seq": 7, "score": 0.80}],
     )
-    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+    store._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda _session, conversations, **_kwargs: [
             SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
         ]
@@ -1033,7 +1045,7 @@ async def test_search_conversations_title_fallback_excludes_already_displayed() 
     session = _CapturingTitleSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment, return-value]
 
-    result = await db.search_conversations("renewal", limit=5, user_id="auth0|user_test")
+    result = await store.search_conversations("renewal", limit=5, user_id="auth0|user_test")
 
     assert [conv.id for conv in result] == ["conv_both"], "conv_both must appear exactly once"
     assert len(captured_title_stmt) == 1, "title fallback must run when ordered < limit"
@@ -1060,10 +1072,11 @@ async def test_search_conversations_title_fallback_can_recover_scope_filtered_ft
     db = make_postgresql_db()
     # FTS ranks the row, but the hydrate query returns no row — i.e. scope
     # rejected it at hydration time.
-    db._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
+    store = ConversationReadStore(db)
+    store._fts_rank_conversation_parts = AsyncMock(  # type: ignore[method-assign]
         return_value=[{"conversation_id": "conv_recovered", "anchor_seq": 1, "score": 0.50}],
     )
-    db._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
+    store._list_conversation_data_with_run_flags = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda _session, conversations, **_kwargs: [
             SimpleNamespace(id=c.id, updated_at=c.updated_at) for c in conversations
         ]
@@ -1087,7 +1100,7 @@ async def test_search_conversations_title_fallback_can_recover_scope_filtered_ft
     session = _RecoverySession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment, return-value]
 
-    result = await db.search_conversations("renewal", limit=5, user_id="auth0|user_test")
+    result = await store.search_conversations("renewal", limit=5, user_id="auth0|user_test")
 
     assert [conv.id for conv in result] == ["conv_recovered"], (
         "scope-filtered FTS row must come back through title fallback when title path accepts it"
@@ -1112,7 +1125,7 @@ async def test_fts_rank_pushes_limit_into_sql_for_spa_search() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations("renewal", limit=20, user_id="auth0|user_test")
+    await ConversationReadStore(db).search_conversations("renewal", limit=20, user_id="auth0|user_test")
 
     fts_stmt, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
     fts_sql = str(fts_stmt)
@@ -1130,7 +1143,7 @@ async def test_fts_rank_pushes_limit_into_sql_for_recall() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.search_conversations_for_recall(
+    await ConversationReadStore(db).search_conversations_for_recall(
         "renewal",
         user_id="auth0|user_test",
         agent_id="MainAgent",
@@ -1152,7 +1165,7 @@ async def test_fts_rank_rejects_whitespace_user_id() -> None:
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="user_id cannot include leading or trailing whitespace"):
-        await db.search_conversations("renewal", user_id="   ")
+        await ConversationReadStore(db).search_conversations("renewal", user_id="   ")
 
 
 @pytest.mark.asyncio
@@ -1162,7 +1175,7 @@ async def test_fts_rank_rejects_empty_agent_id() -> None:
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="agent_id must be a non-empty string when provided"):
-        await db.search_conversations("renewal", user_id="auth0|user_test", agent_id="")
+        await ConversationReadStore(db).search_conversations("renewal", user_id="auth0|user_test", agent_id="")
 
 
 @pytest.mark.asyncio
@@ -1172,7 +1185,7 @@ async def test_fts_rank_for_recall_rejects_whitespace_agent_id() -> None:
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="agent_id cannot include leading or trailing whitespace"):
-        await db.search_conversations_for_recall(
+        await ConversationReadStore(db).search_conversations_for_recall(
             "renewal",
             user_id="auth0|user_test",
             agent_id="   ",
@@ -1187,7 +1200,7 @@ async def test_recall_requires_user_scope_even_for_an_exact_conversation() -> No
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
     with pytest.raises(ValueError, match="requires user_id"):
-        await db.search_conversations_for_recall(
+        await ConversationReadStore(db).search_conversations_for_recall(
             "renewal",
             user_id=None,  # type: ignore[arg-type]
             agent_id=None,
@@ -1200,7 +1213,7 @@ async def test_recall_requires_one_unambiguous_conversation_scope() -> None:
     db = make_postgresql_db()
 
     with pytest.raises(ValueError, match="exactly one"):
-        await db.search_conversations_for_recall(
+        await ConversationReadStore(db).search_conversations_for_recall(
             "renewal",
             user_id="auth0|user_test",
             agent_id="MainAgent",
@@ -1208,7 +1221,7 @@ async def test_recall_requires_one_unambiguous_conversation_scope() -> None:
         )
 
     with pytest.raises(ValueError, match="cannot be combined"):
-        await db.search_conversations_for_recall(
+        await ConversationReadStore(db).search_conversations_for_recall(
             "renewal",
             user_id="auth0|user_test",
             agent_id=None,
@@ -1223,7 +1236,7 @@ async def test_latest_root_user_part_before_seq_is_targeted_and_bounded() -> Non
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    result = await db.get_latest_root_user_part_before_seq("conv_test", 40)
+    result = await ConversationPartReadStore(db).get_latest_root_user_part_before_seq("conv_test", 40)
 
     assert result is None
     sql = compile_postgresql_sql(session.statements[0][0])

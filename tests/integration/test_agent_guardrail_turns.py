@@ -23,10 +23,12 @@ from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_au
 from framework.artifacts.defaults import artifact_id_for
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import get_database
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import assign_agent_guardrail, create_guardrail
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
@@ -34,7 +36,6 @@ from framework.llm.response_formats import strict_json_schema
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (
     CLEAR_VERDICT,
@@ -130,7 +131,7 @@ async def _assign_workspace_guardrail(
         stage=stage,
         execution_mode=execution_mode,
         policy="Answer only about renewals and cite a source.",
-        model=(await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"],
+        model=(await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"],
         replacement_message=f"The {stage} is outside the renewal policy.",
         cadence="every_turn",
         check_every_n_messages=1,
@@ -646,7 +647,9 @@ async def test_a_background_prompt_block_replaces_every_answer_of_a_compare_turn
     """Fails when a prompt block on a compare turn leaves any variant's unscreened answer on screen."""
     main, _research = await bootstrapped_agents()
     await assign_agent_guardrail(main.id, PII_GUARDRAIL_ID, settings=None, updated_by="turns-test")
-    replacement = (await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["replacement_message"]
+    replacement = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))[
+        "replacement_message"
+    ]
     harness = ChatHarness(monkeypatch, _TurnLLM(), GuardrailModel(block_verdict(PII_GUARDRAIL_ID)))
 
     conversation_id = await _conversation(harness, main.id)

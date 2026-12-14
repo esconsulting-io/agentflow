@@ -13,6 +13,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.view_controls import artifact_view_targets, view_capabilities
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 
@@ -62,7 +63,9 @@ async def read_artifact(
             error_type="ArtifactReadForbidden",
         )
     db = await get_database()
-    if not await db.verify_conversation_access(conversation_id, user_id, required_access_level="viewer"):
+    if not await ConversationGrantStore(db).verify_conversation_access(
+        conversation_id, user_id, required_access_level="viewer"
+    ):
         raise ToolError(
             "Artifact reading requires access to this conversation.",
             tool_name="read_artifact",

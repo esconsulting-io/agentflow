@@ -686,11 +686,11 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(prep_mod, "rebuild_root_history", _fake_rebuild_history)
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        "framework.execution.recording.ExecutionService.log_execution_metrics",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+        "framework.execution.recording.ExecutionService.record_agent_text_segment",
         AsyncMock(return_value=None),
     )
     # No persisted message to replay and no in-flight run on the conversation.

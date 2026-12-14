@@ -1429,7 +1429,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
         yield None
 
     monkeypatch.setattr(evals, "prepare_eval_attempt", prepare_judge_environment)
-    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
         conversation_trace_service,

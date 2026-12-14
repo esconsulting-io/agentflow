@@ -24,6 +24,7 @@ from framework.artifacts.progress import artifact_result_delta_payload
 from framework.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
 from framework.database.base import ArtifactContentConflict
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_service import (
@@ -83,7 +84,7 @@ async def update_artifact(
     if not conversation_id or not message_id or not agent_id or not user_id:
         raise ToolError("update_artifact requires an agent conversation context.", tool_name="update_artifact")
     db = await get_database()
-    if not await db.verify_conversation_access(
+    if not await ConversationGrantStore(db).verify_conversation_access(
         conversation_id, user_id, required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL
     ):
         raise ToolError(

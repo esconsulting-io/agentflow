@@ -8,6 +8,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import (
     require_resolved_tenant_name,
@@ -16,7 +17,6 @@ from framework.database.connection import (
 )
 from framework.identity.principal import PrincipalKind
 from framework.security.redaction import redact_text
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.outbox_service import get_outbox_retry_policy, get_registered_handlers
 
 if TYPE_CHECKING:

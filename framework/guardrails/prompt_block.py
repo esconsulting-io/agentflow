@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
 from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
 from framework.execution.root_turn_authority import detached_root_turn
@@ -55,7 +56,6 @@ from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

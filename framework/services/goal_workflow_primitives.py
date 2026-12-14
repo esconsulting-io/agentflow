@@ -17,6 +17,7 @@ from framework.goals.models import (
     GoalContinuationCreate,
     GoalContinuationData,
 )
+from framework.goals.wake_types import WakeReason
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer
@@ -30,7 +31,6 @@ from framework.services.goal_wait_setup import (
     build_goal_external_wait_request,
     request_durable_goal_wait,
 )
-from framework.services.goal_wake_types import WakeReason
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.db_session import write_scope

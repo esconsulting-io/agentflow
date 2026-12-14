@@ -16,6 +16,7 @@ from framework.context import tool_context
 from framework.database import connection
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import (
     BatchJob,
     ConversationPart,
@@ -36,7 +37,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session
 from framework.services.system_events import SystemEventKind, write_system_event_in_session
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 

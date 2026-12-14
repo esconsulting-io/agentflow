@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.providers import tenant_budget_context
+from framework.context.service_tier import clear_tenant_service_tier
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.identity.principal import (
@@ -26,7 +27,6 @@ from framework.identity.principal import (
     parse_canonical_principal_id,
 )
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-from framework.llm.service_tier import clear_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import MemoryPolicy
@@ -787,17 +787,6 @@ def build_service_principal(
         ),
         **(runtime_scope_snapshot.principal_updates() if runtime_scope_snapshot is not None else {}),
     )
-
-
-# Owns every evaluation candidate and judge conversation. It never executes or funds a turn: the run owner still
-# funds dispatch and the eval-environment persona still acts for tools; humans read these conversations only
-# through the viewer share each evaluation dispatch grants.
-EVALUATION_SERVICE_IDENTITY = PrincipalRef(
-    provider="agentflow",
-    issuer="agentflow://evaluations",
-    subject="evaluation-runner",
-    kind="service",
-)
 
 
 @contextmanager

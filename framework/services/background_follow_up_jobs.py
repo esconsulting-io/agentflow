@@ -32,6 +32,8 @@ from framework.batch.job_store import (
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
 from framework.database.connection import get_database, tenant_write_scope
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -53,7 +55,6 @@ from framework.services.conversation_root_turn_service import fence_current_root
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 
@@ -246,7 +247,7 @@ async def persist_background_completion_receipt_in_session(
     )
     result_metadata: dict[str, Any] = {}
     if config["parent_call_id"] == config["root_call_id"]:
-        response = await db.get_conversation_part(
+        response = await ConversationPartReadStore(db).get_conversation_part(
             build_execution_response_part_id(
                 build_execution_part_id(completion.conversation_id, completion.tool_call_id)
             ),

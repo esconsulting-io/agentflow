@@ -67,6 +67,7 @@ from framework.database.base import (
 )
 from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.model_registry import (
@@ -107,7 +108,6 @@ from framework.prompts.system_context import data_provenance_disclosure, named_c
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.tool_pre_authorization import ToolPreAuthorization
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
 from framework.tools.integration_dependencies import (

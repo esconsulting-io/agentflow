@@ -29,6 +29,7 @@ import sqlalchemy as sa
 
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
@@ -523,8 +524,8 @@ def protected_writer():
 
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
+    from framework.execution.recording import ExecutionService
     from framework.services import llm_request_snapshot_service, outbox_service
-    from framework.services.execution_service import ExecutionService
     from framework.services.outbox_handler_names import (
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
@@ -649,9 +650,9 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         )
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import register_call, wait_for_call_inactive
+        from framework.execution.recording import ExecutionService
         from framework.execution.root_turn_authority import current_root_turn
         from framework.models.executable import Event, EventType
-        from framework.services.execution_service import ExecutionService
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
         async with protected_writer() as root:
@@ -789,7 +790,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             (item,) = await get_results(job_id, limit=1)
             assert item["status"] == "pending" and item["result"] is None and item["error"] is None
             assert (
-                await (await get_database()).get_conversation_part(
+                await ConversationPartReadStore(await get_database()).get_conversation_part(
                     build_execution_response_part_id(build_execution_part_id(writer.conversation_id, call_id))
                 )
                 is None
@@ -808,7 +809,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         with pytest.raises(BatchJobDeletionConflict):
             await delete_job(job_id)
         assert (await get_job(job_id))["metadata"]["_writer_intents"] == settled["metadata"]["_writer_intents"]
-        response = await (await get_database()).get_conversation_part(
+        response = await ConversationPartReadStore(await get_database()).get_conversation_part(
             build_execution_response_part_id(build_execution_part_id(writer.conversation_id, call_id))
         )
         assert response is not None and response.status == terminal_outcome
@@ -850,8 +851,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 
         from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
         from app.endpoints.conversations import get_conversation_timeline
+        from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
         from framework.services.access_control_service import require_conversation_access
-        from framework.streaming.conversation_stream_notifications import capture_conversation_stream_wake_cursor
 
         # The real claimed producer has already closed and sealed its retained
         # intent. Observe the later replay without acquiring a new writer lease.
@@ -928,7 +929,9 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 == 1
             )
         elif kind == "execution_part":
-            response = await db.get_conversation_part(build_execution_response_part_id(target), session=session)
+            response = await ConversationPartReadStore(db).get_conversation_part(
+                build_execution_response_part_id(target), session=session
+            )
             assert response is not None and response.status == "failed"
             assert response.output_data == {"partial": "Completed evidence"}
             assert response.error_info["message"] == "Child failed"
@@ -943,7 +946,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 == 1
             )
         else:
-            part = await db.get_conversation_part(target, session=session)
+            part = await ConversationPartReadStore(db).get_conversation_part(target, session=session)
             assert part is not None and part.content == "Owned delayed output"
 
 
@@ -980,7 +983,7 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
             )
         else:
             saved_id = build_execution_response_part_id(target) if kind == "execution_part" else target
-            assert await db.get_conversation_part(saved_id, session=session) is None
+            assert await ConversationPartReadStore(db).get_conversation_part(saved_id, session=session) is None
         assert (
             await session.scalar(
                 sa.text(
@@ -1026,7 +1029,7 @@ async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_succes
         with bind_root_turn(lease):
             assert await drain_outbox(limit=1) == 0
     assert (await _get_row(row_id))["last_error"]
-    assert await (await get_database()).get_conversation_part(target) is None
+    assert await ConversationPartReadStore(await get_database()).get_conversation_part(target) is None
 
 
 @pytest.mark.asyncio
@@ -1138,7 +1141,7 @@ async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(p
         continue_replay.set()
         assert await asyncio.wait_for(replay_task, timeout=10) == 1
         assert await _get_row(row_id) is None
-        part = await (await get_database()).get_conversation_part(target)
+        part = await ConversationPartReadStore(await get_database()).get_conversation_part(target)
         assert part is not None and part.content == "Owned delayed output"
     finally:
         continue_replay.set()

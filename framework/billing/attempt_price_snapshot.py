@@ -11,7 +11,7 @@ from typing import Any
 
 from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 from framework.billing.canonical_json import canonical_json_digest
-from framework.billing.execution_charges import BillableLineItem, canonical_decimal, require_exact_string
+from framework.billing.execution_charges import BillableLineItem, require_exact_string
 from framework.billing.pricing import CacheBucket, conservative_cache_rate
 from framework.billing.provider_rate_cards import (
     DYNAMIC_PROVIDER_RATE_DIMENSIONS,
@@ -20,6 +20,7 @@ from framework.billing.provider_rate_cards import (
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
 )
+from framework.utils.decimal_format import canonical_decimal
 
 ATTEMPT_PRICE_SNAPSHOT_SCHEMA = "agentflow.attempt_price_snapshot.v1"
 _SHA256_LENGTH = 64

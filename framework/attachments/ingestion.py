@@ -47,6 +47,7 @@ from framework.attachments.policy import (
 )
 from framework.context.tool_context import get_tenant_id
 from framework.database import connection
+from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
@@ -616,7 +617,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             uploaded_at=uploaded_at,
         )
 
-        await db.create_attachment(attachment_data)
+        await AttachmentStore(db).create_attachment(attachment_data)
     logger.debug(f"Saved attachment {metadata['file_id']} to database")
 
 
@@ -646,7 +647,9 @@ async def update_attachment_metadata(metadata: dict[str, Any], tenant: str | Non
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        updated = await db.update_attachment_metadata(metadata["file_id"], _attachment_extra_metadata(metadata))
+        updated = await AttachmentStore(db).update_attachment_metadata(
+            metadata["file_id"], _attachment_extra_metadata(metadata)
+        )
         if not updated:
             raise RuntimeError(f"Attachment metadata row not found: {metadata['file_id']}")
     logger.debug(f"Updated attachment {metadata['file_id']} metadata")
@@ -675,7 +678,7 @@ async def find_existing_attachment_by_hash(
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        rows = await db.search_attachments(
+        rows = await AttachmentStore(db).search_attachments(
             conversation_id=conversation_id,
             source=source,
             content_hash=content_hash,
@@ -855,7 +858,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
     file_id = _require_attachment_file_id(file_id)
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        attachment = await db.get_attachment(file_id)
+        attachment = await AttachmentStore(db).get_attachment(file_id)
 
         if not attachment:
             return None
@@ -898,7 +901,7 @@ async def get_attachment_metadata_by_ids(file_ids: list[str], *, session: AsyncS
         raise ValueError(f"Cannot read more than {MAX_ATTACHMENT_FILE_COUNT} chat attachments")
     validated_ids = [_require_attachment_file_id(file_id) for file_id in file_ids]
     db = await connection.get_database()
-    attachments = await db.get_attachments_by_ids(validated_ids, session=session)
+    attachments = await AttachmentStore(db).get_attachments_by_ids(validated_ids, session=session)
     return {attachment.id: _attachment_metadata(attachment) for attachment in attachments}
 
 
@@ -1088,7 +1091,7 @@ async def _merge_attachment_metadata(file_id: str, patch: dict[str, Any]) -> Non
     """Set the given metadata keys on an attachment row, leaving its other keys as they are."""
 
     db = await connection.get_database()
-    if not await db.merge_attachment_metadata(file_id, patch):
+    if not await AttachmentStore(db).merge_attachment_metadata(file_id, patch):
         raise RuntimeError(f"Attachment metadata row not found or has no metadata: {file_id}")
 
 
@@ -1162,7 +1165,7 @@ async def search_attachment_files(
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        attachments = await db.search_attachments(
+        attachments = await AttachmentStore(db).search_attachments(
             query=query,
             file_type=file_type if file_type else None,
             file_types=file_types,
@@ -1195,7 +1198,7 @@ async def search_attachment_page(
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        attachments, total = await db.search_attachments_page(
+        attachments, total = await AttachmentStore(db).search_attachments_page(
             query=query,
             file_type=file_type or None,
             conversation_id=conversation_id or None,
@@ -1250,7 +1253,7 @@ async def count_attachment_files(
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        return await db.count_attachments(
+        return await AttachmentStore(db).count_attachments(
             query=query,
             file_type=file_type if file_type else None,
             file_types=file_types,
@@ -1290,7 +1293,7 @@ async def _delete_attachment_data(
         except Exception as e:
             raise RuntimeError(f"Failed to delete S3 object for attachment {file_id}") from e
 
-    if not await db.delete_attachment(file_id):
+    if not await AttachmentStore(db).delete_attachment(file_id):
         raise RuntimeError(f"Attachment deletion failed after metadata lookup: {file_id}")
 
 
@@ -1341,4 +1344,4 @@ async def link_attachment_to_part(
 
     async with _optional_tenant_context(tenant):
         db = await connection.get_database()
-        return await db.update_attachment_part(file_id, part_id, conversation_id)
+        return await AttachmentStore(db).update_attachment_part(file_id, part_id, conversation_id)

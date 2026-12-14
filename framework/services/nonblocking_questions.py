@@ -27,6 +27,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
@@ -43,7 +44,6 @@ from framework.services.system_events import (
     SystemEventKind,
     build_system_event,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

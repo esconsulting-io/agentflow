@@ -30,6 +30,7 @@ from framework.batch.wake_throttle import (
 from framework.context.tool_context import get_agent_name, get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_write_scope
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
@@ -58,7 +59,6 @@ from framework.services.sub_agent_messaging_service import (
     raise_task_error,
     require_runtime_scope,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str

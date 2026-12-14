@@ -26,13 +26,13 @@ from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.access import agent_is_accessible
+from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_service import agent_metadata_read_session
-from framework.services.catalog_agent_associations import AgentRef
 
 SummaryT = TypeVar("SummaryT", bound=BaseModel)
 IdT = TypeVar("IdT")

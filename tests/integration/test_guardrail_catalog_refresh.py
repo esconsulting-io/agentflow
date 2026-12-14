@@ -7,6 +7,7 @@ import uuid
 import pytest
 from sqlalchemy import event, text
 
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.definition import GuardrailCadence, GuardrailDefinition
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
@@ -38,13 +39,13 @@ def _definition(
 @pytest.mark.asyncio
 async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state() -> None:
     async with disposable_guardrail_tenant("catalog") as (_tenant, db):
-        await db.upsert_db_guardrails(
+        await GuardrailCatalogStore(db).upsert_db_guardrails(
             [
                 (_definition("test_plain", policy="old policy"), _MODELS[0]),
                 (_definition("test_custom", policy="old policy", cadence="first_message"), _MODELS[0]),
             ]
         )
-        plain_id = (await db.get_db_guardrail("test_plain"))["id"]
+        plain_id = (await GuardrailCatalogStore(db).get_db_guardrail("test_plain"))["id"]
         untouched = await db.upsert_agent({"name": f"Guardrail Untouched {uuid.uuid4().hex}"})
         edited = await db.upsert_agent({"name": f"Guardrail Edited {uuid.uuid4().hex}"})
         async with db.async_session_factory() as session:
@@ -78,7 +79,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
         engine = db.engine.sync_engine
         event.listen(engine, "before_cursor_execute", record)
         try:
-            await db.upsert_db_guardrails(
+            await GuardrailCatalogStore(db).upsert_db_guardrails(
                 [
                     (_definition("test_plain", policy="new policy", check_every_n_messages=3), _MODELS[1]),
                     (_definition("test_custom", policy="new policy", check_every_n_messages=3), _MODELS[1]),
@@ -89,8 +90,8 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
         # Every definition converges in one statement, whatever the catalog size.
         assert len(statements) == 1
 
-        plain = await db.get_db_guardrail("test_plain")
-        custom = await db.get_db_guardrail("test_custom")
+        plain = await GuardrailCatalogStore(db).get_db_guardrail("test_plain")
+        custom = await GuardrailCatalogStore(db).get_db_guardrail("test_custom")
         assert {
             "policy": plain["policy"],
             "model": plain["model"],
@@ -129,7 +130,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
             "updated_by_user_id": "auth0|tenant-admin",
             "customized": True,
         }
-        active_slugs = {row["slug"] for row in await db.list_active_db_guardrails()}
+        active_slugs = {row["slug"] for row in await GuardrailCatalogStore(db).list_active_db_guardrails()}
         assert "test_custom" in active_slugs
 
         # An instance still on the previous defaults follows the new ones; an edited instance keeps its settings.

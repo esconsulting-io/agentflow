@@ -42,6 +42,7 @@ from framework.extensions.loader import load_configured_extensions
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand.rendering import render_brand_skill
 from framework.guardrails.catalog import default_guardrail_model
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.definition import GuardrailDefinition
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog
@@ -737,7 +738,7 @@ async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
             )
             continue
         synced.append((definition, default_model))
-    await db.upsert_db_guardrails(synced)
+    await GuardrailCatalogStore(db).upsert_db_guardrails(synced)
     return len(synced)
 
 

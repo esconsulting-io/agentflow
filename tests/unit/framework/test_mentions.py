@@ -1906,3 +1906,10 @@ async def test_in_memory_id_lookup_matches_the_single_row_id_lookup():
     # A key is not an id.
     assert find_mention_type_by_id(rows, {}, "type_a") is None
     assert await get_mention_type_by_id(db, "type_a") is None
+
+
+@pytest.fixture(autouse=True)
+def use_mention_store_double(monkeypatch):
+    monkeypatch.setattr("framework.context.entity_resolvers.MentionTypeStore", lambda db: db)
+    monkeypatch.setattr("framework.mentions.catalog.MentionTypeStore", lambda db: db)
+    monkeypatch.setattr("app.endpoints.mention_types.MentionTypeStore", lambda db: db)

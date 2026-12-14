@@ -18,6 +18,7 @@ import pytest
 from framework.database.connection import get_database
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -92,7 +93,7 @@ class _ScriptedLLM(MockLLMService):
 
 
 async def _assign_every_second_message(agent_id: str, slug: str) -> None:
-    catalog = await (await get_database()).get_db_guardrail(slug)
+    catalog = await GuardrailCatalogStore(await get_database()).get_db_guardrail(slug)
     await assign_agent_guardrail(
         agent_id,
         slug,
@@ -236,7 +237,7 @@ async def test_a_background_response_verdict_records_how_the_published_answer_ch
 
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", _no_probe)
     main, _research = await bootstrapped_agents()
-    pii_model = (await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
+    pii_model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     setting = await create_guardrail(
         name="Renewal policy",
         description="",

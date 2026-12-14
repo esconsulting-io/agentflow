@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 
 from framework.database.base import ConversationContextRefData, ConversationGrantData
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import ConversationContextRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -133,7 +134,7 @@ async def test_upsert_conversation_grant_does_not_mutate_owner_grant() -> None:
     db._async_session_factory = _GrantSessionFactory(existing_owner_grant, captured)
 
     with pytest.raises(ValueError, match="Owner grants cannot be changed"):
-        await db.upsert_conversation_grant(
+        await ConversationGrantStore(db).upsert_conversation_grant(
             ConversationGrantData(
                 conversation_id="conv_1",
                 grantee_type="user",

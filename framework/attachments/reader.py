@@ -17,7 +17,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from framework.attachments.ingestion import get_attachment_content
 from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
 from framework.citations.handles import PageCitation
-from framework.citations.read_pages import cited_read_page, source_text_sha256
+from framework.citations.read_pages import cited_read_page
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
@@ -26,6 +26,7 @@ from framework.tools.line_pages import render_line_page, select_line_page, split
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.startup_slot import StartupSlot
+from framework.utils.text_digest import source_text_sha256
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import ToolRuntimeContext

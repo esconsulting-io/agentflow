@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._grants_mixin import _GrantsMixin
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, Conversation
 from framework.execution_contract import (
     TERMINAL_DETAIL_KEYS,
@@ -138,7 +138,7 @@ def owned_background_source(*, source_job_id: str, user_id: str) -> Select:
             BatchJob.created_by_user_id == user_id,
             or_(
                 Conversation.owner_user_id == user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
             ),
         )
     )

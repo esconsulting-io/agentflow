@@ -8,7 +8,7 @@ sweep whose durable work already committed.
 from __future__ import annotations
 
 from datetime import timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -60,10 +60,9 @@ async def test_reaper_continues_after_a_failed_notification(monkeypatch: pytest.
 async def test_sweep_orphaned_runs_cuts_off_at_the_heartbeat_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """The sweep must select on missed heartbeats and write the shared recovery shape."""
     fail_stale = AsyncMock(return_value=[])
-    monkeypatch.setattr(
-        "framework.services.conversation_service.get_database",
-        AsyncMock(return_value=type("_Db", (), {"fail_orphaned_conversation_runs": fail_stale})()),
-    )
+    monkeypatch.setattr("framework.services.conversation_service.get_database", AsyncMock())
+    store = Mock(fail_orphaned_conversation_runs=fail_stale)
+    monkeypatch.setattr("framework.services.conversation_service.conversation_run_store", Mock(return_value=store))
 
     before = utc_now_aware()
     await ConversationService.sweep_orphaned_runs(limit=25)
@@ -86,16 +85,10 @@ async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch
 
     single = AsyncMock(return_value=None)
     bulk = AsyncMock(return_value=[])
-    monkeypatch.setattr(
-        "framework.services.conversation_service.get_database",
-        AsyncMock(
-            return_value=type(
-                "_Db",
-                (),
-                {"fail_orphaned_conversation_run": single, "fail_orphaned_conversation_runs": bulk},
-            )()
-        ),
-    )
+    monkeypatch.setattr("framework.services.conversation_service.get_database", AsyncMock())
+    store = Mock(fail_orphaned_conversation_run=single, fail_orphaned_conversation_runs=bulk)
+    monkeypatch.setattr("framework.services.conversation_service.conversation_run_store", Mock(return_value=store))
+
     stamped = utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(minutes=1)
     run = ConversationRunData(
         id="run-1",

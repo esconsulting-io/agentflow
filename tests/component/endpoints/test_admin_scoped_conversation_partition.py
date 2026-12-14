@@ -150,8 +150,10 @@ class _PartitionedConversationStore:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationStore]:
     store = _PartitionedConversationStore()
+    monkeypatch.setattr(conversation_service, "ConversationReadStore", lambda owner: owner)
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
+    monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock())

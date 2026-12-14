@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from framework.database.connection import get_database
 from framework.mentions.defaults import get_builtin_mention_definitions
+from framework.mentions.store import MentionTypeStore
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -253,7 +254,7 @@ async def test_system_type_takes_only_availability_and_unavailable_types_gate_ne
         search = await contract_client.get(f"/api/v1/mention-types/{system.id}/search", params={"q": "x"})
         assert (search.status_code, search.json()["code"]) == (409, "mention_type_unavailable")
     finally:
-        await (await get_database()).set_db_mention_type_available(system.key, True)
+        await MentionTypeStore(await get_database()).set_db_mention_type_available(system.key, True)
         await _delete_agent(agent_id)
 
 

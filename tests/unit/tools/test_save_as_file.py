@@ -158,6 +158,7 @@ def memory_attachments(monkeypatch: pytest.MonkeyPatch) -> tuple[_MemoryS3, _Mem
     async def _fake_get_database():
         return db
 
+    monkeypatch.setattr(ingestion_module, "AttachmentStore", lambda db: db)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: s3)
     monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
     # ingest_bytes calls save_attachment_metadata, which imports get_database

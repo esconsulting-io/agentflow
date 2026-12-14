@@ -47,6 +47,7 @@ from framework.batch.provider_batch_recovery import (
     list_ambiguous_provider_batch_submissions,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _TEST_USER_ID = RealTestDataFactory.create_unique_id("claim-owner")
@@ -866,12 +867,12 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
         sub_agent_async_job_id,
     )
     from framework.database.base import ConversationPartData
+    from framework.execution.recording import ExecutionService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.execution_contract import build_execution_response_part_id
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_service import ExecutionService
     from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
     from framework.services.outbox_handlers import register_default_outbox_handlers
     from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
@@ -984,7 +985,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                 assert interrupted.call_id != interrupted.parent_call_id
                 finished = await start_nested_request("finished", parent_call_id=child_call_id, root_id=root_call_id)
                 await ExecutionService.complete_execution_part(finished.id, output_data={"saved": True})
-                finished_before = await db.get_conversation_part(
+                finished_before = await ConversationPartReadStore(db).get_conversation_part(
                     build_execution_response_part_id(finished.id), conversation_id=conversation_id
                 )
 
@@ -1069,8 +1070,10 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
         assert child_job["metadata"]["runtime_scope_snapshot"] == runtime_scope.to_payload()
         assert not await mark_completed(child_claim)
 
-        interrupted_request = await db.get_conversation_part(interrupted.id, conversation_id=conversation_id)
-        interrupted_response = await db.get_conversation_part(
+        interrupted_request = await ConversationPartReadStore(db).get_conversation_part(
+            interrupted.id, conversation_id=conversation_id
+        )
+        interrupted_response = await ConversationPartReadStore(db).get_conversation_part(
             build_execution_response_part_id(interrupted.id), conversation_id=conversation_id
         )
         assert interrupted_request.status == interrupted_response.status == "failed"
@@ -1082,15 +1085,17 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
         assert interrupted_response.extra_metadata == {"completed_at_source": "stale_recovery_sweep"}
 
         assert (
-            await db.get_conversation_part(
+            await ConversationPartReadStore(db).get_conversation_part(
                 build_execution_response_part_id(finished.id), conversation_id=conversation_id
             )
             == finished_before
         )
-        pending_before_replay = await db.get_conversation_part(pending.id, conversation_id=conversation_id)
+        pending_before_replay = await ConversationPartReadStore(db).get_conversation_part(
+            pending.id, conversation_id=conversation_id
+        )
         assert pending_before_replay.status == "running"
         assert (
-            await db.get_conversation_part(
+            await ConversationPartReadStore(db).get_conversation_part(
                 build_execution_response_part_id(pending.id), conversation_id=conversation_id
             )
             is None
@@ -1098,13 +1103,21 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
         async_row = await _job_row(independent_job_id)
         assert async_row["status"] == "processing"
         assert str(async_row["claim_token"]) == str(independent_claim.token)
-        assert (await db.get_conversation_part(async_owned.id, conversation_id=conversation_id)).status == "running"
-        assert (await db.get_conversation_part(other_child.id, conversation_id=conversation_id)).status == "running"
-        assert (await db.get_conversation_part(other_nested.id, conversation_id=conversation_id)).status == "running"
-        assert (await db.get_conversation_part(wrong_root.id, conversation_id=conversation_id)).status == "running"
-        assert (await db.get_conversation_part(child_message.id, conversation_id=conversation_id)).content == (
-            "The durable question was already sent."
-        )
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(async_owned.id, conversation_id=conversation_id)
+        ).status == "running"
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(other_child.id, conversation_id=conversation_id)
+        ).status == "running"
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(other_nested.id, conversation_id=conversation_id)
+        ).status == "running"
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(wrong_root.id, conversation_id=conversation_id)
+        ).status == "running"
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(child_message.id, conversation_id=conversation_id)
+        ).content == ("The durable question was already sent.")
         async with db.async_session_factory() as session:
             assert (
                 await session.scalar(
@@ -1116,14 +1129,16 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
 
         assert await recover_stale_async_jobs(tenant_id=processing_tenant) == 0
         assert (
-            await db.get_conversation_part(
+            await ConversationPartReadStore(db).get_conversation_part(
                 build_execution_response_part_id(interrupted.id), conversation_id=conversation_id
             )
             == interrupted_response
         )
         await _apply_with_claim(pending_outbox_id, HANDLER_COMPLETE_EXECUTION_PART, {})
-        assert (await db.get_conversation_part(pending.id, conversation_id=conversation_id)).status == "completed"
-        pending_response = await db.get_conversation_part(
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(pending.id, conversation_id=conversation_id)
+        ).status == "completed"
+        pending_response = await ConversationPartReadStore(db).get_conversation_part(
             build_execution_response_part_id(pending.id), conversation_id=conversation_id
         )
         assert pending_response.status == "completed"
@@ -1240,6 +1255,7 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
 ) -> None:
     monkeypatch.setattr("config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
     from framework.budget import tenant_budget_context
+    from framework.execution.recording import ExecutionService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
     from framework.execution.runtime_context import RuntimeContext
@@ -1247,7 +1263,6 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
     from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.models.agent_models import AgentConfig
     from framework.services.conversation_service import ConversationService
-    from framework.services.execution_service import ExecutionService
     from framework.tools.runtime_context import ToolRuntimeSnapshot
 
     agent_id = f"recovery-{batch_job_id}"

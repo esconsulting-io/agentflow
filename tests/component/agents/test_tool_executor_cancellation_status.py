@@ -226,7 +226,7 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background
     with (
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_1"),
@@ -300,7 +300,7 @@ async def test_tool_completion_persistence_failure_fails_the_turn():
     ]
 
     with (
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(side_effect=RuntimeError("database write failed")),
@@ -365,7 +365,7 @@ async def test_terminal_projection_matches_live_history_outbox_and_replay(
     ]
 
     with (
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")) as enqueue_mock,
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
@@ -584,7 +584,7 @@ async def test_mixed_malformed_and_valid_tool_calls_stay_consistent():
     ]
 
     with (
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_mixed"),
@@ -671,7 +671,7 @@ async def test_blocking_tool_awaits_execution_start_before_running_tool():
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(side_effect=_start_part),
         ) as start_part,
         patch(
@@ -716,7 +716,7 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
         patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
         patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_part,
         patch(
@@ -793,7 +793,7 @@ async def test_non_blocking_tool_returns_existing_handle_without_new_execution_p
             "framework.agents.tool_executor.get_status", new=AsyncMock(return_value={"status": "running"})
         ) as get_status_mock,
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_part,
         patch(
@@ -856,7 +856,7 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ),
         patch(
@@ -909,7 +909,7 @@ async def test_blocking_tool_is_interrupted_when_root_token_is_cancelled_mid_cal
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ),
         patch(
@@ -978,7 +978,7 @@ async def test_cancelled_batch_keeps_one_terminal_result_for_each_admitted_call(
         return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
     with (
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_batch")),
     ):
         collect_task = asyncio.create_task(_collect_events())
@@ -1078,7 +1078,7 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
         return events
 
     with (
-        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")
         ) as enqueue_mock,

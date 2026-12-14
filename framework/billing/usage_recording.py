@@ -11,7 +11,7 @@ import uuid
 from config.settings import DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY
 from framework.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.execution_charges import ExecutionCharge, canonical_decimal, require_exact_string
+from framework.billing.execution_charges import ExecutionCharge, require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, _non_negative_cost
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.pricing import get_pricing_version
@@ -32,6 +32,7 @@ from framework.observability.usage_context import get_usage_principal_id, get_us
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 from framework.utils.db_session import write_scope
+from framework.utils.decimal_format import canonical_decimal
 from framework.utils.loop_local import LoopKeyed
 
 logger = get_logger()

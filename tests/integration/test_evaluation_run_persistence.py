@@ -61,7 +61,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, current_auth_principal, get_tenant_id
+from framework.context.tool_context import current_auth_principal, get_tenant_id
 from framework.database.base import CONVERSATION_ORIGIN_TYPES
 from framework.database.connection import (
     _tenant_database_registry,
@@ -93,6 +93,7 @@ from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig

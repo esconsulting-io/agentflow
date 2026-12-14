@@ -34,6 +34,7 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, set_current_tenant, tenant_context
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
@@ -41,7 +42,6 @@ from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_ex
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_canonical_principal_id
 from framework.services import agent_message_service, retained_run_cancellation
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.redis_pool import get_shared_redis

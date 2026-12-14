@@ -31,6 +31,7 @@ from framework.database.base import (
     is_trace_phase_response_part_type,
     split_compare_variant_root_call_id,
 )
+from framework.database.child_notice_receipts import is_root_receipt
 from framework.execution.sub_agent_model_choice import recorded_requested_arguments
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
@@ -50,7 +51,6 @@ from framework.models.approval_models import ApprovalStatus, ApprovalTimelineSta
 from framework.models.events import Event, is_nonblocking_question_content
 from framework.security.redaction import exception_log_data
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
-from framework.services.child_notice_receipts import is_root_receipt
 from framework.services.delegation_timeline import project_delegation_timelines
 from framework.services.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,

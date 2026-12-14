@@ -36,11 +36,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 
+from framework.database.admin_audit_store import record_audit_event
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
 from framework.execution_contract import ToolOperation
 from framework.logging.enhanced_logger import get_logger
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.tools.content_trust import content_trust_label
 from framework.utils.db_session import session_scope, write_scope
 

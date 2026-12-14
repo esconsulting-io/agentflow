@@ -206,7 +206,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         growth="one row per Lab evaluation run started, with its evidence rows (cascade)",
         follow_up="add explicit run removal (receipts already outlive it) or a retention window for finished runs",
     ),
-    # insert framework/services/execution_service.py:346 -> postgresql.py:3124; no delete
+    # insert framework/execution/recording.py:346 -> postgresql.py:3124; no delete
     "execution_metrics": Unbounded(
         growth="one row per agent/executable run; conversation delete only SETs NULL",
         follow_up="reap metrics older than 90 days (or whose conversation is gone), batched",

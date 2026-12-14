@@ -12,6 +12,7 @@ from app.api_errors import ApiError
 from app.authorization import HUMAN_MEMBER, authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.integrations.action_requests import dismiss_integration_action
@@ -20,7 +21,6 @@ from framework.integrations.states import IntegrationActionKind, IntegrationStat
 from framework.mcp.catalog import get_mcp_catalog_manifest
 from framework.mcp.directory_store import set_mcp_directory_topic
 from framework.prompts.block_registry import invalidate_prompt_block_cache
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 
 router = APIRouter(tags=["integration-actions"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

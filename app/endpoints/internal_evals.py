@@ -36,6 +36,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.context import EvalChatContext, eval_environment_scope
 from framework.extensions.eval_environment_registry import eval_environment_registry
+from framework.goals.wake_types import WakeReason
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
@@ -45,7 +46,6 @@ from framework.services.goal_continuation_runner import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.services.goal_wake_types import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name

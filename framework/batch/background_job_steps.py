@@ -9,6 +9,7 @@ from framework.batch.background_follow_up import enqueue_cancelled_child_notice_
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.validation import require_trimmed_str
 
@@ -43,7 +44,7 @@ async def _background_display_label(
     """The request part's display label for the follow-up trigger, or ``None`` when it cannot be read."""
     display_label = None
     try:
-        request_part = await db.get_conversation_part(request_part_id)
+        request_part = await ConversationPartReadStore(db).get_conversation_part(request_part_id)
         if request_part:
             display_metadata = request_part.display_metadata or {}
             display_label = display_metadata.get("label") or display_metadata.get("display_name")

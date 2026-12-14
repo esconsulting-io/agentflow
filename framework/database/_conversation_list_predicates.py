@@ -1,4 +1,4 @@
-"""Pure predicates behind ``PostgreSQLDatabase._conversation_list_filters`` that need no database state."""
+"""Pure predicates behind ``ConversationReadStore._conversation_list_filters`` that need no database state."""
 
 from __future__ import annotations
 

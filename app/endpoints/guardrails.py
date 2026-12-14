@@ -24,6 +24,8 @@ from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_ass
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.access import visible_agent_associations
+from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
@@ -55,7 +57,6 @@ from framework.guardrails.validation import (
     GuardrailPolicy,
     GuardrailReplacementMessage,
 )
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.resource_drafts import ResourceDraftCreation
 
 router = APIRouter(tags=["guardrails"])

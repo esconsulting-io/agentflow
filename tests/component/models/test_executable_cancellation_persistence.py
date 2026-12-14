@@ -139,7 +139,7 @@ async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
             "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
-        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
         events = []
         async for event in exe.run(
@@ -188,7 +188,7 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
             new=AsyncMock(),
         ) as record_agent_text_segment,
         patch(
-            "framework.services.execution_service.ExecutionService.log_execution_metrics",
+            "framework.execution.recording.ExecutionService.log_execution_metrics",
             new=AsyncMock(),
         ),
     ):
@@ -250,7 +250,7 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
             "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
-        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
 
         async def _collect():
@@ -280,7 +280,7 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
 async def test_root_error_event_emits_no_success_end():
     exe = _RootErrorAgent(name="root-error-agent")
 
-    with patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [event async for event in exe.run("hello", call_id="root_call", stream=True)]
 
     assert any(event.type == EventType.ERROR and event.call_id == "root_call" for event in events)
@@ -291,7 +291,7 @@ async def test_root_error_event_emits_no_success_end():
 async def test_non_verbose_root_run_streams_nested_live_output_only():
     exe = _NestedLiveAgent(name="nested-live-agent")
 
-    with patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [event async for event in exe.run("hello", call_id="root_call", stream=True, verbose=False)]
 
     assert not any(event.type == EventType.START and event.call_id == "tool_call_1" for event in events)
@@ -307,7 +307,7 @@ async def test_non_verbose_root_run_streams_nested_live_output_only():
 async def test_tool_result_terminal_outcome_key_is_payload_not_framework_metadata():
     tool = _ExternalTerminalOutcomePayloadTool(name="external_payload_tool")
 
-    with patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [
             event
             async for event in tool.run(
@@ -334,7 +334,7 @@ async def test_raised_root_error_commits_terminal_intent_before_error_event():
     enqueue = AsyncMock()
     with (
         patch("framework.services.outbox_service.enqueue_outbox", enqueue),
-        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
         events = [
             event
@@ -361,7 +361,7 @@ async def test_terminal_marker_enqueue_failure_is_not_silently_acknowledged():
             "framework.services.outbox_service.enqueue_outbox",
             new=AsyncMock(side_effect=RuntimeError("durable marker unavailable")),
         ),
-        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
         pytest.raises(RuntimeError, match="durable marker unavailable"),
     ):
         async for event in _CancellableAgent(name="failed-marker").run(

@@ -42,7 +42,6 @@ from framework.context_usage import (
 )
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database import clock as database_clock
-from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
@@ -57,6 +56,7 @@ from framework.database.base import (
 )
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters
 from framework.database.conversation_recovery import ConversationRecoverySource
+from framework.database.conversation_timeline_store import ConversationTimelineData
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
@@ -80,9 +80,9 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
-from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
+from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -102,6 +102,10 @@ def _goals_enabled_with_fixed_endpoint_clock(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _mock_read_session_owner(monkeypatch):
+    monkeypatch.setattr(conversations, "ConversationTimelineStore", lambda db: db)
+    monkeypatch.setattr(conversation_streams, "ConversationStreamStore", lambda owner: owner)
+    monkeypatch.setattr(conversation_streams, "AttachmentStore", lambda db: db)
+
     @asynccontextmanager
     async def session_factory():
         session = AsyncMock()
@@ -5852,7 +5856,7 @@ def test_get_conversation_context_usage_detail_redacts_private_and_preserves_lon
     secret,
     redacted,
 ):
-    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -5979,7 +5983,7 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     monkeypatch,
 ):
     from framework.models.enums import MessageRole
-    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
         "framework.context_usage.usage_helpers.count_local_tokens", lambda **kwargs: max(1, len(kwargs["text"].split()))

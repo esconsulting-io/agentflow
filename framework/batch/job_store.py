@@ -42,6 +42,7 @@ from framework.database.queue_claim import skip_locked_claim
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import (
@@ -50,7 +51,6 @@ from framework.execution_contract import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import (
     cancelled_job_settlement_in_session,
     fence_generated_writer_in_session,

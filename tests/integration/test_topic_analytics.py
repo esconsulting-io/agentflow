@@ -8,6 +8,7 @@ from sqlalchemy import delete, event, text
 
 from framework.conversation_topics.analytics import analytics
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.migration_models import Conversation, ConversationTopic
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -61,9 +62,9 @@ async def test_topic_analytics_matches_explorer_without_double_counting():
         "topic_id": "analytics-a",
         "exclude_origin_type": "agent_lab,system_chat",
     }
-    chats = await db.list_conversations(**filters)
+    chats = await ConversationReadStore(db).list_conversations(**filters)
     assert {c.id for c in chats} == {"a", "b"}
-    assert await db.count_conversations(**filters) == 2
+    assert await ConversationReadStore(db).count_conversations(**filters) == 2
 
 
 async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
@@ -157,8 +158,8 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             "created_before": date(2026, 1, 12),
             "exclude_origin_type": "agent_lab,system_chat",
         }
-        assert {c.id for c in await db.list_conversations(**filters)} == expected
-        assert await db.count_conversations(**filters) == len(expected)
+        assert {c.id for c in await ConversationReadStore(db).list_conversations(**filters)} == expected
+        assert await ConversationReadStore(db).count_conversations(**filters) == len(expected)
 
 
 @pytest.mark.parametrize("count", [1, 50])

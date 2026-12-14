@@ -11,11 +11,11 @@ from framework.database import clock as database_clock
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
+from framework.goals.wake_types import WakeReason
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalNotFoundError, GoalService
 from framework.services.goal_timer_jobs import enqueue_goal_timer
-from framework.services.goal_wake_types import WakeReason
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:

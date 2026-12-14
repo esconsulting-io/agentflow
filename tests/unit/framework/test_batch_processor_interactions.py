@@ -308,8 +308,8 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
 async def test_due_system_recheck_enters_the_goal_wake_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from framework.goals.wake_types import WakeReason
     from framework.services import goal_wake
-    from framework.services.goal_wake_types import WakeReason
 
     wake = AsyncMock()
     mark_completed = AsyncMock()

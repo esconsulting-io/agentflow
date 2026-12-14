@@ -106,6 +106,7 @@ async def test_late_browser_capture_cannot_replace_export_for_newer_source(monke
         verify_artifact_mutation_access=AsyncMock(return_value=True),
     )
     monkeypatch.setattr(module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=db))
     commit = AsyncMock(return_value=(artifact, {}, False, [], None))
     monkeypatch.setattr(

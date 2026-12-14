@@ -89,7 +89,7 @@ async def test_thought_signatures_stored_on_the_turn_anchor_and_kept_in_memory()
 
     with (
         patch(
-            "framework.services.execution_service.ExecutionService.start_execution_part",
+            "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_mock,
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_1")),

@@ -11,8 +11,10 @@ from app.endpoints import (
     conversation_streams,
     conversation_views,
 )
+from framework.database import conversation_run_store
 from framework.database.connection import get_database
-from framework.database.conversation_recovery import get_conversation_recovery_source
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
@@ -59,7 +61,7 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         )
     read_rows = []
     read_bytes = []
-    original = db.get_conversation_parts
+    original = ConversationPartReadStore.get_conversation_parts
 
     async def counted_parts(*args, **kwargs):
         parts = await original(*args, **kwargs)
@@ -67,7 +69,7 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         read_bytes.append(sum(len((part.content or "").encode()) for part in parts))
         return parts
 
-    monkeypatch.setattr(db, "get_conversation_parts", counted_parts)
+    monkeypatch.setattr(ConversationPartReadStore, "get_conversation_parts", counted_parts)
     snapshot = await conversation_streams._build_conversation_stream_snapshot(row.id, owner)
     read_rows.clear()
     read_bytes.clear()
@@ -453,11 +455,11 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     from sqlalchemy import text, update
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.observability.trace_payloads import TracePhasePayloadWrite
-    from framework.streaming.conversation_stream_notifications import (
+    from framework.database.conversation_stream_notifications import (
         capture_conversation_stream_wake_cursor,
         notify_conversation_stream_changed,
     )
+    from framework.observability.trace_payloads import TracePhasePayloadWrite
 
     owner = canonical_test_user_id("tail-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -558,13 +560,13 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     monkeypatch.setattr(stream_projection, "part_payload", counted_payload)
     control_reads = []
     stats_reads = []
-    read_stats = db.get_conversation_parts_stats
+    read_stats = ConversationStreamStore.get_conversation_parts_stats
 
     async def counted_stats(*args, **kwargs):
         stats_reads.append(1)
         return await read_stats(*args, **kwargs)
 
-    monkeypatch.setattr(db, "get_conversation_parts_stats", counted_stats)
+    monkeypatch.setattr(ConversationStreamStore, "get_conversation_parts_stats", counted_stats)
     privacy_read = conversation_streams.load_artifact_privacy_context
     approval_check = TimelineBuilder.has_approval_requests
 
@@ -579,13 +581,13 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     monkeypatch.setattr(conversation_streams, "load_artifact_privacy_context", counted_privacy)
     monkeypatch.setattr(TimelineBuilder, "has_approval_requests", staticmethod(counted_approvals))
     run_reads = []
-    convert_run = db._conversation_run_to_data
+    convert_run = conversation_run_store.conversation_run_to_data
 
     def counted_run(row):
         run_reads.append(row.id)
         return convert_run(row)
 
-    monkeypatch.setattr(db, "_conversation_run_to_data", counted_run)
+    monkeypatch.setattr(conversation_run_store, "conversation_run_to_data", counted_run)
 
     async def counted_execute(session, statement, *args, **kwargs):
         result = await execute(session, statement, *args, **kwargs)
@@ -763,9 +765,9 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     from alembic.operations import Operations
     from sqlalchemy import select
 
+    from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
     from framework.database.migration_models import AgentLabTracePhasePayload
     from framework.observability.trace_payloads import TracePhasePayloadWrite
-    from framework.streaming.conversation_stream_notifications import capture_conversation_stream_wake_cursor
 
     owner = canonical_test_user_id("sidecar-only-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -840,9 +842,11 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     assert (
         await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
     ).redis_generation == before.redis_generation
-    assert (await db.get_conversation_stream_change_token(conversation.id, recovery_snapshot=source.snapshot))[
-        "recovery_changed"
-    ] is False
+    assert (
+        await ConversationStreamStore(db).get_conversation_stream_change_token(
+            conversation.id, recovery_snapshot=source.snapshot
+        )
+    )["recovery_changed"] is False
     waiting = asyncio.Event()
     wait = conversation_streams.wait_for_conversation_stream_change
 
@@ -874,9 +878,11 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
             await session.execute(
                 delete(AgentLabTracePhasePayload).where(AgentLabTracePhasePayload.part_id == phase_response)
             )
-        assert (await db.get_conversation_stream_change_token(conversation.id, recovery_snapshot=updated.snapshot))[
-            "recovery_changed"
-        ] is True
+        assert (
+            await ConversationStreamStore(db).get_conversation_stream_change_token(
+                conversation.id, recovery_snapshot=updated.snapshot
+            )
+        )["recovery_changed"] is True
         removed = await get_conversation_recovery_source(db, conversation.id, updated)
         assert next(part for part in removed.hydrated_parts if part.id == phase_response).output_data is None
         await db.upsert_trace_phase_payloads([TracePhasePayloadWrite(part_id=phase_response, payload=payload)])
@@ -1357,7 +1363,7 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
 
             event.listen(db.engine.sync_engine, "before_execute", capture_clock)
             try:
-                token = await db.get_conversation_stream_change_token(target.id)
+                token = await ConversationStreamStore(db).get_conversation_stream_change_token(target.id)
             finally:
                 event.remove(db.engine.sync_engine, "before_execute", capture_clock)
             assert token["runs_updated_at"] == datetime(2000, 1, 1, tzinfo=timezone.utc)
@@ -1369,7 +1375,9 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
                 )
             )[0]
             # Compile the production list statement, including its full row projection.
-            statement = db._conversation_runs_query(target.id, limit=conversation_streams.CONVERSATION_STREAM_RUN_LIMIT)
+            statement = conversation_run_store.conversation_runs_query(
+                target.id, limit=conversation_streams.CONVERSATION_STREAM_RUN_LIMIT
+            )
             recent = (
                 await session.scalar(
                     text(

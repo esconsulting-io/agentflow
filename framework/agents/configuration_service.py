@@ -34,6 +34,7 @@ from framework.database.migration_models import (
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
@@ -214,7 +215,7 @@ async def validate_guardrail_ids(db: Any, guardrail_ids: list[str]) -> list[str]
         raise AgentConfigurationConflict("Guardrail ids cannot contain duplicate values")
     if not guardrail_ids:
         return []
-    catalog = {row["slug"]: row for row in await db.list_active_db_guardrails()}
+    catalog = {row["slug"]: row for row in await GuardrailCatalogStore(db).list_active_db_guardrails()}
     resolved: list[str] = []
     for slug in guardrail_ids:
         row = catalog.get(slug)

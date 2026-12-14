@@ -44,6 +44,11 @@ TEST_AGENT_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
 TEST_NEW_MEMORY_ID = "00000000-0000-4000-8000-000000000003"
 
 
+@pytest.fixture(autouse=True)
+def _part_store(monkeypatch):
+    monkeypatch.setattr(sleep_time, "ConversationPartReadStore", lambda owner: owner)
+
+
 def _set_memory_learning(monkeypatch, *enabled: bool) -> None:
     """The user's stored ``memoryLearningEnabled``; several values answer successive reads."""
     documents = [user_settings_fixture({"capabilities": {"memoryLearningEnabled": value}}) for value in enabled]

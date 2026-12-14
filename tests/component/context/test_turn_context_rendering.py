@@ -177,6 +177,7 @@ def _kb_results() -> dict[str, Any]:
 
 @pytest.fixture
 def resolvers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(entity_resolvers, "MentionTypeStore", lambda db: db)
     monkeypatch.setattr(entity_resolvers, "RESOLVER_TIMEOUT_SEC", 0.2)
     with entity_resolvers.entity_resolvers_for_testing(
         {

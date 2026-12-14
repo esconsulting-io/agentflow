@@ -17,13 +17,13 @@ import sqlalchemy as sa
 from framework.batch import job_store
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import standalone_conversation_writer
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks

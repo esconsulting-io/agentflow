@@ -180,7 +180,7 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
     )
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.services.tool_service import ToolService
-    from framework.tools.catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
+    from framework.tool_catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
 
     db, agent, conversation_id, user_id = custom_agent
     tools = await ToolService.list_tools_by_names(sorted(NEW_AGENT_DEFAULT_TOOL_NAMES))
@@ -488,7 +488,7 @@ async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_
 
 async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
     from framework.services.tool_service import ToolService
-    from framework.tools.catalog import GOAL_RUNTIME_TOOL_NAMES
+    from framework.tool_catalog import GOAL_RUNTIME_TOOL_NAMES
 
     db, agent, _conversation_id, _user_id = custom_agent
     rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))

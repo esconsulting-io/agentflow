@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any, cast as typing_cast
+from typing import TYPE_CHECKING, Any, cast as typing_cast
 
 from sqlalchemy import (
     CursorResult,
@@ -24,7 +25,6 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._mixin_contract import AttachmentsHost
 from framework.database._postgresql_helpers import (
     _attachment_link_conflicts,
     _escape_like_pattern,
@@ -33,6 +33,7 @@ from framework.database._postgresql_helpers import (
 from framework.database.base import (
     AttachmentData,
 )
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     ArtifactInstance,
@@ -56,8 +57,15 @@ def _attachment_not_held_by_draft() -> Any:
     )
 
 
-class _AttachmentsMixin(AttachmentsHost):
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
+
+
+@dataclass(frozen=True, slots=True)
+class AttachmentStore:
     """Attachment rows: create, read, search and link attachments to conversation parts."""
+
+    db: PostgreSQLDatabase
 
     async def create_attachment(
         self, attachment: AttachmentData, *, session: AsyncSession | None = None
@@ -68,7 +76,7 @@ class _AttachmentsMixin(AttachmentsHost):
         """
 
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 db_attachment = Attachment(
                     id=attachment.id,
                     conversation_id=attachment.conversation_id,
@@ -101,7 +109,7 @@ class _AttachmentsMixin(AttachmentsHost):
     async def get_attachment(self, attachment_id: str, *, session: AsyncSession | None = None) -> AttachmentData | None:
         """Get an attachment by ID."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 db_attachment = await scoped.get(Attachment, attachment_id)
                 return self._attachment_to_data(db_attachment) if db_attachment else None
 
@@ -123,7 +131,7 @@ class _AttachmentsMixin(AttachmentsHost):
     ) -> bool:
         """Replace attachment metadata while preserving the durable original row."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
                     logger.warning(
@@ -143,7 +151,7 @@ class _AttachmentsMixin(AttachmentsHost):
     ) -> bool:
         """Set the keys of ``patch`` in an attachment's metadata in one UPDATE, keeping every other key."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 result = await session.execute(
                     text(
                         """
@@ -161,10 +169,19 @@ class _AttachmentsMixin(AttachmentsHost):
 
     async def delete_attachment(self, attachment_id: str) -> bool:
         """Delete an attachment record."""
-        return await self._delete_by_id(Attachment, attachment_id, "attachment")
+        try:
+            async with write_scope(self.db, None) as session:
+                row = await session.get(Attachment, attachment_id)
+                if not row:
+                    return False
+                await session.delete(row)
+                return True
+        except SQLAlchemyError as e:
+            e.add_note(f"Failed to delete attachment {attachment_id}")
+            raise
 
     @staticmethod
-    def _conversation_attachments_query(conversation_id: str) -> Select[tuple[Attachment]]:
+    def conversation_attachments_query(conversation_id: str) -> Select[tuple[Attachment]]:
         return (
             select(Attachment)
             .where(
@@ -183,8 +200,8 @@ class _AttachmentsMixin(AttachmentsHost):
     ) -> list[AttachmentData]:
         """Get the newest attachments for a conversation."""
         try:
-            async with session_scope(self, session) as scoped:
-                stmt = self._conversation_attachments_query(conversation_id)
+            async with session_scope(self.db, session) as scoped:
+                stmt = self.conversation_attachments_query(conversation_id)
                 result = await scoped.execute(stmt)
                 attachments = result.scalars().all()
 
@@ -216,7 +233,7 @@ class _AttachmentsMixin(AttachmentsHost):
     ) -> list[AttachmentData]:
         """Matching attachments, newest first, after the ``(uploaded_at, id)`` position ``after``."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(Attachment).where(
                     *self._attachment_search_filters(
                         query=query,
@@ -265,7 +282,7 @@ class _AttachmentsMixin(AttachmentsHost):
         when false. An empty page returns a zero total.
         """
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 filters = self._attachment_search_filters(
                     query=query,
                     file_type=file_type,
@@ -305,7 +322,7 @@ class _AttachmentsMixin(AttachmentsHost):
         session: AsyncSession | None = None,
     ) -> int:
         """Count attachments using the same filters as ``search_attachments``."""
-        async with session_scope(self, session) as scoped:
+        async with session_scope(self.db, session) as scoped:
             stmt = select(func.count(Attachment.id)).where(
                 *self._attachment_search_filters(
                     query=query,
@@ -373,7 +390,9 @@ class _AttachmentsMixin(AttachmentsHost):
                     Conversation.id == Attachment.conversation_id,
                     Conversation.live(),
                     scope_filter,
-                    self._conversation_grant_exists(user_id=viewer_user_id, required_access_level="viewer"),
+                    ConversationGrantStore.conversation_grant_exists(
+                        user_id=viewer_user_id, required_access_level="viewer"
+                    ),
                 ),
             )
             unlinked_visible = and_(
@@ -393,7 +412,7 @@ class _AttachmentsMixin(AttachmentsHost):
     ) -> bool:
         """Link an attachment to a conversation part after the part is created."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 db_attachment = await session.get(Attachment, attachment_id)
                 if not db_attachment:
                     logger.warning(

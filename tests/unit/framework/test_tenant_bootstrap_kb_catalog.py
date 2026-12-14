@@ -204,6 +204,7 @@ async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared
 ) -> None:
     definitions = [_llm_guardrail_definition("openrouter/openai/gpt-oss-safeguard-20b")]
     db = _GuardrailCatalogDatabase()
+    monkeypatch.setattr(tenant_bootstrap, "GuardrailCatalogStore", lambda owner: owner)
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
 
@@ -217,6 +218,7 @@ async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evalu
 ) -> None:
     definitions = [_llm_guardrail_definition(None)]
     db = _GuardrailCatalogDatabase()
+    monkeypatch.setattr(tenant_bootstrap, "GuardrailCatalogStore", lambda owner: owner)
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
     warning = Mock()

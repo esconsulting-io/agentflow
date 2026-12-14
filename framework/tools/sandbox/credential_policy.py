@@ -12,10 +12,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import tenant_context, tenant_write_scope
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 
 logger = get_logger()
 

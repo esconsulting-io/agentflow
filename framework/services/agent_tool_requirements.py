@@ -28,7 +28,7 @@ from framework.skills.validation import (
     validate_skill_required_skills,
     validate_skill_required_tools,
 )
-from framework.tools.catalog import (
+from framework.tool_catalog import (
     ARTIFACT_CREATOR_TOOL_NAME,
     ARTIFACT_EDITOR_TOOL_NAMES,
     ARTIFACT_LOADER_TOOL_NAME,

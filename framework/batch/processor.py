@@ -154,6 +154,7 @@ from framework.database.connection import (
     set_current_tenant,
     validate_tenant_name,
 )
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob
 from framework.evals.context import job_setup_scope, optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
@@ -169,6 +170,7 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import RuntimeContext
@@ -185,6 +187,7 @@ from framework.execution_contract import (
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
 )
+from framework.goals.wake_types import WakeReason
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.knowledge import refresh
@@ -227,13 +230,11 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
-from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.services.goal_service import GoalService
-from framework.services.goal_wake_types import WakeReason
 from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -242,7 +243,6 @@ from framework.services.question_answer_follow_up import (
     trigger_question_answer_follow_up,
 )
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,

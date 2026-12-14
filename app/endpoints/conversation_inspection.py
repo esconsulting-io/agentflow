@@ -45,16 +45,16 @@ from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_lab_conversations import is_agent_lab_candidate_conversation
-from framework.services.artifact_draft_projection import (
-    load_artifact_privacy_context,
-    public_model_messages,
-    withhold_drafts_from_parts,
-)
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import (
     RequestSnapshotWithheld,
     get_conversation_trace,
     get_public_request_snapshot,
+)
+from framework.streaming.artifact_draft_projection import (
+    load_artifact_privacy_context,
+    public_model_messages,
+    withhold_drafts_from_parts,
 )
 
 logger = get_logger()

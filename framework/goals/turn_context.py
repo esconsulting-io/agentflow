@@ -11,7 +11,8 @@ only on the goal's autonomy.
 
 from __future__ import annotations
 
-from framework.execution.runtime_context import RuntimeContext
+from typing import Protocol
+
 from framework.goals import GOAL_SKILL_NAME
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
@@ -113,7 +114,14 @@ def goal_action_instruction_lines() -> list[str]:
     ]
 
 
-def add_goal_prompt_blocks(request_context: RuntimeContext, *, snapshot: GoalSnapshot) -> None:
+class _GoalPromptContext(Protocol):
+    goal_mode_active: bool
+    goal_autonomy: GoalAutonomy | None
+
+    def add_runtime_prompt_block(self, name: str, content: str) -> None: ...
+
+
+def add_goal_prompt_blocks(request_context: _GoalPromptContext, *, snapshot: GoalSnapshot) -> None:
     """Attach goal-mode prompt blocks for this turn.
 
     The guidance is a runtime block placed on the turn's own user message

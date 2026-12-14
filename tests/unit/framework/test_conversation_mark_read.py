@@ -1,6 +1,6 @@
 """Unit tests for ConversationService.mark_read.
 
-Mocks the database adapter's ``mark_conversation_read`` method to verify the
+Mocks the grant store's ``mark_conversation_read`` method to verify the
 service-layer contract: pass-through of conversation_id + user_id, datetime
 return, ``None`` on missing/non-owned. The adapter's actual SQL behavior
 (owner-vs-trigger scoping, RETURNING semantics) is exercised by the endpoint
@@ -20,9 +20,12 @@ async def test_mark_read_returns_timestamp_on_success():
     mock_db = AsyncMock()
     mock_db.mark_conversation_read = AsyncMock(return_value=stamped)
 
-    with patch(
-        "framework.services.conversation_service.get_database",
-        new=AsyncMock(return_value=mock_db),
+    with (
+        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch(
+            "framework.services.conversation_service.get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
     ):
         result = await ConversationService.mark_read("conv_1", "auth0|user_a")
 
@@ -34,9 +37,12 @@ async def test_mark_read_returns_none_when_not_owned():
     mock_db = AsyncMock()
     mock_db.mark_conversation_read = AsyncMock(return_value=None)
 
-    with patch(
-        "framework.services.conversation_service.get_database",
-        new=AsyncMock(return_value=mock_db),
+    with (
+        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch(
+            "framework.services.conversation_service.get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
     ):
         result = await ConversationService.mark_read("conv_1", "auth0|user_b")
 
@@ -48,9 +54,12 @@ async def test_mark_read_returns_none_when_missing():
     mock_db = AsyncMock()
     mock_db.mark_conversation_read = AsyncMock(return_value=None)
 
-    with patch(
-        "framework.services.conversation_service.get_database",
-        new=AsyncMock(return_value=mock_db),
+    with (
+        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch(
+            "framework.services.conversation_service.get_database",
+            new=AsyncMock(return_value=mock_db),
+        ),
     ):
         result = await ConversationService.mark_read("conv_missing", "auth0|user_a")
 

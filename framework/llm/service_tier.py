@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
-from contextvars import ContextVar
-from typing import Literal, cast
+from typing import cast
 
 from config.settings import settings
+from framework.context.service_tier import ServiceTier, tenant_service_tier
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.lru_cache import LruCache
 
 logger = get_logger()
 
-ServiceTier = Literal["auto", "default", "flex", "priority"]
 
 _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "flex", "priority"})
 # Providers that accept the ``service_tier`` request parameter.
 _SERVICE_TIER_PROVIDERS = frozenset({"google", "openai", "xai"})
 _XAI_SERVICE_TIERS = frozenset({"auto", "default", "priority"})
 _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: LruCache[str, bool] = LruCache(max_weight=256)
-_tenant_service_tier: ContextVar[ServiceTier | None] = ContextVar("tenant_service_tier", default=None)
 
 
 def validate_service_tier(value: str | None) -> ServiceTier | None:
@@ -33,17 +31,12 @@ def validate_service_tier(value: str | None) -> ServiceTier | None:
 
 def set_tenant_service_tier(service_tier: str | None) -> None:
     """Bind the current tenant's service tier into request context."""
-    _tenant_service_tier.set(validate_service_tier(service_tier))
-
-
-def clear_tenant_service_tier() -> None:
-    """Clear any tenant-scoped service tier from request context."""
-    _tenant_service_tier.set(None)
+    tenant_service_tier.set(validate_service_tier(service_tier))
 
 
 def get_chat_service_tier() -> ServiceTier | None:
     """Return the configured service tier for interactive chat calls."""
-    tenant_tier = _tenant_service_tier.get()
+    tenant_tier = tenant_service_tier.get()
     if tenant_tier is not None:
         return tenant_tier
     return settings.AGENTFLOW_CHAT_SERVICE_TIER
@@ -51,7 +44,7 @@ def get_chat_service_tier() -> ServiceTier | None:
 
 def get_background_service_tier() -> ServiceTier | None:
     """Return the configured service tier for background and capability calls."""
-    tenant_tier = _tenant_service_tier.get()
+    tenant_tier = tenant_service_tier.get()
     if tenant_tier is not None:
         return tenant_tier
     return settings.AGENTFLOW_BACKGROUND_SERVICE_TIER

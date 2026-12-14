@@ -67,6 +67,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
         update_artifact_content_with_system_events=save,
     )
     monkeypatch.setattr(service, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=database))
     catalog = Artifact(
         id="prepared_type",
@@ -228,6 +229,7 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         update_artifact_content_with_system_events=save,
     )
     monkeypatch.setattr(service, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=database))
     catalog = Artifact(
         id="visual_type",

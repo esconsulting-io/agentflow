@@ -44,6 +44,7 @@ def revision(monkeypatch):
     )
     monkeypatch.setattr(module.ArtifactService, "get_artifact", storage.load)
     monkeypatch.setattr(module.ArtifactService, "update_artifact_content_state_with_context", storage.save)
+    monkeypatch.setattr(module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=storage))
     monkeypatch.setattr(module, "list_artifacts", storage.catalog)
     runtime = build_tool_runtime_context(

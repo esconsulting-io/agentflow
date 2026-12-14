@@ -889,7 +889,7 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
         _checkpoint_assistant_message_state,
     )
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        "framework.execution.recording.ExecutionService.log_execution_metrics",
         _log_execution_metrics,
     )
     llm = _ScriptedStreamLLM(

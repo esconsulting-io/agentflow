@@ -13,6 +13,10 @@ from framework.artifacts.markers import iter_artifact_markers, split_artifact_ma
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, SLACK_THREAD_ORIGIN_TYPE
+from framework.database.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
@@ -34,10 +38,6 @@ from framework.slack.stream_sink import (
     delete_slack_message,
     post_slack_blocks_message,
     post_slack_message,
-)
-from framework.streaming.conversation_stream_notifications import (
-    capture_conversation_stream_wake_cursor,
-    wait_for_conversation_stream_change,
 )
 from framework.streaming.event_collection import visible_text_delta
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE

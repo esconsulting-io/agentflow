@@ -12,6 +12,7 @@ from app.endpoints.integration_action_completion import router as completion_rou
 from app.endpoints.integration_actions import router
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.base import ConversationGrantData
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
 from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp.service import McpService
@@ -92,7 +93,7 @@ async def test_request_reload_hides_foreign_conversation_and_revoked_access(card
     params = {"request_ids": [card.request_id], "conversation_id": card.conversation_id}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         other = authenticated_principal_fixture(user_id="foreign-action-member", tenant_name=card.tenant)
-        await card.db.upsert_conversation_grant(
+        await ConversationGrantStore(card.db).upsert_conversation_grant(
             ConversationGrantData(
                 conversation_id=card.conversation_id,
                 grantee_type="user",

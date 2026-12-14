@@ -2,7 +2,7 @@
 
 ``GET /agents/new-agent-template`` returns it, ``POST /agents`` applies it to every per-type list the request
 omits, and each catalog's ``default_for_new_agent`` reports membership in it. Each type's default rule lives in
-one function (the tool rule is ``framework.tools.catalog.is_default_for_new_agent``); the catalogs call that
+one function (the tool rule is ``framework.tool_catalog.is_default_for_new_agent``); the catalogs call that
 function instead of restating the rule.
 """
 
@@ -24,7 +24,7 @@ from framework.mentions.catalog import list_mention_types
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.skills.defaults import load_skill_defaults
-from framework.tools.catalog import is_default_for_new_agent
+from framework.tool_catalog import is_default_for_new_agent
 from framework.utils.db_session import session_scope
 
 # Placeholder identity for a not-yet-created agent's prompt catalog. It never collides with a code agent name, so

@@ -29,6 +29,7 @@ from framework.database.connection import close_database, get_database, tenant_c
 from framework.database.migration_models import Agent, Attachment, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
+from framework.mentions.store import MentionTypeStore
 from framework.models.executable import Event, EventType
 from framework.tools.builtins.mention_context import get_mention_context
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -126,7 +127,7 @@ async def seeded() -> AsyncIterator[Seeded]:
                 session.add(Agent(id=agent_x, name=f"mention-x-{agent_x[-6:]}", description="mention test agent X"))
                 await session.commit()
             assert await db.assign_knowledge_base(agent_x, str(kb_a.id))
-            await db.create_db_mention_type(
+            await MentionTypeStore(db).create_db_mention_type(
                 key="ticket",
                 label="Support ticket",
                 provider_key="static",
@@ -304,12 +305,12 @@ async def test_unavailable_builtin_type_is_a_typed_error(seeded: Seeded) -> None
     """Fails when an unavailable built-in type is resolved or reported as a missing entity."""
     async with tenant_context(seeded.tenant):
         db = await get_database()
-        await db.set_db_mention_type_available("file", False)
+        await MentionTypeStore(db).set_db_mention_type_available("file", False)
     try:
         error = _error(await _run(seeded, "file", seeded.file_u1))
     finally:
         async with tenant_context(seeded.tenant):
-            await (await get_database()).set_db_mention_type_available("file", True)
+            await MentionTypeStore(await get_database()).set_db_mention_type_available("file", True)
 
     assert error == {
         "error_type": "MENTION_TYPE_UNAVAILABLE",
@@ -397,7 +398,7 @@ async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(
     broken_key = "broken_ticket"
     async with tenant_context(seeded.tenant):
         db = await get_database()
-        await db.create_db_mention_type(
+        await MentionTypeStore(db).create_db_mention_type(
             key=broken_key,
             label="Broken ticket",
             provider_key="static",
@@ -436,7 +437,7 @@ async def test_unavailable_tenant_mention_type_is_reported_unavailable_not_missi
 
     async with tenant_context(seeded.tenant):
         db = await get_database()
-        await db.set_db_mention_type_available("ticket", False)
+        await MentionTypeStore(db).set_db_mention_type_available("ticket", False)
         set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
         try:
             resolution = await resolve_entities(
@@ -445,7 +446,7 @@ async def test_unavailable_tenant_mention_type_is_reported_unavailable_not_missi
             )
         finally:
             clear_context()
-            await db.set_db_mention_type_available("ticket", True)
+            await MentionTypeStore(db).set_db_mention_type_available("ticket", True)
 
     assert resolution.entities == []
     assert resolution.unavailable == [

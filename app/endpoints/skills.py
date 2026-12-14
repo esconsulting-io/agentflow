@@ -43,10 +43,12 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
     list_definition_versions,
@@ -68,7 +70,6 @@ from framework.services.agent_tool_requirements import (
     preview_skill_tool_grants,
 )
 from framework.services.brand_profile_service import is_managed_brand_skill
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,

@@ -459,7 +459,7 @@ def dedupe_conversation_context_refs(
 class ConversationRecallMatch(BaseModel):
     """One FTS-ranked conversation + its anchor seq for window reconstruction.
 
-    Returned by ``PostgreSQLDatabase.search_conversations_for_recall`` and
+    Returned by ``ConversationReadStore.search_conversations_for_recall`` and
     consumed by ``tools/conversations/search_past_conversations.py``. The
     ``anchor_seq`` is the ``conversation_parts.seq`` of the highest-scoring
     part within the conversation — the tool reconstructs a ±5 message window
@@ -1185,3 +1185,11 @@ class PendingApprovalArtifactPage:
 ArtifactPersistenceProjection: TypeAlias = (
     ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection | ApprovalArtifactPersistenceProjection
 )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRef:
+    """An active agent bound to a catalog resource."""
+
+    id: str
+    name: str

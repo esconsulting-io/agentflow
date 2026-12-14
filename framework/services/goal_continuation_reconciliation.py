@@ -25,6 +25,7 @@ from framework.goals.conversation_markers import (
 )
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
 from framework.goals.store import GoalStore
+from framework.goals.wake_types import WakeReason
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -35,7 +36,6 @@ from framework.services.goal_service import (
     GoalVersionConflictError,
 )
 from framework.services.goal_wake import wake_goal
-from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
 

@@ -19,6 +19,7 @@ from framework.guardrails.catalog import (
     get_guardrail_settings,
     set_guardrail_setting,
 )
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -40,7 +41,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
     async with disposable_guardrail_tenant("tenant-disable") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail Tenant Gate {uuid.uuid4().hex}"})
         unassigned_agent = await db.upsert_agent({"name": f"Guardrail Unassigned {uuid.uuid4().hex}"})
-        catalog = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         await assign_agent_guardrail(
@@ -131,7 +132,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
 async def test_assignment_committed_by_another_worker_applies_to_the_next_resolve() -> None:
     async with disposable_guardrail_tenant("other-worker") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail Other Worker {uuid.uuid4().hex}"})
-        catalog = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         warm_plan = await resolve_guardrail_execution_plan(agent.id)
@@ -328,7 +329,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
     async with disposable_guardrail_tenant("instance-isolation") as (_tenant, db):
         settings = {item["id"]: item for item in await get_guardrail_settings()}
         default = settings[PII_GUARDRAIL_ID]
-        guardrail = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        guardrail = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert guardrail is not None
         agent_a = (await db.list_agents(limit=1))[0].id
         agent_b = await AgentConfigurationService.create_agent(
@@ -447,7 +448,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
 async def test_unavailable_guardrail_stops_running_for_agents_that_hold_it() -> None:
     async with disposable_guardrail_tenant("available-gate") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail Available Gate {uuid.uuid4().hex}"})
-        catalog = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         assert PII_GUARDRAIL_ID in {

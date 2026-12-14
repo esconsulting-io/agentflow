@@ -20,6 +20,7 @@ from sqlalchemy import text
 from app.asgi import app
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
@@ -623,7 +624,7 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
     act_as(_admin())
     db = await get_database()
     retained = (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
-    before = {slug: await db.get_db_guardrail(slug) for slug in retained}
+    before = {slug: await GuardrailCatalogStore(db).get_db_guardrail(slug) for slug in retained}
     missing = ROOST_OPEN_SAFETY_GUARDRAIL_ID
     try:
         async with db.async_session_factory() as session:
@@ -659,7 +660,9 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
             rejected = await guardrail_contract_client.patch(f"/api/v1/guardrails/{missing}", json={"available": True})
             assert rejected.status_code == 409, rejected.text
             assert rejected.json()["code"] == "guardrail_unavailable"
-            assert await db.get_db_guardrail(missing) is None  # GET/PATCH cannot initialize or invent a model.
+            assert (
+                await GuardrailCatalogStore(db).get_db_guardrail(missing) is None
+            )  # GET/PATCH cannot initialize or invent a model.
             assert await resolve_guardrail_execution_plan(guardrail_agent[0]) == plan
             for slug in retained:
                 assert rows[slug]["available"] == before[slug]["available"]

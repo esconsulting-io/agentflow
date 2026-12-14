@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from framework.database._conversation_pages_mixin import conversation_summary_columns
-from framework.database._mixin_contract import ConversationTimelineHost
+from framework.database import conversation_run_store
+from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
     ConversationData,
     ConversationMarkerData,
@@ -16,6 +16,8 @@ from framework.database.base import (
     ConversationRunData,
     validate_conversation_grant_values,
 )
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_read_store import conversation_summary_columns
 from framework.database.execution_metric_store import conversation_metrics_query
 from framework.database.migration_models import (
     Attachment,
@@ -57,7 +59,14 @@ class ConversationTimelineData:
     runs: list[ConversationRunData]
 
 
-class _ConversationTimelineMixin(ConversationTimelineHost):
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTimelineStore:
+    db: "PostgreSQLDatabase"
+
     async def get_conversation_timeline_data(
         self,
         conversation_id: str,
@@ -78,10 +87,10 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             conversation_query = conversation_query.where(Conversation.scope_partition_key.in_(scope_partition_keys))
         if require_user_grant:
             conversation_query = conversation_query.where(
-                self._conversation_grant_exists(user_id=user_id, required_access_level="viewer")
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="viewer")
             )
         # Owns its session: the snapshot isolation level must be set before the first statement.
-        async with session_scope(self, None) as session:
+        async with session_scope(self.db, None) as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             conversation = (await session.execute(conversation_query)).one_or_none()
             if conversation is None:
@@ -105,7 +114,7 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             attachments = (
                 (
                     await session.execute(
-                        self._conversation_attachments_query(conversation_id).with_only_columns(
+                        AttachmentStore.conversation_attachments_query(conversation_id).with_only_columns(
                             Attachment.id,
                             Attachment.part_id,
                             Attachment.filename,
@@ -120,14 +129,14 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             )
             part_rows = (
                 await session.execute(
-                    self._conversation_parts_query(conversation_id).with_only_columns(*_TIMELINE_PART_COLUMNS)
+                    self.db._conversation_parts_query(conversation_id).with_only_columns(*_TIMELINE_PART_COLUMNS)
                 )
             ).all()
             parts = [ConversationPartData.model_validate(row._mapping) for row in part_rows]
             markers = (
                 (
                     await session.execute(
-                        self._conversation_markers_query(
+                        self.db._conversation_markers_query(
                             conversation_id,
                             user_id=user_id,
                             state="active",
@@ -139,13 +148,19 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
                 .all()
             )
             runs = (
-                (await session.execute(self._conversation_runs_query(conversation_id, limit=run_limit))).scalars().all()
+                (
+                    await session.execute(
+                        conversation_run_store.conversation_runs_query(conversation_id, limit=run_limit)
+                    )
+                )
+                .scalars()
+                .all()
             )
             # Required trace hydration shares this snapshot; database failures must propagate to the caller.
-            phase_payloads = await self._get_trace_phase_payload_rows(session, parts)
+            phase_payloads = await self.db._get_trace_phase_payload_rows(session, parts)
 
         return ConversationTimelineData(
-            conversation=self._conversation_to_data(
+            conversation=self.db._conversation_to_data(
                 conversation[0],
                 latest_run_status=conversation[1],
                 has_positive_feedback=conversation[2],
@@ -154,7 +169,7 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             ),
             metrics=[TimelineMetric.model_validate(row) for row in metrics],
             attachments=[TimelineAttachment.model_validate(row) for row in attachments],
-            parts=self._decode_trace_phase_payload_rows(parts, phase_payloads),
-            markers=[self._conversation_marker_to_data(row) for row in markers],
-            runs=[self._conversation_run_to_data(row) for row in runs],
+            parts=self.db._decode_trace_phase_payload_rows(parts, phase_payloads),
+            markers=[self.db._conversation_marker_to_data(row) for row in markers],
+            runs=[conversation_run_store.conversation_run_to_data(row) for row in runs],
         )

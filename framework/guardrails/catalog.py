@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database, require_current_tenant
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definition import (
@@ -322,7 +323,7 @@ def agent_guardrail_instance_payload(row: dict[str, object], setting: GuardrailS
 async def require_guardrail_catalog_row(guardrail_id: str, *, session: AsyncSession | None = None) -> dict[str, object]:
     """Require a persisted row; known built-ins awaiting initialization are unavailable."""
     definition = guardrail_definition(guardrail_id)
-    row = await (await get_database()).get_db_guardrail(guardrail_id, session=session)
+    row = await GuardrailCatalogStore(await get_database()).get_db_guardrail(guardrail_id, session=session)
     if row is None:
         if definition is not None:
             raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' requires catalog initialization")
@@ -332,7 +333,7 @@ async def require_guardrail_catalog_row(guardrail_id: str, *, session: AsyncSess
 
 async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list[GuardrailSetting]:
     """Every active guardrail's tenant settings: built-ins in code-declared order, then workspace guardrails."""
-    rows = await (await get_database()).list_active_db_guardrails(session=session)
+    rows = await GuardrailCatalogStore(await get_database()).list_active_db_guardrails(session=session)
     rows_by_slug: dict[str, dict[str, object]] = {}
     for row in rows:
         slug = cast(str, row["slug"])
@@ -353,7 +354,7 @@ async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list
 async def get_guardrail_setting(guardrail_id: str) -> GuardrailEditorSetting:
     """One guardrail's settings with the tenant's model choices."""
     definition = guardrail_definition(guardrail_id)
-    row = await (await get_database()).get_db_guardrail(guardrail_id)
+    row = await GuardrailCatalogStore(await get_database()).get_db_guardrail(guardrail_id)
     if row is None and definition is None:
         raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
     models = await _available_guardrail_models(_require_tenant())
@@ -407,7 +408,7 @@ async def create_guardrail(
     async with write_scope(db, session) as scoped:
         if draft_creation is not None:
             await draft_creation.lock(scoped)
-        row = await db.insert_db_guardrail_in_session(
+        row = await GuardrailCatalogStore(db).insert_db_guardrail_in_session(
             scoped,
             slug=slug,
             label=name,
@@ -476,7 +477,7 @@ async def set_guardrail_setting(
         )
     db = await get_database()
     async with write_scope(db, session) as scoped:
-        row = await db.update_db_guardrail_settings_in_session(
+        row = await GuardrailCatalogStore(db).update_db_guardrail_settings_in_session(
             scoped,
             guardrail_id,
             policy=cleaned_policy,
@@ -518,7 +519,7 @@ async def delete_guardrail(
     db = await get_database()
     async with write_scope(db, session) as scoped:
         # The row lock makes a concurrent assignment wait, then see the archived row and write nothing.
-        row = await db.get_db_guardrail(guardrail_id, session=scoped, for_update=True)
+        row = await GuardrailCatalogStore(db).get_db_guardrail(guardrail_id, session=scoped, for_update=True)
         if row is None:
             raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
         if not guardrail_delete_authorized(
@@ -529,7 +530,9 @@ async def delete_guardrail(
             )
         if definition is not None:
             raise GuardrailBuiltInError(f"Guardrail '{guardrail_id}' is built in and cannot be deleted.")
-        deactivated = await db.archive_db_guardrail_in_session(scoped, guardrail_id, archived_by=deleted_by)
+        deactivated = await GuardrailCatalogStore(db).archive_db_guardrail_in_session(
+            scoped, guardrail_id, archived_by=deleted_by
+        )
     logger.info(
         f"Workspace guardrail deleted: guardrail_id={guardrail_id} instances={deactivated} by={deleted_by}",
         event="guardrails.deleted",

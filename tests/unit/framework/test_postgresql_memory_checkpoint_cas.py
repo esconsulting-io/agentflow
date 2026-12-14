@@ -4,6 +4,7 @@ from typing import Any
 
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 
 class _Result:
@@ -53,7 +54,7 @@ async def test_root_checkpoint_cas_none_expects_missing_checkpoint() -> None:
     session = _Session()
     db = _db_with_session(session)
 
-    updated = await db.compare_and_set_memory_checkpoint(
+    updated = await memory_checkpoint_store(db).compare_and_set_memory_checkpoint(
         conversation_id="conv_1",
         checkpoint={"updated_at": "new"},
         expected_updated_at=None,
@@ -74,7 +75,7 @@ async def test_scoped_checkpoint_cas_none_expects_missing_scoped_checkpoint() ->
     session = _Session()
     db = _db_with_session(session)
 
-    updated = await db.compare_and_set_scoped_memory_checkpoint(
+    updated = await memory_checkpoint_store(db).compare_and_set_scoped_memory_checkpoint(
         conversation_id="conv_1",
         scope_key="scope_1",
         checkpoint={"updated_at": "new"},

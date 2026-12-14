@@ -32,6 +32,7 @@ def creation(monkeypatch):
     db = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
     catalog = AsyncMock(return_value=[SimpleNamespace(id="report-type", name="report")])
     persist = AsyncMock(return_value=saved)
+    monkeypatch.setattr(module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(module, "list_artifacts", catalog)
     monkeypatch.setattr(module.ArtifactService, "create_artifact_with_context", persist)

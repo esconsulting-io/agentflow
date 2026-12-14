@@ -16,6 +16,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, MentionTypeAvailabilityModel, MentionTypeModel
 from framework.mentions import catalog
 from framework.mentions.models import MentionDefinition
+from framework.mentions.store import MentionTypeStore
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -117,16 +118,16 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
 
         # A concurrent atomic edit cannot mix definition rows with new availability.
         read, release = asyncio.Event(), asyncio.Event()
-        original_rows = db.list_db_mention_types
+        original_rows = MentionTypeStore.list_db_mention_types
 
-        async def pause_rows(*, session=None):
-            rows = await original_rows(session=session)
+        async def pause_rows(store, *, session=None):
+            rows = await original_rows(store, session=session)
             read.set()
             await release.wait()
             return rows
 
         with monkeypatch.context() as patch:
-            patch.setattr(db, "list_db_mention_types", pause_rows)
+            patch.setattr(MentionTypeStore, "list_db_mention_types", pause_rows)
             pending = asyncio.create_task(request())
             try:
                 await asyncio.wait_for(read.wait(), timeout=5)
@@ -261,8 +262,8 @@ async def test_deleted_mention_type_is_hidden_from_readers_and_its_key_can_be_cr
 
     async def readers() -> tuple[bool, bool, bool]:
         return (
-            await db.get_db_mention_type(key=key) is not None,
-            key in {row["key"] for row in await db.list_db_mention_types()},
+            await MentionTypeStore(db).get_db_mention_type(key=key) is not None,
+            key in {row["key"] for row in await MentionTypeStore(db).list_db_mention_types()},
             key in {item.key for item in await catalog.list_mention_types(db, include_unavailable=True)},
         )
 
@@ -274,19 +275,23 @@ async def test_deleted_mention_type_is_hidden_from_readers_and_its_key_can_be_cr
             )
             return [tuple(row) for row in rows]
 
-    first = await db.create_db_mention_type(key=key, label="First", created_by_user_id=None, agent_ids=[])
+    first = await MentionTypeStore(db).create_db_mention_type(
+        key=key, label="First", created_by_user_id=None, agent_ids=[]
+    )
     assert await readers() == (True, True, True)
-    assert await db.update_db_mention_type(first["id"], label="Renamed") is not None
+    assert await MentionTypeStore(db).update_db_mention_type(first["id"], label="Renamed") is not None
 
-    assert await db.delete_db_mention_type(first["id"]) is True
+    assert await MentionTypeStore(db).delete_db_mention_type(first["id"]) is True
     assert await readers() == (False, False, False)
-    assert await db.get_db_mention_type(id=first["id"]) is None
-    assert await db.update_db_mention_type(first["id"], label="Ghost") is None
-    assert await db.delete_db_mention_type(first["id"]) is False
+    assert await MentionTypeStore(db).get_db_mention_type(id=first["id"]) is None
+    assert await MentionTypeStore(db).update_db_mention_type(first["id"], label="Ghost") is None
+    assert await MentionTypeStore(db).delete_db_mention_type(first["id"]) is False
     assert await stored() == [(False, False)]
 
-    second = await db.create_db_mention_type(key=key, label="Second", created_by_user_id=None, agent_ids=[])
+    second = await MentionTypeStore(db).create_db_mention_type(
+        key=key, label="Second", created_by_user_id=None, agent_ids=[]
+    )
     assert second["id"] != first["id"]
     assert await readers() == (True, True, True)
-    assert (await db.get_db_mention_type(key=key) or {})["label"] == "Second"
+    assert (await MentionTypeStore(db).get_db_mention_type(key=key) or {})["label"] == "Second"
     assert await stored() == [(False, False), (True, True)]

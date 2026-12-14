@@ -46,7 +46,6 @@ from pydantic import AwareDatetime
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import BudgetSubjectResponse, _enabled_guardrails, _reporting_entitlement
-from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
@@ -159,6 +158,7 @@ from framework.services.usage_reporting import agent_usage_select
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
 from framework.utils.db_session import session_scope
+from framework.utils.decimal_format import canonical_decimal
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

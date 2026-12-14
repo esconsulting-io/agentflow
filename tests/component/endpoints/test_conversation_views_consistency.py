@@ -11,8 +11,8 @@ import pytest
 from app.endpoints import conversation_inspection, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
-from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import ConversationData, ConversationPartData
+from framework.database.conversation_timeline_store import ConversationTimelineData
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
@@ -25,7 +25,7 @@ def _isolate_views_history_cache(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
-    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     for module in (conversations, conversation_inspection):
         monkeypatch.setattr(
@@ -236,6 +236,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
+        patch.object(conversations, "ConversationTimelineStore", side_effect=lambda db: db),
         patch.object(
             conversations,
             "get_database",
@@ -378,6 +379,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
+        patch.object(conversations, "ConversationTimelineStore", side_effect=lambda db: db),
         patch.object(
             conversations,
             "get_database",

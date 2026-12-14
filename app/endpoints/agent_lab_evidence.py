@@ -22,6 +22,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import supported_reasoning_efforts_payload
@@ -42,7 +43,6 @@ from framework.services.conversation_trace_service import (
     get_conversation_trace,
     get_public_request_snapshot,
 )
-from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tool_service import ToolService
 from framework.utils.invariants import present

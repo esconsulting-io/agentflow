@@ -86,7 +86,6 @@ from app.endpoints.conversation_views import (
     _timeline_approval_states,
     _to_iso,
 )
-from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import (
@@ -120,6 +119,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from framework.database.conversation_timeline_store import ConversationTimelineStore
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.execution.request_lock import (
@@ -136,20 +136,21 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services.agent_catalog_service import agent_metadata_read_session
-from framework.services.artifact_draft_projection import (
-    load_artifact_privacy_context,
-    withhold_drafts_from_parts,
-)
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
+from framework.streaming.artifact_draft_projection import (
+    load_artifact_privacy_context,
+    withhold_drafts_from_parts,
+)
 from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.decimal_format import canonical_decimal
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -1098,7 +1099,7 @@ async def get_conversation_timeline(
     visibility = await resolve_conversation_read_visibility(request, current_user) if scope == "tenant" else None
     db = await get_database()
     timeline, budget_warnings, artifact_privacy = await asyncio.gather(
-        db.get_conversation_timeline_data(
+        ConversationTimelineStore(db).get_conversation_timeline_data(
             conversation_id,
             user_id=current_user.user_id,
             run_limit=None,

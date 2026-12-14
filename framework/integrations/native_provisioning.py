@@ -6,6 +6,7 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from framework.database.admin_audit_store import record_audit_event
 from framework.database.connection import tenant_context
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.native_provisioners import (
@@ -16,7 +17,6 @@ from framework.integrations.native_provisioners import (
     native_integration_provisioner_registry,
     validate_native_integration_state_result,
 )
-from framework.services.admin_audit_log_service import record_audit_event
 
 
 class NativeIntegrationAuditUnavailable(RuntimeError):

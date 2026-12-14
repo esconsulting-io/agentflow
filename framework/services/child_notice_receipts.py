@@ -16,8 +16,16 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
+from framework.database.child_notice_receipts import (
+    CHILD_NOTICE_RECEIPT_KEY,
+    REGISTER_RECEIPT_SQL,
+    consume_receipts_in_session,
+    is_root_receipt,
+    unconsumed_receipt_seqs,
+)
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.llm.message_seq import message_seq
@@ -26,38 +34,6 @@ from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from framework.execution.root_turn_authority import RootTurnLease
-
-CHILD_NOTICE_RECEIPT_KEY = "child_notice_receipt"
-UNCONSUMED_RECEIPT_SEQS_KEY = "unconsumed_receipt_seqs"
-
-
-def is_root_receipt(*, part_type: str, parent_call_id: str | None, extra_metadata: Mapping[str, Any] | None) -> bool:
-    return (
-        part_type == "user"
-        and parent_call_id is None
-        and extra_metadata is not None
-        and extra_metadata.get(CHILD_NOTICE_RECEIPT_KEY) is True
-    )
-
-
-def unconsumed_receipt_seqs(conversation_metadata: Mapping[str, Any]) -> frozenset[int]:
-    """Read the pending set; conversations persisted before receipts have none."""
-    raw = conversation_metadata.get(UNCONSUMED_RECEIPT_SEQS_KEY)
-    if raw is None:
-        return frozenset()
-    if not isinstance(raw, list) or any(type(seq) is not int or seq < 0 for seq in raw):
-        raise ValueError("unconsumed_receipt_seqs must be a list of non-negative integers")
-    return frozenset(raw)
-
-
-# Appends inside the receipt insert's own conversation UPDATE, so a receipt never
-# exists without its pending entry.
-REGISTER_RECEIPT_SQL = (
-    "extra_metadata = jsonb_set(extra_metadata, '{" + UNCONSUMED_RECEIPT_SEQS_KEY + "}', "
-    "COALESCE(extra_metadata->'"
-    + UNCONSUMED_RECEIPT_SEQS_KEY
-    + "', '[]'::jsonb) || to_jsonb(CAST(:receipt_seq AS int)))"
-)
 
 
 def _bound_root_turn() -> RootTurnLease | None:
@@ -143,7 +119,7 @@ async def _upgrade_pre_receipt_completion_seed(
     # a public edit/replacement may have committed while this writer waited.
     await session.execute(sa.select(Conversation.id).where(Conversation.id == conversation_id).with_for_update())
     db = await get_database()
-    current = await db.get_conversation_part(part_id, session=session)
+    current = await ConversationPartReadStore(db).get_conversation_part(part_id, session=session)
     if (
         current is None
         or current.conversation_id != conversation_id
@@ -207,7 +183,7 @@ async def persist_child_notice_in_session(
     from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
 
     db = await get_database()
-    existing = await db.get_conversation_part(part_id, session=session)
+    existing = await ConversationPartReadStore(db).get_conversation_part(part_id, session=session)
     if existing is not None:
         if upgrade_pre_receipt_completion:
             upgraded = await _upgrade_pre_receipt_completion_seed(
@@ -315,7 +291,7 @@ async def pending_root_child_notices(
     job_config = BatchJob.job_metadata["config"]
     editable_by_user = sa.or_(
         Conversation.owner_user_id == user_id,
-        _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+        ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
     )
     async with tenant_write_scope(session) as write_session:
         await fence_current_root_turn(write_session, conversation_id)
@@ -417,24 +393,6 @@ async def pending_root_child_notices(
         ]
 
 
-async def consume_receipts_in_session(session: AsyncSession, *, conversation_id: str, seqs: Iterable[int]) -> None:
-    consumed = sorted(set(seqs))
-    if not consumed:
-        return
-    await session.execute(
-        sa.text(
-            "UPDATE conversations SET extra_metadata = jsonb_set(extra_metadata, '{"  # noqa: S608  # QRY-5[module-constant]: only the module constant UNCONSUMED_RECEIPT_SEQS_KEY is interpolated
-            + UNCONSUMED_RECEIPT_SEQS_KEY
-            + "}', COALESCE((SELECT jsonb_agg(to_jsonb(seq) ORDER BY seq) FROM ("
-            "SELECT CAST(value AS int) AS seq FROM jsonb_array_elements_text(extra_metadata->'"
-            + UNCONSUMED_RECEIPT_SEQS_KEY
-            + "')) AS pending WHERE seq <> ALL(CAST(:consumed AS int[]))), '[]'::jsonb)) "
-            "WHERE id = :conversation_id AND extra_metadata ? '" + UNCONSUMED_RECEIPT_SEQS_KEY + "'"
-        ),
-        {"conversation_id": conversation_id, "consumed": consumed},
-    )
-
-
 def input_receipt_seqs(history: Iterable[JsonObject], unconsumed: frozenset[int]) -> set[int]:
     return {seq for message in history if (seq := message_seq(message)) is not None and seq in unconsumed}
 
@@ -492,19 +450,13 @@ def pinned_receipt_seqs(conversation_id: str | None) -> frozenset[int]:
 
 
 __all__ = [
-    "CHILD_NOTICE_RECEIPT_KEY",
-    "REGISTER_RECEIPT_SQL",
-    "UNCONSUMED_RECEIPT_SEQS_KEY",
     "child_notice_metadata",
     "persist_child_notice_in_session",
     "pending_root_child_notices",
-    "consume_receipts_in_session",
     "consume_turn_receipts",
     "input_receipt_seqs",
-    "is_root_receipt",
     "note_turn_receipts_consumed",
     "pinned_receipt_seqs",
     "record_input_receipts",
     "turn_input_receipts",
-    "unconsumed_receipt_seqs",
 ]

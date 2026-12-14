@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from framework.batch.job_store import mark_cancelled
 from framework.database import clock as database_clock
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
     GOAL_MARKER_SOURCE_TYPE,
@@ -84,11 +85,11 @@ from framework.goals.store import (
     GoalStore,
 )
 from framework.goals.transition_events import GoalTransitionState, render_goal_transition
+from framework.goals.wake_types import WakeReason, continuation_wake_event_type
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
-from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.services.system_events import (
     OpenConversationGoalSystemEventAction,
@@ -96,7 +97,6 @@ from framework.services.system_events import (
     write_system_event,
     write_system_event_in_session,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

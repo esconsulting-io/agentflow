@@ -39,6 +39,7 @@ from framework.goals.transition_events import (
     render_goal_state,
     render_goal_transition,
 )
+from framework.goals.wake_types import WakeReason, continuation_wake_event_type
 from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -49,7 +50,6 @@ from framework.services.goal_service import (
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.services.goal_wake_types import WakeReason, continuation_wake_event_type
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 

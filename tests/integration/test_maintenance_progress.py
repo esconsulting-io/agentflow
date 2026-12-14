@@ -15,6 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.memory import maintenance_progress as progress, sleep_time
 from framework.memory.store import MemoryStore
 from framework.utils.datetime_utils import utc_now_aware
@@ -80,7 +81,7 @@ async def _rows(db, identity):
 
 
 async def _prepare(db, claim, through_seq=None):
-    parts = await db.get_conversation_parts(
+    parts = await ConversationPartReadStore(db).get_conversation_parts(
         claim.conversation_id,
         parent_call_id=None,
         limit=1000,

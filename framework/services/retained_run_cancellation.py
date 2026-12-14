@@ -23,9 +23,9 @@ from framework.batch.subtree_cancellation import (
 )
 from framework.cancellation import OperationCancelled, wait_for_call_inactive
 from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationRunData
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
@@ -86,7 +86,7 @@ async def _lock_retained_stop_source(
             sa.or_(
                 sa.literal(authority == "tenant_admin"),
                 Conversation.owner_user_id == actor.user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=actor.user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=actor.user_id, required_access_level="editor"),
             ),
         )
         .with_for_update()

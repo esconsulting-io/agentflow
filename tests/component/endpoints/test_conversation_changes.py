@@ -8,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import conversation_changes as changes, conversation_streams
-from framework.streaming import conversation_stream_notifications as notifications
+from framework.database import conversation_stream_notifications as notifications
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -16,6 +16,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 def change_token_store(monkeypatch):
     state = {"replay_version": 1, "updated_at": "initial", "runs_updated_at": None, "markers_updated_at": None}
     db = SimpleNamespace(get_conversation_stream_change_token=AsyncMock(side_effect=lambda _: dict(state)))
+    monkeypatch.setattr(changes, "ConversationStreamStore", lambda owner: owner)
     monkeypatch.setattr(changes, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(changes, "require_conversation_access", AsyncMock())
     monkeypatch.setattr(notifications, "get_shared_redis", AsyncMock(return_value=None))

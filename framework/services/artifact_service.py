@@ -76,6 +76,7 @@ from framework.database.base import (
     PendingApprovalPosition,
 )
 from framework.database.connection import get_database, tenant_session_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -1286,7 +1287,7 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None, [], None
 
-        has_access = await db.verify_artifact_mutation_access(
+        has_access = await ConversationGrantStore(db).verify_artifact_mutation_access(
             artifact.conversation_id,
             artifact.id,
             user_id,
@@ -1786,7 +1787,7 @@ class ArtifactService:
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
             return None
 
-        has_access = await db.verify_artifact_mutation_access(
+        has_access = await ConversationGrantStore(db).verify_artifact_mutation_access(
             artifact.conversation_id,
             artifact.id,
             user_id,
@@ -1921,7 +1922,7 @@ class ArtifactService:
         artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
         if not artifact or artifact.draft is not None:
             return None
-        has_access = await db.verify_artifact_mutation_access(
+        has_access = await ConversationGrantStore(db).verify_artifact_mutation_access(
             artifact.conversation_id,
             artifact.id,
             user_id,

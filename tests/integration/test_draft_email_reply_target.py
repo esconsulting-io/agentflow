@@ -15,6 +15,7 @@ from framework.artifacts.summarizers import get_summarizer
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
 from framework.models.approval_models import ApprovalConfig
@@ -221,7 +222,7 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
     await configured.bind_runtime_artifact_types(
         RuntimeContext(memory_enabled=True, goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
     )
-    await (await get_database()).upsert_conversation_grant(
+    await ConversationGrantStore(await get_database()).upsert_conversation_grant(
         ConversationGrantData(
             conversation_id=conversation_id,
             grantee_type="user",

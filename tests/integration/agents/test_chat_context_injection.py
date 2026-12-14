@@ -9,6 +9,7 @@ import pytest
 from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.database.attachment_store import AttachmentStore
 from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
@@ -1125,7 +1126,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
         cleanup.push_async_callback(db.delete_conversation, conversation.id)
         attachment_id = str(uuid4())
         attachment_key = f"attachments/{attachment_id}/doc.txt"
-        await db.create_attachment(
+        await AttachmentStore(db).create_attachment(
             AttachmentData(
                 id=attachment_id,
                 conversation_id=conversation.id,
@@ -1141,7 +1142,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 },
             )
         )
-        cleanup.push_async_callback(db.delete_attachment, attachment_id)
+        cleanup.push_async_callback(AttachmentStore(db).delete_attachment, attachment_id)
         _stub_auth_and_conversation(monkeypatch, exec_mod, agent, persisted_conversation=True)
 
         async def download_attachment(key):

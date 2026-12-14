@@ -23,6 +23,7 @@ from framework.batch.provider_batch_recovery import (
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
+from framework.database.admin_audit_store import count_audit_events, list_audit_events
 from framework.database.base import ConversationRunStatus
 from framework.error_codes import ErrorCode
 from framework.listing_cursor import (
@@ -35,7 +36,6 @@ from framework.listing_cursor import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.security.redaction import redact_text
-from framework.services.admin_audit_log_service import count_audit_events, list_audit_events
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import get_outbox_queue_depth
 

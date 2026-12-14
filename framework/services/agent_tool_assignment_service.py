@@ -16,7 +16,7 @@ from sqlalchemy import text
 from framework.database.proposed_assignments import assignment_text
 from framework.extensions.contributions import extension_contribution_registry
 from framework.services.tool_service import ToolData, ToolService
-from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
+from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
 from framework.utils.db_session import session_scope
 
 

@@ -14,12 +14,13 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals, skill_draft_preview as api
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.budget import tenant_budget_context
-from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, ConversationGrant, EvaluationRun, SkillModel, ToolModel
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm.providers import litellm_transport
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.services.conversation_service import ConversationService
@@ -256,7 +257,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
         ]
         assert len(set(conversation_ids)) == 4
         for conversation_id in conversation_ids:
-            assert await db.verify_conversation_access(conversation_id, state.owner)
+            assert await ConversationGrantStore(db).verify_conversation_access(conversation_id, state.owner)
         visible = await ConversationService.list_conversations(
             user_id=state.owner,
             viewer_user_id=state.owner,
@@ -271,7 +272,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
         for suffix in ("", "/judge-reviews", "/judge-calibration", "/report"):
             assert (await client.get(f"/api/v1/evals/runs/{run_id}{suffix}")).status_code == 404
         for conversation_id in conversation_ids:
-            assert not await db.verify_conversation_access(conversation_id, state.owner)
+            assert not await ConversationGrantStore(db).verify_conversation_access(conversation_id, state.owner)
         visible = await ConversationService.list_conversations(
             user_id=state.owner,
             viewer_user_id=state.owner,

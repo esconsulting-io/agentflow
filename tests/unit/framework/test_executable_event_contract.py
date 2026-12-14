@@ -594,7 +594,7 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
     terminal_outbox = AsyncMock(return_value="terminal-write")
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", terminal_outbox)
     monkeypatch.setattr(
-        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        "framework.execution.recording.ExecutionService.log_execution_metrics",
         AsyncMock(),
     )
 

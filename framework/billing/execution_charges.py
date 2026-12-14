@@ -11,6 +11,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
+from framework.utils.decimal_format import canonical_decimal
 from framework.utils.validation import is_exact_str
 
 ChargeSource = Literal["rate_card", "provider_receipt", "estimated_ceiling"]
@@ -36,13 +37,6 @@ def require_exact_string(value: object, *, field_name: str) -> str:
     if type(value) is not str or not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty, unpadded string")
     return value
-
-
-def canonical_decimal(value: Decimal) -> str:
-    rendered = format(value, "f")
-    if "." in rendered:
-        rendered = rendered.rstrip("0").rstrip(".")
-    return "0" if rendered in {"", "-0"} else rendered
 
 
 @dataclass(frozen=True, slots=True)

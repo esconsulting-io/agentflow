@@ -57,7 +57,9 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
+from framework.agents.access import visible_agent_associations
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database.base import AgentRef
 from framework.database.catalog_assignment_reads import agent_tool_assignment_configs
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
@@ -91,7 +93,6 @@ from framework.services.agent_catalog_access import AgentNotConfigurable, requir
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
 from framework.services.approval_statistics import ApprovalStatisticsUnavailable
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
@@ -114,6 +115,15 @@ from framework.services.tool_service import (
     tool_runtime_from_data,
     validate_stored_argument_settings,
 )
+from framework.tool_catalog import (
+    CUSTOM_TOOL_SOURCE,
+    MCP_SERVER_TOOL_SOURCE,
+    RUN_RESOURCE_TOOL_LABELS,
+    SYSTEM_TOOL_SOURCE,
+    ToolSource,
+    is_default_for_new_agent,
+    required_for_resource_labels,
+)
 from framework.tools.approval_policy import (
     ApprovalWaiverDenied,
     require_approval_overrides_within_policy,
@@ -128,15 +138,6 @@ from framework.tools.argument_locks import (
     resolve_workspace_models,
 )
 from framework.tools.auth import validate_tool_execution_policy
-from framework.tools.catalog import (
-    CUSTOM_TOOL_SOURCE,
-    MCP_SERVER_TOOL_SOURCE,
-    RUN_RESOURCE_TOOL_LABELS,
-    SYSTEM_TOOL_SOURCE,
-    ToolSource,
-    is_default_for_new_agent,
-    required_for_resource_labels,
-)
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, TOOL_DEFINITION_FIELDS, ToolDefinitionDocument
 from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,

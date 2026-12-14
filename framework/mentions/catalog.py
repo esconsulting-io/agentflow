@@ -9,6 +9,7 @@ from framework.mentions.defaults import (
     get_builtin_mention_definitions,
 )
 from framework.mentions.models import MentionDefinition, MentionTrigger
+from framework.mentions.store import MentionTypeStore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,8 +65,8 @@ def _with_availability(definition: MentionDefinition, available: bool | None) ->
 async def read_mention_type_rows(
     db, *, session: AsyncSession | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, bool]]:
-    custom_rows = await db.list_db_mention_types(session=session)
-    availability_by_key = await db.list_db_mention_type_availability(session=session)
+    custom_rows = await MentionTypeStore(db).list_db_mention_types(session=session)
+    availability_by_key = await MentionTypeStore(db).list_db_mention_type_availability(session=session)
     return custom_rows, availability_by_key
 
 
@@ -122,11 +123,11 @@ async def get_mention_type_by_id(db, mention_type_id: str) -> MentionDefinition 
     definition = get_builtin_mention_by_id().get(mention_type_id)
     if definition is None:
         tenant_id = _get_tenant_row_id(mention_type_id)
-        row = None if tenant_id is None else await db.get_db_mention_type(id=tenant_id)
+        row = None if tenant_id is None else await MentionTypeStore(db).get_db_mention_type(id=tenant_id)
         if row is None:
             return None
         definition = _row_to_definition(row)
-    return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))
+    return _with_availability(definition, await MentionTypeStore(db).get_db_mention_type_availability(definition.key))
 
 
 async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
@@ -136,12 +137,14 @@ async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
     """
     definition = _get_builtin_mention(id_or_key)
     if definition is not None:
-        return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))
+        return _with_availability(
+            definition, await MentionTypeStore(db).get_db_mention_type_availability(definition.key)
+        )
     tenant_id = _get_tenant_row_id(id_or_key)
-    row = None if tenant_id is None else await db.get_db_mention_type(id=tenant_id)
+    row = None if tenant_id is None else await MentionTypeStore(db).get_db_mention_type(id=tenant_id)
     if row is None:
-        row = await db.get_db_mention_type(key=id_or_key)
+        row = await MentionTypeStore(db).get_db_mention_type(key=id_or_key)
     if row is None:
         return None
     definition = _row_to_definition(row)
-    return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))
+    return _with_availability(definition, await MentionTypeStore(db).get_db_mention_type_availability(definition.key))

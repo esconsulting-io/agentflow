@@ -12,13 +12,9 @@ import json
 from types import MappingProxyType
 from typing import Any, Literal
 
-from framework.billing.execution_charges import (
-    BillableLineItem,
-    ExecutionCharge,
-    canonical_decimal,
-    require_exact_string,
-)
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, require_exact_string
 from framework.llm.model_registry import get_canonical_model_id
+from framework.utils.decimal_format import canonical_decimal
 
 ProviderPricingAuthorization = Literal["standard_list", "scope_bound"]
 _SUPPORTED_RATE_CARD_OPERATIONS = frozenset(

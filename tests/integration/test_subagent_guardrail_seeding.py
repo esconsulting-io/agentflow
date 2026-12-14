@@ -10,6 +10,7 @@ from sqlalchemy import text
 from framework.agents import configuration_service as agent_configuration_service
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -79,7 +80,7 @@ async def test_new_agents_hold_only_listed_guardrails_and_bootstrap_binds_none()
         assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == set()
 
         # A pre-existing bootstrap-written assignment stays exactly as it is and keeps running.
-        adherence = await db.get_db_guardrail(ADHERENCE_GUARDRAIL_ID)
+        adherence = await GuardrailCatalogStore(db).get_db_guardrail(ADHERENCE_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
@@ -151,7 +152,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
                 ).scalar_one()
             assert count == 0
 
-        unavailable = await db.get_db_guardrail(ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+        unavailable = await GuardrailCatalogStore(db).get_db_guardrail(ROOST_OPEN_SAFETY_GUARDRAIL_ID)
         assert unavailable is not None
 
         async def _return_unavailable_selection(*_args: object, **_kwargs: object) -> list[str]:

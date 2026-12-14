@@ -187,6 +187,7 @@ async def test_create_approval_artifact_uses_explicit_catalogless_projection(
     db = SimpleNamespace()
     db.create_artifact = AsyncMock(side_effect=lambda artifact, **_kwargs: artifact)
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "get_artifact", AsyncMock(return_value=None))
     review_catalog_lookup = AsyncMock(return_value=None)
@@ -235,6 +236,7 @@ async def test_approval_terminal_update_uses_explicit_approval_projection(
         update_artifact_state_if_matches=AsyncMock(return_value=(artifact, artifact.state, True))
     )
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=database))
 
     updated, matched = await ArtifactService.update_approval_artifact_state_if_pending(
@@ -407,6 +409,7 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
         return db
 
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
     _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(label=name, actions={}, artifact_type=name))
 
@@ -1932,6 +1935,7 @@ async def test_authored_revision_checks_managed_fields_against_the_locked_snapsh
         get_artifact=AsyncMock(return_value=current), update_artifact_content_state_with_system_events=persist
     )
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "artifact_server_managed_content_keys", lambda _type: {"server_id"})
     _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(artifact_type=name, actions={}))
@@ -2476,6 +2480,7 @@ async def test_user_custom_edit_validates_and_locks_the_same_catalog_snapshot(mo
     lookup = AsyncMock(side_effect=[spec, changed])
     persist = AsyncMock(wraps=db.update_artifact_content_with_system_events)
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "get_artifact", lookup)
     monkeypatch.setattr(db, "update_artifact_content_with_system_events", persist)

@@ -2,7 +2,7 @@
 
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.tool_service import ToolData, ToolService
-from framework.tools.catalog import RUN_RESOURCE_TOOL_LABELS
+from framework.tool_catalog import RUN_RESOURCE_TOOL_LABELS
 from framework.tools.registry import tool_registry
 
 

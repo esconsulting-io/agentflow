@@ -40,6 +40,7 @@ from framework.connections.store import (
     workspace_connections,
 )
 from framework.context.tool_context import get_tenant_id
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import (
     get_current_tenant,
     get_database,
@@ -56,7 +57,6 @@ from framework.integrations.manifests import (
     normalize_external_api_key_provider,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 

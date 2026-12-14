@@ -54,6 +54,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -75,9 +76,10 @@ from framework.catalog_scope_policy import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.base import AgentRef, ArtifactReviewMarkerProjection
 from framework.database.catalog_assignment_reads import lock_artifact_type_row
 from framework.database.connection import get_database
+from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
@@ -96,7 +98,6 @@ from framework.services.agent_resource_tool_requirements import attach_agent_res
 from framework.services.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftAuthoringDetailsError,
@@ -108,8 +109,7 @@ from framework.services.custom_artifact_service import (
 from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
-from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
+from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope, write_scope
 
 router = APIRouter(

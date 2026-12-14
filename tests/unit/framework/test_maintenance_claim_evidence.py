@@ -266,6 +266,7 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
     monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr(sleep_time, "ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         "framework.utils.service_registry.ServiceRegistry.get",
@@ -385,6 +386,7 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
     monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr(sleep_time, "ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         "framework.utils.service_registry.ServiceRegistry.get",

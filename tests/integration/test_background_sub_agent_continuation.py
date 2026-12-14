@@ -35,8 +35,10 @@ from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context.tool_context import clear_context, get_agent_id, get_user_id, set_tool_approval_policies
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_current_tenant, get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import ConversationGrant
 from framework.exceptions import ToolError
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -46,7 +48,6 @@ from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolConversationContext,
@@ -178,7 +179,9 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
 
                 async def execute_approved(*, message, **kwargs):
                     assert json.loads(message)["ticket_id"] == "approved-ticket"
-                    persisted = await db.get_conversation_part(build_execution_part_id(conv.id, call_id))
+                    persisted = await ConversationPartReadStore(db).get_conversation_part(
+                        build_execution_part_id(conv.id, call_id)
+                    )
                     assert persisted.input_data["ticket_id"] == "approved-ticket"
                     yield Event.end(call_id=call_id, result="Reached 5 of 6")
 
@@ -265,12 +268,14 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
                 "ticket_id": "approved-ticket" if terminal_status == "completed" else "ticket-6",
                 "blocking": False,
             }
-            part = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
+            part = await ConversationPartReadStore(db).get_conversation_part(
+                build_execution_part_id(conv.id, successor_call_id)
+            )
             assert part is not None and part.status == "queued"
             assert part.extra_metadata["continued_from_task_id"] == job_id
             assert part.display_metadata == {"display_name": "Relay counter", "icon": "keyword-tag"}
             assert (await get_status(job_id))["status"] == terminal_status
-            delegated = await db.get_conversation_part(f"dq_{successor_call_id}")
+            delegated = await ConversationPartReadStore(db).get_conversation_part(f"dq_{successor_call_id}")
             assert delegated is not None and delegated.content == "Finish round 6"
             assert delegated.parent_call_id == successor_call_id
             pending = await ConversationService.get_pending_conversation_inputs(
@@ -436,7 +441,9 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
 
         (run,) = child.runs
         assert (run["input"], run["model"], run["reasoning"]) == ("Finish round 6", None, None)
-        persisted = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
+        persisted = await ConversationPartReadStore(db).get_conversation_part(
+            build_execution_part_id(conv.id, successor_call_id)
+        )
         assert persisted.input_data == {"message": "Count to six", "blocking": False}
     finally:
         await _delete_owned_job_after_drain(successor_id)
@@ -629,7 +636,12 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
             with pytest.raises(RuntimeError, match="query write failed"):
                 await message_sub_agent(job_id, "Continue", runtime=runtime)
         assert await get_status(successor_id) is None
-        assert await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id)) is None
+        assert (
+            await ConversationPartReadStore(db).get_conversation_part(
+                build_execution_part_id(conv.id, successor_call_id)
+            )
+            is None
+        )
     finally:
         await _delete_owned_job_after_drain(successor_id)
         await _delete_owned_job_after_drain(job_id)
@@ -760,7 +772,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                         )
 
             async def rejected(caller):
-                before = await db.get_conversation_parts(conv.id)
+                before = await ConversationPartReadStore(db).get_conversation_parts(conv.id)
                 statements = []
 
                 def record(_conn, _cursor, statement, *_args):
@@ -778,7 +790,9 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 assert caught.value.details["available_tasks_total"] == 0
                 assert await get_status(successor_id) is None
                 assert await get_status(task_id) == baseline
-                assert [p.id for p in await db.get_conversation_parts(conv.id)] == [p.id for p in before]
+                assert [p.id for p in await ConversationPartReadStore(db).get_conversation_parts(conv.id)] == [
+                    p.id for p in before
+                ]
 
             await rejected(runtime)  # No grant.
             await grant("viewer")

@@ -9,7 +9,7 @@ keyed in the result, agents sorted by name within each".
 
 from __future__ import annotations
 
-from framework.services.catalog_agent_associations import AgentRef
+from framework.database.base import AgentRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

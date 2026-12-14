@@ -38,6 +38,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.agent_assignments import update_agent_configuration
@@ -458,7 +459,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             await validate_tool_ids(db, [str(tool_id)])
         with pytest.raises(ValueError, match="not found, inactive, or unavailable"):
             await validate_artifact_ids(db, [str(artifact_id)])
-        pii = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        pii = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
             await db.assign_guardrails_in_session(session, parent_id, [pii["id"]], assigned_by="clone-test")
             await session.execute(

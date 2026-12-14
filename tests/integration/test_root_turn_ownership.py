@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from app.agent_start_service import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import (
@@ -266,7 +267,7 @@ async def test_replaced_owner_is_revoked_on_first_renewal(conversation, processi
 
 
 async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conversation, processing_tenant):
-    from framework.services.execution_service import ExecutionService
+    from framework.execution.recording import ExecutionService
 
     go = asyncio.Event()
 
@@ -312,8 +313,8 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
     with pytest.raises(RootTurnAuthorityLost):
         await asyncio.wait_for(lost_write, timeout=5)
     db = await get_database()
-    assert await db.get_conversation_part("late_after_release") is None
-    assert await db.get_conversation_part("late_after_loss") is None
+    assert await ConversationPartReadStore(db).get_conversation_part("late_after_release") is None
+    assert await ConversationPartReadStore(db).get_conversation_part("late_after_loss") is None
 
 
 @pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
@@ -606,8 +607,8 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
     observed = status_at_release(run_id)
 
     async def turn(seed: str) -> AgentFollowUpResult:
+        from framework.execution.recording import ExecutionService
         from framework.execution.root_turn_authority import current_root_turn
-        from framework.services.execution_service import ExecutionService
 
         assert await _run_status(run_id) == "running"
         lease = current_root_turn()
@@ -872,8 +873,8 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
 @pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
 async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
     from framework.database.migration_models import EXECUTION_KIND_KEY
+    from framework.execution.recording import ExecutionService
     from framework.execution.root_turn_authority import current_root_turn
-    from framework.services.execution_service import ExecutionService
 
     observed = []
     seed_part_id = RealTestDataFactory.create_unique_id("nullable-seed")

@@ -9,8 +9,10 @@ from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import conversation_streams
-from framework.database._conversation_timeline_mixin import TimelineAttachment, TimelineMetric
+from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_timeline_store import ConversationTimelineStore, TimelineAttachment, TimelineMetric
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.database.migration_models import (
     Attachment,
@@ -22,6 +24,7 @@ from framework.database.migration_models import (
     ExecutionMetric,
 )
 from framework.observability.trace_payloads import encode_trace_phase_payload
+from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -143,7 +146,7 @@ async def test_nested_execution_keeps_durable_order_across_incremental_reads_and
                         )
                     )
                 await session.commit()
-            loaded = await db.get_conversation_timeline_data(
+            loaded = await ConversationTimelineStore(db).get_conversation_timeline_data(
                 conversation_id,
                 user_id="fixture",
                 run_limit=3,
@@ -220,7 +223,7 @@ async def test_timeline_only_reads_contents_after_matching_grant_and_runtime_par
     event.listen(engine, "after_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        actual = await db.get_conversation_timeline_data(
+        actual = await ConversationTimelineStore(db).get_conversation_timeline_data(
             uuid4().hex if missing else conversation_id,
             user_id=user_id,
             run_limit=3,
@@ -380,10 +383,10 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         expected_conversation = await db.get_conversation(conversation_id)
         expected = (
             await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
-            await db.get_conversation_attachments(conversation_id),
-            await db.get_conversation_parts(conversation_id),
+            await AttachmentStore(db).get_conversation_attachments(conversation_id),
+            await ConversationPartReadStore(db).get_conversation_parts(conversation_id),
             await db.list_conversation_markers(conversation_id, user_id=user_id, state="active", limit=None),
-            await db.list_conversation_runs(conversation_id, limit=3),
+            await conversation_run_store(db).list_conversation_runs(conversation_id, limit=3),
         )
         engine = db.engine.sync_engine
         counts = {"sql": 0, "checkouts": 0}
@@ -404,7 +407,9 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         event.listen(engine, "after_cursor_execute", query)
         event.listen(engine, "checkout", checkout)
         try:
-            actual = await db.get_conversation_timeline_data(conversation_id, user_id=user_id, run_limit=3)
+            actual = await ConversationTimelineStore(db).get_conversation_timeline_data(
+                conversation_id, user_id=user_id, run_limit=3
+            )
         finally:
             event.remove(engine, "after_cursor_execute", query)
             event.remove(engine, "checkout", checkout)
@@ -497,11 +502,13 @@ async def test_timeline_projection_preserves_rendered_metrics_and_uploads(proces
         await session.commit()
     try:
         expected = TimelineBuilder(
-            await db.get_conversation_parts(conversation_id),
+            await ConversationPartReadStore(db).get_conversation_parts(conversation_id),
             await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
-            await db.get_conversation_attachments(conversation_id),
+            await AttachmentStore(db).get_conversation_attachments(conversation_id),
         ).build()
-        bundle = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
+        bundle = await ConversationTimelineStore(db).get_conversation_timeline_data(
+            conversation_id, user_id="fixture", run_limit=3
+        )
         assert bundle is not None
         actual = TimelineBuilder(bundle.parts, bundle.metrics, bundle.attachments).build()
         assert actual == expected
@@ -567,12 +574,16 @@ async def test_timeline_returns_lease_on_query_failure_or_cancellation(processin
         event.listen(engine, "after_cursor_execute", fail)
         try:
             with pytest.raises(failure, match="Interrupted timeline read"):
-                await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=None)
+                await ConversationTimelineStore(db).get_conversation_timeline_data(
+                    conversation_id, user_id="fixture", run_limit=None
+                )
         finally:
             event.remove(engine, "after_cursor_execute", fail)
         assert calls == stage
         assert engine.pool.checkedout() == 0
-        recovered = await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=None)
+        recovered = await ConversationTimelineStore(db).get_conversation_timeline_data(
+            conversation_id, user_id="fixture", run_limit=None
+        )
         assert recovered is not None
         assert recovered.conversation.id == conversation_id
         assert [(part.id, part.input_data) for part in recovered.parts] == [(part_id, {"stub": True})]
@@ -612,7 +623,9 @@ async def test_timeline_propagates_diagnostic_payload_database_failure_and_relea
         await session.commit()
     try:
         with pytest.raises(SQLAlchemyError):
-            await db.get_conversation_timeline_data(conversation_id, user_id="fixture", run_limit=3)
+            await ConversationTimelineStore(db).get_conversation_timeline_data(
+                conversation_id, user_id="fixture", run_limit=3
+            )
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:

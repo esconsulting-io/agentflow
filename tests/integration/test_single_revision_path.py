@@ -17,6 +17,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactContentLockedError, ArtifactService
@@ -45,7 +46,7 @@ async def revision_world(bootstrapped_tenant: str):  # noqa: ARG001 - binds the 
             ),
             {"id": conversation_id, "user": user_id},
         )
-    await db.upsert_conversation_grant(
+    await ConversationGrantStore(db).upsert_conversation_grant(
         ConversationGrantData(
             conversation_id=conversation_id,
             grantee_type="user",

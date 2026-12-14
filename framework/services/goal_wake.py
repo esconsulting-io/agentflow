@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from framework.database.connection import get_current_tenant
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.goals.models import GoalContinuationRequest, GoalSnapshot
+from framework.goals.wake_types import CONTINUATION_WAKE_REASONS, PROGRESS_WAKE_REASONS, WakeReason
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.goal_service import (
     GoalContinuationRequestRecord,
@@ -18,7 +19,6 @@ from framework.services.goal_service import (
     GoalServiceError,
 )
 from framework.services.goal_timer_jobs import goal_timer_job_id
-from framework.services.goal_wake_types import CONTINUATION_WAKE_REASONS, PROGRESS_WAKE_REASONS, WakeReason
 from framework.utils.json_types import JsonObject
 
 

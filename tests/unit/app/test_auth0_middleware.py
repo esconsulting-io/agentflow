@@ -1248,7 +1248,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
 
 @pytest.mark.protected_behavior("security-0188")
 async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(dev_auth_bypass, monkeypatch):
-    from framework.llm.service_tier import clear_tenant_service_tier
+    from framework.context.service_tier import clear_tenant_service_tier
     from framework.services import tenant_config_service
 
     async def _get_tenant_service_tier() -> str | None:
@@ -1484,7 +1484,7 @@ def _reset_usage_context():
 
 @pytest.fixture
 def _reset_service_tier_context():
-    from framework.llm.service_tier import clear_tenant_service_tier
+    from framework.context.service_tier import clear_tenant_service_tier
 
     clear_tenant_service_tier()
     try:

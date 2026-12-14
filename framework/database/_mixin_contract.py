@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from abc import ABC, abstractmethod
     from collections.abc import Collection, Mapping, Sequence
-    from datetime import date, datetime
     from typing import Any
 
     from sqlalchemy import Select
@@ -20,19 +19,11 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from framework.database.base import (
-        ConversationData,
-        ConversationMarkerData,
         ConversationPartData,
-        ConversationRunData,
     )
-    from framework.database.conversation_pages import ConversationPagePosition
     from framework.database.migration_models import (
         Agent,
-        Attachment,
-        Conversation,
-        ConversationMarker,
         ConversationPart,
-        ConversationRun,
     )
     from framework.database.tenant_registry import SessionFactory
     from framework.models.agent_models import AgentConfig
@@ -78,14 +69,6 @@ if TYPE_CHECKING:
         @abstractmethod
         async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None: ...
 
-    class CatalogRowDeletes(ABC):
-        """Provided by ``_ContentCatalogMixin``."""
-
-        @abstractmethod
-        async def _delete_by_id(
-            self, model: type, row_id: str, label: str, *, session: AsyncSession | None = None
-        ) -> bool: ...
-
     class SystemEventParts(ABC):
         """Provided by ``PostgreSQLDatabase``."""
 
@@ -97,92 +80,6 @@ if TYPE_CHECKING:
             conversation_id: str,
             system_events: Sequence[dict[str, Any]],
         ) -> None: ...
-
-    class ConversationRows(ABC):
-        """Provided by ``PostgreSQLDatabase``."""
-
-        @abstractmethod
-        def _conversation_list_filters(
-            self,
-            *,
-            user_id: str | None = None,
-            owner_user_id: str | None = None,
-            owner_user_ids: Sequence[str] | None = None,
-            agent_id: str | None = None,
-            feedback: str | None = None,
-            topic_id: str | None = None,
-            created_from: date | None = None,
-            created_before: date | None = None,
-            origin_type: str | None = None,
-            metadata_key: str | None = None,
-            metadata_contains: dict[str, Any] | None = None,
-            context_ref_filter: dict[str, str] | None = None,
-            exclude_origin_type: str | None = None,
-            attention_status: str | None = None,
-            attention_user_id: str | None = None,
-            access_level: str | None = None,
-            unread: bool | None = None,
-            viewer_user_id: str | None = None,
-            scope_partition_key: str | None = None,
-            conversation_id: str | None = None,
-            scope_partition_keys: tuple[str, ...] | None = None,
-        ) -> list[Any]: ...
-
-        @abstractmethod
-        def _conversation_to_data(
-            self,
-            db_conversation: Conversation,
-            *,
-            has_active_generation: bool = False,
-            message_count: int | None = None,
-            attention_status: str | None = None,
-            active_goal_attention_since: datetime | None = None,
-            last_read_at: datetime | None = None,
-            access_level: str | None = None,
-            has_positive_feedback: bool = False,
-            has_negative_feedback: bool = False,
-            latest_run_status: str | None = None,
-        ) -> ConversationData: ...
-
-        @abstractmethod
-        def _conversation_run_to_data(self, db_run: ConversationRun) -> ConversationRunData: ...
-
-        @abstractmethod
-        def _conversation_marker_to_data(self, db_marker: ConversationMarker) -> ConversationMarkerData: ...
-
-        @staticmethod
-        @abstractmethod
-        def _conversation_runs_query(
-            conversation_id: str,
-            *,
-            status: str | None = None,
-            statuses: Sequence[str] | None = None,
-            include_runs_with_active_children: bool = False,
-            message_id: str | None = None,
-            message_ids: Sequence[str] | None = None,
-            origin_type: str | None = None,
-            limit: int | None = 50,
-            after: ConversationPagePosition | None = None,
-        ) -> Select[tuple[ConversationRun]]: ...
-
-        @abstractmethod
-        def _conversation_markers_query(
-            self,
-            conversation_id: str,
-            *,
-            user_id: str | None = None,
-            kind: str | None = None,
-            state: str | None = None,
-            limit: int | None = 100,
-            after: ConversationPagePosition | None = None,
-        ) -> Select[tuple[ConversationMarker]]: ...
-
-    class AttachmentQueries(ABC):
-        """Provided by ``_AttachmentsMixin``."""
-
-        @staticmethod
-        @abstractmethod
-        def _conversation_attachments_query(conversation_id: str) -> Select[tuple[Attachment]]: ...
 
     class ConversationPartsQueries(ABC):
         """Provided by ``_ConversationPartsMixin``."""
@@ -221,54 +118,14 @@ if TYPE_CHECKING:
             rows: Sequence[RowMapping],
         ) -> list[ConversationPartData]: ...
 
-    class ConversationPageSummaries(ABC):
-        """Provided by ``_ConversationPagesMixin``."""
-
-        @abstractmethod
-        async def _conversation_page_summaries(
-            self, session: AsyncSession, conversation_ids: list[str]
-        ) -> dict[str, tuple[str | None, bool, bool, bool]]: ...
-
-    class ConversationAccess(ABC):
-        """Provided by ``_GrantsMixin``."""
-
-        @staticmethod
-        @abstractmethod
-        def _conversation_grant_exists(*, user_id: str, required_access_level: str) -> Any: ...
-
-        @abstractmethod
-        async def _conversation_access_levels(
-            self,
-            session: AsyncSession,
-            conversation_ids: list[str],
-            *,
-            user_id: str | None,
-        ) -> dict[str, str]: ...
-
     class AgentCatalogHost(AgentRows, AgentAssignment, AgentLock, SessionHost): ...
 
-    class AttachmentsHost(CatalogRowDeletes, AttachmentQueries, ConversationAccess, SessionHost): ...
-
-    class ContentCatalogHost(AgentAssignment, AgentLock, CatalogRowDeletes, SessionHost): ...
+    class ContentCatalogHost(AgentAssignment, AgentLock, SessionHost): ...
 
     class ConversationPartsHost(SystemEventParts, ConversationPartsQueries, SessionHost): ...
 
-    class ConversationPagesHost(ConversationPageSummaries): ...
-
-    class ConversationSearchHost(ConversationRows, ConversationPageSummaries, ConversationAccess, SessionHost): ...
-
-    class ConversationTimelineHost(
-        ConversationRows, AttachmentQueries, ConversationPartsQueries, ConversationAccess, SessionHost
-    ): ...
-
-    class GrantsHost(ConversationAccess, SessionHost): ...
 else:
     SessionHost = object
     AgentCatalogHost = object
-    AttachmentsHost = object
     ContentCatalogHost = object
     ConversationPartsHost = object
-    ConversationPagesHost = object
-    ConversationSearchHost = object
-    ConversationTimelineHost = object
-    GrantsHost = object

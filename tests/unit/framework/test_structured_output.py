@@ -5,7 +5,7 @@ Covers every call site converted to `strict_json_schema` response_format:
   - doc enrichment (framework.knowledge.metadata_extractor)
   - llm_recommend endpoint (app.endpoints.llm)
   - enrichment processor dynamic schema (framework.knowledge.enrichment.processor)
-  - labeling templates strictness (framework.prompts.labeling_templates)
+  - labeling templates strictness (framework.llm.labeling_templates)
 
 These tests patch `create_chat_completion` to return a synthesised JSON
 payload matching the schema and verify the downstream parsing +
@@ -137,7 +137,7 @@ class TestEnrichmentSchemaBuilder:
 
 class TestLabelingTemplatesStrict:
     def test_all_templates_strict(self):
-        from framework.prompts.labeling_templates import LABELING_TEMPLATES
+        from framework.llm.labeling_templates import LABELING_TEMPLATES
 
         for name, template in LABELING_TEMPLATES.items():
             rf = template["response_format"]
@@ -146,7 +146,7 @@ class TestLabelingTemplatesStrict:
             assert rf["json_schema"]["schema"]["additionalProperties"] is False, name
 
     def test_extraction_nested_schemas_strict(self):
-        from framework.prompts.labeling_templates import LABELING_TEMPLATES
+        from framework.llm.labeling_templates import LABELING_TEMPLATES
 
         schema = LABELING_TEMPLATES["extraction"]["response_format"]["json_schema"]["schema"]
         entity_items = schema["properties"]["entities"]["items"]

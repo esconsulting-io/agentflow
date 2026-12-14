@@ -31,6 +31,7 @@ from framework.database.base import (
     ShorthandMemoryError,
 )
 from framework.database.connection import get_database, set_current_tenant
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.llm.reasoning import background_reasoning_for_model
@@ -737,7 +738,7 @@ async def _run_maintenance_operation(
         slice_key = (claim.user_id, claim.scope_partition_key, claim.after_seq, claim.through_seq)
         prepared = prepared_slices.get(slice_key)
         if prepared is None:
-            parts = await db.get_conversation_parts(
+            parts = await ConversationPartReadStore(db).get_conversation_parts(
                 run.conversation_id,
                 parent_call_id=None,
                 limit=MAX_MAINTENANCE_REVIEW_PARTS,

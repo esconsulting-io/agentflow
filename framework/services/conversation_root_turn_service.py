@@ -18,8 +18,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
+from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import resolved_tenant_name, tenant_write_scope
+from framework.database.conversation_run_store import ConversationRunStore
+from framework.database.memory_checkpoint_store import MemoryCheckpointStore
 from framework.database.migration_models import ConversationRootTurnLease
+from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityLost,
@@ -30,14 +34,16 @@ from framework.execution.root_turn_authority import (
     require_root_turn_identity,
     root_turn_authority_errors,
 )
-from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.response_write_fences import (
     fence_active_job_claim_in_session,
     fence_generated_writer_in_session,
+    fence_run_admission_in_session,
     fence_run_owner_in_session,
     register_root_writer_in_session,
+    require_non_replay_writer,
     resume_root_writer_for_approval_in_session,
     resume_root_writer_for_continuation_in_session,
+    seal_root_writer_in_session,
 )
 
 ROOT_TURN_LEASE_SECONDS = 60
@@ -293,3 +299,30 @@ async def guard_root_turn_transaction(session: AsyncSession, authority: RootTurn
         async with session.begin():
             await fence_root_turn_transaction(session, authority)
             yield
+
+
+def _bound_root_turn_generation(conversation_id: str) -> int | None:
+    """Runs created inside a bound turn belong to its generation."""
+    lease = current_root_turn()
+    if lease is None or lease.authority.conversation_id != conversation_id:
+        return None
+    return lease.authority.generation
+
+
+def conversation_run_store(db: PostgreSQLDatabase) -> ConversationRunStore:
+    return ConversationRunStore(
+        db=db,
+        fence_admission=fence_run_admission_in_session,
+        generation_for=_bound_root_turn_generation,
+        fence_run=fence_current_root_run,
+        seal_writer=seal_root_writer_in_session,
+    )
+
+
+async def _fence_checkpoint_writer(session: AsyncSession, conversation_id: str) -> None:
+    require_non_replay_writer()
+    await fence_current_root_turn(session, conversation_id)
+
+
+def memory_checkpoint_store(db: PostgreSQLDatabase) -> MemoryCheckpointStore:
+    return MemoryCheckpointStore(db, _fence_checkpoint_writer)

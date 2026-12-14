@@ -2,7 +2,7 @@ import pytest
 
 from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
-from framework.tools.catalog import (
+from framework.tool_catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     MCP_RESOURCE_TOOL_NAMES,
     RESOURCE_REQUIRED_TOOL_LABELS,

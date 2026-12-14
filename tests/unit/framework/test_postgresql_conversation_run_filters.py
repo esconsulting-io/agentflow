@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.services.conversation_root_turn_service import conversation_run_store
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -37,7 +38,7 @@ async def test_list_conversation_runs_filters_to_exact_saved_message_ids() -> No
     session = _CapturingSession()
     database._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await database.list_conversation_runs(
+    await conversation_run_store(database).list_conversation_runs(
         "conv_lane",
         message_ids=("labmsg_one_0", "labmsg_two_0"),
         limit=2,

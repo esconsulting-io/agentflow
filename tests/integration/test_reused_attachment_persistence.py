@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from app.endpoints.chat_message_persistence import _persist_user_message
+from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
@@ -23,7 +24,7 @@ pytestmark = [
 
 async def _create_attachment(*, file_id: str, conversation_id: str, filename: str) -> None:
     db = await get_database()
-    await db.create_attachment(
+    await AttachmentStore(db).create_attachment(
         AttachmentData(
             id=file_id,
             conversation_id=conversation_id,
@@ -75,8 +76,8 @@ async def test_reused_attachment_persists_message_and_keeps_original_part_link()
             attachment_ids=[reused_id, fresh_id],
         )
 
-        reused = await db.get_attachment(reused_id)
-        fresh = await db.get_attachment(fresh_id)
+        reused = await AttachmentStore(db).get_attachment(reused_id)
+        fresh = await AttachmentStore(db).get_attachment(fresh_id)
         assert persisted.id == message_id
         assert persisted.started_at == _SENT_AT
         assert persisted.extra_metadata["attachment_reference_ids"] == [reused_id]
@@ -90,13 +91,13 @@ async def test_reused_attachment_persists_message_and_keeps_original_part_link()
         messages = TimelineBuilder(
             parts,
             metrics=[],
-            attachments=await db.get_conversation_attachments(conversation.id),
+            attachments=await AttachmentStore(db).get_conversation_attachments(conversation.id),
         ).build()
         persisted_message = next(message for message in messages if message["id"] == message_id)
         assert [attachment["file_id"] for attachment in persisted_message["attachments"]] == [fresh_id, reused_id]
     finally:
-        await db.delete_attachment(reused_id)
-        await db.delete_attachment(fresh_id)
+        await AttachmentStore(db).delete_attachment(reused_id)
+        await AttachmentStore(db).delete_attachment(fresh_id)
         await ConversationService.delete_conversation(conversation.id)
 
 
@@ -140,14 +141,14 @@ async def test_cross_conversation_attachment_reuse_persists_reference() -> None:
         assert persisted.extra_metadata["attachment_reference_ids"] == [reused_id]
         destination_parts = await ConversationService.get_conversation_parts(destination_conversation.id, limit=None)
         assert [part.id for part in destination_parts] == [message_id]
-        attachment = await db.get_attachment(reused_id)
+        attachment = await AttachmentStore(db).get_attachment(reused_id)
         assert attachment is not None
         assert attachment.conversation_id == source_conversation.id
         assert attachment.part_id == first_part_id
         messages = TimelineBuilder(
             destination_parts,
             metrics=[],
-            attachments=await db.get_conversation_attachments(destination_conversation.id),
+            attachments=await AttachmentStore(db).get_conversation_attachments(destination_conversation.id),
         ).build()
         assert messages[0]["attachments"] == [
             {
@@ -157,6 +158,6 @@ async def test_cross_conversation_attachment_reuse_persists_reference() -> None:
             }
         ]
     finally:
-        await db.delete_attachment(reused_id)
+        await AttachmentStore(db).delete_attachment(reused_id)
         await ConversationService.delete_conversation(source_conversation.id)
         await ConversationService.delete_conversation(destination_conversation.id)

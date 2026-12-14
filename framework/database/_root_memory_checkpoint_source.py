@@ -1,8 +1,9 @@
-"""Steps of ``PostgreSQLDatabase.compare_and_set_root_memory_checkpoint_source`` that need no stored-history rebuild."""
+"""Steps of ``compare_and_set_root_memory_checkpoint_source`` that need no stored-history rebuild."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 from typing import Any, Protocol, cast as typing_cast
 
 from sqlalchemy import text
@@ -10,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
 from framework.database.migration_models import ConversationPart
-from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 
@@ -68,66 +68,27 @@ def match_summary_source_messages(
     return candidates
 
 
-def compaction_events(
-    *,
-    conversation_id: str,
-    checkpoint: JsonObject,
-    covered_until_seq: int,
-    prior_covered_seq: int,
-    compacted_count: int,
-    parent_call_id: str | None,
-    root_call_id: str | None,
-    trigger_reason: str | None,
-) -> list[JsonObject]:
-    """The hidden context event and the visible compaction notice a checkpoint write records."""
-    events: list[dict[str, Any]] = []
-    if covered_until_seq > prior_covered_seq:
-        hidden = build_system_event(
-            kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
-            trigger_display="History summarized",
-            body="History summary checkpoint recorded.",
-            metadata={
-                "covered_until_seq": covered_until_seq,
-                "compacted_count": compacted_count,
-                "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
-            },
-        )
-        events.append(
-            {
-                "part_id": f"ctx_compaction_{conversation_id}_{covered_until_seq}",
-                "content": hidden.content,
-                "extra_metadata": hidden.extra_metadata,
-                "parent_call_id": None,
-                "root_call_id": None,
-            }
-        )
-    if compacted_count > 0:
-        visible_metadata: dict[str, Any] = {
-            "compacted_count": compacted_count,
-            "covered_until_seq": covered_until_seq,
-        }
-        summary_text = checkpoint.get("summary_text")
-        if isinstance(summary_text, str) and summary_text.strip():
-            visible_metadata["summary_text"] = summary_text.strip()
-        if trigger_reason:
-            visible_metadata["trigger_reason"] = trigger_reason
-        visible = build_system_event(
-            kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
-            trigger_display=f"Compacted {compacted_count} earlier messages into a summary",
-            body=(f"A history summary checkpoint was created here covering the preceding {compacted_count} messages."),
-            metadata=visible_metadata,
-        )
-        scope = parent_call_id or "root"
-        events.append(
-            {
-                "part_id": f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
-                "content": visible.content,
-                "extra_metadata": visible.extra_metadata,
-                "parent_call_id": parent_call_id,
-                "root_call_id": root_call_id,
-            }
-        )
-    return events
+async def update_root_checkpoint(session: AsyncSession, conversation_id: str, checkpoint: JsonObject) -> bool:
+    result = await session.execute(
+        text("""
+        UPDATE conversations
+        SET extra_metadata = jsonb_set(
+            COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+            '{llm_memory_checkpoint}',
+            CAST(:checkpoint_json AS jsonb),
+            true
+        )::jsonb,
+        updated_at = :updated_at
+        WHERE id = :conversation_id
+        RETURNING id
+        """),
+        {
+            "conversation_id": conversation_id,
+            "checkpoint_json": json.dumps(checkpoint),
+            "updated_at": utc_now_aware(),
+        },
+    )
+    return result.first() is not None
 
 
 async def write_compaction_events(

@@ -16,6 +16,7 @@ from config import settings
 from framework.agents.trace_phases import TracePhase
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.detached_run_state import subscriber_count
 from framework.models.executable import Event, ExecutionContext
 from framework.services.conversation_service import ConversationService
@@ -73,7 +74,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
                         await asyncio.sleep(0.02)
                 viewer = authenticated_principal_fixture(user_id="shared-viewer", tenant_name=processing_tenant)
                 db = await get_database()
-                grant = await db.upsert_conversation_grant(
+                grant = await ConversationGrantStore(db).upsert_conversation_grant(
                     ConversationGrantData(
                         conversation_id=conversation.id,
                         grantee_type="user",
@@ -88,7 +89,9 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
                 async with asyncio.timeout(10):
                     while await subscriber_count(root) != 3:
                         await asyncio.sleep(0.02)
-                assert grant.id is not None and await db.revoke_conversation_grant(conversation.id, grant.id)
+                assert grant.id is not None and await ConversationGrantStore(db).revoke_conversation_grant(
+                    conversation.id, grant.id
+                )
                 await relay.publish(Event.delta(call_id=root, root_call_id=root, content="reply", seq=40))
                 await relay.finish()
             assert shared.result().status_code == 200

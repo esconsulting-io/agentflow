@@ -21,6 +21,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from framework.database import conversation_run_store
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -30,16 +31,16 @@ from framework.database.base import (
     ConversationRunData,
     PromptBlockDefinition,
 )
+from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.connection import get_database, tenant_session_scope, tenant_write_scope
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
-from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import revoke_response_writers_in_session
 from framework.services.system_events import SystemEventTriggerType
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 
@@ -528,7 +529,7 @@ async def _latest_run_for_message(session: AsyncSession, conversation_id: str, m
     )
     if failed is None:
         raise FailedTurnRetryRefused("accepted_turn_missing")
-    return (await get_database())._conversation_run_to_data(failed)
+    return conversation_run_store.conversation_run_to_data(failed)
 
 
 def _require_accepted_identity(

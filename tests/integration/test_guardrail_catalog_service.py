@@ -30,6 +30,7 @@ from framework.guardrails.catalog import (
     get_guardrail_settings,
     set_guardrail_setting,
 )
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
@@ -126,11 +127,11 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
 
         with pytest.raises(GuardrailDeleteForbiddenError):
             await delete_guardrail(own, deleted_by="someone-else", is_tenant_admin=False)
-        assert await db.get_db_guardrail(own) is not None
+        assert await GuardrailCatalogStore(db).get_db_guardrail(own) is not None
         assert await db.get_agent_guardrail_instance(agent.id, own) is not None
 
         await delete_guardrail(own, deleted_by="creator", is_tenant_admin=False)
-        assert await db.get_db_guardrail(own) is None
+        assert await GuardrailCatalogStore(db).get_db_guardrail(own) is None
         assert own not in {setting["id"] for setting in await get_guardrail_settings()}
         assert own not in {item.slug for item in (await resolve_guardrail_execution_plan(agent.id)).response_blocking}
         async with db.async_session_factory() as session:
@@ -152,11 +153,11 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
 
         others = await create("creator")
         await delete_guardrail(others, deleted_by="tenant-admin", is_tenant_admin=True)
-        assert await db.get_db_guardrail(others) is None
+        assert await GuardrailCatalogStore(db).get_db_guardrail(others) is None
 
         with pytest.raises(GuardrailBuiltInError):
             await delete_guardrail(PII_GUARDRAIL_ID, deleted_by="tenant-admin", is_tenant_admin=True)
-        assert await db.get_db_guardrail(PII_GUARDRAIL_ID) is not None
+        assert await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID) is not None
 
 
 @pytest.mark.asyncio
@@ -172,8 +173,9 @@ async def test_archived_catalog_guardrail_is_hidden_from_readers_until_the_catal
             plan = await resolve_guardrail_execution_plan(agent.id)
             setting = next(setting for setting in await get_guardrail_settings() if setting["id"] == PII_GUARDRAIL_ID)
             return (
-                await db.get_db_guardrail(PII_GUARDRAIL_ID) is not None,
-                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_active_db_guardrails()},
+                await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID) is not None,
+                PII_GUARDRAIL_ID
+                in {row["slug"] for row in await GuardrailCatalogStore(db).list_active_db_guardrails()},
                 setting["model"] is not None,  # an archived built-in reads as awaiting initialization
                 await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is not None,
                 PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_agent_guardrail_instances(agent.id)},
@@ -245,8 +247,8 @@ async def test_an_assignment_racing_a_delete_never_leaves_an_active_instance(mon
 
         # The delete holds the catalog row; the assignment checked availability before the delete commits.
         async with db.async_session_factory() as deleting:
-            assert await db.get_db_guardrail(slug, session=deleting, for_update=True) is not None
-            await db.archive_db_guardrail_in_session(deleting, slug, archived_by="creator")
+            assert await GuardrailCatalogStore(db).get_db_guardrail(slug, session=deleting, for_update=True) is not None
+            await GuardrailCatalogStore(db).archive_db_guardrail_in_session(deleting, slug, archived_by="creator")
             assignment = asyncio.create_task(assign_agent_guardrail(agent.id, slug, settings=None, updated_by="t"))
             await asyncio.sleep(1)
             assert not assignment.done()

@@ -948,7 +948,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         return db
 
     monkeypatch.setattr(settings, "get_database", database)
-    monkeypatch.setattr("framework.services.admin_audit_log_service.get_database", database)
+    monkeypatch.setattr("framework.database.admin_audit_store.get_database", database)
     monkeypatch.setattr(settings, "get_is_tenant_admin", lambda: True)
     runtime = build_tool_runtime_context(
         call_id="resource-settings", tenant_id=os.environ["TENANT"], user_id=str(uuid4()), agent_id=root

@@ -19,6 +19,14 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, tool_lock_key
+from framework.tool_catalog import (
+    CUSTOM_TOOL_SOURCE,
+    MCP_SERVER_TOOL_SOURCE,
+    SYSTEM_TOOL_SOURCE,
+    TOOLKIT_TOOL_SOURCE,
+    ToolSource,
+    validate_tool_source,
+)
 from framework.tools.argument_locks import (
     BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,
@@ -28,14 +36,6 @@ from framework.tools.argument_locks import (
     validate_locked_arguments,
 )
 from framework.tools.auth import validate_tool_execution_policy
-from framework.tools.catalog import (
-    CUSTOM_TOOL_SOURCE,
-    MCP_SERVER_TOOL_SOURCE,
-    SYSTEM_TOOL_SOURCE,
-    TOOLKIT_TOOL_SOURCE,
-    ToolSource,
-    validate_tool_source,
-)
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,

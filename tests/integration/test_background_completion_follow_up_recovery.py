@@ -15,11 +15,11 @@ import sqlalchemy as sa
 from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
+from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
-from framework.services.child_notice_receipts import unconsumed_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import OutboxQueue, enqueue_outbox

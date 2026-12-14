@@ -737,6 +737,7 @@ def test_authored_action_enforces_access_snapshot_and_server_owned_summary(mode)
 
     with (
         patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(artifacts, "ConversationPartReadStore", return_value=db),
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=db)),
         patch.object(artifacts, "lookup_artifact", new=AsyncMock(return_value=spec)),
         patch.object(artifacts, "get_event_actions", return_value=frozenset()),

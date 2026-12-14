@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 from app.agent_run_callbacks import _register_completion_callback
 from app.endpoints.shared import BaseAgentRequest
-from framework.database import postgresql
+from framework.database import conversation_run_store as run_rows
 from framework.database.connection import get_async_session, get_database
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
 from framework.execution.run_callback_registry import (
@@ -22,9 +22,14 @@ from framework.execution.run_callback_registry import (
     register_run_callback,
 )
 from framework.services import run_callback_delivery as delivery
-from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
+from framework.services.conversation_root_turn_service import (
+    acquire_root_turn,
+    conversation_run_store,
+    release_root_turn,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration import (
     test_durable_approval_dispatch as approval_fixtures,
@@ -138,7 +143,7 @@ async def test_callback_survives_restart_and_postcommit_failure_then_retries_sig
                 raise RuntimeError("process stopped after terminal commit")
 
             with monkeypatch.context() as crash:
-                crash.setattr(postgresql, "notify_conversation_stream_changed", crash_after_commit)
+                crash.setattr(run_rows, "notify_conversation_stream_changed", crash_after_commit)
                 with pytest.raises(RuntimeError, match="after terminal commit"):
                     await ConversationService.finalize_run(run_id, status="completed")
         run = await ConversationService.get_run(run_id)
@@ -234,15 +239,15 @@ async def test_callback_outbox_failure_rolls_back_terminal_cas(conversation, pro
         )
         await session.commit()
     database = await get_database()
-    assert await database.fail_orphaned_conversation_runs(
-        stale_before=postgresql.utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
+    assert await conversation_run_store(database).fail_orphaned_conversation_runs(
+        stale_before=utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
     ) == [conversation.id]
     outbox_id, payload = await read_callback_delivery(run_id)
     assert payload["body"]["run_status"] == "failed"
     assert payload["body"]["run_id"] == run_id
     assert (
-        await database.fail_orphaned_conversation_runs(
-            stale_before=postgresql.utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
+        await conversation_run_store(database).fail_orphaned_conversation_runs(
+            stale_before=utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
         )
         == []
     )

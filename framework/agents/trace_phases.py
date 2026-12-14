@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.database.base import json_object_arg
+from framework.execution.recording import ExecutionService
 from framework.llm.llm_clock import llm_clock
 from framework.models.events import Event, EventMetadata, EventType
 from framework.security.redaction import redact_text
-from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import fire_and_forget
 
 if TYPE_CHECKING:

@@ -40,7 +40,7 @@ def _observe_stream_wakes(monkeypatch: pytest.MonkeyPatch, notify: Callable[[str
             await notify(conversation_id)
 
     monkeypatch.setattr(
-        "framework.streaming.conversation_stream_notifications.notify_conversation_streams_changed",
+        "framework.database.conversation_stream_notifications.notify_conversation_streams_changed",
         _wake,
     )
 

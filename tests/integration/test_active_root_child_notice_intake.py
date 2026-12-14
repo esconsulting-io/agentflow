@@ -16,6 +16,7 @@ from framework.artifacts.child_drafts import ArtifactAuthoringScope
 from framework.batch import background_follow_up, job_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.root_turn import hold_root_turn
@@ -114,7 +115,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         await update(ConversationPart, response_id, output_data={"result": selected, "type": "string"})
     first_claim, first_request = await persist(state.payload)
     with bound_scope_partition(state.partition):
-        saved = await db.get_conversation_part(expected[0])
+        saved = await ConversationPartReadStore(db).get_conversation_part(expected[0])
         assert saved is not None
         serialized = json.dumps(saved.model_dump(), default=str)
         assert draft.id in serialized and secret not in serialized

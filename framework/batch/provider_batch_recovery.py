@@ -19,10 +19,10 @@ from framework.batch.provider_batches import (
     captured_provider_batch_credentials,
     poll_provider_batch,
 )
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database
 from framework.database.legacy_offset import legacy_offset_sql
 from framework.identity.principal import PrincipalKind
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
 

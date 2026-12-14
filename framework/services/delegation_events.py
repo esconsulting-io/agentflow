@@ -46,6 +46,7 @@ from framework.execution.delegation_event_contract import (
     DelegationEventState,
 )
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -57,7 +58,6 @@ from framework.services._delegation_event_access import (
     _lock_owned_target,
     _locked_current_delegation,
 )
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import seal_job_writer_in_session
 from framework.utils.json_types import JsonObject
 

@@ -11,6 +11,7 @@ from framework.artifacts.inspection import INSPECT_OPERATION
 from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 from framework.artifacts.view_models import ViewTarget
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.artifact_view_service import (
@@ -77,7 +78,9 @@ async def interact_artifact(
     if not conversation or not user or not tenant:
         raise ToolError("View control requires an authenticated conversation.", tool_name="interact_artifact")
     db = await get_database()
-    if not await db.verify_conversation_access(conversation, user, required_access_level="editor"):
+    if not await ConversationGrantStore(db).verify_conversation_access(
+        conversation, user, required_access_level="editor"
+    ):
         raise ToolError("View control requires conversation access.", tool_name="interact_artifact")
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None or artifact.conversation_id != conversation:

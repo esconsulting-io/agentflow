@@ -37,7 +37,7 @@ from framework.llm.model_registry import (
 )
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
 from framework.security.redaction import redact_text
-from framework.tools.catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
+from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
 from framework.utils.validation import is_exact_str
 
 ExtensionReadinessCheck = Callable[[], None]

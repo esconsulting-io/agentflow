@@ -27,6 +27,7 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import RuntimeModelPolicyOverlay
 from framework.guardrails import catalog as guardrail_catalog, prompt_block
 from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
@@ -109,7 +110,7 @@ async def _agent(*slugs: str, settings: dict[str, GuardrailInstanceSettings] | N
 
 
 async def _every_turn(slug: str, **changes: Any) -> GuardrailInstanceSettings:
-    catalog = await (await get_database()).get_db_guardrail(slug)
+    catalog = await GuardrailCatalogStore(await get_database()).get_db_guardrail(slug)
     values: dict[str, Any] = {
         "policy": catalog["policy"],
         "replacement_message": catalog["replacement_message"],
@@ -302,7 +303,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     """Fails when the request schema changes with the active policies (a new provider grammar per cadence and
     agent), stops being strict, a grouped request omits an active policy, or a guardrail model is sent a reasoning
     setting it cannot run with."""
-    structured_model = (await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
+    structured_model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     agent_id = await _agent(
         ADHERENCE_GUARDRAIL_ID,
         PII_GUARDRAIL_ID,
@@ -390,7 +391,7 @@ async def test_each_execution_mode_gets_its_own_provider_deadline_and_a_provider
     """Fails when a blocking check waits on the long background deadline, a background check is cut to the
     interactive one, or a provider timeout or cancellation is retried or swallowed."""
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", _no_probe)
-    model = (await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
+    model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     custom = [
         await _workspace_guardrail("prompt", "blocking", model=model),
         await _workspace_guardrail("response", "blocking", model=model),
@@ -532,7 +533,7 @@ async def test_only_context_reading_guardrails_receive_the_prior_dialogue(
     """Fails when a guardrail that judges only the current text is sent the prior dialogue, or the adherence or a
     workspace guardrail is judged without it, on either kind of guardrail model."""
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", _no_probe)
-    pii_model = (await (await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
+    pii_model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     workspace = await _workspace_guardrail("prompt", "background", model=pii_model)
     agent_id = await _agent(
         ADHERENCE_GUARDRAIL_ID,

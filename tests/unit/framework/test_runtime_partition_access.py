@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
@@ -42,6 +43,7 @@ async def test_conversation_access_passes_runtime_partition_into_owning_query(
     monkeypatch: pytest.MonkeyPatch,
 ):
     database = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(access_control_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
         access_control_service,
@@ -68,6 +70,7 @@ async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: py
         search_conversations=AsyncMock(return_value=[]),
         search_conversations_for_recall=AsyncMock(return_value=[]),
     )
+    monkeypatch.setattr(conversation_service, "ConversationReadStore", lambda owner: owner)
     partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(conversation_service, "current_runtime_scope_partition", lambda: partition)
@@ -92,6 +95,7 @@ async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: py
 async def test_mark_conversation_read_passes_runtime_partition(monkeypatch: pytest.MonkeyPatch):
     database = SimpleNamespace(mark_conversation_read=AsyncMock(return_value=None))
     partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:athens"
+    monkeypatch.setattr(conversation_service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(conversation_service, "current_runtime_scope_partition", lambda: partition)
 
@@ -159,13 +163,12 @@ class _ConversationSession:
         return SimpleNamespace(scope_partition_key="fake:account:sibling")
 
 
-async def test_conversation_lookup_rejects_partition_mismatch_before_related_reads():
+async def test_conversation_lookup_rejects_partition_mismatch_before_related_reads(monkeypatch):
     database = make_postgresql_db()
     database._async_session_factory = lambda: _ConversationSession()
-    database._conversation_has_active_agent_run = AsyncMock(  # type: ignore[method-assign]
-        side_effect=AssertionError("related conversation rows must not be read")
-    )
+    related_read = AsyncMock(side_effect=AssertionError("related conversation rows must not be read"))
 
+    monkeypatch.setattr(ConversationReadStore, "conversation_has_active_agent_run", related_read)
     conversation = await database.get_conversation(
         "conv_existing",
         user_id="auth0|alice",
@@ -173,4 +176,4 @@ async def test_conversation_lookup_rejects_partition_mismatch_before_related_rea
     )
 
     assert conversation is None
-    database._conversation_has_active_agent_run.assert_not_awaited()
+    related_read.assert_not_awaited()

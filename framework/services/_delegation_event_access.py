@@ -26,8 +26,8 @@ from framework.context.tool_context import (
     get_tenant_id,
     get_user_id,
 )
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
 from framework.execution.delegation_event_contract import (
@@ -225,7 +225,7 @@ async def _locked_current_delegation(
                 Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
                 sa.or_(
                     Conversation.owner_user_id == user_id,
-                    _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+                    ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
                 ),
             )
             .with_for_update()
@@ -338,7 +338,7 @@ async def _lock_owned_target(
             sa.or_(
                 sa.literal(cancellation_authority == "tenant_admin"),
                 Conversation.owner_user_id == user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
             ),
         )
         .with_for_update()

@@ -58,6 +58,7 @@ from framework.artifacts.specs import (
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.error_codes import ErrorCode
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -503,7 +504,9 @@ async def record_artifact_action(
     action_part_id = artifact_action_part_id(artifact.id, body.action_name, body.event_id)
     if form_source is not None:
         # Accepted client intents remain receipts even after form edits or history rewrites.
-        existing = await db.get_conversation_part(action_part_id, conversation_id=artifact.conversation_id)
+        existing = await ConversationPartReadStore(db).get_conversation_part(
+            action_part_id, conversation_id=artifact.conversation_id
+        )
         if existing is not None:
             return ArtifactActionResponse(
                 ok=True,

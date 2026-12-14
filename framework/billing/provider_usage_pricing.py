@@ -16,12 +16,7 @@ from framework.billing.errors import (
     ProviderCostReceiptMissingError,
     ProviderServiceTierMissingError,
 )
-from framework.billing.execution_charges import (
-    BillableLineItem,
-    ExecutionCharge,
-    as_estimated_ceiling,
-    canonical_decimal,
-)
+from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
 from framework.billing.pricing import (
     CacheBucket,
     CostBreakdown,
@@ -52,6 +47,7 @@ from framework.llm.model_registry import get_canonical_model_id
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.llm.usage_helpers import TokenUsage, usage_field
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.decimal_format import canonical_decimal
 
 logger = get_logger()
 

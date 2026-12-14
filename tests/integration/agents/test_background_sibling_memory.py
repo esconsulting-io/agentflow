@@ -33,12 +33,13 @@ from framework.context.tool_context import (
     set_tenant_context,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
@@ -183,7 +184,7 @@ async def _run_background_job(sub_agent: SubAgent, conversation_id: str, call_id
 
 async def _request_status(conversation_id: str, call_id: str) -> str | None:
     db = await get_database()
-    part = await db.get_conversation_part(build_execution_part_id(conversation_id, call_id))
+    part = await ConversationPartReadStore(db).get_conversation_part(build_execution_part_id(conversation_id, call_id))
     assert part is not None, f"sub_agent_request row for {call_id} is missing"
     return part.status
 

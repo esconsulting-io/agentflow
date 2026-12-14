@@ -267,7 +267,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M87-guardrail-record-fence-removed",
-        "framework/database/postgresql.py",
+        "framework/database/conversation_run_store.py",
         "                if expected_record is not None and evaluation != expected_record:\n"
         "                    return None\n",
         "",

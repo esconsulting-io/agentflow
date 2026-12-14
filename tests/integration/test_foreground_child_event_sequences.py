@@ -10,6 +10,7 @@ from app import agent_chat_execution
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.connection import get_database
+from framework.database.conversation_timeline_store import ConversationTimelineStore
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -83,7 +84,7 @@ async def test_concurrent_children_keep_nested_event_positions_in_stream_and_rel
         db = await get_database()
         # Two fresh reads exercise the same rebuild consumed by the timeline endpoint.
         for _ in range(2):
-            loaded = await db.get_conversation_timeline_data(
+            loaded = await ConversationTimelineStore(db).get_conversation_timeline_data(
                 harness.conversation_id, user_id=harness.user_id, run_limit=None
             )
             assert loaded is not None

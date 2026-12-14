@@ -15,13 +15,13 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 from framework.database import clock as database_clock
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
+from framework.goals.wake_types import WakeReason
 from framework.services.goal_service import (
     GoalContinuationFollowUpEnqueueError,
     GoalContinuationRequestRecord,
     GoalNotFoundError,
 )
 from framework.services.goal_wake import WakeResult
-from framework.services.goal_wake_types import WakeReason
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

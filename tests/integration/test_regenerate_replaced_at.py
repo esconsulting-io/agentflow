@@ -30,6 +30,7 @@ from app.endpoints.chat_configuration_events import (
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import ExecutionType
 from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
@@ -670,7 +671,9 @@ async def test_active_view_message_count_excludes_replaced():
                 )
             )
 
-        before_parts, before_total = await db.list_conversation_message_parts(conversation_id)
+        before_parts, before_total = await ConversationPartReadStore(db).list_conversation_message_parts(
+            conversation_id
+        )
         assert before_total == 4
         assert {p.id for p in before_parts} == {"p_u1", "p_a1", "p_u2", "p_a2"}
 
@@ -679,7 +682,7 @@ async def test_active_view_message_count_excludes_replaced():
             from_seq=3,
         )
 
-        after_parts, after_total = await db.list_conversation_message_parts(conversation_id)
+        after_parts, after_total = await ConversationPartReadStore(db).list_conversation_message_parts(conversation_id)
         assert after_total == 2
         assert {p.id for p in after_parts} == {"p_u1", "p_a1"}
     finally:
@@ -718,10 +721,12 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
             from_seq=1,
         )
 
-        active_only = await db.get_conversation_parts(conversation_id, limit=None)
+        active_only = await ConversationPartReadStore(db).get_conversation_parts(conversation_id, limit=None)
         assert active_only == []
 
-        with_replaced = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
+        with_replaced = await ConversationPartReadStore(db).get_conversation_parts(
+            conversation_id, limit=None, include_replaced=True
+        )
         assert {p.id for p in with_replaced} == {"p_u1", "p_a1"}
         assert all(p.replaced_at is not None for p in with_replaced)
     finally:
@@ -779,7 +784,9 @@ async def test_concurrent_split_target_regenerates_serialize_at_conversation_row
         assert sum(results) == 4  # exactly 4 total rows marked across both calls
         assert sorted(results) in ([0, 4], [2, 2])  # winner=u1 -> [0,4]; winner=u2 -> [2,2]
 
-        all_rows = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
+        all_rows = await ConversationPartReadStore(db).get_conversation_parts(
+            conversation_id, limit=None, include_replaced=True
+        )
         assert len(all_rows) == 4
         assert all(p.replaced_at is not None for p in all_rows)
     finally:

@@ -32,9 +32,9 @@ import pytest
 from app.endpoints import direct_runs
 from framework.batch import processor
 from framework.batch.processor import _execute_background_job
+from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType
-from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.utils.postgresql_helpers import make_postgresql_db
@@ -161,9 +161,9 @@ def _install_database(monkeypatch: pytest.MonkeyPatch, rows: dict[str, _FakePart
     async def _get_database() -> Any:
         return db
 
-    monkeypatch.setattr("framework.services.execution_service.get_database", _get_database)
+    monkeypatch.setattr("framework.execution.recording.get_database", _get_database)
     monkeypatch.setattr(
-        "framework.streaming.conversation_stream_notifications.notify_conversation_streams_changed", AsyncMock()
+        "framework.database.conversation_stream_notifications.notify_conversation_streams_changed", AsyncMock()
     )
 
 
@@ -241,7 +241,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
         rows = _tool_request_row(status="running", started_at=RUN_STARTED_AT)
         _install_database(monkeypatch, rows)
         monkeypatch.setattr(
-            "framework.services.execution_service.utc_now_aware",
+            "framework.execution.recording.utc_now_aware",
             lambda lag=outbox_lag: FINISHED_AT + lag,
         )
         await _complete_execution_part({key: value for key, value in completion.items() if key != "handler"})

@@ -65,6 +65,7 @@ from framework.evals.tool_behavior import EvaluationToolMock
 from framework.exceptions import ToolExecutionError, ToolNotFoundError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import (
@@ -125,7 +126,6 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
-from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox

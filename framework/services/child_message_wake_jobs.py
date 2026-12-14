@@ -25,6 +25,7 @@ from framework.batch.subtree_cancellation import require_background_source_not_s
 from framework.batch.wake_throttle import interim_wake_slot
 from framework.budget.context import BudgetContext
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import ConversationPart
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
@@ -38,7 +39,6 @@ from framework.services.conversation_root_turn_service import fence_current_root
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_trimmed_str

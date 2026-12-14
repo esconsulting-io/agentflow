@@ -25,7 +25,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.attachments import get_attachment_content
 from framework.attachments.policy import AttachmentProcessingStatus
 from framework.attachments.reader import load_attachment_text
-from framework.citations.read_pages import source_text_sha256
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
@@ -45,6 +44,7 @@ from framework.knowledge.upload_staging import MAX_FILE_SIZE
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 from framework.tools.line_pages import select_line_page, split_page_lines
+from framework.utils.text_digest import source_text_sha256
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

@@ -26,6 +26,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import current_root_turn
 from framework.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -48,7 +49,6 @@ from framework.models.approval_models import (
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
-from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 

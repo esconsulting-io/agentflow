@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution
+from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.database.connection import get_async_session, get_database
 from framework.services.conversation_service import ConversationService
@@ -45,7 +46,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
     principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
     db = await get_database()
     file_id = str(uuid4())
-    await db.create_attachment(
+    await AttachmentStore(db).create_attachment(
         AttachmentData(
             id=file_id,
             conversation_id=harness.conversation_id,

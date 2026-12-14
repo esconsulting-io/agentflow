@@ -105,6 +105,8 @@ def _artifact_action_database(monkeypatch: pytest.MonkeyPatch, *, has_access: bo
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
     return access_checks
 
@@ -360,6 +362,8 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     await _validate_artifact_action_user(
@@ -390,6 +394,8 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
         async def get_conversation_part(self, part_id: str, *, session: object):
             raise AssertionError(f"unexpected action-part lookup for inaccessible conversation: {part_id}")
 
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     with pytest.raises(PermissionError, match="cannot access"):
@@ -425,6 +431,8 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("framework.services.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     with pytest.raises(ValueError, match="does not belong"):

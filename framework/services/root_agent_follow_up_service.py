@@ -12,6 +12,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
+from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
@@ -29,7 +30,7 @@ from framework.services.agent_chat_runtime import (
     root_event_run_status,
     settle_conversation_run,
 )
-from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY, child_notice_metadata
+from framework.services.child_notice_receipts import child_notice_metadata
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort

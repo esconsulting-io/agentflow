@@ -24,6 +24,7 @@ from framework.agents.agent import _segment_part_id
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.database.connection import get_database
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.models.executable import ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
@@ -140,7 +141,7 @@ async def test_sub_agent_forced_final_fallback_outbox_not_yet_applied_writes_one
                         == 0
                     )
 
-                agent_text_rows = await db.get_conversation_parts(
+                agent_text_rows = await ConversationPartReadStore(db).get_conversation_parts(
                     conversation_id,
                     part_type="agent_text",
                     include_replaced=True,

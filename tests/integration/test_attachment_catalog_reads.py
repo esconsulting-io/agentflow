@@ -11,6 +11,7 @@ from sqlalchemy import delete, event, update
 
 from app.endpoints import attachments, document_viewer
 from framework.agents.agent_factory import AgentFactory
+from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, Attachment, Conversation, ConversationGrant
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -160,7 +161,7 @@ async def test_attachment_page_and_total_share_snapshot(attachment_catalog, monk
     async with db.async_session_factory() as session:
         session.add(first)
         await session.commit()
-    original = db.count_attachments
+    original = AttachmentStore.count_attachments
     inserted = False
 
     async def insert_concurrently() -> None:
@@ -176,7 +177,7 @@ async def test_attachment_page_and_total_share_snapshot(attachment_catalog, monk
             await asyncio.create_task(insert_concurrently())
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(db, "count_attachments", intervening_count)
+    monkeypatch.setattr(AttachmentStore, "count_attachments", intervening_count)
     page = await list_page(user, agent_id, suffix, universal=universal)
     assert [item.file_id for item in page.attachments] == [first.id]
     assert page.total_count == 1
@@ -367,16 +368,16 @@ async def test_chat_attachment_batch_cancellation_returns_lease_and_allows_next_
     async with db.async_session_factory() as session:
         session.add(row)
         await session.commit()
-    original = db.get_attachments_by_ids
+    original = AttachmentStore.get_attachments_by_ids
     started = asyncio.Event()
 
-    async def stalled_batch(file_ids, *, session):
-        await original(file_ids, session=session)
+    async def stalled_batch(store, file_ids, *, session):
+        await original(store, file_ids, session=session)
         started.set()
         await session.execute(text("SELECT pg_sleep(10)"))
         raise AssertionError("Cancelled read continued")
 
-    monkeypatch.setattr(db, "get_attachments_by_ids", stalled_batch)
+    monkeypatch.setattr(AttachmentStore, "get_attachments_by_ids", stalled_batch)
     task = asyncio.create_task(attachment_access.gather_authorized_attachment_metadata_by_file_id([row.id], user))
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
@@ -389,7 +390,7 @@ async def test_chat_attachment_batch_cancellation_returns_lease_and_allows_next_
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        monkeypatch.setattr(db, "get_attachments_by_ids", original)
+        monkeypatch.setattr(AttachmentStore, "get_attachments_by_ids", original)
     assert (await attachment_access.gather_authorized_attachment_metadata_by_file_id([row.id], user))[row.id][
         "file_id"
     ] == row.id

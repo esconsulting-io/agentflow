@@ -25,6 +25,7 @@ from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -105,7 +106,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
     db = await get_database()
     agent = await db.upsert_agent({"name": f"Prompt Guardrail Review {uuid.uuid4().hex}"})
     await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="prompt-review-test")
-    catalog = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+    catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
     plan = await resolve_guardrail_execution_plan(agent.id)
     assert [guardrail.slug for guardrail in plan.prompt_background] == [PII_GUARDRAIL_ID]
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, agent_id=agent.id)

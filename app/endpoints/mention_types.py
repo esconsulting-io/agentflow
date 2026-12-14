@@ -43,7 +43,9 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
+from framework.agents.access import visible_agent_associations
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
@@ -88,9 +90,9 @@ from framework.mentions.providers import (
     require_mention_provider_available,
     search_mentions,
 )
+from framework.mentions.store import MentionTypeStore
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.redaction import redact_text
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.utils.async_tasks import bounded_gather
 
 router = APIRouter(tags=["mention-types"])
@@ -410,7 +412,9 @@ async def _summaries(
 async def _read_summary(
     db: PostgreSQLDatabase, definition: MentionDefinition, *, current_user: AuthenticatedPrincipal
 ) -> MentionTypeSummary:
-    [summary] = await _summaries([definition], await db.list_agent_mention_type_selections(), current_user=current_user)
+    [summary] = await _summaries(
+        [definition], await MentionTypeStore(db).list_agent_mention_type_selections(), current_user=current_user
+    )
     return summary
 
 
@@ -454,7 +458,7 @@ async def list_mention_type_catalog(
     db = await get_database()
     async with db.async_session_factory() as session:
         rows, availability = await read_mention_type_rows(db, session=session)
-        selections = await db.list_agent_mention_type_selections(session=session)
+        selections = await MentionTypeStore(db).list_agent_mention_type_selections(session=session)
     definitions = mention_types_from_rows(rows, availability, include_unavailable=include_unavailable)
     if name is not None:
         definitions = [definition for definition in definitions if definition.key == name]
@@ -624,7 +628,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: M
     candidate = _validate_definition_payload(request)
     await _require_source_available(candidate)
     try:
-        row = await db.create_db_mention_type(
+        row = await MentionTypeStore(db).create_db_mention_type(
             key=request.name,
             label=request.label,
             description=request.description,
@@ -674,13 +678,13 @@ async def update_mention_type(
         candidate = _validate_definition_payload(request, existing_definition=definition)
         if {"provider_key", "source_config"} & request.definition_fields:
             await _require_source_available(candidate)
-        row = await db.update_db_mention_type(
+        row = await MentionTypeStore(db).update_db_mention_type(
             definition.id, **request.model_dump(include=request.definition_fields, exclude_none=True)
         )
         if row is None:
             raise _mention_type_not_found(mention_type_id)
     if request.available is not None:
-        await db.set_db_mention_type_available(definition.key, request.available)
+        await MentionTypeStore(db).set_db_mention_type_available(definition.key, request.available)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return await _read_detail(db, await _require_mention_type(db, mention_type_id), current_user=current_user)
 
@@ -698,7 +702,7 @@ async def delete_mention_type(mention_type_id: MentionTypeIdPath, current_user: 
     definition = await _require_mention_type(db, mention_type_id)
     if not _is_custom(definition):
         raise _not_editable(f"Mention type '{definition.key}' is a system mention type and cannot be deleted.")
-    if not await db.delete_db_mention_type(definition.id):
+    if not await MentionTypeStore(db).delete_db_mention_type(definition.id):
         raise _mention_type_not_found(mention_type_id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -772,7 +776,9 @@ async def search_agent_mention_type_options(
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         agent = await load_assignment_agent(agent_id, current_user, session=session)
         rows, availability = await read_mention_type_rows(db, session=session)
-        [(_agent, selection)] = await db.list_agent_mention_type_selections(agent_id=agent.id, session=session)
+        [(_agent, selection)] = await MentionTypeStore(db).list_agent_mention_type_selections(
+            agent_id=agent.id, session=session
+        )
     definition = find_mention_type_by_id(rows, availability, mention_type_id)
     if definition is None:
         raise _mention_type_not_found(mention_type_id)
@@ -801,7 +807,7 @@ async def _list_agent_mention_types(
 ) -> list[MentionTypeSummary]:
     db = await get_database()
     rows, availability = await read_mention_type_rows(db, session=session)
-    selections = await db.list_agent_mention_type_selections(session=session)
+    selections = await MentionTypeStore(db).list_agent_mention_type_selections(session=session)
     definitions = mention_types_from_rows(rows, availability, include_unavailable=True)
     [selection] = [selection for selection_agent, selection in selections if selection_agent.id == agent.id]
     assigned = set(assigned_mention_type_keys(selection, [definition.key for definition in definitions]))
@@ -820,7 +826,9 @@ async def _assign_mention_type(
     definition = await _require_mention_type(db, mention_type_id)
     if not definition.available:
         raise _unavailable(definition)
-    await db.update_agent_mention_type_selection(agent.id, lambda selection: selection_with(selection, definition.key))
+    await MentionTypeStore(db).update_agent_mention_type_selection(
+        agent.id, lambda selection: selection_with(selection, definition.key)
+    )
     await invalidate_agent_resource_runtime_cache(agent.id, tools=False, operation="mention type assignment")
     return await _read_summary(db, definition, current_user=current_user)
 
@@ -835,7 +843,7 @@ async def _unassign_mention_type(agent: AgentRef, mention_type_id: str, _current
             return selection
         return [key for key in (catalog_keys if selection is None else selection) if key != definition.key]
 
-    await db.update_agent_mention_type_selection(agent.id, without)
+    await MentionTypeStore(db).update_agent_mention_type_selection(agent.id, without)
     await invalidate_agent_resource_runtime_cache(agent.id, tools=False, operation="mention type unassignment")
 
 

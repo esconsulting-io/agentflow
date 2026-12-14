@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     issue_runtime_snapshot_in_session,
@@ -354,8 +355,8 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from framework.plugins.registry import plugin_registry
     from framework.services import _scoped_storage_common, runtime_session_service, tenant_config_service
-    from framework.services.artifact_draft_projection import ArtifactPrivacyContext
     from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
     from tests.utils.postgresql_helpers import make_postgresql_db
 
     engine = create_async_engine(_database_url())
@@ -497,7 +498,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
                             grant_source="owner",
                         )
                     )
-            assert await db.verify_conversation_access(
+            assert await ConversationGrantStore(db).verify_conversation_access(
                 conversation_id, identity.user_id, scope_partition_key=current_runtime_scope_partition()
             ) is (account == "one")
             settings = merge_runtime_effective_settings(user_settings_fixture(), principal)

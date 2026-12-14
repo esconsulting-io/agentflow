@@ -97,7 +97,6 @@ from framework.cancellation import (
     register_call,
 )
 from framework.context.tool_context import (
-    EVALUATION_SERVICE_IDENTITY,
     ensure_request_cache,
     get_auth_principal,
     set_agent_id,
@@ -144,6 +143,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.identity.display import authenticated_profile_observation, record_profiles
+from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation

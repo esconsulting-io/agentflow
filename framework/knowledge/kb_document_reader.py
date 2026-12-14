@@ -17,7 +17,7 @@ import uuid
 
 from config.settings import settings
 from framework.citations.handles import PageCitation
-from framework.citations.read_pages import cited_read_page, source_text_sha256
+from framework.citations.read_pages import cited_read_page
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError
 from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
@@ -36,6 +36,7 @@ from framework.services.s3_service import get_s3_service
 from framework.tools.content_trust import UNTRUSTED_REFERENCE, content_trust_header
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.tools.result_serialization import READ_PAGE_CHARS
+from framework.utils.text_digest import source_text_sha256
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import ToolRuntimeContext

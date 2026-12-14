@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from framework.goals.wake_types import WakeReason
 from framework.services import goal_continuation_reconciliation as reconciliation
-from framework.services.goal_wake_types import WakeReason
 
 
 @pytest.fixture(autouse=True)

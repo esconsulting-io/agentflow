@@ -125,6 +125,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import (
@@ -188,7 +189,6 @@ from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope

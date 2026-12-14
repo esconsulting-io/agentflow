@@ -17,6 +17,7 @@ from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.history_rebuilder import drop_superseded_compare_variants
 from framework.citations.egress import expand_visible_citation_parts
+from framework.database.admin_audit_store import record_audit_event
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
 from framework.database.session import DbSession
@@ -27,7 +28,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.security.redaction import redact_text, redact_value
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_parameter_receipts import get_final_request_receipt, response_format_digest
 from framework.tools.result_serialization import complete_cached_result_value

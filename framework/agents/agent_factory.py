@@ -25,7 +25,7 @@ from framework.security.redaction import exception_log_data
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
-from framework.tools.catalog import AGENT_MESSAGE_TOOL_NAME
+from framework.tool_catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather, cancel_and_drain
 from framework.utils.db_session import session_scope

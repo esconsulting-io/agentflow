@@ -11,7 +11,7 @@ import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from config import environment as envvars
 from config.settings import settings
@@ -21,9 +21,26 @@ from framework.observability.backend import observability_backend
 from framework.observability.metrics import suppress_telemetry_errors
 from framework.security.redaction import redact_text, redact_value
 
-if TYPE_CHECKING:
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.models.executable import ExecutionContext
+
+class _ExecutionTags(Protocol):
+    call_id: str
+    root_call_id: str | None
+    parent_call_id: str | None
+    conversation_id: str | None
+    message_id: str | None
+    tenant_id: str | None
+    user_id: str | None
+    depth: int
+
+
+class _RequestTags(Protocol):
+    user_name: str | None
+    user_email: str | None
+    user_company: str | None
+    user_title: str | None
+    user_department: str | None
+    user_timezone: str | None
+
 
 _NOOP_SPAN = NOOP_SPAN
 
@@ -332,11 +349,11 @@ def _stringify_llmobs_tag(value: Any) -> str:
 
 
 def build_llmobs_context_tags(
-    context: ExecutionContext,
+    context: _ExecutionTags,
     *,
     executable_name: str | None = None,
     executable_role: str | None = None,
-    request_context: RuntimeContext | None = None,
+    request_context: _RequestTags | None = None,
 ) -> dict[str, str]:
     """Build flat tags for Datadog LLM Observability and APM spans.
 

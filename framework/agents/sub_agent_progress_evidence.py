@@ -10,15 +10,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from framework.citations.egress import expand_visible_citation_parts
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
-from framework.services.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
+from framework.streaming.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.validation import require_trimmed_str
 
@@ -128,7 +128,7 @@ def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, user_id: str
             Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
             sa.or_(
                 Conversation.owner_user_id == user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
             ),
             BatchJob.created_by_user_id == user_id,
             BatchJob.job_metadata["config"]["root_call_id"].astext == root_call_id,

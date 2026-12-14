@@ -21,7 +21,7 @@ from framework.services.resource_dependencies import (
     resource_dependencies,
 )
 from framework.skills.skill import Skill, list_skills
-from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
+from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope
 
 

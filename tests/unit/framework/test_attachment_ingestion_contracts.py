@@ -21,6 +21,11 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.vision.types import MAX_IMAGE_SIZE
 
 
+@pytest.fixture(autouse=True)
+def _attachment_store(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "AttachmentStore", lambda db: db)
+
+
 def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
     text = "  Alpha\n\n beta\t" + ("gamma " * 100)
 

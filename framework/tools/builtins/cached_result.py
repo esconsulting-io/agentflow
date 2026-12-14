@@ -26,16 +26,16 @@ from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.database.base import ConversationPartData
 from framework.database.connection import resolved_tenant_name, tenant_session_scope
+from framework.database.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
-from framework.streaming.conversation_stream_notifications import (
-    capture_conversation_stream_wake_cursor,
-    wait_for_conversation_stream_change,
-)
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     ResultPathIndex,
@@ -201,7 +201,7 @@ async def require_execution_result_access(
         TOOL_ASYNC_JOB_ID_PREFIX,
         async_job_id,
     )
-    from framework.database._grants_mixin import _GrantsMixin
+    from framework.database.conversation_grant_store import ConversationGrantStore
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_partition import current_runtime_scope_partition
     from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
@@ -257,7 +257,7 @@ async def require_execution_result_access(
             Conversation.scope_partition_key.is_not_distinct_from(current_runtime_scope_partition()),
             sa.or_(
                 Conversation.owner_user_id == scope.user_id,
-                _GrantsMixin._conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
+                ConversationGrantStore.conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
             ),
             parent_scope,
             sa.or_(~any_source, owned_source),

@@ -9,7 +9,7 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints import admin
-from framework.services.admin_audit_log_service import AdminAuditEvent
+from framework.database.admin_audit_store import AdminAuditEvent
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

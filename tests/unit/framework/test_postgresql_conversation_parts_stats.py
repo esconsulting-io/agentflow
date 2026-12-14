@@ -9,6 +9,7 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     DatabaseConfig,
 )
+from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 
@@ -88,7 +89,7 @@ async def test_get_conversation_parts_stats_uses_single_active_parts_aggregate()
     )
     db = _db_with_session(session)
 
-    stats = await db.get_conversation_parts_stats("conv_1")
+    stats = await ConversationStreamStore(db).get_conversation_parts_stats("conv_1")
 
     assert len(session.calls) == 1
     sql, params = session.calls[0]
@@ -127,7 +128,7 @@ async def test_get_conversation_stream_change_token_uses_scalar_conversation_fie
     )
     db = _db_with_session(session)
 
-    token = await db.get_conversation_stream_change_token("conv_1")
+    token = await ConversationStreamStore(db).get_conversation_stream_change_token("conv_1")
 
     assert token == {
         "replay_version": 4,

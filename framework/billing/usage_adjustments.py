@@ -14,9 +14,10 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
 from framework.billing.canonical_json import canonical_json_digest, validate_canonical_json_keys
-from framework.billing.execution_charges import canonical_decimal, require_exact_string
+from framework.billing.execution_charges import require_exact_string
 from framework.budget.funder_delivery import append_funder_adjustment_in_session
 from framework.database._sqlstate import constraint_name
+from framework.utils.decimal_format import canonical_decimal
 
 USAGE_ADJUSTMENT_SCHEMA = "agentflow.llm_usage_adjustment.v1"
 

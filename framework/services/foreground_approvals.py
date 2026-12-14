@@ -23,6 +23,7 @@ from framework.batch.job_store import (
 )
 from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
@@ -56,7 +57,6 @@ from framework.services.response_write_fences import (
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,
 )
-from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 

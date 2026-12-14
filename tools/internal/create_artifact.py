@@ -16,6 +16,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.progress import artifact_result_delta_payload, terminal_artifact_state
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
@@ -89,7 +90,7 @@ async def create_artifact(
             error_type="ArtifactInputInvalid",
         )
     db = await get_database()
-    if not await db.verify_conversation_access(
+    if not await ConversationGrantStore(db).verify_conversation_access(
         conversation_id, user_id, required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL
     ):
         raise ToolError(

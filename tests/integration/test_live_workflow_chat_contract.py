@@ -52,6 +52,8 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import get_database
+from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.models.agent_models import AgentConfig
@@ -61,7 +63,6 @@ from framework.services.access_control_service import (
 )
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -245,7 +246,7 @@ async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
         )
 
         assert (
-            await db.verify_conversation_access(
+            await ConversationGrantStore(db).verify_conversation_access(
                 conversation_id,
                 _TENANT_MEMBER_USER_ID,
                 required_access_level="editor",
@@ -253,7 +254,7 @@ async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
             is False
         )
         assert (
-            await db.verify_artifact_mutation_access(
+            await ConversationGrantStore(db).verify_artifact_mutation_access(
                 conversation_id,
                 artifact.id,
                 _TENANT_MEMBER_USER_ID,
@@ -270,7 +271,7 @@ async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
         assert updated is not None
         assert updated.state["sent"] is True
         assert (
-            await db.verify_artifact_mutation_access(
+            await ConversationGrantStore(db).verify_artifact_mutation_access(
                 conversation_id,
                 artifact.id,
                 _TENANT_MEMBER_USER_ID,

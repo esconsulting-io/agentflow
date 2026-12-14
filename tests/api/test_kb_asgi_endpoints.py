@@ -36,6 +36,7 @@ from app.middleware.auth0_middleware import (
     get_current_user,
 )
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.database.base import AgentRef
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
@@ -47,7 +48,6 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
-from framework.services.catalog_agent_associations import AgentRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.connection import get_database
+from framework.database.conversation_read_store import ConversationReadStore
 from framework.services.conversation_service import ConversationService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -40,7 +41,10 @@ async def _archived_at(conversation_id: str):
 
 async def _listed_ids() -> set[str]:
     db = await get_database()
-    return {conversation.id for conversation in await db.list_conversations(user_id=_OWNER, limit=200)}
+    return {
+        conversation.id
+        for conversation in await ConversationReadStore(db).list_conversations(user_id=_OWNER, limit=200)
+    }
 
 
 async def test_archived_conversation_is_hidden_and_restorable(

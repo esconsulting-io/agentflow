@@ -23,6 +23,7 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
+from framework.database.admin_audit_store import record_audit_event
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -43,7 +44,6 @@ from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.security.redaction import redact_text
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.services.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,

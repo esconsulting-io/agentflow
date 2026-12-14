@@ -77,8 +77,8 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tool_catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.argument_locks import configured_locked_arguments
-from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.display_name import resolve_agent_display_name

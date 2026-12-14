@@ -26,6 +26,7 @@ from typing import Any, Literal, TypeVar
 
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
+from framework.mentions.store import MentionTypeStore
 from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import bounded_gather
 
@@ -195,7 +196,7 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
     if not refs:
         return ContextRefResolution([], [])
 
-    availability = await db.list_db_mention_type_availability()
+    availability = await MentionTypeStore(db).list_db_mention_type_availability()
     unavailable_ref_types = {
         (definition.ref_config["system"], definition.ref_config["type"])
         for definition in get_builtin_mention_definitions()

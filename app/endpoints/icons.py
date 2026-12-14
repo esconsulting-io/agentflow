@@ -12,6 +12,7 @@ from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database._sqlstate import constraint_name
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_async_session
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
@@ -19,7 +20,6 @@ from framework.error_codes import ErrorCode
 from framework.icons import store as icon_store
 from framework.icons.contracts import MAX_ICON_UPLOAD_BYTES, MAX_TENANT_ICONS, validate_icon_name
 from framework.icons.images import prepare_icon
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 
 router = APIRouter(prefix="/icons", tags=["icons"])
 _IMAGE_PROCESSING = asyncio.Semaphore(4)

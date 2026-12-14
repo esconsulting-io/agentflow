@@ -26,6 +26,8 @@ from framework.database.base import (
     json_object_arg,
 )
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import (
     ExecutionType,
@@ -38,7 +40,6 @@ from framework.execution_contract import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import TracePhasePayloadWrite
-from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
@@ -154,9 +155,9 @@ async def _create_conversation_part(
             raise
 
         if session is None:
-            existing = await db.get_conversation_part(part.id)
+            existing = await ConversationPartReadStore(db).get_conversation_part(part.id)
         else:
-            existing = await db.get_conversation_part(part.id, session=session)
+            existing = await ConversationPartReadStore(db).get_conversation_part(part.id, session=session)
         if existing is not None and _same_agent_segment(existing, part):
             logger.debug(f"{operation} idempotent no-op after seq collision (part_id={part.id!r})")
             return existing
@@ -422,7 +423,7 @@ class ExecutionService:
         if run_started_at is None:
             raise ValueError("started_at is required")
         db = await get_database()
-        part = await db.get_conversation_part(part_id)
+        part = await ConversationPartReadStore(db).get_conversation_part(part_id)
         if part is None:
             return None
         if not is_pending_status(part.status):
@@ -502,7 +503,7 @@ class ExecutionService:
         if requested_at is None:
             raise ValueError("approval_requested_at is required")
         db = await get_database()
-        part = await db.get_conversation_part(part_id)
+        part = await ConversationPartReadStore(db).get_conversation_part(part_id)
         if part is None:
             return None
         if not is_pending_status(part.status):

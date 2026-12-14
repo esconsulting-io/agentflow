@@ -9,9 +9,11 @@ from sqlalchemy import select
 
 from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
 from framework.database.connection import get_database
+from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
 from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -121,7 +123,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
             ]
         )
         await session.commit()
-    change_token_before = await db.get_conversation_stream_change_token(conversation_id)
+    change_token_before = await ConversationStreamStore(db).get_conversation_stream_change_token(conversation_id)
     # Marker polling must observe resolution even when the application clock lags PostgreSQL.
     monkeypatch.setattr("framework.database.postgresql.utc_now_aware", lambda: now - timedelta(minutes=1))
     if repair_existing:
@@ -140,7 +142,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
             review_marker_projection=ApprovalArtifactPersistenceProjection(artifact_type="approval_request"),
         )
         assert matched is True
-    change_token_after = await db.get_conversation_stream_change_token(conversation_id)
+    change_token_after = await ConversationStreamStore(db).get_conversation_stream_change_token(conversation_id)
     assert change_token_after != change_token_before
     assert await ArtifactService.resolve_terminal_approval_markers() == 0
     async with db.async_session_factory() as session:
@@ -206,7 +208,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
             "primary_context_usage_percentage": 0.0,
         },
     )
-    runs = await db.list_conversation_runs(conversation_id)
+    runs = await conversation_run_store(db).list_conversation_runs(conversation_id)
     if run_id is not None:
         assert len(runs) == 1
         assert runs[0].status == "failed"

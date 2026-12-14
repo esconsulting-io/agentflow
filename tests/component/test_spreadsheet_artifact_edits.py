@@ -103,8 +103,11 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         update_artifact_content_with_system_events=save,
     )
     monkeypatch.setattr(service, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(service, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(editor, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
         editor, "list_artifacts", AsyncMock(return_value=[SimpleNamespace(id="sheet", name="spreadsheet")])

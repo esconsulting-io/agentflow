@@ -871,7 +871,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 if part.part_type == "sub_agent_response" and part.call_id in completed_calls
             } == dict.fromkeys(completed_calls, "completed")
             from framework.batch.background_follow_up import background_follow_up_seed_part_id
-            from framework.services.child_notice_receipts import is_root_receipt
+            from framework.database.child_notice_receipts import is_root_receipt
 
             receipt = next(
                 part for part in completed_parts if part.id == background_follow_up_seed_part_id(target.task_id)

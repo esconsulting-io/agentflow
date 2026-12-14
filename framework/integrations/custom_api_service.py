@@ -21,6 +21,7 @@ from framework.connections.workspace_keys import (
     save_workspace_api_key,
     stored_key_states,
 )
+from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import CustomApiIntegrationModel
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
@@ -40,7 +41,6 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_test_config,
 )
 from framework.integrations.manifests import INTEGRATION_SPECS
-from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_aware

@@ -23,6 +23,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
 from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
 from framework.execution import request_preparation as request_preparation_module
+from framework.execution.recording import ExecutionService
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -33,7 +34,6 @@ from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils.datetime_utils import utc_now_naive

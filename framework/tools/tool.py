@@ -79,6 +79,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.skills.validation import validate_required_skill_names
+from framework.tool_catalog import validate_tool_source
 from framework.tools.argument_locks import (
     SystemValueBinding,
     address_locked_argument_refusal,
@@ -567,8 +568,6 @@ class Tool(Executable):
         self.function_code = function_code
         self.label = label
         self.persistent_metadata: dict[str, Any] = {}
-        from framework.tools.catalog import validate_tool_source
-
         self.source = validate_tool_source(source)
         self.tags = tags or []
         self.group = group

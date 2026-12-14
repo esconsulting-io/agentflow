@@ -11,7 +11,6 @@ from typing import Any
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot, snapshot_provider_rate_card
 from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.billing.execution_charges import canonical_decimal
 from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -50,6 +49,7 @@ from framework.llm.provider_request import provider_request_digest
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
+from framework.utils.decimal_format import canonical_decimal
 
 logger = get_logger()
 

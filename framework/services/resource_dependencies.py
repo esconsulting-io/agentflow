@@ -3,7 +3,7 @@
 from typing import Literal
 
 from framework.artifacts.defaults import get_artifact_defaults
-from framework.tools.catalog import (
+from framework.tool_catalog import (
     ARTIFACT_CREATOR_TOOL_NAME,
     ARTIFACT_EDITOR_TOOL_NAMES,
     ARTIFACT_LOADER_TOOL_NAME,

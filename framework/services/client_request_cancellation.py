@@ -22,8 +22,8 @@ from framework.batch.subtree_cancellation import (
 )
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
-from framework.database._grants_mixin import _GrantsMixin
 from framework.database.connection import tenant_write_scope
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import (
     BatchJob,
     ClientRequestCancellationFence,
@@ -192,7 +192,9 @@ async def admit_client_request_root(
                 Conversation.scope_partition_key.is_not_distinct_from(scope.scope_partition_key),
                 sa.or_(
                     Conversation.owner_user_id == scope.user_id,
-                    _GrantsMixin._conversation_grant_exists(user_id=scope.user_id, required_access_level="editor"),
+                    ConversationGrantStore.conversation_grant_exists(
+                        user_id=scope.user_id, required_access_level="editor"
+                    ),
                 ),
             )
             .with_for_update()

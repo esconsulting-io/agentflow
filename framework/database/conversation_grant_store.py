@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from sqlalchemy import and_, desc, exists, or_, select, text
@@ -11,7 +12,6 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._mixin_contract import GrantsHost
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -152,7 +152,14 @@ def conversation_grant_id(conversation_id: str, grantee_type: str, grantee_id: s
     return f"cg_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
 
-class _GrantsMixin(GrantsHost):
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationGrantStore:
+    db: PostgreSQLDatabase
+
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:
         if required_access_level not in CONVERSATION_GRANT_ACCESS_ORDER:
@@ -161,8 +168,8 @@ class _GrantsMixin(GrantsHost):
         return [level for level, rank in CONVERSATION_GRANT_ACCESS_ORDER.items() if rank >= required_rank]
 
     @staticmethod
-    def _conversation_grant_exists(*, user_id: str, required_access_level: str) -> Any:
-        allowed_levels = _GrantsMixin._levels_satisfying(required_access_level)
+    def conversation_grant_exists(*, user_id: str, required_access_level: str) -> Any:
+        allowed_levels = ConversationGrantStore._levels_satisfying(required_access_level)
         grant = exists().where(
             ConversationGrant.conversation_id == Conversation.id,
             ConversationGrant.revoked_at.is_(None),
@@ -214,7 +221,7 @@ class _GrantsMixin(GrantsHost):
     ) -> list[ConversationGrantData]:
         """List active access grants for a conversation."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = (
                     select(ConversationGrant)
                     .where(
@@ -241,7 +248,7 @@ class _GrantsMixin(GrantsHost):
         grant_source = validate_conversation_grant_source(grant.grant_source)
         now = utc_now_aware()
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 stmt = (
                     select(ConversationGrant)
                     .where(
@@ -287,7 +294,7 @@ class _GrantsMixin(GrantsHost):
     ) -> bool:
         """Soft-revoke an active conversation grant."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 db_grant = await session.get(ConversationGrant, grant_id)
                 if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
                     return False
@@ -346,7 +353,7 @@ class _GrantsMixin(GrantsHost):
 
         now = utc_now_aware()
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await session.execute(
                     select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
                 )
@@ -367,7 +374,7 @@ class _GrantsMixin(GrantsHost):
     async def conversation_exists(self, conversation_id: str, *, session: AsyncSession | None = None) -> bool:
         """Return whether a conversation row exists in the current tenant."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 result = await scoped.execute(select(Conversation.id).where(Conversation.id == conversation_id))
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
@@ -391,12 +398,12 @@ class _GrantsMixin(GrantsHost):
             allow_owner_grant=True,
         )
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(Conversation.id).where(Conversation.id == conversation_id)
                 if scope_partition_key is not None:
                     stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
                 stmt = stmt.where(
-                    self._conversation_grant_exists(
+                    self.conversation_grant_exists(
                         user_id=validated_user_id,
                         required_access_level=validated_access_level,
                     )
@@ -423,7 +430,7 @@ class _GrantsMixin(GrantsHost):
         _, validated_user_id, _ = validate_conversation_grant_values("user", user_id, "viewer")
         stmt = select(Conversation.id).where(
             Conversation.id.in_(conversation_ids),
-            self._conversation_grant_exists(user_id=validated_user_id, required_access_level="viewer"),
+            self.conversation_grant_exists(user_id=validated_user_id, required_access_level="viewer"),
         )
         if scope_partition_key is not None:
             stmt = stmt.where(Conversation.scope_partition_key == scope_partition_key)
@@ -448,10 +455,10 @@ class _GrantsMixin(GrantsHost):
         if artifact_id is not None:
             marker_filters.append(ConversationMarker.source_id == artifact_id)
         return or_(
-            _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+            ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
             and_(
                 Conversation.origin_type == "workflow_chat",
-                _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 exists().where(*marker_filters),
             ),
         )
@@ -466,7 +473,7 @@ class _GrantsMixin(GrantsHost):
     ) -> bool:
         """Authorize artifact writes for editors or workflow reviewers with an active marker on that artifact."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     self._conversation_mutation_grant(user_id=user_id, artifact_id=artifact_id),
@@ -490,7 +497,7 @@ class _GrantsMixin(GrantsHost):
     ) -> bool:
         """Authorize adding a file to a conversation for editors or workflow reviewers with an active marker."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     self._conversation_mutation_grant(user_id=user_id, artifact_id=None),
@@ -513,13 +520,13 @@ class _GrantsMixin(GrantsHost):
     ) -> datetime | None:
         """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 now = utc_now_aware()
                 access_stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     Conversation.live(),
                     Conversation.scope_partition_key.is_not_distinct_from(scope_partition_key),
-                    self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
+                    self.conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 )
                 if (await session.execute(access_stmt)).scalar_one_or_none() is None:
                     return None
@@ -548,7 +555,7 @@ class _GrantsMixin(GrantsHost):
             e.add_note(f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id}")
             raise
 
-    async def _conversation_access_levels(
+    async def conversation_access_levels(
         self,
         session: AsyncSession,
         conversation_ids: list[str],

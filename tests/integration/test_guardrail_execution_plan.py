@@ -13,6 +13,7 @@ import pytest
 from framework.context.tool_context import set_auth_principal
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.guardrails.catalog import assign_agent_guardrail, set_guardrail_setting
+from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -95,7 +96,7 @@ async def test_a_scoped_caller_can_remove_a_guardrail_but_never_restore_an_unava
             set_auth_principal(None)
         assert _slugs(removed.prompt_background) == [PII_GUARDRAIL_ID]
 
-        catalog = await db.get_db_guardrail(PII_GUARDRAIL_ID)
+        catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         await set_guardrail_setting(
             PII_GUARDRAIL_ID,
             policy=catalog["policy"],

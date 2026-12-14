@@ -28,6 +28,7 @@ from framework.agents._models import (
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.sub_agent import SubAgent
+from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.models.executable import EventType, ExecutionContext
@@ -387,7 +388,7 @@ async def test_root_deliverable_parts_after_seq_excludes_already_appended_ids(mo
     db._async_session_factory = lambda: _RowSession()
     monkeypatch.setattr(db, "_conversation_part_to_data", lambda part: part)
 
-    result = await db.get_root_deliverable_system_event_parts_after_seq(
+    result = await ConversationPartReadStore(db).get_root_deliverable_system_event_parts_after_seq(
         "conv_1",
         after_seq=5,
         trigger_types=frozenset({"artifact_action"}),

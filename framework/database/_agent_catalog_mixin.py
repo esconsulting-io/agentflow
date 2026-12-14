@@ -19,6 +19,7 @@ from framework.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
+from framework.database.base import AgentRef
 from framework.database.migration_models import Agent
 from framework.database.proposed_assignments import assignment_text
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE
@@ -44,7 +45,6 @@ from framework.services.agent_tool_requirements import (
     require_resource_not_included,
     sync_agent_tool_requirements,
 )
-from framework.services.catalog_agent_associations import AgentRef
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import tool_companions
 from framework.tools.assignment import (

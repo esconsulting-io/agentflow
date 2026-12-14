@@ -24,9 +24,9 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
+from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
-from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 
 
