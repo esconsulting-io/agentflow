@@ -214,7 +214,7 @@ RULES = [
     ),
     Rule(
         id="DATA-5/lifecycle-flag",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-5/lifecycle-flag",
             "is_active/is_deleted/deleted_at lifecycle flag",

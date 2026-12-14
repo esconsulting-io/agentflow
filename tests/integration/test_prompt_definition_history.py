@@ -382,10 +382,14 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
     assert await db.get_prompt_block(name) is None
     assert (await client.get(origin_path)).status_code == 404
     async with db.async_session_factory() as session:
-        stored = await session.scalar(
-            select(PromptBlock).where(PromptBlock.name == name, PromptBlock.owner_agent_id.is_(None))
-        )
-        assert stored.body == private_body and stored.archived_at is not None and stored.legacy_is_active is False
+        stored, active = (
+            await session.execute(
+                select(PromptBlock, text("is_active")).where(
+                    PromptBlock.name == name, PromptBlock.owner_agent_id.is_(None)
+                )
+            )
+        ).one()
+        assert stored.body == private_body and stored.archived_at is not None and active is False
         audits = list(
             await session.scalars(
                 select(AdminAuditEvent).where(AdminAuditEvent.resource_id == name).order_by(AdminAuditEvent.created_at)

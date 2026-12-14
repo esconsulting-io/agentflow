@@ -972,7 +972,7 @@ async def run_owned(scenario: str) -> dict[str, Any]:
         try:
             pinned_models = await conn.fetch(
                 "SELECT DISTINCT llm_config->>'model' AS model FROM agents "
-                "WHERE is_active AND llm_config->>'model' IS NOT NULL"
+                "WHERE archived_at IS NULL AND llm_config->>'model' IS NOT NULL"
             )
         finally:
             await conn.close()

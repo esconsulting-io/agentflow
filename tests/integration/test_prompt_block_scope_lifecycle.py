@@ -208,7 +208,7 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(mo
     async def stored() -> list[tuple[bool, bool]]:
         async with database.async_session_factory() as session:
             rows = await session.execute(
-                sa.select(PromptBlock.archived_at.is_(None), PromptBlock.legacy_is_active)
+                sa.select(PromptBlock.archived_at.is_(None), sa.column("is_active"))
                 .where(PromptBlock.name == name)
                 .order_by(PromptBlock.created_at)
             )

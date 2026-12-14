@@ -204,12 +204,11 @@ def test_upgrade_keeps_every_stored_instance_and_downgrade_restores_the_copied_c
             assert not dropped & _columns(connection, "agent_guardrails")
             assert "allowed_models" not in _columns(connection, "agent_guardrails")
             assert "allowed_models" not in _columns(connection, "guardrails")
-            # The migrated schema is the one the ORM declares, less columns later revisions add (0491: the
-            # instance's archived_at lifecycle column; 0492: the catalog guardrail's).
-            later = {"agent_guardrails": {"archived_at"}, "guardrails": {"archived_at"}}
+            # Both tables still had is_active here. Revisions 0491 and 0492 added archived_at
+            # and 0509 stopped mapping the flag.
             for model in (GuardrailModel, AgentGuardrails):
                 table = model.__tablename__
-                expected = set(model.__table__.columns.keys()) - later.get(table, set())
+                expected = (set(model.__table__.columns.keys()) - {"archived_at"}) | {"is_active"}
                 assert _columns(connection, table) == expected, table
                 assert _checks(connection, table) == _model_checks(model), table
 

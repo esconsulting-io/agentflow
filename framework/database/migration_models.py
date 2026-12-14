@@ -374,10 +374,8 @@ class Agent(Base):
         DateTime(timezone=True), default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False
     )
     # NULL = live; set = retired (a migration or a catalog write that marks the agent inactive). Deleting an agent is a
-    # hard delete, not an archive. Migration 0504 keeps the legacy is_active column derived from it until the contract
-    # revision drops it; nothing reads or writes it.
+    # hard delete, not an archive.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
 
     # Relationships
@@ -831,10 +829,8 @@ class Conversation(Base):
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     # NULL = live; set = archived by the owner (PATCH is_active=false), cleared again on unarchive. Deleting a
-    # conversation is a hard delete, not an archive. Migration 0503 keeps the legacy is_active column derived from it
-    # until the contract revision drops it; nothing reads or writes it.
+    # conversation is a hard delete, not an archive.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     replay_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     append_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     structural_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
@@ -933,27 +929,6 @@ class Conversation(Base):
             postgresql_where=sa.text(
                 "archived_at IS NULL AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"
             ),
-        ),
-        # The previous release lists and pages conversations through these; the contract revision drops them with
-        # is_active.
-        Index(
-            "idx_conversations_cursor",
-            sa.text("updated_at DESC"),
-            sa.text("id DESC"),
-            postgresql_where=sa.text("is_active"),
-        ),
-        Index(
-            "idx_conversations_partition_cursor",
-            "scope_partition_key",
-            sa.text("updated_at DESC"),
-            sa.text("id DESC"),
-            postgresql_where=sa.text("is_active"),
-        ),
-        Index(
-            "conversation_topic_eligible_idx",
-            "last_message_at",
-            "id",
-            postgresql_where=sa.text("is_active AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"),
         ),
         Index("idx_conversations_owner_user_id", "owner_user_id"),
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
@@ -1779,10 +1754,8 @@ class SlackUserLink(Base):
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     linked_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # NULL = linked; set = unlinked (the row stays; linking again inserts a new row). Migration 0494 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = unlinked (the row stays; linking again inserts a new row).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.text("true"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -1808,26 +1781,11 @@ class SlackUserLink(Base):
             unique=True,
             postgresql_where=sa.text("archived_at IS NULL"),
         ),
-        # The previous release's ON CONFLICT arbiter; the contract revision drops these with is_active.
-        Index(
-            "uq_slack_user_links_active_user",
-            "slack_team_id",
-            "slack_user_id",
-            unique=True,
-            postgresql_where=sa.text("is_active"),
-        ),
         sa.CheckConstraint(
             "principal_id = btrim(principal_id) AND principal_id LIKE 'afp:v1:human:%'",
             name="ck_slack_user_links_human_principal",
         ),
         Index("idx_slack_user_links_principal", "principal_id"),
-        Index(
-            "uq_slack_user_links_active_principal",
-            "slack_team_id",
-            "principal_id",
-            unique=True,
-            postgresql_where=sa.text("is_active"),
-        ),
         Index("idx_slack_user_links_email", "slack_team_id", "email"),
     )
 
@@ -2691,10 +2649,8 @@ class SkillModel(Base):
     revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default=sa.text("1"))
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
     is_system_skill: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
-    # NULL = live; deleting archives. Migration 0493 keeps the legacy is_active column derived from it until the
-    # contract revision drops it; nothing reads or writes it.
+    # NULL = live; deleting archives.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -2855,10 +2811,8 @@ class ArtifactModel(Base):
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
-    # NULL = live; deleting archives and upserting the same id restores. Migration 0496 keeps the legacy is_active
-    # column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = live; deleting archives and upserting the same id restores.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -2955,10 +2909,8 @@ class GuardrailModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    # NULL = live; deleting a workspace guardrail archives it. Migration 0492 keeps the legacy is_active column
-    # derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = live; deleting a workspace guardrail archives it.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -3032,10 +2984,8 @@ class MentionTypeModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    # NULL = live; deleting archives. Migration 0482 keeps the legacy is_active column derived from it until the
-    # contract revision drops it; nothing reads or writes it.
+    # NULL = live; deleting archives.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -3153,8 +3103,6 @@ class KnowledgeBaseModel(Base):
     )
     enrichment_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     available: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
-    # Derived by the knowledge_bases_sync_published_archived_at trigger until the contract revision drops it.
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.false())
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source_index_empty: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
@@ -3186,6 +3134,7 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
+        # The database still checks the trigger-maintained flag until the contract migration.
         CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
         CheckConstraint(
             "NOT (source_index_empty AND published_at IS NOT NULL)", name="ck_knowledge_bases_empty_index_unpublished"
@@ -3597,14 +3546,8 @@ class PromptBlock(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    # NULL = live; deleting, resetting a shadow or retiring a block archives it. Migration 0495 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads it. The client-side
-    # default only keeps eager_defaults from fetching the column back, which would split batched INSERTs into one
-    # statement per row; the sync trigger overwrites the value from archived_at.
+    # NULL = live; deleting, resetting a shadow or retiring a block archives it.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column(
-        "is_active", Boolean, default=True, nullable=False, server_default=sa.true()
-    )
 
     @classmethod
     def live(cls) -> sa.ColumnElement[bool]:
@@ -3764,10 +3707,8 @@ class AgentMcpServer(Base):
     server_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
     )
-    # NULL = assigned; set = removed (the row stays, so a removal is remembered). Migration 0481 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = assigned; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     initial_import_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
     assigned_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -4110,10 +4051,8 @@ class AgentSubagents(Base):
 
     parent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0491 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -4145,10 +4084,8 @@ class AgentTools(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True
     )
     config: Mapped[Any] = mapped_column(JSONB, server_default="{}", nullable=False)
-    # NULL = linked; set = removed (the row stays, so a removal and its config are remembered). Migration 0485 keeps
-    # the legacy is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = removed (the row stays, so a removal and its config are remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -4179,10 +4116,8 @@ class AgentKnowledgeBases(Base):
     knowledge_base_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True
     )
-    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0487 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -4207,10 +4142,8 @@ class AgentSkills(Base):
     skill_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True
     )
-    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0484 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -4237,10 +4170,8 @@ class AgentArtifacts(Base):
     artifact_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
-    # NULL = linked; set = removed (the row stays, so a removal is remembered). Migration 0484 keeps the legacy
-    # is_active column derived from it until the contract revision drops it; nothing reads or writes it.
+    # NULL = linked; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -4285,11 +4216,8 @@ class AgentGuardrails(Base):
     cadence: Mapped[str] = mapped_column(String(32), nullable=False)
     check_every_n_messages: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     on_violation: Mapped[str] = mapped_column(String(16), nullable=False, server_default="correct")
-    # NULL = assigned; set = removed (the row stays, so a removal and the instance settings are remembered). Migration
-    # 0491 keeps the legacy is_active column derived from it until the contract revision drops it; nothing reads or
-    # writes it.
+    # NULL = assigned; set = removed (the row stays, so a removal and the instance settings are remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source: Mapped[str] = mapped_column(String(32), server_default="user", nullable=False)
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

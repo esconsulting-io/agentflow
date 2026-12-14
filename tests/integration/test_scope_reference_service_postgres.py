@@ -53,7 +53,7 @@ class _Store:
                     body="Use facts.",
                     owner_scope=None,
                     available=False,
-                    is_active=False,
+                    archived_at=sa.func.now(),
                     **({"label": "Legacy"} if kind == "artifact_type" else {}),
                 )
             )
@@ -81,13 +81,13 @@ class _Store:
             "override": {"override_document": {}},
             "binding": {"resource_type": "agent", "resource_id": unique},
             "mapping": {"agentflow_tenant": "scope_guard"},
-            "kb": {"id": uuid.uuid4(), "name": unique, "config": {}, "is_active": False},
-            "prompt": {"name": unique, "body": "owned", "is_active": True, "available": False},
+            "kb": {"id": uuid.uuid4(), "name": unique, "config": {}, "published_at": None},
+            "prompt": {"name": unique, "body": "owned", "archived_at": None, "available": False},
             "skill": {
                 "id": uuid.uuid4(),
                 "name": unique,
                 "description": "owned",
-                "is_active": False,
+                "archived_at": sa.func.now(),
                 "available": False,
             },
             "artifact": {
@@ -95,7 +95,7 @@ class _Store:
                 "name": unique,
                 "label": unique,
                 "description": "owned",
-                "is_active": False,
+                "archived_at": sa.func.now(),
                 "available": False,
             },
         }[source]
@@ -193,7 +193,7 @@ async def test_related_binding_ids_match_their_provider_independently_of_owner_t
 async def test_prompt_tombstone_releases_ownership_but_unavailable_active_block_retains_it(
     reference_store: _Store, is_active: bool
 ) -> None:
-    await reference_store.seed("prompt", is_active=is_active, available=False)
+    await reference_store.seed("prompt", archived_at=None if is_active else sa.func.now(), available=False)
     assert await has_scope_references_in_session(reference_store.session, scopes=[reference_store.scope]) is is_active
 
 

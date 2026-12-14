@@ -1,24 +1,6 @@
 {
   "_comment": "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand.",
   "rules": {
-    "DATA-5/lifecycle-flag": {
-      "agent_artifacts.is_active": 1,
-      "agent_guardrails.is_active": 1,
-      "agent_knowledge_bases.is_active": 1,
-      "agent_mcp_servers.is_active": 1,
-      "agent_skills.is_active": 1,
-      "agent_subagents.is_active": 1,
-      "agent_tools.is_active": 1,
-      "agents.is_active": 1,
-      "artifacts.is_active": 1,
-      "conversations.is_active": 1,
-      "guardrails.is_active": 1,
-      "knowledge_bases.is_active": 1,
-      "mention_types.is_active": 1,
-      "prompt_blocks.is_active": 1,
-      "skills.is_active": 1,
-      "slack_user_links.is_active": 1
-    },
     "ERR-1/generic-code": {
       "app/agent_catalog.py": 1,
       "app/agent_chat_execution.py": 1,

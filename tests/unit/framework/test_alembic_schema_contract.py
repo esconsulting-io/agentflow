@@ -194,6 +194,22 @@ def test_retired_legacy_lifecycle_columns_stay_unmapped_and_hidden_from_autogene
     retired = [entry for entry in schema_contract.EXTERNALLY_OWNED_OBJECTS if entry.owner == "retired"]
 
     assert {(entry.table_name, entry.name) for entry in retired if entry.kind == "column"} == {
+        ("agent_artifacts", "is_active"),
+        ("agent_guardrails", "is_active"),
+        ("agent_knowledge_bases", "is_active"),
+        ("agent_mcp_servers", "is_active"),
+        ("agent_skills", "is_active"),
+        ("agent_subagents", "is_active"),
+        ("agent_tools", "is_active"),
+        ("agents", "is_active"),
+        ("artifacts", "is_active"),
+        ("conversations", "is_active"),
+        ("guardrails", "is_active"),
+        ("knowledge_bases", "is_active"),
+        ("mention_types", "is_active"),
+        ("prompt_blocks", "is_active"),
+        ("skills", "is_active"),
+        ("slack_user_links", "is_active"),
         ("llm_configurations", "is_active"),
         ("llm_configurations", "deleted_at"),
         ("custom_api_integrations", "is_active"),

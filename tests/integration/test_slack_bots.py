@@ -224,8 +224,12 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
         assert len(statements) == 1
         assert statements[0].startswith("UPDATE slack_user_links ")
         async with get_async_session() as session:
-            inactive = await session.get(SlackUserLink, shared.id)
-            assert inactive.archived_at is not None and inactive.legacy_is_active is False
+            inactive, active = (
+                await session.execute(
+                    sa.select(SlackUserLink, sa.column("is_active")).where(SlackUserLink.id == shared.id)
+                )
+            ).one()
+            assert inactive.archived_at is not None and active is False
             assert inactive.linked_by_user_id == "unlink-admin"
             assert inactive.updated_at > original_time
             untouched = await session.get(SlackUserLink, other.id)

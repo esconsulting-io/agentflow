@@ -53,7 +53,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | block | script |
 | [DATA-3/plain-json](#data_3_plain_json) | plain JSON column | block | script |
 | [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | block | script |
-| [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
+| [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | block | script |
 | [DATA-6/float-money](#data_6_float_money) | money stored as Float | block | script |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | block | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
@@ -2534,7 +2534,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 ## DATA-5/lifecycle-flag: is_active/is_deleted/deleted_at lifecycle flag
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
 - Scope: framework/**, migrations/schema_contract.py
 - Waiver: none
