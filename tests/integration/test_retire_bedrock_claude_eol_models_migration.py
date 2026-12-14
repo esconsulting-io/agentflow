@@ -30,6 +30,7 @@ from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import get_model_spec
+from framework.llm.providers import bedrock
 from framework.models.agent_models import AgentConfig
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
@@ -277,9 +278,13 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
             "aws_secret_access_key": "retired-bedrock-test-secret",
         },
     )
+    # The resolver caches by region. Another turn on this worker may already
+    # have resolved us-east-1, and this stub's port lives only for this test.
+    bedrock._runtime_endpoint.cache_clear()
     try:
         yield requests
     finally:
+        bedrock._runtime_endpoint.cache_clear()
         await runner.cleanup()
 
 
