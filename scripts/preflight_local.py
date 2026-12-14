@@ -1,0 +1,271 @@
+"""Local bindings for the commands in ci/checks.toml. All state belongs to a disposable clone."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import platform
+import socket
+import subprocess
+from typing import BinaryIO
+
+BASH = ["bash", "-eo", "pipefail", "-c"]
+COMPOSE = ["docker", "compose", "-f", "compose.local.yml", "-f", "ci/preflight.compose.yml"]
+CI_DB = "postgresql://agentflow:agentflow@localhost:5432"
+CI_REDIS = "redis://localhost:6379"
+TEST_ENV = {
+    "OPENAI_API_KEY": "dummy-openai-key-for-testing",
+    "WORKERS": "4",
+    "REDIS_PORT_BASE": "6400",
+    "CI_COVERAGE_ARGS": "--cov --cov-report=",
+    "DATABASE_URL": CI_DB.replace("postgresql:", "postgresql+asyncpg:") + "/postgres",
+    "REDIS_URL": CI_REDIS + "/0",
+    "BUDGET_TEST_REDIS_URL": CI_REDIS + "/1",
+    "PROVIDER_ACCOUNTING_TEST_REDIS_URL": CI_REDIS + "/0",
+}
+
+
+def ports(count: int) -> list[str]:
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [str(sock.getsockname()[1]) for sock in sockets]
+
+
+class LocalRun(ExitStack):
+    def __init__(self, root: Path, head: str, setup: list[dict]):
+        super().__init__()
+        self.root = root
+        self.temp = root.parent
+        self.setup = {s["name"]: s["command"] for s in setup if "name" in s}
+        self.project = self.temp.name.lower().replace("_", "-")
+        # Do not forward developer service URLs, provider keys or pytest flags.
+        self.env = {
+            k: os.environ[k]
+            for k in ("PATH", "HOME", "LANG", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT")
+            if k in os.environ
+        }
+        self.env.update(
+            BASE_REF="main",
+            HEAD_SHA=head,
+            ALLOW="false",
+            RUNNER_TEMP=str(self.temp),
+            GITHUB_STEP_SUMMARY=str(self.temp / "summary"),
+            PLATFORM_LLM_API_KEY_SOURCE="environment",
+            COMPOSE_PROJECT_NAME=self.project,
+        )
+        self.versions = {
+            "python": platform.python_version(),
+            "uv": self.read(["uv", "--version"]),
+            "postgres": None,
+            "redis": None,
+        }
+        self.coverage = False
+        self.ready = False
+        self.started = False
+        self.status = {}
+        self.log: BinaryIO
+
+    def read(self, args):
+        return subprocess.check_output(args, cwd=self.root, env=self.env, text=True).strip()
+
+    def call(self, args, *, check=True, env=None, cwd=None):
+        return subprocess.run(
+            args,
+            check=check,
+            cwd=cwd or self.root,
+            env={**self.env, **(env or {})},
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+        ).returncode
+
+    def host(self, name, command, env):
+        venv = self.root / ".venv"
+        if name in ("no-vendors", "health"):
+            slim = self.temp / "slim"
+            if not slim.exists():
+                self.call([*BASH, self.setup["slim"]], env={"UV_PROJECT_ENVIRONMENT": str(slim)})
+            if name == "health":
+                compose = ["docker", "compose", "-p", self.project + "-slim", "-f", "compose.local.yml"]
+                env["AGENTFLOW_LOCAL_REDIS_PORT"] = "0"
+                try:
+                    self.call([*compose, "up", "-d", "--wait", "redis"], env=env)
+                    address = self.read([*compose, "port", "redis", "6379"])
+                    env["REDIS_URL"] = f"redis://{address}/0"
+                    self.versions["redis"] = self.read([*compose, "exec", "-T", "redis", "redis-server", "--version"])
+                    command = command.replace("8000", ports(1)[0]).replace(
+                        "2>&1 &", "2>&1 &\npid=$!; trap 'kill $pid 2>/dev/null || true' EXIT"
+                    )
+                    return self.call([*BASH, command.replace(".venv/", f'"{slim}"/')], env=env, check=False)
+                finally:
+                    self.call([*compose, "down", "-v"], env=env)
+            command = command.replace(".venv/", f'"{slim}"/')
+        elif name == "first-chat":
+            return self.quickstart(command)
+        elif name == "checkout-budget":
+            env.update(
+                zip(
+                    ("LOAD_PG_PORT", "LOAD_REDIS_PORT", "LOAD_API_PORT", "LOAD_STUB_PORT", "LOAD_STATSD_PORT"),
+                    ports(5),
+                    strict=True,
+                )
+            )
+        elif name == "collect":
+            env.update(TEST_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
+        if name not in ("no-vendors", "health", "migration-lock", "lock") and not venv.exists():
+            self.call(["uv", "sync", "--locked"])
+        env["PATH"] = f"{venv}/bin:{self.env['PATH']}"
+        command = command.replace("/tmp/agentflow-pyright.json", '"$RUNNER_TEMP/agentflow-pyright.json"')
+        command = command.replace(
+            "${{ github.event.pull_request.base.sha }}", self.read(["git", "rev-parse", "origin/main"])
+        )
+        command = command.replace("${{ github.event.pull_request.head.sha }}", self.env["HEAD_SHA"])
+        return self.call([*BASH, command], check=False, env=env)
+
+    def quickstart(self, command):
+        # The README recipe writes .env. Keep it and Docker's build context out of later checks.
+        path = self.temp / "quickstart"
+        self.call(["git", "clone", "--quiet", "--local", str(self.root), str(path)])
+        project = self.project + "-quickstart"
+        env = {
+            "COMPOSE_PROJECT_NAME": project,
+            "COMPOSE_FILE": "docker-compose.yml:ci/quickstart.compose.yml",
+            "QUICKSTART_CONTAINER": project + "-dev",
+            "PLATFORM_LLM_API_KEY_SOURCE": "",
+        }
+        try:
+            return self.call([*BASH, command], env=env, cwd=path, check=False)
+        finally:
+            self.call(["docker", "compose", "--profile", "*", "down", "-v", "--rmi", "local"], env=env, cwd=path)
+
+    def build(self, target):
+        dockerfile = self.temp / "Dockerfile"
+        dockerfile.write_text(
+            (self.root / "Dockerfile").read_text() + "\n" + (self.root / "ci/preflight.Dockerfile").read_text()
+        )
+        image = self.project + ":" + target
+        args = ["docker", "build", "-f", str(dockerfile), "--target", target, "-t", image]
+        if target != "checks":
+            args.extend(["--platform", "linux/amd64"])
+        if target != "scan":
+            self.call(["make", "sugarbun-source"])
+            args.extend(["--build-context", "sugarbun-source=.sugarbun-source"])
+        self.call([*args, "."])
+        self.callback(subprocess.run, ["docker", "image", "rm", image], stdout=subprocess.DEVNULL, check=True)
+        return image
+
+    def linux(self, command, env=None, *, check=True):
+        args = [*COMPOSE, "exec", "-T"]
+        for key, value in (env or {}).items():
+            args.extend(["-e", f"{key}={value}"])
+        return self.call([*args, "runner", *BASH, command], check=check)
+
+    def provision(self):
+        if self.started:
+            raise ValueError("Linux test environment setup failed. See the first Linux check log.")
+        self.started = True
+        self.env["PREFLIGHT_IMAGE"] = self.build("checks")
+        self.callback(
+            subprocess.run, [*COMPOSE, "--profile", "stack", "down", "-v"], env=self.env, cwd=self.root, check=True
+        )
+        self.call(["make", "local", "LOCAL_STORAGE_ONLY=1", "LOCAL_OVERRIDE=-f ci/preflight.compose.yml"])
+        for service, program in (("postgres", "postgres"), ("redis", "redis-server")):
+            self.versions[service] = self.read([*COMPOSE, "exec", "-T", service, program, "--version"])
+        self.versions.update(
+            python=self.read([*COMPOSE, "exec", "-T", "runner", "python", "--version"]),
+            uv=self.read([*COMPOSE, "exec", "-T", "runner", "uv", "--version"]),
+        )
+        self.call([*COMPOSE, "exec", "-T", "postgres", "createdb", "-U", "agentflow", "schema_drift"])
+        self.linux("make test-env")
+        self.linux("uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
+        self.ready = True
+
+    def reports(self):
+        self.linux(
+            "mkdir -p test-reports/shards; for job in unit integration; do "
+            'cp -R "test-reports/$job" "test-reports/shards/ci-test-reports-$job"; done'
+        )
+        self.status["MERGE_RESULT"] = "failure" if self.linux(self.setup["merge"], check=False) else "success"
+        self.linux(self.setup["coverage"])
+        self.coverage = True
+
+    def tests(self, check):
+        if not self.ready:
+            self.provision()
+        name = check["name"]
+        command = check["command"]
+        env = {**TEST_ENV, **check.get("env", {})}
+        if name in ("migrate", "schema-drift"):
+            env.update(
+                TENANT="schema_drift", DATABASE_URL=env["DATABASE_URL"].removesuffix("/postgres") + "/schema_drift"
+            )
+        if name in ("integration", "changed"):
+            env["CI_REDIS_WORKER_PORT_BASE"] = env["REDIS_PORT_BASE"]
+            # The image already includes redis-cli and redis-server.
+            workers = self.setup["workers"].splitlines()
+            self.linux("\n".join(line for line in workers if not line.startswith("docker cp ")), env)
+        if name in ("unit", "integration"):
+            command = 'ci_tests() { make test-ci-local CI_TEST_ARGS="$*"; }\n' + command.replace(
+                "uv run bash scripts/run_ci_tests.sh", "ci_tests"
+            )
+        if name == "diff-coverage":
+            self.reports()
+        if name == "shards":
+            env.update(self.status)
+        if name == "mutations":
+            total = check["shards"]
+            codes = [
+                self.linux(
+                    command.replace("${{ matrix.shard_number }}", str(i)).replace(
+                        "${{ strategy.job-total }}", str(total)
+                    ),
+                    env,
+                    check=False,
+                )
+                for i in range(1, total + 1)
+            ]
+            return max(codes)
+        if "suites" in check:
+            env.update(SUITES=" ".join(check["suites"]), HARNESS="/app", SUITE_APP_DIR="/app")
+            if check["stack"]:
+                self.call([*COMPOSE, "--profile", "stack", "up", "-d", "storage"])
+                self.call([*COMPOSE, "--profile", "stack", "run", "--rm", "site"])
+                env.update(
+                    E2E_PUBLIC_SITE_HOST="11.22.33.44",
+                    E2E_APP_DIR="/app",
+                    E2E_STACKS="1",
+                    E2E_S3_ENDPOINT_URL="http://127.0.0.1:4566",
+                )
+            else:
+                env.update(
+                    TENANT="agentflow",
+                    DATABASE_URL=env["DATABASE_URL"].removesuffix("/postgres") + "/agentflow",
+                    BUDGET_TEST_DATABASE_URL=CI_DB + "/agentflow",
+                    RUNTIME_SESSION_TEST_DATABASE_URL=CI_DB + "/agentflow",
+                    DEV_AUTH_BYPASS="true",
+                    LOCAL_DEVELOPMENT="true",
+                )
+                self.linux(self.setup["tenant"], env)
+        code = self.linux(command, env, check=False)
+        if name in ("unit", "integration"):
+            self.status[name.upper() + "_RESULT"] = "failure" if code else "success"
+        return code
+
+    def execute(self, check, stream):
+        self.log = stream
+        name = check["name"]
+        env = check.get("env", {}).copy()
+        command = check["command"]
+        if check.get("runner") == "amd64":
+            image = self.build("scan" if name == "secrets" else "wheel")
+            args = ["docker", "run", "--rm", "--platform", "linux/amd64", "-e", "RUNNER_TEMP=/tmp"]
+            if name == "secrets":
+                args.extend(["-v", f"{self.root}:/app:ro", "-w", "/app"])
+            for key, value in env.items():
+                args.extend(["-e", f"{key}={value}"])
+            return self.call([*args, image, *BASH, command], check=False)
+        if check.get("runner") == "linux":
+            return self.tests(check)
+        return self.host(name, command, env)

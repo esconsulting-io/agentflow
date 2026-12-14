@@ -45,10 +45,18 @@ help: ## Show this help message
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
+.PHONY: preflight
+preflight: ## Check the merged tree against origin/main (FULL=1 runs all PR checks)
+	@uv run --no-project --python 3.11 python scripts/preflight.py $(if $(filter 1,$(FULL)),--full)
+
 .PHONY: local local-stop
 local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)
+ifeq ($(LOCAL_STORAGE_ONLY),1)
+	@$(DOCKER_COMPOSE) -f compose.local.yml $(LOCAL_OVERRIDE) up -d --wait
+else
 	@$(UV_SYNC)
 	@$(PYTHON_BIN) scripts/local_dev.py
+endif
 
 local-stop: ## Stop this checkout's local storage, preserving conversations and settings
 	@$(PYTHON_BIN) scripts/local_dev.py stop
@@ -175,7 +183,7 @@ test-ci: ## Run CI-safe comprehensive tests
 
 test-ci-local: ## Run the same CI test command locally (requires local services)
 	@echo -e "$(BLUE)Running CI tests locally...$(NC)"
-	@./scripts/run_ci_tests.sh
+	@./scripts/run_ci_tests.sh $(CI_TEST_ARGS)
 
 test-skip-policy: ## Reject unconditional pytest skips (rule TEST-2/unconditional-skip)
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"

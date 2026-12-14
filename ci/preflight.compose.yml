@@ -1,0 +1,49 @@
+# Overlay make local's storage. Each project has its own loopback interface:
+# CI URLs and worker ports work verbatim, with nothing published on the host.
+services:
+  runner:
+    image: ${PREFLIGHT_IMAGE:?}
+    command: sleep infinity
+    init: true
+    extra_hosts: ["sandbox-probe.internal:10.0.0.1"]
+    volumes: [".:/app"]
+    environment:
+      RUNNER_TEMP: /tmp
+      GITHUB_STEP_SUMMARY: /tmp/summary
+      AGENTFLOW_TEST_PRIVATE_PROBE_HOST: sandbox-probe.internal
+      AGENTFLOW_PYODIDE_DIR: /root/.cache/agentflow-pyodide/assets
+      PLATFORM_LLM_API_KEY_SOURCE: environment
+      PYTHONPATH: /app
+      UV_NO_SYNC: "1"
+  postgres:
+    network_mode: service:runner
+    ports: !reset []
+    shm_size: 1gb
+    environment:
+      POSTGRES_USER: agentflow
+      POSTGRES_PASSWORD: agentflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agentflow"]
+    command: >-
+      postgres -c max_connections=500 -c shared_buffers=256MB -c work_mem=8MB
+      -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+      -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=16GB
+      -c checkpoint_timeout=30min -c autovacuum=off
+  redis:
+    network_mode: service:runner
+    ports: !reset []
+    command: redis-server --databases 64 --appendonly no
+  # Only this short-lived helper can configure the isolated loopback interface.
+  site:
+    image: ${PREFLIGHT_IMAGE:?}
+    profiles: [stack]
+    network_mode: service:runner
+    cap_add: [NET_ADMIN]
+    command: ip addr add 11.22.33.44/32 dev lo
+  storage:
+    image: localstack/localstack:4.14.0
+    profiles: [stack]
+    network_mode: service:runner
+    environment:
+      SERVICES: s3
+      AWS_DEFAULT_REGION: us-east-1

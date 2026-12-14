@@ -1,0 +1,1077 @@
+# Commands are the Actions run blocks. See ci/README.md for local bindings.
+version = 1
+
+[scope.code]
+exclude = ["*.md", "docs/*", ".cursor/*"]
+[scope.quickstart]
+exclude = ["docs/*", ".cursor/*"]
+[scope.budget]
+include = ["app/**", "framework/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
+[scope.guarded]
+selector = "python3 scripts/mutation_gate.py --guarded-paths"
+[scope.registered]
+registry = ".bugspray/suites.json"
+# On-demand, paid provider suite. Collection still includes it.
+manual = ["live-e2e"]
+
+[[checks]]
+name = "lock"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Verify uv.lock is up to date"
+scope = "code"
+services = "none"
+command = "uv lock --check"
+
+[[checks]]
+name = "cycles"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "No new import cycles (LAYER-2; the cold-imports job imports every module)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_cold_imports.py --static-only"
+
+[[checks]]
+name = "imports"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_import_contracts.py"
+
+[[checks]]
+name = "extension"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)"
+scope = "code"
+services = "none"
+command = "uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension"
+
+[[checks]]
+name = "dead-code"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Dead-code candidates only shrink (ORG-3, vulture)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_dead_code.py"
+
+[[checks]]
+name = "rules"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/af_rules.py"
+
+[[checks]]
+name = "lifecycle"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Every table declares how it stops growing (DATA-7; unbounded tables only shrink)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_table_lifecycle.py"
+
+[[checks]]
+name = "ruff"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Lint and format all Python files"
+scope = "code"
+services = "none"
+command = '''
+uv run ruff check --output-format=github .
+uv run ruff format --check .
+'''
+
+[[checks]]
+name = "stale-base"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Reject silent reverts from a stale base"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_stale_base_revert.py --base \"refs/remotes/origin/${BASE_REF}\" --head \"$HEAD_SHA\""
+
+[[checks]]
+name = "lineage"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Require the latest base migrations for migration changes"
+scope = "code"
+services = "none"
+command = '''
+set -euo pipefail
+
+# The webhook payload's base.sha is a snapshot from when the event
+# fired, so it replays a stale answer on a re-run. fetch-depth: 0
+# fetches every base-repo head, so read the live tip instead.
+base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
+merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
+
+lineages=('migrations/versions')
+
+touched_any=0
+conflicting_lineages=()
+pr_files=()
+base_files=()
+
+for lineage in "${lineages[@]}"; do
+  # Redirect to a file rather than a process substitution: set -e does
+  # not see a failure inside <(...), which would silently pass the job.
+  git diff --name-only --diff-filter=ACMRD --no-renames -z \
+    "$merge_base" "$HEAD_SHA" -- "$lineage" > "$RUNNER_TEMP/pr_migrations.nul"
+  lineage_pr_files=()
+  mapfile -d '' lineage_pr_files < "$RUNNER_TEMP/pr_migrations.nul"
+
+  if (( ${#lineage_pr_files[@]} == 0 )); then
+    continue
+  fi
+  touched_any=1
+
+  git diff --name-only --diff-filter=ACMRD --no-renames -z \
+    "$merge_base" "$base_sha" -- "$lineage" > "$RUNNER_TEMP/base_migrations.nul"
+  lineage_base_files=()
+  mapfile -d '' lineage_base_files < "$RUNNER_TEMP/base_migrations.nul"
+
+  if (( ${#lineage_base_files[@]} == 0 )); then
+    continue
+  fi
+
+  conflicting_lineages+=("$lineage")
+  pr_files+=("${lineage_pr_files[@]}")
+  base_files+=("${lineage_base_files[@]}")
+done
+
+if (( touched_any == 0 )); then
+  echo "No migration version files changed in this pull request."
+  exit 0
+fi
+
+if (( ${#conflicting_lineages[@]} == 0 )); then
+  echo "No migrations landed on ${BASE_REF} in the lineages this pull request changes."
+  exit 0
+fi
+
+{
+  echo "## Migration lineage conflicts with \`${BASE_REF}\`"
+  echo
+  echo "This pull request changes migration version files in a lineage that also gained"
+  echo "migrations on \`${BASE_REF}\` after the branch diverged. Merge or rebase onto"
+  echo "\`${BASE_REF}\` and resolve any migration numbering or Alembic head conflicts."
+  echo
+  echo "Affected lineages:"
+  printf -- "- \`%s\`\n" "${conflicting_lineages[@]}"
+  echo
+  echo "Migration files changed by this pull request:"
+  printf -- "- \`%s\`\n" "${pr_files[@]}"
+  echo
+  echo "Migration files added to or changed on \`${BASE_REF}\` since this pull request diverged:"
+  printf -- "- \`%s\`\n" "${base_files[@]}"
+} >> "$GITHUB_STEP_SUMMARY"
+
+echo "::error::Migrations landed on ${BASE_REF} in a lineage this pull request changes. Update the branch and resolve any migration conflicts."
+exit 1
+'''
+
+[[checks]]
+name = "deployment"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Report deployment file changes"
+scope = "code"
+services = "none"
+command = '''
+set -euo pipefail
+
+BASE_SHA="${{ github.event.pull_request.base.sha }}"
+HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+mapfile -d '' changed_files < <(
+  git diff --name-only --diff-filter=ACMRD -z "$BASE_SHA" "$HEAD_SHA"
+)
+
+protected_files=()
+for file in "${changed_files[@]}"; do
+  case "$file" in
+    .github/workflows/deploy.y*ml|.github/workflows/publish-image.yml|.github/workflows/provision-tenant.yml|.github/workflows/run-evals.yml|.github/scripts/*)
+      protected_files+=("$file")
+      ;;
+  esac
+done
+
+if (( ${#protected_files[@]} > 0 )); then
+  {
+    echo "## Deployment file changes"
+    echo
+    echo "Review these deployment-sensitive files carefully:"
+    printf -- "- %s\n" "${protected_files[@]}"
+  } >> "$GITHUB_STEP_SUMMARY"
+  for file in "${protected_files[@]}"; do
+    echo "::notice file=$file::Deployment-sensitive file changed."
+  done
+  exit 0
+fi
+
+echo "No protected deployment files changed."
+'''
+
+[[checks]]
+name = "migration-lock"
+workflow = "migration-lock.yml"
+ci_job = "migration-lock"
+ci_step = "Locked migration entries are unchanged unless labelled"
+scope = "always"
+services = "none"
+command = '''
+set -euo pipefail
+if ! git show "refs/remotes/origin/${BASE_REF}:migrations/versions.lock" > "$RUNNER_TEMP/base.lock" 2>/dev/null; then
+  echo "Base branch has no migrations/versions.lock yet; nothing to compare."
+  exit 0
+fi
+args=(--base-lock "$RUNNER_TEMP/base.lock")
+if [[ "$ALLOW" == "true" ]]; then
+  args+=(--allow-history-change)
+fi
+python scripts/check_migration_lock.py "${args[@]}"
+'''
+
+[[checks]]
+name = "pyright"
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "Run pyright (regression gate)"
+scope = "code"
+services = "none"
+command = '''
+# Preserve the complete JSON even when Pyright reports errors; the checker fails closed.
+uv run pyright --outputjson > /tmp/agentflow-pyright.json || true
+uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
+'''
+[checks.env]
+NODE_OPTIONS = "--max-old-space-size=3072"
+
+[[checks]]
+name = "type-contracts"
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "Check extension, transport, streaming and tool type contracts"
+scope = "code"
+services = "none"
+command = "uv run pyright --project pyright-contracts.json"
+
+[[checks]]
+name = "release-history"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)"
+scope = "code"
+services = "none"
+command = "uv run pytest tests/unit -m release_history -o \"addopts=--strict-markers\" --no-cov -q"
+
+[[checks]]
+name = "dependencies"
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Dependency vulnerability scan"
+scope = "code"
+services = "none"
+command = '''
+uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
+uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
+'''
+
+[[checks]]
+name = "bandit"
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Static security scan"
+scope = "code"
+services = "none"
+command = "uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high"
+
+[[checks]]
+name = "no-vendors"
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "No vendor package is installed"
+scope = "always"
+services = "none"
+command = '''
+.venv/bin/python - <<'PY'
+import importlib.util
+present = [name for name in ("ddtrace", "datadog") if importlib.util.find_spec(name) is not None]
+assert not present, f"installed without extras, yet present: {present}"
+PY
+'''
+
+[[checks]]
+name = "health"
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "Import the app and answer /health"
+scope = "always"
+services = "redis"
+command = '''
+.venv/bin/python -c "import app.asgi"
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
+for attempt in $(seq 1 60); do
+  if curl -fsS http://127.0.0.1:8000/health; then echo; exit 0; fi
+  sleep 2
+done
+cat server.log
+exit 1
+'''
+[checks.env]
+AGENTFLOW_ALLOW_NO_DATABASE = "true"
+AGENTFLOW_FIRST_PARTY_MODULES = "framework.first_party.model_council"
+REDIS_URL = "redis://localhost:6379/0"
+DD_TRACE_ENABLED = "true"
+ENVIRONMENT = "test"
+WORKER_MODE = "web"
+
+[[checks]]
+name = "collect"
+workflow = "stack-e2e.yml"
+ci_job = "registered-suites"
+ci_step = "Check the registered suites still collect"
+scope = "code"
+services = "none"
+command = "scripts/run_registered_suite.sh --check"
+
+[[checks]]
+name = "cold-imports"
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "Cold-import every production module (LAYER-2)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_cold_imports.py"
+
+[[checks]]
+name = "secrets"
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Secret scan"
+scope = "code"
+services = "none"
+runner = "amd64"
+command = '''
+curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+  "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
+tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+"$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
+'''
+[checks.env]
+GITLEAKS_VERSION = "8.30.1"
+GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+[[checks]]
+name = "wheel"
+workflow = "ci.yml"
+ci_job = "sugarbun-wheel"
+ci_step = "./.github/actions/install-sugarbun"
+scope = "code"
+services = "none"
+runner = "amd64"
+command = '''
+uv pip install --python "$TARGET_PYTHON" --no-deps "$RUNNER_TEMP"/sugarbun-wheels/*.whl
+"$TARGET_PYTHON" -c "import sugarbun; print(sugarbun.info())"
+'''
+
+[[checks]]
+name = "first-chat"
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "Run the README quick start and first chat"
+scope = "quickstart"
+services = "stack"
+command = "bash scripts/ci_quickstart_e2e.sh"
+
+[[checks]]
+name = "checkout-budget"
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Count checkouts (serial phase only)"
+scope = "budget"
+services = "stack"
+command = "benchmarks/load/run_local.sh --enforce-budget --serial-only --environment ci"
+
+[[checks]]
+name = "migrate"
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "Migrate an empty database to head"
+scope = "code"
+services = "postgres"
+runner = "linux"
+command = "uv run alembic upgrade head"
+
+[[checks]]
+name = "schema-drift"
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "Compare the migrated schema to migration metadata"
+scope = "code"
+services = "postgres"
+runner = "linux"
+command = "uv run python scripts/check_alembic_autogenerate.py"
+
+[changed]
+name = "changed"
+scope = "code"
+mode = "changed"
+services = "postgres+redis"
+runner = "linux"
+command = "make test-changed BASE=origin/main ARGS=\"-n 4 -p scripts.ci_worker_isolation\""
+
+[[checks]]
+name = "unit"
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "Run unit and component tests across ${{ env.WORKERS }} workers"
+scope = "code"
+services = "none"
+runner = "linux"
+mode = "full"
+command = '''
+mkdir -p "$CI_REPORT_DIR"
+start=$SECONDS
+# shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
+uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal $CI_COVERAGE_ARGS
+echo "Unit and component tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
+'''
+[checks.env]
+CI_TEST_SHARD = "unit"
+DATABASE_URL = "postgresql+asyncpg://unreachable@127.0.0.1:1/unreachable"
+CI_UNIT_SHARD_INDEX = "0"
+CI_UNIT_SHARD_TOTAL = "1"
+CI_REPORT_DIR = "test-reports/unit"
+COVERAGE_FILE = "test-reports/unit/.coverage"
+
+[[checks]]
+name = "integration"
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Run database tests across ${{ env.WORKERS }} workers"
+scope = "code"
+services = "postgres+redis"
+runner = "linux"
+mode = "full"
+note = "Four workers with one Redis each. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
+command = '''
+mkdir -p "$CI_REPORT_DIR"
+start=$SECONDS
+# shellcheck disable=SC2086 # CI_COVERAGE_ARGS is empty or a list of pytest flags.
+uv run bash scripts/run_ci_tests.sh -n "$WORKERS" --dist worksteal -p scripts.ci_worker_isolation \
+  $CI_COVERAGE_ARGS
+echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
+'''
+[checks.env]
+DATABASE_URL = "postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres"
+REDIS_URL = "redis://localhost:6379/0"
+BUDGET_TEST_REDIS_URL = "redis://localhost:6379/1"
+PROVIDER_ACCOUNTING_TEST_REDIS_URL = "redis://localhost:6379/0"
+CI_TEST_SHARD = "serial"
+CI_SERIAL_SHARD_INDEX = "0"
+CI_SERIAL_SHARD_TOTAL = "1"
+CI_REPORT_DIR = "test-reports/integration"
+COVERAGE_FILE = "test-reports/integration/.coverage"
+
+[[checks]]
+name = "diff-coverage"
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Report diff coverage"
+scope = "code"
+services = "none"
+runner = "linux"
+mode = "full"
+command = '''
+set -euo pipefail
+diff_cover_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "diff-cover"))')
+python -m pip install --quiet --disable-pip-version-check "diff-cover==${diff_cover_version}"
+diff-cover lcov.info --compare-branch=HEAD^1 --markdown-report diff-cover.md
+cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+'''
+
+[[checks]]
+name = "shards"
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Enforce blocking shard results"
+scope = "code"
+services = "none"
+runner = "linux"
+mode = "full"
+command = '''
+if [[ "$UNIT_RESULT" != "success" || "$INTEGRATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+  echo "::error::CI tests or reports failed (unit=$UNIT_RESULT, integration=$INTEGRATION_RESULT, reports=$MERGE_RESULT)."
+  exit 1
+fi
+'''
+
+[[checks]]
+name = "mutations"
+workflow = "mutation-gate.yml"
+ci_job = "mutation-gate"
+ci_step = "Run mutation gate"
+scope = "guarded"
+services = "postgres+redis"
+runner = "linux"
+shards = 6
+command = "uv run python scripts/mutation_gate.py --require-database --shard \"${{ matrix.shard_number }}/${{ strategy.job-total }}\""
+
+[[checks]]
+name = "stack-suites"
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Run the stack suites on parallel stacks"
+scope = "registered"
+services = "stack"
+runner = "linux"
+stack = true
+command = '''
+# shellcheck disable=SC2086 # SUITES is a space-separated list of suite ids.
+"$HARNESS/scripts/run_stack_suites.sh" $SUITES
+'''
+
+[[checks]]
+name = "other-suites"
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Run the other registered suites"
+scope = "registered"
+services = "stack"
+runner = "linux"
+stack = false
+command = '''
+status=0
+for suite in $SUITES; do
+  echo "::group::$suite"
+  "$HARNESS/scripts/run_registered_suite.sh" "$suite" || status=1
+  echo "::endgroup::"
+done
+exit "$status"
+'''
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "security"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "no-extras"
+ci_step = "Sync runtime dependencies only (no extras, no dependency groups)"
+name = "slim"
+command = "uv sync --locked --no-default-groups --no-install-project"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "typecheck"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "sugarbun-wheel"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "sugarbun-wheel"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "sugarbun-wheel"
+ci_step = "Create a throwaway interpreter for the install check"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "./.github/actions/test-environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "Upload unit reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Start PostgreSQL and Redis"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "./.github/actions/test-environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Start one redis-server per worker"
+name = "workers"
+command = '''
+# The test-environment action copies only redis-server out of the redis container; the checks need redis-cli.
+docker cp redis:/usr/local/bin/redis-cli "$(dirname "$(command -v redis-server)")/redis-cli"
+for worker in $(seq 0 $((WORKERS - 1))); do
+  port=$((REDIS_PORT_BASE + worker))
+  redis-server --port "$port" --databases 64 --daemonize yes --save '' --appendonly no \
+    --logfile "$RUNNER_TEMP/redis-$port.log"
+done
+for worker in $(seq 0 $((WORKERS - 1))); do
+  port=$((REDIS_PORT_BASE + worker))
+  for _ in $(seq 30); do redis-cli -p "$port" ping >/dev/null 2>&1 && break; sleep 0.5; done
+  redis-cli -p "$port" ping >/dev/null
+done
+'''
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "PostgreSQL log"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-integration"
+ci_step = "Upload reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "schema-drift"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Download shard reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Merge shard reports"
+name = "merge"
+command = '''
+set -euo pipefail
+
+for job in unit integration; do
+  if [[ ! -f "test-reports/shards/ci-test-reports-${job}/pytest-junit.xml" ]]; then
+    echo "::error::The ${job} job recorded no JUnit report."
+    exit 1
+  fi
+done
+mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
+if (( ${#junit_reports[@]} != 2 )); then
+  echo "::error::Expected 2 JUnit reports (unit, integration), found ${#junit_reports[@]}."
+  exit 1
+fi
+
+python -I scripts/merge_ci_junit.py \
+  --output test-reports/pytest-junit.xml \
+  "${junit_reports[@]}"
+'''
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Combine shard coverage"
+name = "coverage"
+command = '''
+set -euo pipefail
+coverage_version=$(python -I -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "coverage"))')
+python -m pip install --quiet --disable-pip-version-check "coverage==${coverage_version}"
+mapfile -t data_files < <(find test-reports/shards -name .coverage -type f | sort)
+if (( ${#data_files[@]} == 0 )); then
+  echo "::warning::No shard coverage data found; skipping the bugspray-coverage artifact."
+  exit 1
+fi
+echo "Combining ${#data_files[@]} shard coverage files."
+python -m coverage combine --keep --data-file=.coverage "${data_files[@]}"
+python -m coverage lcov --data-file=.coverage --ignore-errors -o lcov.info
+if grep -q '^SF:/' lcov.info; then
+  echo "::warning::lcov.info has absolute SF paths; Bugspray needs repo-relative paths."
+  exit 1
+fi
+lcov_bytes=$(wc -c < lcov.info)
+echo "lcov.info: $(grep -c '^SF:' lcov.info) files, ${lcov_bytes} bytes"
+if (( lcov_bytes > 16 * 1024 * 1024 )); then
+  echo "::warning::lcov.info exceeds Bugspray's 16 MiB limit."
+  exit 1
+fi
+'''
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Upload coverage for Bugspray merge risk"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Publish test summary"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Upload test reports"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test"
+ci_step = "Post test report comment on PR"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "changes"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "changes"
+ci_step = "./.github/actions/code-changed"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "Free runner disk space"
+
+[[setup]]
+workflow = "quickstart-e2e.yml"
+ci_job = "quickstart"
+ci_step = "Upload quickstart logs"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Sync project environment"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Summarise results"
+
+[[setup]]
+workflow = "load-profiles.yml"
+ci_job = "checkout-budget"
+ci_step = "Upload results and logs"
+
+[[setup]]
+workflow = "mutation-gate.yml"
+ci_job = "scope"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "mutation-gate.yml"
+ci_job = "scope"
+ci_step = "scope"
+
+[[setup]]
+workflow = "mutation-gate.yml"
+ci_job = "mutation-gate"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "mutation-gate.yml"
+ci_job = "mutation-gate"
+ci_step = "./.github/actions/test-environment"
+
+[[setup]]
+workflow = "migration-lock.yml"
+ci_job = "migration-lock"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "migration-lock.yml"
+ci_job = "migration-lock"
+ci_step = "actions/setup-python@v6"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "registered-suites"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "registered-suites"
+ci_step = "actions/setup-python@v6"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "registered-suites"
+ci_step = "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "registered-suites"
+ci_step = "uv sync --locked"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Read the Bugspray request"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Check out the candidate commit"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Set up Python"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Install uv"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Sync the harness and candidate environments"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Install the candidate's SugarBun sandbox"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Use the candidate's harness and suite lists"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Allow PostgreSQL connections for several stacks"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Boot the stack from the candidate"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Run the stack suites"
+reason = "Serial fallback for old harnesses. Current checkout uses run_stack_suites.sh."
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Summarize and stop the stack"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Use the ci.yml test-integration environment"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Provision the disposable CI tenant"
+name = "tenant"
+command = '''
+uv run alembic upgrade head
+uv run python scripts/sync_system_catalog.py
+uv run python - <<'PY'
+import os
+import psycopg
+url = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+with psycopg.connect(url) as connection:
+    row = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM pg_roles "
+        "WHERE rolname='agentflow_budget_recovery' "
+        "AND pg_has_role(session_user, oid, 'MEMBER'))"
+    ).fetchone()
+    if row != (True,):
+        raise RuntimeError("Normal migrations did not provision financial recovery membership")
+PY
+'''
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Cache semantic boundary model"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Prefetch semantic boundary model"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Write the Bugspray result"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Upload logs and JUnit"
+
+[[setup]]
+workflow = "stack-e2e.yml"
+ci_job = "stack-e2e"
+ci_step = "Upload the Bugspray result"

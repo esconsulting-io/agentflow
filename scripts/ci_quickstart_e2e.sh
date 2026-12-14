@@ -10,6 +10,7 @@
 set -euo pipefail
 
 BASE=http://localhost:8001
+DEV_CONTAINER=${QUICKSTART_CONTAINER:-agentflow-dev}
 STUB_PORT=18200
 LOG_DIR=${QUICKSTART_LOG_DIR:-test-reports/quickstart}
 mkdir -p "$LOG_DIR"
@@ -39,12 +40,16 @@ grep -qx 'PLATFORM_LLM_API_KEY_SOURCE=environment' .env || { echo ".env.sample n
 
 dump_logs() {
   docker compose --profile development --profile database logs --no-color >"$LOG_DIR/compose.log" 2>&1 || true
-  docker exec agentflow-dev cat /tmp/stub.log >"$LOG_DIR/stub.log" 2>/dev/null || true
+  docker exec "$DEV_CONTAINER" cat /tmp/stub.log >"$LOG_DIR/stub.log" 2>/dev/null || true
 }
 trap dump_logs EXIT
 
 make db-migrate-docker
 make dev-db
+if [[ -n "${QUICKSTART_CONTAINER:-}" ]]; then
+  address=$(docker compose --profile development port agentflow-dev 8000)
+  BASE="http://$address"
+fi
 
 ready=""
 for _ in $(seq 1 90); do
@@ -53,10 +58,10 @@ for _ in $(seq 1 90); do
 done
 test -n "$ready" || { echo "/ready never returned 200"; curl -s "$BASE/ready" || true; exit 1; }
 
-docker exec -d agentflow-dev sh -c "python benchmarks/load/stub_provider.py --port ${STUB_PORT} >/tmp/stub.log 2>&1"
+docker exec -d "$DEV_CONTAINER" sh -c "python benchmarks/load/stub_provider.py --port ${STUB_PORT} >/tmp/stub.log 2>&1"
 stub_up=""
 for _ in $(seq 1 30); do
-  if docker exec agentflow-dev python -c \
+  if docker exec "$DEV_CONTAINER" python -c \
     "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${STUB_PORT}/v1/models')" >/dev/null 2>&1; then
     stub_up=1; break
   fi
