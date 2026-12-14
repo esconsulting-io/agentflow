@@ -692,6 +692,7 @@ async def test_a_background_tool_job_runs_under_the_setup_it_was_dispatched_with
         agent_id=lab.agent_id,
         principal=lab.user,
         location="candidates.1.overrides",
+        saved_on="source",
     )
     assert setup is not None and setup.proposed is not None
     with proposed_setup_scope(setup.proposed):

@@ -537,78 +537,101 @@ async def delete_guardrail(
     )
 
 
-async def assign_agent_guardrail(
-    agent_id: str,
-    guardrail_id: str,
-    *,
-    settings: GuardrailInstanceSettings | None,
-    updated_by: str,
-    session: AsyncSession | None = None,
-) -> None:
-    """Assign a guardrail to an agent (idempotent) and, when ``settings`` are given, set the instance's settings.
+@dataclass(frozen=True, slots=True)
+class PreparedGuardrailAssignment:
+    """One guardrail assignment, its settings validated and a changed model or policy probed, ready to write."""
 
-    Assigning a guardrail the agent does not hold snapshots the current catalog settings into an agent-owned
-    instance; later catalog edits never rewrite it. The guardrail must be available unless the agent already holds
-    it, so an existing instance stays editable while the guardrail is unavailable. ``settings`` are validated, and a
-    changed LLM model or policy probed, before the assignment and the settings are written in one transaction.
-    A caller that passes ``session`` joins its open transaction and owns the commit.
+    slug: str
+    catalog_id: str
+    settings: GuardrailInstanceSettings | None
+
+
+async def prepare_agent_guardrail(
+    agent_id: str, guardrail_id: str, *, settings: GuardrailInstanceSettings | None
+) -> PreparedGuardrailAssignment:
+    """Validate assigning ``guardrail_id`` to ``agent_id`` with ``settings`` before any transaction opens.
+
+    The guardrail must be available unless the agent already holds it. ``settings`` are validated, and an LLM model
+    or policy that differs from the agent's instance, or from the catalog for a guardrail it lacks, is probed.
     """
     catalog = await require_guardrail_catalog_row(guardrail_id)
     definition = guardrail_definition(guardrail_id)
-    db = await get_database()
-    current = await db.get_agent_guardrail_instance(agent_id, guardrail_id)
+    current = await (await get_database()).get_agent_guardrail_instance(agent_id, guardrail_id)
     if current is None and not catalog["available"]:
         raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
-
-    cleaned: GuardrailInstanceSettings | None = None
-    if settings is not None:
-        tenant = _require_tenant()
-        cleaned_policy, cleaned_model, _models = await _validated_evaluator_settings(
-            policy=settings.policy, model=settings.model, tenant=tenant
-        )
-        stage = cast(GuardrailStage, catalog["stage"])
-        cleaned = GuardrailInstanceSettings(
-            policy=cleaned_policy,
-            replacement_message=validate_guardrail_replacement_message(settings.replacement_message),
-            model=cleaned_model,
-            config=_submitted_config(definition, settings.config),
-            cadence=validate_guardrail_cadence(settings.cadence),
-            check_every_n_messages=validate_guardrail_check_every_n_messages(settings.check_every_n_messages),
-            on_violation=validate_guardrail_on_violation_for_stage(
-                validate_guardrail_on_violation(settings.on_violation), stage
-            ),
-        )
-        snapshot = catalog if current is None else current
-        if snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy:
-            await _probe_submitted_model(
-                guardrail_id=guardrail_id,
-                model=cleaned_model,
-                tenant=tenant,
-                policy=cleaned_policy,
-                custom_stage=stage if definition is None else None,
-            )
-
-    async with write_scope(db, session) as scoped:
-        if not await db.assign_guardrail_in_session(scoped, agent_id, cast(str, catalog["id"]), assigned_by=updated_by):
-            raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
-        if cleaned is not None:
-            updated = await db.update_agent_guardrail_instance_in_session(
-                scoped,
-                agent_id,
-                guardrail_id,
-                policy=cleaned.policy,
-                model=cleaned.model,
-                config=cleaned.config,
-                replacement_message=cleaned.replacement_message,
-                cadence=cleaned.cadence,
-                check_every_n_messages=cleaned.check_every_n_messages,
-                on_violation=cleaned.on_violation,
-                updated_by=updated_by,
-            )
-            if updated is None:
-                raise RuntimeError(f"Guardrail '{guardrail_id}' instance for agent '{agent_id}' was not written")
-    logger.info(
-        f"Agent guardrail assigned: agent_id={agent_id} guardrail_id={guardrail_id} by={updated_by}",
-        event="agent_config.guardrails.instance_updated",
-        data={"agent_id": agent_id, "guardrail_id": guardrail_id, "updated_by": updated_by},
+    if settings is None:
+        return PreparedGuardrailAssignment(guardrail_id, cast(str, catalog["id"]), None)
+    tenant = _require_tenant()
+    cleaned_policy, cleaned_model, _models = await _validated_evaluator_settings(
+        policy=settings.policy, model=settings.model, tenant=tenant
     )
+    stage = cast(GuardrailStage, catalog["stage"])
+    cleaned = GuardrailInstanceSettings(
+        policy=cleaned_policy,
+        replacement_message=validate_guardrail_replacement_message(settings.replacement_message),
+        model=cleaned_model,
+        config=_submitted_config(definition, settings.config),
+        cadence=validate_guardrail_cadence(settings.cadence),
+        check_every_n_messages=validate_guardrail_check_every_n_messages(settings.check_every_n_messages),
+        on_violation=validate_guardrail_on_violation_for_stage(
+            validate_guardrail_on_violation(settings.on_violation), stage
+        ),
+    )
+    snapshot = catalog if current is None else current
+    if snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy:
+        await _probe_submitted_model(
+            guardrail_id=guardrail_id,
+            model=cleaned_model,
+            tenant=tenant,
+            policy=cleaned_policy,
+            custom_stage=stage if definition is None else None,
+        )
+    return PreparedGuardrailAssignment(guardrail_id, cast(str, catalog["id"]), cleaned)
+
+
+async def write_agent_guardrail(
+    session: AsyncSession, agent_id: str, prepared: PreparedGuardrailAssignment, *, updated_by: str
+) -> None:
+    """Assign a prepared guardrail (idempotent) and write its settings in the caller's transaction.
+
+    Assigning a guardrail the agent does not hold snapshots the current catalog settings into an agent-owned
+    instance; later catalog edits never rewrite it.
+    """
+    db = await get_database()
+    if not await db.assign_guardrail_in_session(session, agent_id, prepared.catalog_id, assigned_by=updated_by):
+        raise GuardrailUnavailableError(f"Guardrail '{prepared.slug}' is unavailable and cannot be assigned.")
+    cleaned = prepared.settings
+    if cleaned is not None:
+        updated = await db.update_agent_guardrail_instance_in_session(
+            session,
+            agent_id,
+            prepared.slug,
+            policy=cleaned.policy,
+            model=cleaned.model,
+            config=cleaned.config,
+            replacement_message=cleaned.replacement_message,
+            cadence=cleaned.cadence,
+            check_every_n_messages=cleaned.check_every_n_messages,
+            on_violation=cleaned.on_violation,
+            updated_by=updated_by,
+        )
+        if updated is None:
+            raise RuntimeError(f"Guardrail '{prepared.slug}' instance for agent '{agent_id}' was not written")
+    logger.info(
+        f"Agent guardrail assigned: agent_id={agent_id} guardrail_id={prepared.slug} by={updated_by}",
+        event="agent_config.guardrails.instance_updated",
+        data={"agent_id": agent_id, "guardrail_id": prepared.slug, "updated_by": updated_by},
+    )
+
+
+async def assign_agent_guardrail(
+    agent_id: str, guardrail_id: str, *, settings: GuardrailInstanceSettings | None, updated_by: str
+) -> None:
+    """Assign a guardrail to an agent (idempotent) and, when ``settings`` are given, set the instance's settings.
+
+    See ``prepare_agent_guardrail`` for the checks made before the assignment and settings commit together.
+    """
+    prepared = await prepare_agent_guardrail(agent_id, guardrail_id, settings=settings)
+    db = await get_database()
+    async with write_scope(db, None) as session:
+        await write_agent_guardrail(session, agent_id, prepared, updated_by=updated_by)

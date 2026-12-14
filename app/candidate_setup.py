@@ -6,16 +6,15 @@ tools and refusals of a real save, and the run gets the rows that save would hav
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
-from typing import Any, TypedDict
-import uuid
+from collections.abc import Sequence
+from typing import Any, Literal, TypedDict
 
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.endpoints.agent_assignment_routes import require_assignment_change
 from app.endpoints.artifact_types import ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE
+from app.endpoints.guardrails import GUARDRAIL_ASSIGNMENT_WRITE_GATE
 from app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
@@ -28,18 +27,16 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.configuration_service import validate_tool_ids
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, SkillModel
-from framework.database.proposed_assignments import ASSIGNMENT_COLUMNS, proposed_setup_scope
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.models.candidate_config_overrides import RecordedSetup, ResourceChange, ResourceChanges, recorded_setup
 from framework.models.enums import ExecutionType
-from framework.models.proposed_setup import AssignmentChange, ProposedSetup, unsaved_skill_id
+from framework.models.proposed_setup import AssignmentChange, ProposedSetup
 from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
-from framework.services.agent_resource_tool_requirements import (
-    PrivateToolAssignmentError,
-    attach_agent_resource_with_required_tools,
-)
+from framework.services.agent_lab_source_changes import saved_then_rolled_back
+from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.catalog_ownership import CatalogKind, catalog_owners
 from framework.services.catalog_scope_policy import can_read_catalog_owner
@@ -48,7 +45,6 @@ from framework.services.knowledge_base_assignments import validate_knowledge_bas
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.services.tool_service import ToolService
-from framework.skills.draft import SkillDraftContent
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
@@ -57,6 +53,10 @@ from framework.utils.json_types import JsonObject
 class AddedToolEffects(TypedDict):
     added_tools_with_effects: list[str]
     added_tools_with_undeclared_effects: list[str]
+
+
+# Where a candidate's setup is saved: onto the agent it ran on, or onto a new clone of that agent.
+SavedOn = Literal["source", "clone"]
 
 
 async def resolve_candidate_setup(
@@ -68,12 +68,16 @@ async def resolve_candidate_setup(
     agent_id: str,
     principal: AuthenticatedPrincipal,
     location: str,
+    saved_on: SavedOn,
 ) -> RecordedSetup | None:
     """The setup a run of ``agent_id`` gets from these changes and the saved prompt blocks ``prompt_block_ids`` it
     composes after the agent's own and its unsaved blocks ``unsaved_block_names``; ``None`` when they change nothing.
 
     ``principal`` is the execution principal, which carries the owner scope the request selected and verified, and
-    must be allowed every save the changes stand for, as the assignment routes check it.
+    must be allowed every save the changes stand for, as the assignment routes check it. Changes ``saved_on`` the
+    ``"source"`` require the right to change ``agent_id``. Changes saved on a ``"clone"`` of it, which ``principal``
+    creates and owns, require only the assignment routes' role gates and that ``principal`` may read and assign
+    every added resource; the clone starts as a copy of ``agent_id``, so the rows are resolved on ``agent_id``.
     """
     changes_resources = requested != ResourceChanges()
     if not changes_resources and not prompt_block_ids:
@@ -83,17 +87,22 @@ async def resolve_candidate_setup(
         (SKILL_ASSIGNMENT_WRITE_GATE, requested.skills),
         (ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE, requested.artifact_types),
         (KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE, requested.knowledge_bases),
+        (GUARDRAIL_ASSIGNMENT_WRITE_GATE, requested.guardrails),
     ):
         if change != type(change)():
-            await require_assignment_change(write_policy, agent_id, principal)
+            await _require_change(write_policy, agent_id, principal, saved_on)
     if prompt_block_ids:
-        await require_assignment_change(PROMPT_BLOCKS_WRITE_GATE, agent_id, principal)
+        await _require_change(PROMPT_BLOCKS_WRITE_GATE, agent_id, principal, saved_on)
         await _require_addable_prompt_blocks(db, agent_id, principal, prompt_block_ids, unsaved_block_names)
     for knowledge_base_id in [*requested.knowledge_bases.add, *requested.knowledge_bases.remove]:
         await get_authorized_kb_from_database(knowledge_base_id, principal, request=None, write=True)
     try:
         await _require_assignable(db, requested, principal)
-        changes = await _saved_then_rolled_back(db, agent_id, requested) if changes_resources else {}
+        changes = (
+            await saved_then_rolled_back(db, agent_id, requested, updated_by=principal.user_id)
+            if changes_resources
+            else {}
+        )
         removes_tools = AssignmentChange(removed=sorted(requested.tools.remove))
         if (
             not prompt_block_ids
@@ -119,6 +128,15 @@ async def resolve_candidate_setup(
     return RecordedSetup(requested=requested, proposed=proposed, fingerprint=fingerprint)
 
 
+async def _require_change(
+    write_policy: Any, agent_id: str, principal: AuthenticatedPrincipal, saved_on: SavedOn
+) -> None:
+    if saved_on == "source":
+        await require_assignment_change(write_policy, agent_id, principal)
+    else:
+        await write_policy.dependency(principal)
+
+
 def attempt_setup(attempt: Any, preview: SkillPreviewRun | None) -> ProposedSetup | None:
     """The setup one attempt runs its agent with: a skill preview's drafted skill, or its candidate's recorded one."""
     if preview is not None and attempt.candidate_position == 1:
@@ -139,22 +157,66 @@ async def require_unchanged_setup(request_overrides: JsonObject | None, owner_us
         current = await capture_configuration(setup.proposed.agent_id, owner_user_id)
     if current.fingerprint != setup.fingerprint:
         raise EvaluationConfigurationConflict(
-            "A tool, skill, artifact type, knowledge base or prompt block this candidate runs with changed after the "
-            "run was created; start a new comparison"
+            "A tool, skill, artifact type, knowledge base, guardrail or prompt block this candidate runs with changed "
+            "after the run was created; start a new comparison"
         )
 
 
-def require_saveable_candidate(request_overrides: JsonObject | None) -> None:
-    """Only the candidate's own run knows its setup: nothing that saves or rebuilds a candidate carries it over."""
+def require_saved_setup(request_overrides: JsonObject | None) -> None:
+    """Refuse to start Agent Lab from a candidate that changed its agent's rows; Lab starts from the saved agent."""
     setup = recorded_setup(request_overrides)
     if setup is not None and setup.proposed is not None:
         raise ApiError(
             409,
             ErrorCode.EVAL_CANDIDATE_SETUP_NOT_SAVEABLE,
-            "This candidate adds tools, changes the agent's skills, artifact types or knowledge bases, or adds a "
-            "saved prompt block. It can be compared, but not applied, adopted or improved in Agent Lab; make those "
-            "changes on the agent itself",
+            "Improve in Lab starts from the agent as saved, and this candidate changed its tools, skills, artifact "
+            "types, knowledge bases, guardrails or prompt blocks. Save or adopt the candidate first",
         )
+
+
+async def require_promotable_setup(
+    setup: RecordedSetup | None,
+    unsaved_block_names: Sequence[str],
+    *,
+    agent_id: str,
+    principal: AuthenticatedPrincipal,
+    location: str,
+    saved_on: SavedOn,
+) -> RecordedSetup | None:
+    """The recorded setup a save of the candidate stores, when it still resolves for ``principal`` to what ran.
+
+    The changes are resolved again, as ``principal``, with the checks of a save ``saved_on`` the source or a new
+    clone of it (see ``resolve_candidate_setup``); a setup they no longer
+    resolve to is refused with 409, as is one with skills that exist only in its run, which a save would publish in
+    place of the tenant's namesakes.
+    """
+    if setup is None or setup.proposed is None:
+        return None
+    if setup.requested.skills.unsaved:
+        raise ApiError(
+            409,
+            ErrorCode.EVAL_CANDIDATE_SETUP_NOT_SAVEABLE,
+            "This candidate runs skills that exist only in its run. Save them as skills and compare again before "
+            "saving the candidate",
+        )
+    current = await resolve_candidate_setup(
+        setup.requested,
+        setup.proposed.prompt_block_ids,
+        unsaved_block_names,
+        db=await get_database(),
+        agent_id=agent_id,
+        principal=principal,
+        location=location,
+        saved_on=saved_on,
+    )
+    if current is None or current.proposed != setup.proposed:
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT,
+            "A tool, skill, artifact type, knowledge base, guardrail or prompt block this candidate changes is "
+            "different now; compare again before saving it",
+        )
+    return setup
 
 
 async def added_tool_effects(
@@ -245,95 +307,3 @@ async def _require_assignable(db: Any, requested: ResourceChanges, principal: Au
         manageable = (await authorize(requested.knowledge_bases.add, None)).manageable_ids
         if denied := sorted(set(requested.knowledge_bases.add) - manageable):
             raise ValueError(f"Knowledge bases not found or not assignable: {denied}")
-
-
-async def _saved_then_rolled_back(db: Any, agent_id: str, requested: ResourceChanges) -> dict[str, AssignmentChange]:
-    """Each assignment table's difference between the saved agent and the agent with the changes saved."""
-    async with session_scope(db, None) as session:
-        save = await session.begin_nested()
-        try:
-            before = {table: await _live_rows(session, table, agent_id) for table in ASSIGNMENT_COLUMNS}
-            await _save_changes(db, session, agent_id, requested, before)
-            after = {table: await _live_rows(session, table, agent_id) for table in ASSIGNMENT_COLUMNS}
-        finally:
-            await save.rollback()
-    unsaved_ids = {unsaved_skill_id(agent_id, skill) for skill in requested.skills.unsaved}
-    changes = {}
-    for table, saved in before.items():
-        change = AssignmentChange(
-            rows=[row for key, row in after[table].items() if row != saved.get(key) and key not in unsaved_ids],
-            removed=sorted(saved.keys() - after[table].keys()),
-        )
-        if change.rows or change.removed:
-            changes[table] = change
-    return changes
-
-
-async def _live_rows(session: AsyncSession, table: str, agent_id: str) -> dict[str, JsonObject]:
-    """The agent's live assignments of live resources, by resource id."""
-    column = ASSIGNMENT_COLUMNS[table]
-    live_skill = "AND EXISTS (SELECT 1 FROM skills s WHERE s.id = a.skill_id AND s.archived_at IS NULL)"
-    rows = await session.execute(
-        sa.text(
-            f"SELECT a.{column}::text, to_jsonb(a) - ARRAY['agent_id', 'created_at', 'updated_at'] FROM {table} a "  # noqa: S608  # QRY-5[fixed-identifier]: table and column come from ASSIGNMENT_COLUMNS
-            f"WHERE a.agent_id = :agent_id AND a.archived_at IS NULL {live_skill if table == 'agent_skills' else ''} "
-            f"ORDER BY a.{column}"
-        ),
-        {"agent_id": agent_id},
-    )
-    return dict(rows.tuples().all())
-
-
-async def _save_changes(
-    db: Any,
-    session: AsyncSession,
-    agent_id: str,
-    requested: ResourceChanges,
-    before: dict[str, dict[str, JsonObject]],
-) -> None:
-    """Remove then add through the services an admin's save uses, tools last so required ones are already known."""
-
-    async def attach(resource_type: Any, resource_ids: list[str]) -> None:
-        for resource_id in resource_ids:
-            await attach_agent_resource_with_required_tools(
-                db, agent_id, resource_type=resource_type, resource_id=resource_id, session=session
-            )
-
-    async def detach(label: str, table: str, change: ResourceChange, unassign: Callable[..., Awaitable[Any]]) -> None:
-        if missing := sorted(set(change.remove) - before[table].keys()):
-            raise ValueError(f"Cannot remove {label} the agent does not have: {missing}")
-        for resource_id in change.remove:
-            await unassign(agent_id, resource_id, session=session)
-
-    for label, table, change in (
-        ("skills", "agent_skills", requested.skills),
-        ("artifact types", "agent_artifacts", requested.artifact_types),
-        ("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases),
-        ("tools", "agent_tools", requested.tools),
-    ):
-        if assigned := sorted(before[table].keys() & set(change.add)):
-            raise ValueError(f"Cannot add {label} the agent already has: {assigned}")
-    await detach("skills", "agent_skills", requested.skills, db.unassign_skill)
-    for skill in requested.skills.unsaved:
-        await _save_skill(session, agent_id, skill)
-    await attach("skill", [*requested.skills.add, *(unsaved_skill_id(agent_id, s) for s in requested.skills.unsaved)])
-    await detach("artifact types", "agent_artifacts", requested.artifact_types, db.unassign_artifact)
-    await attach("artifact", requested.artifact_types.add)
-    await detach("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases, db.unassign_knowledge_base)
-    await attach("knowledge_base", requested.knowledge_bases.add)
-    for tool_id in requested.tools.add:
-        await db.assign_tool_to_agent(agent_id, tool_id, session=session)
-    await detach("tools", "agent_tools", requested.tools, db.unassign_tool_from_agent)
-
-
-async def _save_skill(session: AsyncSession, agent_id: str, skill: SkillDraftContent) -> None:
-    """Store an unsaved skill in place of its namesake, so whatever requires that name gets this one."""
-    namesake = SkillModel.name == skill.name, SkillModel.live()
-    if await session.scalar(sa.select(SkillModel.is_system_skill).where(*namesake)):
-        raise ValueError(f"An unsaved skill cannot replace the code-managed skill '{skill.name}'")
-    await session.execute(sa.update(SkillModel).where(*namesake).values(archived_at=sa.func.now()))
-    await session.execute(
-        sa.insert(SkillModel).values(
-            id=uuid.UUID(unsaved_skill_id(agent_id, skill)), **skill.model_dump(mode="json", exclude={"files"})
-        )
-    )

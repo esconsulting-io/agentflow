@@ -6,6 +6,7 @@ from typing import Any
 
 from app.api_errors import ApiError
 from app.candidate_config import resolve_candidate_overrides
+from app.candidate_setup import require_promotable_setup
 from app.endpoints.agent_lab_models import (
     AgentLabPromotedAgent,
 )
@@ -32,7 +33,7 @@ from framework.models.agent_lab_source_change import (
     RetainedSourceSettings,
 )
 from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup, ResourceChanges
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import (
     AgentLabPromotionEvidence,
@@ -201,10 +202,12 @@ async def _fork_agent(
     promotion_evidence: AgentLabPromotionEvidence | None,
     source_config_fingerprint: str,
     recorded_definition: JsonObject | None,
+    setup_changes: ResourceChanges | None,
 ) -> AgentLabPromotedAgent:
     """Create the promoted agent as a clone of the unchanged source, with the source's knowledge bases.
 
-    ``promotion_evidence`` is retained only after every precondition passes, and recorded as the agent's origin.
+    ``setup_changes`` are then saved on the clone in its creation transaction. ``promotion_evidence`` is retained
+    only after every precondition passes, and recorded as the agent's origin.
     """
     kb_ids = (
         list(source_agent.knowledge_bases)
@@ -258,6 +261,7 @@ async def _fork_agent(
             clone_source_config_fingerprint=source_config_fingerprint,
             clone_source_user_id=tested_user_id,
             clone_source_definition=recorded_definition,
+            clone_resource_changes=setup_changes,
             record_initial_configuration=True,
         )
     except AgentCatalogAccessDenied as exc:
@@ -295,12 +299,15 @@ async def create_improved_agent(
     recorded_definition: JsonObject | None = None,
     source_apply: AgentLabSourceApplyIntent | None = None,
     promotion_evidence: AgentLabPromotionEvidence | None = None,
+    setup: RecordedSetup | None = None,
 ) -> AgentLabPromotedAgent:
     """Materialize a reviewed configuration through the canonical agent creation path.
 
     ``tested_user_id`` is the user whose view of the source was tested: its prompt composition is read, and the
     source's unchanged ``source_config_fingerprint`` (or ``recorded_definition``) is checked, under that user. A fork
     retains ``promotion_evidence`` immediately before the agent is created and records it as the agent's origin.
+    ``setup`` is what the candidate ran adding to and removing from the source; it must still resolve to the same
+    rows for ``current_user``, and is saved with the rest of the configuration in one transaction.
     """
     db = await get_database()
     source_agent = await db.get_agent(source_agent_id)
@@ -311,6 +318,15 @@ async def create_improved_agent(
             await require_configuration_fingerprint(source_agent_id, tested_user_id, source_config_fingerprint)
         except EvaluationConfigurationConflict as exc:
             raise ApiError(409, ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT, str(exc)) from exc
+    setup = await require_promotable_setup(
+        setup,
+        [block.name for block in (effective_config.prompt_blocks if effective_config is not None else None) or []],
+        agent_id=source_agent_id,
+        principal=current_user,
+        location="the candidate's setup",
+        saved_on="clone" if source_apply is None else "source",
+    )
+    setup_changes = None if setup is None else setup.requested
     if effective_config is not None:
         effective_config = await resolve_candidate_overrides(
             effective_config,
@@ -339,6 +355,25 @@ async def create_improved_agent(
         effective_config=effective_config,
         role=prompt_role,
     )
+    added_block_ids = (
+        [] if setup is None else present(setup.proposed, "a promotable setup proposes rows").prompt_block_ids
+    )
+    if added_block_ids:
+        if block_ids is None:
+            raise ApiError(
+                422,
+                ErrorCode.AGENT_LAB_SOURCE_PROMPT_CONFIG_UNAVAILABLE,
+                "The source agent prompt configuration is unavailable",
+            )
+        block_ids = [*block_ids, *added_block_ids]
+    if setup is not None:
+        creation_metadata = {
+            **creation_metadata,
+            "candidate_setup": {
+                "fingerprint": setup.fingerprint,
+                "changes": setup.requested.model_dump(mode="json", exclude_defaults=True),
+            },
+        }
     skill_ids = (
         list(effective_config.skills) if effective_config is not None and effective_config.skills is not None else None
     )
@@ -382,6 +417,7 @@ async def create_improved_agent(
                 selected_tools=effective_config.selected_tools if effective_config is not None else None,
                 skills=effective_config.skills if effective_config is not None else None,
                 artifacts=effective_config.artifacts if effective_config is not None else None,
+                setup_changes=setup_changes,
                 principal=current_user,
                 tested_user_id=tested_user_id,
                 role=prompt_role,
@@ -412,6 +448,7 @@ async def create_improved_agent(
         promotion_evidence=promotion_evidence,
         source_config_fingerprint=source_config_fingerprint,
         recorded_definition=recorded_definition,
+        setup_changes=setup_changes,
     )
 
 

@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
-from typing import Iterator, TypeVar
+from typing import Any, Awaitable, Iterator, TypeVar
 
 from fastapi import BackgroundTasks
 from fastapi.responses import JSONResponse
@@ -10,8 +10,9 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app import agent_lab_sessions
-from app.agent_start_service import start_agent_chat
+from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError
+from app.candidate_setup import require_unchanged_setup
 from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
 from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
 from app.sub_agent_start_service import start_sub_agent
@@ -32,11 +33,15 @@ from framework.batch.job_store import (
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_full_context
 from framework.database.connection import get_database, tenant_context
+from framework.database.proposed_assignments import proposed_setup_scope
+from framework.evals.context import EvalChatContext
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.models.candidate_config_overrides import SETUP_KEY
+from framework.models.proposed_setup import ProposedSetup
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
@@ -45,6 +50,7 @@ from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_s
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.utils.db_session import session_scope
+from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 from framework.workers.batch_capacity import job_capacity_context
 from framework.workers.batch_worker import _request_payload_from_job
@@ -243,21 +249,15 @@ async def process_agent_lab_lane_job(
                     raise ValueError("Lab response is not this job's dispatch target")
                 attachment_ids = agent_lab_sessions.stored_attachment_ids(part)
                 behavior = stored_tool_behavior(part.extra_metadata)
-                if (
-                    stored_dispatch_fingerprint(
-                        candidate, response, prompt=part.content, attachment_ids=attachment_ids, tool_behavior=behavior
-                    )
-                    != request_payload["dispatch_fingerprint"]
-                ):
-                    raise ValueError(
-                        "Lab configuration changed after dispatch was accepted. Use Retry to run the new configuration."
-                    )
-                current_source = await agent_lab_sessions.dispatched_source_fingerprints(parent, [candidate.agent_id])
-                if current_source[candidate.agent_id] != response.source_config_fingerprint:
-                    raise ValueError(
-                        "The candidate agent changed after dispatch was accepted. Use Retry to run its current "
-                        "configuration."
-                    )
+                setup = await _require_dispatched_configuration(
+                    parent,
+                    candidate,
+                    response,
+                    prompt=part.content,
+                    attachment_ids=attachment_ids,
+                    tool_behavior=behavior,
+                    dispatch_fingerprint=request_payload["dispatch_fingerprint"],
+                )
                 runs = await ConversationService.list_runs(
                     candidate.conversation_id, message_id=response.message_id, limit=1
                 )
@@ -279,21 +279,12 @@ async def process_agent_lab_lane_job(
                     attachment_ids=attachment_ids,
                     stream=False,
                 )
-                with job_claim_scope(ownership), agent_lab_tool_behavior_scope(behavior):
-                    if candidate.kind == "agent":
-                        work = start_agent_chat(
-                            request, id=candidate.agent_id, current_user=principal, credentials=credentials
-                        )
-                    else:
-                        if candidate.parent_agent_id is None:
-                            raise ValueError("Lab sub-agent is missing its parent")
-                        work = start_sub_agent(
-                            SubAgentCallRequest.model_validate(request.model_dump(exclude_none=True)),
-                            id=candidate.parent_agent_id,
-                            subagent_id=candidate.agent_id,
-                            current_user=principal,
-                            credentials=credentials,
-                        )
+                with (
+                    job_claim_scope(ownership),
+                    agent_lab_tool_behavior_scope(behavior),
+                    proposed_setup_scope(setup),
+                ):
+                    work = _lane_work(candidate, request, principal, credentials, setup)
                     await run_with_processing_lease(work, ownership)
                 await mark_completed(ownership)
         except ApiError as exc:
@@ -311,3 +302,71 @@ async def process_agent_lab_lane_job(
                 exc_info=True,
             )
             await mark_failed(ownership, redact_text(str(exc), max_chars=512))
+
+
+async def _require_dispatched_configuration(
+    parent: Any,
+    candidate: Any,
+    response: Any,
+    *,
+    prompt: str,
+    attachment_ids: list[str],
+    tool_behavior: Any,
+    dispatch_fingerprint: str,
+) -> ProposedSetup | None:
+    """Refuse a lane whose recorded request, agent or setup changed since dispatch; return the setup it runs with.
+
+    The setup was fingerprinted as the session owner sees the agent.
+    """
+    if (
+        stored_dispatch_fingerprint(
+            candidate, response, prompt=prompt, attachment_ids=attachment_ids, tool_behavior=tool_behavior
+        )
+        != dispatch_fingerprint
+    ):
+        raise ValueError(
+            "Lab configuration changed after dispatch was accepted. Use Retry to run the new configuration."
+        )
+    current_source = await agent_lab_sessions.dispatched_source_fingerprints(parent, [candidate.agent_id])
+    if current_source[candidate.agent_id] != response.source_config_fingerprint:
+        raise ValueError(
+            "The candidate agent changed after dispatch was accepted. Use Retry to run its current configuration."
+        )
+    if response.setup is None:
+        return None
+    await require_unchanged_setup(
+        {SETUP_KEY: response.setup.model_dump(mode="json")},
+        present(parent.owner_user_id, "an Agent Lab session belongs to its creator"),
+    )
+    return response.setup.proposed
+
+
+def _lane_work(
+    candidate: Any,
+    request: Any,
+    principal: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+    setup: ProposedSetup | None,
+) -> Awaitable[Any]:
+    """The lane's turn: its agent's chat, or its sub-agent called directly through its parent, under ``setup``.
+
+    The chat binds ``setup`` itself; a sub-agent turn runs inside the caller's ``proposed_setup_scope``.
+    """
+    if candidate.kind == "agent":
+        return execute_agent_chat(
+            evaluation=EvalChatContext(proposed_setup=setup),
+            request=request,
+            id=candidate.agent_id,
+            current_user=principal,
+            credentials=credentials,
+            allow_root_agent_switch=True,
+        )
+    if candidate.parent_agent_id is None:
+        raise ValueError("Lab sub-agent is missing its parent")
+    return start_sub_agent(
+        SubAgentCallRequest.model_validate(request.model_dump(exclude_none=True)),
+        id=candidate.parent_agent_id,
+        subagent_id=candidate.agent_id,
+        current_user=principal,
+        credentials=credentials,
+    )

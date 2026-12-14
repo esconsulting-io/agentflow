@@ -8,7 +8,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     SerializerFunctionWrapHandler,
+    StrictInt,
     StrictStr,
     field_validator,
     model_serializer,
@@ -92,13 +94,32 @@ class _CandidateResourceOverrides(BaseModel):
 
 
 class CandidateConfigOverrides(_CandidateResourceOverrides):
-    """An Agent Lab draft's configuration: runtime settings, including model and reasoning, plus selections."""
+    """An Agent Lab draft's configuration: runtime settings, including model and reasoning, plus selections.
+
+    ``resource_changes`` adds tools, skills, artifact types, knowledge bases and guardrails the agent does not have,
+    removes ones it has, or reconfigures its guardrails; the draft's lane runs the agent as if they were saved.
+    """
 
     runtime_overrides: CandidateRuntimeOverrides = Field(default_factory=CandidateRuntimeOverrides)
+    resource_changes: ResourceChanges | None = Field(
+        default=None,
+        description="What the draft adds to and removes from its agent. Not combined with selected_tools, skills or "
+        "artifacts when the draft is approved.",
+    )
 
     def runtime_values(self) -> dict[str, Any]:
         """The runtime settings the draft states, as JSON; ``reasoning`` without its unset fields."""
         return self.runtime_overrides.model_dump(mode="json")
+
+    def change_values(self) -> dict[str, Any]:
+        """Each configured value a proposal change may name: runtime settings, selections and resource changes."""
+        values = {
+            **self.runtime_values(),
+            **{path: value for path, value in self.resource_values().items() if value is not None},
+        }
+        if self.resource_changes is not None:
+            values["resource_changes"] = self.resource_changes.model_dump(mode="json")
+        return values
 
 
 class AgentLabEvaluatedOverrides(_CandidateResourceOverrides):
@@ -150,8 +171,54 @@ class PromptBlockChange(ResourceChange):
     )
 
 
+class ProposedGuardrailSettings(BaseModel):
+    """A guardrail instance's settings, all required, as the agent guardrail route takes them.
+
+    Their values are checked, and a changed model or policy probed, when the change is resolved, as that route does.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    policy: StrictStr | None
+    replacement_message: StrictStr
+    model: StrictStr | None
+    config: dict[str, JsonValue]
+    cadence: StrictStr
+    check_every_n_messages: StrictInt
+    on_violation: StrictStr
+
+
+class ProposedGuardrail(BaseModel):
+    """One guardrail a candidate assigns: the catalog's settings for one the agent lacks, or ``settings``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr = Field(min_length=1, max_length=64, pattern=r"^\S+$", description="The guardrail's slug.")
+    settings: ProposedGuardrailSettings | None = Field(
+        default=None,
+        description="The instance's settings. Omitted, an assigned guardrail keeps its settings and a new one takes "
+        "the catalog's.",
+    )
+
+
+class ProposedGuardrailChange(BaseModel):
+    """Guardrails a candidate assigns or reconfigures, and guardrails it removes from its agent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assign: list[ProposedGuardrail] = Field(default_factory=list, max_length=50)
+    remove: list[StrictStr] = Field(default_factory=list, max_length=50, description="Slugs of guardrails it has.")
+
+    @model_validator(mode="after")
+    def require_distinct_ids(self) -> Self:
+        ids = [*(guardrail.id for guardrail in self.assign), *self.remove]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Each guardrail may appear once, in either assign or remove")
+        return self
+
+
 class ResourceChanges(BaseModel):
-    """A candidate's changes to the resources assigned to its agent."""
+    """A candidate's changes to the resources and guardrails assigned to its agent."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -159,6 +226,7 @@ class ResourceChanges(BaseModel):
     skills: SkillChange = Field(default_factory=SkillChange)
     artifact_types: ResourceChange = Field(default_factory=ResourceChange)
     knowledge_bases: ResourceChange = Field(default_factory=ResourceChange)
+    guardrails: ProposedGuardrailChange = Field(default_factory=ProposedGuardrailChange)
 
 
 class EvaluationCandidateOverrides(ResourceChanges):
@@ -238,3 +306,6 @@ def candidate_overrides_from_request(request_overrides: dict[str, Any] | None) -
             "runtime_overrides": runtime,
         }
     )
+
+
+CandidateConfigOverrides.model_rebuild()

@@ -240,8 +240,6 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
             content_sha256=skill_definition_sha256(definition),
             definition=definition,
         )
-        with pytest.raises(ValueError, match="evaluation run"):
-            EvalChatContext(proposed_setup=preview.proposed_setup())
         response = await agent_start_service.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Use the available preview skill.",

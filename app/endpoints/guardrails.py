@@ -64,6 +64,9 @@ _GUARDRAIL_ADMIN_MESSAGE = "Tenant admin permission required for guardrail chang
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 GuardrailAdmin = Annotated[AuthenticatedPrincipal, authorize(TENANT_ADMIN, detail=_GUARDRAIL_ADMIN_MESSAGE)]
+GUARDRAIL_ASSIGNMENT_WRITE_GATE = authorize(
+    AGENT_AUTHOR, detail="A signed-in user is required to change an agent's guardrails."
+)
 
 
 def _guardrail_not_found(guardrail_id: str) -> ApiError:
@@ -521,9 +524,7 @@ router.include_router(
             id_type=GuardrailId,
             response_model=AgentGuardrail,
             authorize_read=allow_assignment_read,
-            write_policy=authorize(
-                AGENT_AUTHOR, detail="A signed-in user is required to change an agent's guardrails."
-            ),
+            write_policy=GUARDRAIL_ASSIGNMENT_WRITE_GATE,
             list_assigned=_list_agent_guardrails,
             assign=_assign_guardrail,
             unassign=_unassign_guardrail,

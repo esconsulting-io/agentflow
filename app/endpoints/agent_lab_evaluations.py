@@ -12,7 +12,7 @@ from app import agent_lab_promotion as promotion, agent_lab_sessions
 from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
 from app.candidate_config import candidate_execution, load_candidate_resolution_context, resolve_candidate_overrides
-from app.candidate_setup import require_saveable_candidate
+from app.candidate_setup import require_saved_setup
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
@@ -29,7 +29,11 @@ from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, request_settings
+from framework.models.candidate_config_overrides import (
+    SETUP_KEY,
+    CandidateConfigOverrides,
+    request_settings,
+)
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
@@ -160,11 +164,14 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     model = merged.get("model")
     if isinstance(model, str):
         evals.require_recorded_model_in_catalog(model)
-    return candidate_execution(
+    model_id, reasoning, overrides = candidate_execution(
         AgentRuntimeOverrides.model_validate(merged),
         effective,
         inherited_request_overrides=source.request_overrides,
     )
+    if response.setup is not None:
+        overrides[SETUP_KEY] = response.setup.model_dump(mode="json")
+    return model_id, reasoning, overrides
 
 
 @router.post("/evals/runs/{run_id}/attempts/{attempt_id}/lab", response_model=lab.AgentLabSession, status_code=201)
@@ -195,7 +202,7 @@ async def improve_evaluation_in_lab(
         raise ApiError(
             409, ErrorCode.AGENT_LAB_RESPONSE_NOT_COMPLETED, "Improve in Lab requires a completed candidate response"
         )
-    require_saveable_candidate(attempt.request_overrides)
+    require_saved_setup(attempt.request_overrides)
     try:
         EvaluationQuestionInput(
             turns=question.turns,

@@ -1354,7 +1354,7 @@ export type AgentLabCandidateMutationRequest = {
 /**
  * AgentLabChangePath
  */
-export type AgentLabChangePath = 'model' | 'reasoning' | 'temperature' | 'top_p' | 'frequency_penalty' | 'presence_penalty' | 'max_tokens' | 'response_format' | 'selected_tools' | 'skills' | 'artifacts' | 'prompt_blocks' | 'prompt_block_removals';
+export type AgentLabChangePath = 'model' | 'reasoning' | 'temperature' | 'top_p' | 'frequency_penalty' | 'presence_penalty' | 'max_tokens' | 'response_format' | 'selected_tools' | 'skills' | 'artifacts' | 'prompt_blocks' | 'prompt_block_removals' | 'resource_changes';
 
 /**
  * AgentLabComparisonList
@@ -1729,6 +1729,10 @@ export type AgentLabMessageResponse = {
      */
     recommended_reason?: string | null;
     runtime_overrides?: RecordedAgentRuntimeOverrides | null;
+    /**
+     * The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones.
+     */
+    setup?: RecordedSetup | null;
     /**
      * Source Config Fingerprint
      *
@@ -2508,6 +2512,10 @@ export type AgentLabStoredMessageResponse = {
      */
     recommended_reason?: string | null;
     runtime_overrides?: RecordedAgentRuntimeOverrides | null;
+    /**
+     * The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones.
+     */
+    setup?: RecordedSetup | null;
     /**
      * Source Config Fingerprint
      *
@@ -4927,6 +4935,24 @@ export type AssignedPromptBlock = {
 };
 
 /**
+ * AssignmentChange
+ *
+ * One assignment table's difference from the saved agent: complete new or changed rows, and removed ids.
+ */
+export type AssignmentChange = {
+    /**
+     * Removed
+     */
+    removed?: Array<string>;
+    /**
+     * Rows
+     */
+    rows?: Array<{
+        [key: string]: unknown;
+    }>;
+};
+
+/**
  * AssignmentRequest
  */
 export type AssignmentRequest = {
@@ -7240,6 +7266,9 @@ export type CancelledFrame = {
  * CandidateConfigOverrides
  *
  * An Agent Lab draft's configuration: runtime settings, including model and reasoning, plus selections.
+ *
+ * ``resource_changes`` adds tools, skills, artifact types, knowledge bases and guardrails the agent does not have,
+ * removes ones it has, or reconfigures its guardrails; the draft's lane runs the agent as if they were saved.
  */
 export type CandidateConfigOverrides = {
     /**
@@ -7254,6 +7283,10 @@ export type CandidateConfigOverrides = {
      * Prompt Blocks
      */
     prompt_blocks?: Array<InlinePromptBlock> | null;
+    /**
+     * What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved.
+     */
+    resource_changes?: ResourceChanges | null;
     runtime_overrides?: CandidateRuntimeOverrides;
     /**
      * Selected Tools
@@ -11840,6 +11873,7 @@ export type EvaluationCandidateCreateRequest = {
  */
 export type EvaluationCandidateOverrides = {
     artifact_types?: ResourceChange;
+    guardrails?: ProposedGuardrailChange;
     knowledge_bases?: ResourceChange;
     prompt_blocks?: PromptBlockChange;
     runtime_overrides?: EvaluationRuntimeOverrides;
@@ -22462,6 +22496,108 @@ export type PromptVersionSummary = {
 };
 
 /**
+ * ProposedGuardrail
+ *
+ * One guardrail a candidate assigns: the catalog's settings for one the agent lacks, or ``settings``.
+ */
+export type ProposedGuardrail = {
+    /**
+     * Id
+     *
+     * The guardrail's slug.
+     */
+    id: string;
+    /**
+     * The instance's settings. Omitted, an assigned guardrail keeps its settings and a new one takes the catalog's.
+     */
+    settings?: ProposedGuardrailSettings | null;
+};
+
+/**
+ * ProposedGuardrailChange
+ *
+ * Guardrails a candidate assigns or reconfigures, and guardrails it removes from its agent.
+ */
+export type ProposedGuardrailChange = {
+    /**
+     * Assign
+     */
+    assign?: Array<ProposedGuardrail>;
+    /**
+     * Remove
+     *
+     * Slugs of guardrails it has.
+     */
+    remove?: Array<string>;
+};
+
+/**
+ * ProposedGuardrailSettings
+ *
+ * A guardrail instance's settings, all required, as the agent guardrail route takes them.
+ *
+ * Their values are checked, and a changed model or policy probed, when the change is resolved, as that route does.
+ */
+export type ProposedGuardrailSettings = {
+    /**
+     * Cadence
+     */
+    cadence: string;
+    /**
+     * Check Every N Messages
+     */
+    check_every_n_messages: number;
+    /**
+     * Config
+     */
+    config: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Model
+     */
+    model: string | null;
+    /**
+     * On Violation
+     */
+    on_violation: string;
+    /**
+     * Policy
+     */
+    policy: string | null;
+    /**
+     * Replacement Message
+     */
+    replacement_message: string;
+};
+
+/**
+ * ProposedSetup
+ *
+ * The evaluated agent's proposed assignments, unsaved skills and added prompt blocks.
+ */
+export type ProposedSetup = {
+    /**
+     * Agent Id
+     */
+    agent_id: string;
+    /**
+     * Changes
+     */
+    changes?: {
+        [key: string]: AssignmentChange;
+    };
+    /**
+     * Prompt Block Ids
+     */
+    prompt_block_ids?: Array<string>;
+    /**
+     * Unsaved Skills
+     */
+    unsaved_skills?: Array<SkillDraftContent>;
+};
+
+/**
  * ProspectiveSystemPromptPreviewRequest
  *
  * Full prompt preview for a not-yet-persisted agent definition.
@@ -22855,6 +22991,21 @@ export type RecordedConversationCreationScope = {
 };
 
 /**
+ * RecordedSetup
+ *
+ * A candidate's requested resource changes and, unless they only remove tools, the exact setup they resolved to
+ * and its definitions' identity. Removing tools runs, and saves, as the Agent Lab tool selection it also records.
+ */
+export type RecordedSetup = {
+    /**
+     * Fingerprint
+     */
+    fingerprint: string | null;
+    proposed: ProposedSetup | null;
+    requested: ResourceChanges;
+};
+
+/**
  * RecordedToolCall
  *
  * One tool call of an observed turn: its exact model-sent arguments and the result the tool returned.
@@ -23226,6 +23377,19 @@ export type ResourceChange = {
 };
 
 /**
+ * ResourceChanges
+ *
+ * A candidate's changes to the resources and guardrails assigned to its agent.
+ */
+export type ResourceChanges = {
+    artifact_types?: ResourceChange;
+    guardrails?: ProposedGuardrailChange;
+    knowledge_bases?: ResourceChange;
+    skills?: SkillChange;
+    tools?: ResourceChange;
+};
+
+/**
  * ResourceDraftReceipt
  */
 export type ResourceDraftReceipt = {
@@ -23305,6 +23469,52 @@ export type RestoreToolVersionRequest = {
      * Expected Revision
      */
     expected_revision: number;
+};
+
+/**
+ * RetainedGuardrailInstance
+ *
+ * An active guardrail instance's identity and the settings an agent's guardrail route edits.
+ */
+export type RetainedGuardrailInstance = {
+    /**
+     * Cadence
+     */
+    cadence: string;
+    /**
+     * Check Every N Messages
+     */
+    check_every_n_messages: number;
+    /**
+     * Config
+     */
+    config: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Guardrail Id
+     */
+    guardrail_id: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Model
+     */
+    model: string | null;
+    /**
+     * On Violation
+     */
+    on_violation: string;
+    /**
+     * Policy
+     */
+    policy: string | null;
+    /**
+     * Replacement Message
+     */
+    replacement_message: string;
 };
 
 /**
@@ -23565,6 +23775,10 @@ export type ReviewedSourceConfiguration = {
      * Execution Role
      */
     execution_role: 'agent' | 'sub_agent';
+    /**
+     * Guardrails
+     */
+    guardrails?: Array<RetainedGuardrailInstance> | null;
     /**
      * Knowledge Base Ids
      */

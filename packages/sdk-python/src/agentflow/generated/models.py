@@ -361,6 +361,7 @@ class AgentLabChangePath(StrEnum):
     artifacts = 'artifacts'
     prompt_blocks = 'prompt_blocks'
     prompt_block_removals = 'prompt_block_removals'
+    resource_changes = 'resource_changes'
 
 
 class Outcome(StrEnum):
@@ -1142,6 +1143,14 @@ class AssignedPromptBlock(BaseModel):
     )
     block_id: str = Field(..., title='Block Id')
     label: str = Field(..., title='Label')
+
+
+class AssignmentChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    removed: list[str] | None = Field(None, title='Removed')
+    rows: list[dict[str, Any]] | None = Field(None, title='Rows')
 
 
 class ConversationId(RootModel[constr(min_length=1, max_length=255)]):
@@ -7117,6 +7126,19 @@ class PromptVersionSummary(BaseModel):
     superseded_by_user_id: str | None = Field(..., title='Superseded By User Id')
 
 
+class ProposedGuardrailSettings(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cadence: str = Field(..., title='Cadence')
+    check_every_n_messages: int = Field(..., title='Check Every N Messages')
+    config: dict[str, JsonValue | None] = Field(..., title='Config')
+    model: str | None = Field(..., title='Model')
+    on_violation: str = Field(..., title='On Violation')
+    policy: str | None = Field(..., title='Policy')
+    replacement_message: str = Field(..., title='Replacement Message')
+
+
 class TokenCountMode(StrEnum):
     local = 'local'
     provider = 'provider'
@@ -7528,6 +7550,21 @@ class RestoreToolVersionRequest(BaseModel):
     )
 
 
+class RetainedGuardrailInstance(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    cadence: str = Field(..., title='Cadence')
+    check_every_n_messages: int = Field(..., title='Check Every N Messages')
+    config: dict[str, JsonValue | None] = Field(..., title='Config')
+    guardrail_id: str = Field(..., title='Guardrail Id')
+    id: str = Field(..., title='Id')
+    model: str | None = Field(..., title='Model')
+    on_violation: str = Field(..., title='On Violation')
+    policy: str | None = Field(..., title='Policy')
+    replacement_message: str = Field(..., title='Replacement Message')
+
+
 class ReasonCode(StrEnum):
     CANONICAL_OWNER_UNAVAILABLE = 'CANONICAL_OWNER_UNAVAILABLE'
     ROOT_SOURCE_UNAVAILABLE = 'ROOT_SOURCE_UNAVAILABLE'
@@ -7651,6 +7688,7 @@ class ReviewedSourceConfiguration(BaseModel):
     artifact_ids: list[str] = Field(..., title='Artifact Ids')
     block_ids: list[str] = Field(..., title='Block Ids')
     execution_role: ExecutionRole = Field(..., title='Execution Role')
+    guardrails: list[RetainedGuardrailInstance] | None = Field(None, title='Guardrails')
     knowledge_base_ids: list[str] = Field(..., title='Knowledge Base Ids')
     owned_prompt_blocks: list[RetainedSourcePromptBlock] = Field(
         ..., title='Owned Prompt Blocks'
@@ -21536,6 +21574,39 @@ class PromptDefinitionDocument(BaseModel):
     sha256: constr(pattern=r'^[a-f0-9]{64}$') = Field(..., title='Sha256')
 
 
+class ProposedGuardrail(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: constr(pattern=r'^\S+$', min_length=1, max_length=64) = Field(
+        ..., description="The guardrail's slug.", title='Id'
+    )
+    settings: ProposedGuardrailSettings | None = Field(
+        None,
+        description="The instance's settings. Omitted, an assigned guardrail keeps its settings and a new one takes the catalog's.",
+    )
+
+
+class ProposedGuardrailChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    assign: list[ProposedGuardrail] | None = Field(None, max_length=50, title='Assign')
+    remove: list[str] | None = Field(
+        None, description='Slugs of guardrails it has.', max_length=50, title='Remove'
+    )
+
+
+class ProposedSetup(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    agent_id: constr(min_length=1, max_length=255) = Field(..., title='Agent Id')
+    changes: dict[str, AssignmentChange] | None = Field(None, title='Changes')
+    prompt_block_ids: list[str] | None = Field(None, title='Prompt Block Ids')
+    unsaved_skills: list[SkillDraftContent] | None = Field(None, title='Unsaved Skills')
+
+
 class ProviderBatchRecoveryListResponse(BaseModel):
     limit: int = Field(..., title='Limit')
     next_cursor: str | None = Field(None, title='Next Cursor')
@@ -23059,6 +23130,17 @@ class PreparedDatasetQuestion(BaseModel):
     tool_behavior: ToolBehavior | None
 
 
+class ResourceChanges(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    artifact_types: ResourceChange | None = None
+    guardrails: ProposedGuardrailChange | None = None
+    knowledge_bases: ResourceChange | None = None
+    skills: SkillChange | None = None
+    tools: ResourceChange | None = None
+
+
 class ScopeOptionListResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -23561,6 +23643,10 @@ class CandidateConfigOverrides(BaseModel):
         None, title='Prompt Block Removals'
     )
     prompt_blocks: PromptBlocks | None = Field(None, title='Prompt Blocks')
+    resource_changes: ResourceChanges | None = Field(
+        None,
+        description='What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved.',
+    )
     runtime_overrides: CandidateRuntimeOverrides | None = None
     selected_tools: SelectedTools | None = Field(None, title='Selected Tools')
     skills: Skills | None = Field(None, title='Skills')
@@ -23571,6 +23657,7 @@ class EvaluationCandidateOverrides(BaseModel):
         extra='forbid',
     )
     artifact_types: ResourceChange | None = None
+    guardrails: ProposedGuardrailChange | None = None
     knowledge_bases: ResourceChange | None = None
     prompt_blocks: PromptBlockChange | None = None
     runtime_overrides: EvaluationRuntimeOverrides | None = None
@@ -23638,6 +23725,17 @@ class MentionDataObjectPreviewResponse(BaseModel):
     )
     context: str | None = Field(None, title='Context')
     options: list[MentionOption] = Field(..., title='Options')
+
+
+class RecordedSetup(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    fingerprint: constr(pattern=r'^[a-f0-9]{64}$') | None = Field(
+        ..., title='Fingerprint'
+    )
+    proposed: ProposedSetup | None
+    requested: ResourceChanges
 
 
 class ToolDetail(BaseModel):
@@ -23786,6 +23884,10 @@ class AgentLabMessageResponse(BaseModel):
         None, title='Recommended Reason'
     )
     runtime_overrides: RecordedAgentRuntimeOverrides | None = None
+    setup: RecordedSetup | None = Field(
+        None,
+        description="The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones.",
+    )
     source_config_fingerprint: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
         None,
         description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
@@ -23845,6 +23947,10 @@ class AgentLabStoredMessageResponse(BaseModel):
         None, title='Recommended Reason'
     )
     runtime_overrides: RecordedAgentRuntimeOverrides | None = None
+    setup: RecordedSetup | None = Field(
+        None,
+        description="The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones.",
+    )
     source_config_fingerprint: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
         None,
         description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",

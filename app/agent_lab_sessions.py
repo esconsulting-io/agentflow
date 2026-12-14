@@ -12,7 +12,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATES_KEY,
@@ -80,6 +80,11 @@ class AgentLabStoredMessageResponse(BaseModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+    )
+    setup: RecordedSetup | None = Field(
+        default=None,
+        description="The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or "
+        "removes from its agent, and the rows its run is given in place of the saved ones.",
     )
 
 

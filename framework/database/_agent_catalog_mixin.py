@@ -1366,11 +1366,14 @@ class _AgentCatalogMixin(AgentCatalogHost):
     async def list_active_agent_guardrails(
         self, agent_id: str, *, session: AsyncSession | None = None
     ) -> list[dict[str, Any]]:
-        """Active instances for runtime enforcement: the catalog's code-owned fields plus the instance settings."""
+        """Active instances for runtime enforcement: the catalog's code-owned fields plus the instance settings.
+
+        A run bound to a proposed setup of ``agent_id`` reads the setup's instances in place of the saved ones.
+        """
         try:
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
-                    text(
+                    assignment_text(
                         """
                         SELECT g.slug, g.stage, g.execution_mode, g.evaluator_type, g.available,
                                a.policy, a.model, a.config, a.replacement_message, a.cadence,

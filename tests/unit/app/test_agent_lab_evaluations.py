@@ -185,6 +185,7 @@ def response() -> SimpleNamespace:
     return SimpleNamespace(
         runtime_overrides=AgentRuntimeOverrides(reasoning=ReasoningConfig(mode="effort", effort="medium")),
         effective_config=CandidateConfigOverrides(selected_tools=[], skills=[], artifacts=[]),
+        setup=None,
     )
 
 

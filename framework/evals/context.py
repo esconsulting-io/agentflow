@@ -20,7 +20,10 @@ from framework.utils.json_types import JsonObject
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EvalChatContext:
-    """Trusted evaluation inputs supplied by experiment and internal dispatchers."""
+    """Trusted evaluation inputs supplied by experiment and internal dispatchers.
+
+    ``proposed_setup`` is the setup an evaluation attempt or an Agent Lab lane runs its agent with.
+    """
 
     experiment_id: str | None = None
     environment: str | None = None
@@ -40,8 +43,6 @@ class EvalChatContext:
             or self.private_draft_id != self.private_draft_id.strip()
         ):
             raise ValueError("Private draft evaluations require an exact draft and evaluation run")
-        if self.proposed_setup is not None and not self.experiment_id:
-            raise ValueError("A proposed setup requires an evaluation run")
         if self.private_draft_id is not None and not self.private_draft_conversation_id:
             raise ValueError("Private draft evaluations require their source conversation")
 

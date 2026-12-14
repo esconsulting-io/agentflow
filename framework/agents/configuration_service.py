@@ -43,6 +43,7 @@ from framework.models.agent_models import (
     TENANT_CONFIGURABLE_LLM_METADATA_KEY,
     AgentConfig,
 )
+from framework.models.candidate_config_overrides import ResourceChanges
 from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
@@ -59,6 +60,7 @@ from framework.services.agent_catalog_access import (
     require_agent_resource_visibility,
     require_configurable_agents,
 )
+from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
@@ -566,6 +568,7 @@ class AgentConfigurationService:
         clone_source_config_fingerprint: str | None = None,
         clone_source_definition: JsonObject | None = None,
         clone_source_user_id: str | None = None,
+        clone_resource_changes: ResourceChanges | None = None,
         record_initial_configuration: bool = False,
         audit_principal: AuthenticatedPrincipal | None = None,
         draft_creation: ResourceDraftCreation | None = None,
@@ -579,7 +582,7 @@ class AgentConfigurationService:
         A clone's source must be unchanged: with ``clone_source_definition`` (an evaluation run's saved definition) in
         everything a person can edit, otherwise its complete configuration must hash to
         ``clone_source_config_fingerprint``. Both are read as ``clone_source_user_id`` sees the source, the user whose
-        view was tested.
+        view was tested. ``clone_resource_changes`` are then saved on the clone, as ``user_id``, in its transaction.
         """
         _require_agent_audit_actor(audit_principal, user_id=user_id)
         tenant_name = require_prompt_cache_tenant_name()
@@ -589,6 +592,16 @@ class AgentConfigurationService:
             raise AgentConfigurationTargetMissing(f"Clone source agent '{clone_source_agent_id}' not found or inactive")
         if (clone_source_agent_id is None) != (clone_source_user_id is None):
             raise ValueError("A clone names both its source agent and the user whose view of it was tested")
+        if clone_resource_changes is not None and clone_source_agent_id is None:
+            raise ValueError("Resource changes are saved only on a clone")
+        try:
+            clone_guardrails = (
+                ()
+                if clone_resource_changes is None
+                else await prepare_guardrails(present(clone_source_agent_id, "checked above"), clone_resource_changes)
+            )
+        except ValueError as exc:
+            raise AgentConfigurationConflict(str(exc)) from exc
 
         if not name:
             raise AgentConfigurationConflict("Sub-agent name is required")
@@ -645,6 +658,7 @@ class AgentConfigurationService:
                         "agent_lab_origin",
                         "evaluation_origin",
                         "initial_configuration",
+                        "candidate_setup",
                         TENANT_CONFIGURABLE_LLM_METADATA_KEY,
                     }
                 }
@@ -854,6 +868,13 @@ class AgentConfigurationService:
                     clone_source_config_fingerprint,
                     clone_source_definition,
                 )
+                if clone_resource_changes is not None:
+                    try:
+                        await save_changes(
+                            db, session, agent_id, clone_resource_changes, clone_guardrails, updated_by=user_id
+                        )
+                    except ValueError as exc:
+                        raise AgentConfigurationConflict(str(exc)) from exc
             if expected_tool_ids is not None or tool_assignment_overrides:
                 if expected_tool_ids is not None and prompt_chips is not None:
                     target_names = {

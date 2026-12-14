@@ -1,19 +1,43 @@
-"""Explicit source settings, prompt and assignment commits with exact rollback; shared definitions stay current."""
+"""Explicit source settings, prompt and assignment commits with exact rollback; shared definitions stay current.
 
-from collections.abc import Mapping
+A candidate's resource changes are saved here too, through the services an admin's save uses: setup resolution saves
+them and rolls them back, so a run gets the rows the save would leave, and promotion saves the same changes on the
+source agent or on its fork in the caller's transaction.
+"""
+
+from collections.abc import Awaitable, Callable, Mapping
 import json
 from typing import Any, Literal, cast
+import uuid
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
+import sqlalchemy as sa
 from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import Agent, AgentDefinitionVersion, AgentLabSourceChange, PromptBlock
+from framework.database.migration_models import (
+    Agent,
+    AgentDefinitionVersion,
+    AgentLabSourceChange,
+    PromptBlock,
+    SkillModel,
+)
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
+from framework.database.proposed_assignments import ASSIGNMENT_COLUMNS
+from framework.guardrails.catalog import (
+    GuardrailInstanceSettings,
+    GuardrailNotFoundError,
+    GuardrailUnavailableError,
+    PreparedGuardrailAssignment,
+    prepare_agent_guardrail,
+    write_agent_guardrail,
+)
+from framework.guardrails.definition import GuardrailCadence, GuardrailViolationAction
+from framework.guardrails.validation import GuardrailInvalidError
 from framework.identity.authorization import (
     AGENT_CONFIGURATION_DENIED_MESSAGE,
     principal_can_change_owned_resource,
@@ -22,10 +46,12 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedAssignmentRows,
+    RetainedGuardrailInstance,
     RetainedSourceConfiguration,
     RetainedSourceSettings,
 )
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
+from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import (
     SOURCE_CHANGE_EVIDENCE,
@@ -33,10 +59,12 @@ from framework.models.evaluation_lab import (
     EvaluationRunApplyEvidence,
     source_change_validation,
 )
+from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     PrivateToolAssignmentError,
+    attach_agent_resource_with_required_tools,
     lock_catalog_resource_assignments,
 )
 from framework.services.catalog_audit_service import record_catalog_mutation
@@ -49,6 +77,7 @@ from framework.services.evaluation_config_integrity import (
 )
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
+from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
@@ -137,6 +166,12 @@ _SOURCE_STATE = text("""
                 'id',artifact_id::text,'assignment_source',assignment_source) ORDER BY artifact_id)
                 FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb)
         ),
+        'guardrails', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'id',g.slug,'guardrail_id',a.guardrail_id::text,'policy',a.policy,'model',a.model,'config',a.config,
+            'replacement_message',a.replacement_message,'cadence',a.cadence,
+            'check_every_n_messages',a.check_every_n_messages,'on_violation',a.on_violation) ORDER BY g.slug)
+            FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
+            WHERE a.agent_id=:id AND a.archived_at IS NULL), '[]'::jsonb),
         'personal_composition', EXISTS(SELECT FROM prompt_configs WHERE agent_id=:id AND user_id=:user)
     )
 """)
@@ -261,6 +296,8 @@ def _keeps_applied_state(
             return False
     elif _person_assignments(actual) != _person_assignments(after):
         return False
+    if after.guardrails is not None and actual.guardrails != after.guardrails:
+        return False
     if not agent.is_system_agent:
         return actual.settings == after.settings and actual.knowledge_base_ids == after.knowledge_base_ids
     before = RetainedSourceConfiguration.model_validate(row.before_configuration)
@@ -382,8 +419,9 @@ def _assignment_changes(
 
 
 async def _replace_assignments(db, session: AsyncSession, agent_id: str, changes: dict[str, list[str]]) -> None:
+    selections = {"kb_ids" if kind == "knowledge_base_ids" else kind: ids for kind, ids in changes.items()}
     try:
-        await db.replace_agent_assignments_in_session(session, agent_id, **changes)
+        await db.replace_agent_assignments_in_session(session, agent_id, **selections)
     except (InvalidToolAssignmentsError, PrivateToolAssignmentError) as exc:
         raise SourceChangeConflict(str(exc)) from exc
 
@@ -415,7 +453,7 @@ def _restored_assignment_ids(
     current: Mapping[str, list[str]], before: Mapping[str, list[str]], after: Mapping[str, list[str]]
 ) -> dict[str, list[str]]:
     """Each assignment kind the change altered, with its alteration undone and later deploy assignments kept."""
-    kinds = ("tool_ids", "skill_ids", "artifact_ids")
+    kinds = ("tool_ids", "skill_ids", "artifact_ids", "knowledge_base_ids")
     return {
         kind: sorted({*current[kind]} - ({*after[kind]} - {*before[kind]}) | ({*before[kind]} - {*after[kind]}))
         for kind in kinds
@@ -430,8 +468,10 @@ async def _restore_assignments(
     actual: RetainedSourceConfiguration,
     before: RetainedSourceConfiguration,
     after: RetainedSourceConfiguration,
+    principal_id: str,
 ) -> None:
-    """Undo the change's assignment selection, then its effect on each row's provenance and tool configuration."""
+    """Undo the change's assignment selection, then its effect on each row's provenance, tool configuration and
+    guardrail instances."""
     restored = _restored_assignment_ids(actual.model_dump(), before.model_dump(), after.model_dump())
     if restored:
         await _replace_assignments(db, session, agent_id, restored)
@@ -452,6 +492,39 @@ async def _restore_assignments(
         agent_id,
         RetainedAssignmentRows(tools=rows("tools"), skills=rows("skills"), artifacts=rows("artifacts")),
     )
+    if before.guardrails is not None and after.guardrails is not None:
+        await _restore_guardrails(db, session, agent_id, before.guardrails, after.guardrails, principal_id)
+
+
+async def _restore_guardrails(
+    db,
+    session: AsyncSession,
+    agent_id: str,
+    before: list[RetainedGuardrailInstance],
+    after: list[RetainedGuardrailInstance],
+    actor_user_id: str,
+) -> None:
+    """Return each guardrail instance the change added, removed or reconfigured to its retained state."""
+    earlier = {instance.id: instance for instance in before}
+    applied = {instance.id: instance for instance in after}
+    for slug in sorted(earlier.keys() | applied.keys()):
+        instance = earlier.get(slug)
+        if instance == applied.get(slug):
+            continue
+        if instance is None:
+            await db.unassign_guardrail(agent_id, slug, session=session)
+            continue
+        if not await db.assign_guardrail_in_session(
+            session, agent_id, instance.guardrail_id, assigned_by=actor_user_id
+        ):
+            raise SourceChangeConflict(f"Guardrail '{slug}' can no longer be restored")
+        await db.update_agent_guardrail_instance_in_session(
+            session,
+            agent_id,
+            slug,
+            **instance.model_dump(exclude={"id", "guardrail_id"}),
+            updated_by=actor_user_id,
+        )
 
 
 async def _restore_assignment_rows(session: AsyncSession, agent_id: str, rows: RetainedAssignmentRows) -> None:
@@ -479,6 +552,7 @@ async def apply_source_change(
     selected_tools: list[str] | None,
     skills: list[str] | None,
     artifacts: list[str] | None,
+    setup_changes: ResourceChanges | None,
     principal: AuthenticatedPrincipal,
     tested_user_id: str,
     role: ExecutionType,
@@ -489,8 +563,9 @@ async def apply_source_change(
 
     ``evidence`` is the reviewed selection: an Agent Lab promotion or a scored evaluation-run candidate with its
     paired baseline. ``selected_tools``, ``skills`` and ``artifacts`` replace the source's assignments when they
-    differ from them; ``None`` keeps an assignment kind unchanged. The before-state retains every assignment, so
-    :func:`rollback_source_change` restores them.
+    differ from them; ``None`` keeps an assignment kind unchanged. ``setup_changes`` then add and remove tools,
+    skills, artifact types, knowledge bases and guardrails as the candidate's setup did. The before-state retains
+    every assignment and guardrail instance, so :func:`rollback_source_change` restores them.
     With ``recorded_definition`` (an evaluation run's saved agent definition) the source must match it in everything
     a person can edit; otherwise its complete configuration must still hash to ``source_fingerprint``. The source
     is read as ``tested_user_id`` sees it, the user whose view of it was tested; ``principal`` is the actor.
@@ -505,6 +580,10 @@ async def apply_source_change(
     if evidence.source_agent_id != agent_id:
         raise SourceChangeConflict("The validation belongs to another source agent")
     review_session_id, review_candidate_id, review_message_id = _review_identity(evidence)
+    try:
+        guardrails = () if setup_changes is None else await prepare_guardrails(agent_id, setup_changes)
+    except ValueError as exc:
+        raise SourceChangeConflict(str(exc)) from exc
     db = await get_database()
     try:
         async with write_scope(db, session) as write_session:
@@ -570,6 +649,13 @@ async def apply_source_change(
                 )
             if assignment_changes:
                 await _replace_assignments(db, write_session, agent_id, assignment_changes)
+            if setup_changes is not None:
+                try:
+                    await save_changes(
+                        db, write_session, agent_id, setup_changes, guardrails, updated_by=principal.user_id
+                    )
+                except ValueError as exc:
+                    raise SourceChangeConflict(str(exc)) from exc
             updated = await _write_settings(db, write_session, agent, settings, principal, restoring=False)
             after, _ = await _state(write_session, updated, tested_user_id, role)
             frozen_after = await capture_configuration(agent_id, tested_user_id, session=write_session)
@@ -734,7 +820,7 @@ async def _rollback_source_change(
         restored_blocks = (
             set() if follows_code else await _restore_prompts(db, write_session, agent_id, before, after, principal)
         )
-        await _restore_assignments(db, write_session, agent_id, actual, before, after)
+        await _restore_assignments(db, write_session, agent_id, actual, before, after, principal.user_id)
         settings = restored_settings(actual.settings, before, after)
         updated = await _write_settings(db, write_session, agent, settings, principal, restoring=True)
         stored: Any = await write_session.get(Agent, agent_id)
@@ -821,3 +907,177 @@ async def rollback_source_change(
         if replay is not None:
             return replay
         raise SourceChangeConflict("The source changed concurrently; review it before rolling back") from exc
+
+
+# Columns that record who saved a row and when, or a row's random identity: a proposed row leaves them unset.
+_UNPROPOSED_COLUMNS = {
+    "agent_guardrails": ("instance_id", "created_by_user_id", "updated_by_user_id"),
+}
+
+
+async def saved_then_rolled_back(
+    db: Any, agent_id: str, requested: ResourceChanges, *, updated_by: str
+) -> dict[str, AssignmentChange]:
+    """Each assignment table's difference between the saved agent and the agent with the changes saved."""
+    guardrails = await prepare_guardrails(agent_id, requested)
+    async with session_scope(db, None) as session:
+        save = await session.begin_nested()
+        try:
+            changes = await save_changes(db, session, agent_id, requested, guardrails, updated_by=updated_by)
+        finally:
+            await save.rollback()
+    return changes
+
+
+async def save_changes(
+    db: Any,
+    session: AsyncSession,
+    agent_id: str,
+    requested: ResourceChanges,
+    guardrails: tuple[PreparedGuardrailAssignment, ...],
+    *,
+    updated_by: str,
+) -> dict[str, AssignmentChange]:
+    """Save ``requested``, its ``guardrails`` prepared, on ``agent_id`` in ``session``; returns each assignment
+    table's resulting difference.
+
+    Unsaved skills are stored in place of their namesakes, and their rows are not part of the difference.
+    """
+    before = {table: await live_rows(session, table, agent_id) for table in ASSIGNMENT_COLUMNS}
+    await _save(db, session, agent_id, requested, guardrails, before, updated_by=updated_by)
+    after = {table: await live_rows(session, table, agent_id) for table in ASSIGNMENT_COLUMNS}
+    unsaved_ids = {unsaved_skill_id(agent_id, skill) for skill in requested.skills.unsaved}
+    changes = {}
+    for table, saved in before.items():
+        change = AssignmentChange(
+            rows=[row for key, row in after[table].items() if row != saved.get(key) and key not in unsaved_ids],
+            removed=sorted(saved.keys() - after[table].keys()),
+        )
+        if change.rows or change.removed:
+            changes[table] = change
+    return changes
+
+
+async def live_rows(session: AsyncSession, table: str, agent_id: str) -> dict[str, JsonObject]:
+    """The agent's live assignments of live resources, by resource id."""
+    column = ASSIGNMENT_COLUMNS[table]
+    excluded = ", ".join(
+        f"'{name}'" for name in ("agent_id", "created_at", "updated_at", *_UNPROPOSED_COLUMNS.get(table, ()))
+    )
+    live_skill = "AND EXISTS (SELECT 1 FROM skills s WHERE s.id = a.skill_id AND s.archived_at IS NULL)"
+    rows = await session.execute(
+        sa.text(
+            f"SELECT a.{column}::text, to_jsonb(a) - ARRAY[{excluded}] FROM {table} a "  # noqa: S608  # QRY-5[fixed-identifier]: table, column and excluded names are module literals
+            f"WHERE a.agent_id = :agent_id AND a.archived_at IS NULL {live_skill if table == 'agent_skills' else ''} "
+            f"ORDER BY a.{column}"
+        ),
+        {"agent_id": agent_id},
+    )
+    return dict(rows.tuples().all())
+
+
+async def _save(
+    db: Any,
+    session: AsyncSession,
+    agent_id: str,
+    requested: ResourceChanges,
+    guardrails: tuple[PreparedGuardrailAssignment, ...],
+    before: dict[str, dict[str, JsonObject]],
+    *,
+    updated_by: str,
+) -> None:
+    """Remove then add, tools last so required ones are already known, and guardrails as their route saves them."""
+
+    async def attach(resource_type: Any, resource_ids: list[str]) -> None:
+        for resource_id in resource_ids:
+            await attach_agent_resource_with_required_tools(
+                db, agent_id, resource_type=resource_type, resource_id=resource_id, session=session
+            )
+
+    async def detach(label: str, table: str, change: ResourceChange, unassign: Callable[..., Awaitable[Any]]) -> None:
+        if missing := sorted(set(change.remove) - before[table].keys()):
+            raise ValueError(f"Cannot remove {label} the agent does not have: {missing}")
+        for resource_id in change.remove:
+            await unassign(agent_id, resource_id, session=session)
+
+    for label, table, change in (
+        ("skills", "agent_skills", requested.skills),
+        ("artifact types", "agent_artifacts", requested.artifact_types),
+        ("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases),
+        ("tools", "agent_tools", requested.tools),
+    ):
+        if assigned := sorted(before[table].keys() & set(change.add)):
+            raise ValueError(f"Cannot add {label} the agent already has: {assigned}")
+    await detach("skills", "agent_skills", requested.skills, db.unassign_skill)
+    for skill in requested.skills.unsaved:
+        await _save_skill(session, agent_id, skill)
+    await attach("skill", [*requested.skills.add, *(unsaved_skill_id(agent_id, s) for s in requested.skills.unsaved)])
+    await detach("artifact types", "agent_artifacts", requested.artifact_types, db.unassign_artifact)
+    await attach("artifact", requested.artifact_types.add)
+    await detach("knowledge bases", "agent_knowledge_bases", requested.knowledge_bases, db.unassign_knowledge_base)
+    await attach("knowledge_base", requested.knowledge_bases.add)
+    for tool_id in requested.tools.add:
+        await db.assign_tool_to_agent(agent_id, tool_id, session=session)
+    await detach("tools", "agent_tools", requested.tools, db.unassign_tool_from_agent)
+    await _save_guardrails(db, session, agent_id, requested, guardrails, updated_by=updated_by)
+
+
+async def prepare_guardrails(agent_id: str, requested: ResourceChanges) -> tuple[PreparedGuardrailAssignment, ...]:
+    """Validate the guardrails ``requested`` assigns to ``agent_id``, as the agent guardrail route does, before any
+    transaction opens: a changed LLM model or policy is probed. A fork prepares against its source, whose guardrail
+    instances it copies."""
+    prepared = []
+    for assignment in requested.guardrails.assign:
+        submitted = assignment.settings
+        settings = (
+            None
+            if submitted is None
+            else GuardrailInstanceSettings(
+                policy=submitted.policy,
+                replacement_message=submitted.replacement_message,
+                model=submitted.model,
+                config=dict(submitted.config),
+                cadence=cast(GuardrailCadence, submitted.cadence),
+                check_every_n_messages=submitted.check_every_n_messages,
+                on_violation=cast(GuardrailViolationAction, submitted.on_violation),
+            )
+        )
+        try:
+            prepared.append(await prepare_agent_guardrail(agent_id, assignment.id, settings=settings))
+        except GuardrailNotFoundError as exc:
+            raise ValueError(f"Guardrail '{assignment.id}' not found") from exc
+        except (GuardrailUnavailableError, GuardrailInvalidError) as exc:
+            raise ValueError(f"Guardrail '{assignment.id}': {exc}") from exc
+    return tuple(prepared)
+
+
+async def _save_guardrails(
+    db: Any,
+    session: AsyncSession,
+    agent_id: str,
+    requested: ResourceChanges,
+    guardrails: tuple[PreparedGuardrailAssignment, ...],
+    *,
+    updated_by: str,
+) -> None:
+    for slug in requested.guardrails.remove:
+        if not await db.unassign_guardrail(agent_id, slug, session=session):
+            raise ValueError(f"Cannot remove guardrails the agent does not have: ['{slug}']")
+    for prepared in guardrails:
+        try:
+            await write_agent_guardrail(session, agent_id, prepared, updated_by=updated_by)
+        except GuardrailUnavailableError as exc:
+            raise ValueError(f"Guardrail '{prepared.slug}': {exc}") from exc
+
+
+async def _save_skill(session: AsyncSession, agent_id: str, skill: SkillDraftContent) -> None:
+    """Store an unsaved skill in place of its namesake, so whatever requires that name gets this one."""
+    namesake = SkillModel.name == skill.name, SkillModel.live()
+    if await session.scalar(sa.select(SkillModel.is_system_skill).where(*namesake)):
+        raise ValueError(f"An unsaved skill cannot replace the code-managed skill '{skill.name}'")
+    await session.execute(sa.update(SkillModel).where(*namesake).values(archived_at=sa.func.now()))
+    await session.execute(
+        sa.insert(SkillModel).values(
+            id=uuid.UUID(unsaved_skill_id(agent_id, skill)), **skill.model_dump(mode="json", exclude={"files"})
+        )
+    )

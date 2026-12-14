@@ -261,7 +261,7 @@ class ErrorCode(StrEnum):
     EVAL_AGENT_CONFIGURATION_CHANGED = (auto(), "evals", "The evaluated agent changed after the run captured it.")
     EVAL_CANDIDATE_NOT_FOUND = "eval_candidate_not_found", "evals", "The run has no candidate at that position."
     EVAL_CANDIDATE_SETTINGS_INVALID = (auto(), "evals", "The run candidate's settings cannot run together.")
-    EVAL_CANDIDATE_SETUP_NOT_SAVEABLE = (auto(), "evals", "A candidate that adds resources cannot be saved yet.")
+    EVAL_CANDIDATE_SETUP_NOT_SAVEABLE = (auto(), "evals", "A candidate's setup cannot be saved as it ran.")
     GONE = (
         "http_410",
         "core",

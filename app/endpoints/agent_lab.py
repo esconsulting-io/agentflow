@@ -22,6 +22,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app import agent_lab_sessions
+from app.agent_lab_draft_setup import resolve_draft
 from app.agent_lab_job_admission import enqueue_lane_in_session
 from app.agent_lab_lane_runtime import request_lane_publication, request_owned_lab_response
 from app.agent_lab_promotion import create_improved_agent, source_change_result
@@ -128,7 +129,12 @@ from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
 )
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, candidate_resource_overrides
+from framework.models.candidate_config_overrides import (
+    CandidateConfigOverrides,
+    candidate_resource_overrides,
+    recorded_setup,
+    request_settings,
+)
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import (
     AgentLabPromotionEvidence,
@@ -960,11 +966,7 @@ def _proposal_with_effective_config(
     effective_config: CandidateConfigOverrides,
 ) -> AgentLabProposal:
     """Keep stored change values equal to the validated runtime config."""
-    effective_values = {
-        **effective_config.runtime_values(),
-        **{path: value for path, value in effective_config.resource_values().items() if value is not None},
-    }
-
+    effective_values = effective_config.change_values()
     missing_paths = [change.path.value for change in proposal.changes if change.path.value not in effective_values]
     if missing_paths:
         raise ValueError(f"Effective Agent Lab configuration is missing changed paths: {missing_paths}")
@@ -1862,13 +1864,15 @@ async def approve_agent_lab_recommendation(
         )
         await load_configurable_agent_config(source_seed.source_agent_id, current_user)
         next_candidate = _candidate_with_next_slot_id(source_catalog_candidate, candidates)
+        if conversation.owner_user_id is None:
+            raise ApiError(409, ErrorCode.AGENT_LAB_SESSION_OWNER_MISSING, "The Lab session has no owner")
         db = await get_database()
-        effective_config = await resolve_candidate_overrides(
+        effective_config, setup = await resolve_draft(
             stored_proposal.proposal.effective_config,
             db=db,
             agent_id=source_seed.source_agent_id,
-            tenant_id=current_user.tenant_name,
             principal=current_user,
+            tested_user_id=conversation.owner_user_id,
             runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
         )
         runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_values())
@@ -1908,6 +1912,7 @@ async def approve_agent_lab_recommendation(
             runtime_overrides=runtime_overrides,
             effective_config=effective_config,
             source_config_fingerprint=fingerprints[experiment_candidate.agent_id],
+            setup=setup,
         )
         next_candidates = [*candidates, experiment_candidate]
         next_message_responses = [*existing_message_responses, response]
@@ -1919,8 +1924,6 @@ async def approve_agent_lab_recommendation(
                 "auto": approved_auto.model_dump(exclude_none=True),
             },
         }
-        if conversation.owner_user_id is None:
-            raise ApiError(409, ErrorCode.AGENT_LAB_SESSION_OWNER_MISSING, "The Lab session has no owner")
         try:
             approval_result = await ConversationService.commit_agent_lab_recommendation_approval(
                 session_id=session_id,
@@ -2105,6 +2108,7 @@ async def _promote_selected_response(
             source_config_fingerprint=response.source_config_fingerprint,
             runtime_defaults=None,
             creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
+            setup=response.setup,
         )
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
     # agent_lab_evaluations imports this module at load for its route models.
@@ -2155,12 +2159,13 @@ async def _promote_selected_response(
         tested_user_id=owner_user_id,
         effective_config=candidate_resource_overrides(winner.overrides),
         runtime_overrides={},
-        tested_runtime={**winner.overrides, **winner.runtime.model_dump(exclude_none=True)},
+        tested_runtime={**request_settings(winner.overrides), **winner.runtime.model_dump(exclude_none=True)},
         source_config_fingerprint=present(
             source.source_config_fingerprint, "the evaluated winner's source matched its fingerprint"
         ),
         runtime_defaults=source.runtime_overrides,
         creation_metadata={},
+        setup=recorded_setup(winner.overrides),
     )
 
 

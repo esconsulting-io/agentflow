@@ -27,6 +27,7 @@ ASSIGNMENT_COLUMNS = {
     "agent_skills": "skill_id",
     "agent_artifacts": "artifact_id",
     "agent_knowledge_bases": "knowledge_base_id",
+    "agent_guardrails": "guardrail_id",
 }
 
 

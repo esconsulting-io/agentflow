@@ -61,6 +61,22 @@ class RetainedAssignmentRows(BaseModel):
     artifacts: list[RetainedResourceAssignment]
 
 
+class RetainedGuardrailInstance(BaseModel):
+    """An active guardrail instance's identity and the settings an agent's guardrail route edits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    guardrail_id: str
+    policy: str | None
+    model: str | None
+    config: dict[str, JsonValue]
+    replacement_message: str
+    cadence: str
+    check_every_n_messages: int
+    on_violation: str
+
+
 class RetainedSourceConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -77,6 +93,8 @@ class RetainedSourceConfiguration(BaseModel):
     execution_role: Literal["agent", "sub_agent"]
     # None on changes retained before assignment provenance was recorded; their rollback restores IDs only.
     assignment_rows: RetainedAssignmentRows | None = None
+    # None on changes retained before guardrail instances were recorded; their rollback leaves guardrails as they are.
+    guardrails: list[RetainedGuardrailInstance] | None = None
 
 
 class AgentLabSourceChangeReceipt(BaseModel):

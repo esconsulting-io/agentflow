@@ -347,7 +347,7 @@ async def resolve_run_candidates(
             candidate.overrides.prompt_blocks.unsaved, (*candidate_path, "prompt_blocks", "unsaved")
         )
         blocks = await _resolve_prompt_block_change(request.agent_id, principal, candidate.overrides.prompt_blocks)
-        setup, selected_tools = await _resolve_setup(
+        setup, selected_tools = await resolve_setup(
             db,
             request.agent_id,
             principal,
@@ -496,7 +496,7 @@ async def _current_setup_overrides(
     setup = recorded_setup(request_overrides)
     assert setup is not None, "Only a recorded setup is resolved again"
     unsaved = candidate_resource_overrides(request_overrides).prompt_blocks
-    current, selected_tools = await _resolve_setup(
+    current, selected_tools = await resolve_setup(
         await get_database(),
         agent_id,
         principal,
@@ -512,7 +512,7 @@ async def _current_setup_overrides(
     return resolved
 
 
-async def _resolve_setup(
+async def resolve_setup(
     db: Any,
     agent_id: str,
     principal: AuthenticatedPrincipal,
@@ -531,6 +531,7 @@ async def _resolve_setup(
         agent_id=agent_id,
         principal=principal,
         location=location,
+        saved_on="source",
     )
     if setup is None or setup.proposed is not None:
         return setup, None

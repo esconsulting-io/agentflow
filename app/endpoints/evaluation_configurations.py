@@ -13,7 +13,7 @@ from starlette.requests import Request
 from app import agent_lab_promotion as promotion
 from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
-from app.candidate_setup import require_saveable_candidate
+from app.candidate_setup import SavedOn, require_promotable_setup
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
@@ -25,7 +25,12 @@ from framework.evals.run_requests import EvaluationRunCreateRequest, exact_quest
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
-from framework.models.candidate_config_overrides import candidate_resource_overrides, request_settings
+from framework.models.candidate_config_overrides import (
+    RecordedSetup,
+    candidate_resource_overrides,
+    recorded_setup,
+    request_settings,
+)
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.services.agent_catalog_access import AgentResourceNotVisible
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
@@ -163,22 +168,37 @@ class EvaluationConfigurationApplyRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, description="The source agent revision the change replaces.")
 
 
+async def _promotable_setup(attempt: Any, principal: AuthenticatedPrincipal, saved_on: SavedOn) -> RecordedSetup | None:
+    """The attempt's recorded setup, resolved again for ``principal``; see ``require_promotable_setup``."""
+    unsaved = candidate_resource_overrides(request_settings(attempt.request_overrides)).prompt_blocks
+    return await require_promotable_setup(
+        recorded_setup(attempt.request_overrides),
+        [block.name for block in unsaved or []],
+        agent_id=attempt.agent_id,
+        principal=principal,
+        location=f"candidate {attempt.candidate_position + 1}",
+        saved_on=saved_on,
+    )
+
+
 async def check_run_candidate_adoption(
     run_id: str, candidate_position: int, *, principal: AuthenticatedPrincipal
-) -> tuple[Any, JsonObject]:
-    """The attempt and saved agent setup a new agent is created from, once every check passes.
+) -> tuple[Any, JsonObject, RecordedSetup | None]:
+    """The attempt, saved agent configuration and candidate setup a new agent is created from, once every check
+    passes.
 
-    The candidate must have completed and been judged on every question, on a model still in the catalog, and
-    nothing a person can edit on the agent may have changed since the run captured it.
+    The candidate must have completed and been judged on every question, on a model still in the catalog, nothing a
+    person can edit on the agent may have changed since the run captured it, and its setup must still resolve to
+    what it ran.
     """
     _, attempt, configuration = await _selected_configuration(run_id, candidate_position, principal)
-    require_saveable_candidate(attempt.request_overrides)
+    setup = await _promotable_setup(attempt, principal, "clone")
     try:
         await require_person_editable_configuration(attempt.agent_id, principal.user_id, configuration["definition"])
     except EvaluationConfigurationConflict as exc:
         raise ApiError(409, ErrorCode.EVALUATION_CONFIG_INVALID, str(exc)) from exc
     evals.require_recorded_model_in_catalog(attempt.model_id)
-    return attempt, configuration
+    return attempt, configuration, setup
 
 
 async def adopt_run_candidate(
@@ -190,7 +210,7 @@ async def adopt_run_candidate(
     principal: AuthenticatedPrincipal,
 ) -> lab.AgentLabPromotedAgent:
     """Create a new agent from a completed run candidate, carrying its model, runtime and resource overrides."""
-    attempt, configuration = await check_run_candidate_adoption(run_id, candidate_position, principal=principal)
+    attempt, configuration, setup = await check_run_candidate_adoption(run_id, candidate_position, principal=principal)
     overrides = request_settings(attempt.request_overrides)
     runtime = promotion.evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
@@ -209,6 +229,7 @@ async def adopt_run_candidate(
             recorded_definition=configuration["definition"],
             runtime_defaults=None,
             creation_metadata={"evaluation_origin": {"run_id": run_id, "candidate_position": candidate_position}},
+            setup=setup,
         )
     except AgentResourceNotVisible as exc:
         # A resource the caller cannot see is not found, as when they create an agent with it.
@@ -221,18 +242,20 @@ async def adopt_run_candidate(
 
 async def check_run_candidate_apply(
     run_id: str, candidate_position: int, *, expected_revision: int, principal: AuthenticatedPrincipal
-) -> None:
+) -> RecordedSetup | None:
     """Run every check ``apply_run_candidate_to_source`` makes, without changing anything.
 
     The candidate must exist with a recorded configuration, nothing a person can edit on the agent may have
     changed since the run captured it (a deploy's own definitions may), and the agent must still be at
-    ``expected_revision``, and ``principal`` must be the agent's creator or an admin. Scores are not checked: the
-    human who approves the apply decides from them.
+    ``expected_revision``, ``principal`` must be the agent's creator or an admin, and the candidate's setup must
+    still resolve to what it ran; it is returned. Scores are not checked: the human who approves the apply decides
+    from them.
     """
     _, attempts, configuration = await _run_candidate(run_id, candidate_position, principal)
     await load_configurable_agent_config(attempts[0].agent_id, principal)
-    require_saveable_candidate(attempts[0].request_overrides)
+    setup = await _promotable_setup(attempts[0], principal, "source")
     await _require_unchanged_agent(attempts[0].agent_id, configuration, expected_revision, principal)
+    return setup
 
 
 async def _require_unchanged_agent(
@@ -302,13 +325,14 @@ async def apply_run_candidate_to_source(
     if replay is not None:
         return replay
     try:
-        await check_run_candidate_apply(
+        setup = await check_run_candidate_apply(
             run_id, candidate_position, expected_revision=expected_revision, principal=principal
         )
         return await _apply_run_candidate(
             run,
             attempt,
             configuration,
+            setup,
             candidate_position=candidate_position,
             expected_revision=expected_revision,
             request_id=request_id,
@@ -355,6 +379,7 @@ async def _apply_run_candidate(
     run: Any,
     attempt: Any,
     configuration: dict[str, Any],
+    setup: RecordedSetup | None,
     *,
     candidate_position: int,
     expected_revision: int,
@@ -398,6 +423,7 @@ async def _apply_run_candidate(
             evidence=evidence,
         ),
         recorded_definition=configuration["definition"],
+        setup=setup,
     )
 
 

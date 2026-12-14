@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, ResourceChanges, prompt_block_value
 
 
 class AgentLabChangePath(StrEnum):
@@ -25,9 +25,11 @@ class AgentLabChangePath(StrEnum):
     ARTIFACTS = "artifacts"
     PROMPT_BLOCKS = "prompt_blocks"
     PROMPT_BLOCK_REMOVALS = "prompt_block_removals"
+    RESOURCE_CHANGES = "resource_changes"
 
 
-AGENT_LAB_CHANGE_PATHS = tuple(path.value for path in AgentLabChangePath)
+# The paths the recommendation analyst may change; a person adds resource changes while editing a proposal.
+AGENT_LAB_CHANGE_PATHS = tuple(path.value for path in AgentLabChangePath if path != AgentLabChangePath.RESOURCE_CHANGES)
 MAX_AGENT_LAB_PROPOSAL_CHARS = 50_000
 
 
@@ -124,25 +126,21 @@ class AgentLabProposal(BaseModel):
     def validate_change_paths(self) -> AgentLabProposal:
         # A reasoning value is held as its ``ReasoningConfig`` payload without unset fields, so a client that
         # spells the unset fields as null still matches the effective config.
-        runtime_values = self.effective_config.runtime_values()
-        resource_values = self.effective_config.resource_values()
+        configured = self.effective_config.change_values()
         for change in self.changes:
             if change.path == AgentLabChangePath.REASONING:
                 change.value = _reasoning_value(change.value)
+            if change.path == AgentLabChangePath.RESOURCE_CHANGES and isinstance(change.value, dict):
+                change.value = ResourceChanges.model_validate(change.value).model_dump(mode="json")
         if len({change.path for change in self.changes}) != len(self.changes):
             raise ValueError("each proposal change path must be unique")
-        configured_paths = set(runtime_values) | {path for path, value in resource_values.items() if value is not None}
-        missing_paths = [change.path.value for change in self.changes if change.path.value not in configured_paths]
+        missing_paths = [change.path.value for change in self.changes if change.path.value not in configured]
         if missing_paths:
             raise ValueError(f"proposal changes missing from effective_config: {missing_paths}")
         for change in self.changes:
             if change.path == AgentLabChangePath.PROMPT_BLOCKS and isinstance(change.value, list):
                 change.value = [prompt_block_value(block) for block in change.value]
-            if change.path.value in runtime_values:
-                effective_value = runtime_values[change.path.value]
-            else:
-                effective_value = resource_values.get(change.path.value)
-            if change.value != effective_value:
+            if change.value != configured[change.path.value]:
                 raise ValueError(f"proposal change value for '{change.path.value}' must match effective_config")
         # Derive headings on read too: persisted analyst titles may promise a capability the changes never enabled.
         self.title = agent_lab_proposal_title(self.changes)

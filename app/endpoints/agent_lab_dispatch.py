@@ -55,7 +55,9 @@ def build_stored_dispatch_request(
     config = runtime.model_dump(exclude_none=True) if runtime is not None else {}
     if response.effective_config is not None:
         config.update(response.effective_config.runtime_values())
-        config.update(response.effective_config.model_dump(exclude={"runtime_overrides"}, exclude_none=True))
+        config.update(
+            response.effective_config.model_dump(exclude={"runtime_overrides", "resource_changes"}, exclude_none=True)
+        )
     if not isinstance(prompt, str):
         raise ValueError("Missing stored prompt")
     return BaseAgentRequest.model_validate(
@@ -88,6 +90,8 @@ def stored_dispatch_fingerprint(
     }
     if tool_behavior is not None:
         payload["tool_behavior"] = tool_behavior.model_dump(mode="json")
+    if response.setup is not None:
+        payload["setup"] = response.setup.model_dump(mode="json")
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

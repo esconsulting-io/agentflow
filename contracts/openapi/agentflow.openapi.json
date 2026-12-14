@@ -2345,7 +2345,8 @@
           "skills",
           "artifacts",
           "prompt_blocks",
-          "prompt_block_removals"
+          "prompt_block_removals",
+          "resource_changes"
         ],
         "title": "AgentLabChangePath",
         "type": "string"
@@ -3123,6 +3124,17 @@
                 "type": "null"
               }
             ]
+          },
+          "setup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones."
           },
           "source_config_fingerprint": {
             "anyOf": [
@@ -4681,6 +4693,17 @@
                 "type": "null"
               }
             ]
+          },
+          "setup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tools, skills, artifact types, knowledge bases and guardrails this lane's draft adds to or removes from its agent, and the rows its run is given in place of the saved ones."
           },
           "source_config_fingerprint": {
             "anyOf": [
@@ -9116,6 +9139,29 @@
           "label"
         ],
         "title": "AssignedPromptBlock",
+        "type": "object"
+      },
+      "AssignmentChange": {
+        "additionalProperties": false,
+        "description": "One assignment table's difference from the saved agent: complete new or changed rows, and removed ids.",
+        "properties": {
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "title": "AssignmentChange",
         "type": "object"
       },
       "AssignmentRequest": {
@@ -13704,7 +13750,7 @@
       },
       "CandidateConfigOverrides": {
         "additionalProperties": false,
-        "description": "An Agent Lab draft's configuration: runtime settings, including model and reasoning, plus selections.",
+        "description": "An Agent Lab draft's configuration: runtime settings, including model and reasoning, plus selections.\n\n``resource_changes`` adds tools, skills, artifact types, knowledge bases and guardrails the agent does not have,\nremoves ones it has, or reconfigures its guardrails; the draft's lane runs the agent as if they were saved.",
         "properties": {
           "artifacts": {
             "anyOf": [
@@ -13750,6 +13796,17 @@
               }
             ],
             "title": "Prompt Blocks"
+          },
+          "resource_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the draft adds to and removes from its agent. Not combined with selected_tools, skills or artifacts when the draft is approved."
           },
           "runtime_overrides": {
             "$ref": "#/components/schemas/CandidateRuntimeOverrides"
@@ -22446,6 +22503,9 @@
         "properties": {
           "artifact_types": {
             "$ref": "#/components/schemas/ResourceChange"
+          },
+          "guardrails": {
+            "$ref": "#/components/schemas/ProposedGuardrailChange"
           },
           "knowledge_bases": {
             "$ref": "#/components/schemas/ResourceChange"
@@ -42671,6 +42731,161 @@
         "title": "PromptVersionSummary",
         "type": "object"
       },
+      "ProposedGuardrail": {
+        "additionalProperties": false,
+        "description": "One guardrail a candidate assigns: the catalog's settings for one the agent lacks, or ``settings``.",
+        "properties": {
+          "id": {
+            "description": "The guardrail's slug.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposedGuardrailSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The instance's settings. Omitted, an assigned guardrail keeps its settings and a new one takes the catalog's."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProposedGuardrail",
+        "type": "object"
+      },
+      "ProposedGuardrailChange": {
+        "additionalProperties": false,
+        "description": "Guardrails a candidate assigns or reconfigures, and guardrails it removes from its agent.",
+        "properties": {
+          "assign": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedGuardrail"
+            },
+            "maxItems": 50,
+            "title": "Assign",
+            "type": "array"
+          },
+          "remove": {
+            "description": "Slugs of guardrails it has.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Remove",
+            "type": "array"
+          }
+        },
+        "title": "ProposedGuardrailChange",
+        "type": "object"
+      },
+      "ProposedGuardrailSettings": {
+        "additionalProperties": false,
+        "description": "A guardrail instance's settings, all required, as the agent guardrail route takes them.\n\nTheir values are checked, and a changed model or policy probed, when the change is resolved, as that route does.",
+        "properties": {
+          "cadence": {
+            "title": "Cadence",
+            "type": "string"
+          },
+          "check_every_n_messages": {
+            "title": "Check Every N Messages",
+            "type": "integer"
+          },
+          "config": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Config",
+            "type": "object"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "on_violation": {
+            "title": "On Violation",
+            "type": "string"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          },
+          "replacement_message": {
+            "title": "Replacement Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
+          "replacement_message",
+          "model",
+          "config",
+          "cadence",
+          "check_every_n_messages",
+          "on_violation"
+        ],
+        "title": "ProposedGuardrailSettings",
+        "type": "object"
+      },
+      "ProposedSetup": {
+        "additionalProperties": false,
+        "description": "The evaluated agent's proposed assignments, unsaved skills and added prompt blocks.",
+        "properties": {
+          "agent_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "changes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AssignmentChange"
+            },
+            "title": "Changes",
+            "type": "object"
+          },
+          "prompt_block_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Prompt Block Ids",
+            "type": "array"
+          },
+          "unsaved_skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillDraftContent"
+            },
+            "title": "Unsaved Skills",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "title": "ProposedSetup",
+        "type": "object"
+      },
       "ProspectiveSystemPromptPreviewRequest": {
         "additionalProperties": false,
         "description": "Full prompt preview for a not-yet-persisted agent definition.",
@@ -43441,6 +43656,44 @@
         "title": "RecordedConversationCreationScope",
         "type": "object"
       },
+      "RecordedSetup": {
+        "additionalProperties": false,
+        "description": "A candidate's requested resource changes and, unless they only remove tools, the exact setup they resolved to\nand its definitions' identity. Removing tools runs, and saves, as the Agent Lab tool selection it also records.",
+        "properties": {
+          "fingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
+          "proposed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposedSetup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested": {
+            "$ref": "#/components/schemas/ResourceChanges"
+          }
+        },
+        "required": [
+          "requested",
+          "proposed",
+          "fingerprint"
+        ],
+        "title": "RecordedSetup",
+        "type": "object"
+      },
       "RecordedToolCall": {
         "additionalProperties": false,
         "description": "One tool call of an observed turn: its exact model-sent arguments and the result the tool returned.",
@@ -44106,6 +44359,29 @@
         "title": "ResourceChange",
         "type": "object"
       },
+      "ResourceChanges": {
+        "additionalProperties": false,
+        "description": "A candidate's changes to the resources and guardrails assigned to its agent.",
+        "properties": {
+          "artifact_types": {
+            "$ref": "#/components/schemas/ResourceChange"
+          },
+          "guardrails": {
+            "$ref": "#/components/schemas/ProposedGuardrailChange"
+          },
+          "knowledge_bases": {
+            "$ref": "#/components/schemas/ResourceChange"
+          },
+          "skills": {
+            "$ref": "#/components/schemas/SkillChange"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/ResourceChange"
+          }
+        },
+        "title": "ResourceChanges",
+        "type": "object"
+      },
       "ResourceDraftReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -44240,6 +44516,78 @@
           "expected_revision"
         ],
         "title": "RestoreToolVersionRequest",
+        "type": "object"
+      },
+      "RetainedGuardrailInstance": {
+        "additionalProperties": false,
+        "description": "An active guardrail instance's identity and the settings an agent's guardrail route edits.",
+        "properties": {
+          "cadence": {
+            "title": "Cadence",
+            "type": "string"
+          },
+          "check_every_n_messages": {
+            "title": "Check Every N Messages",
+            "type": "integer"
+          },
+          "config": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Config",
+            "type": "object"
+          },
+          "guardrail_id": {
+            "title": "Guardrail Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "on_violation": {
+            "title": "On Violation",
+            "type": "string"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          },
+          "replacement_message": {
+            "title": "Replacement Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "guardrail_id",
+          "policy",
+          "model",
+          "config",
+          "replacement_message",
+          "cadence",
+          "check_every_n_messages",
+          "on_violation"
+        ],
+        "title": "RetainedGuardrailInstance",
         "type": "object"
       },
       "RetainedRunCancellationReceipt": {
@@ -44828,6 +45176,20 @@
             ],
             "title": "Execution Role",
             "type": "string"
+          },
+          "guardrails": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RetainedGuardrailInstance"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guardrails"
           },
           "knowledge_base_ids": {
             "items": {
@@ -100136,7 +100498,7 @@
     },
     {
       "code": "eval_candidate_setup_not_saveable",
-      "description": "A candidate that adds resources cannot be saved yet.",
+      "description": "A candidate's setup cannot be saved as it ran.",
       "owner": "evals",
       "transitional": false
     },
