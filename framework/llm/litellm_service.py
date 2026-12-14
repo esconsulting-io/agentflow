@@ -136,6 +136,7 @@ from framework.llm.generation_params import _optional_generation_params
 from framework.llm.http_client import capture_request_timing
 from framework.llm.llm_clock import llm_clock
 from framework.llm.llm_config import validate_top_p_value
+from framework.llm.llm_parameter_receipts import dispatched_generation_parameters
 from framework.llm.message_content import prepare_message_content
 from framework.llm.message_metadata import MESSAGE_PROVENANCE_KEYS, NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import (
@@ -230,7 +231,6 @@ from framework.observability.usage_context import (
 )
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
-from framework.services.llm_parameter_receipts import dispatched_generation_parameters
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,

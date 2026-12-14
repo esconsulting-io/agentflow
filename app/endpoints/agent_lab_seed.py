@@ -24,12 +24,12 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.evals.tool_behavior import RecordedToolCall, ToolBehavior
 from framework.identity.authorization import principal_can_author_agent_resources
+from framework.llm.llm_parameter_receipts import get_final_request_receipt, response_format_digest
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_parameter_receipts import get_final_request_receipt, response_format_digest
 from framework.tools.result_serialization import complete_cached_result_value
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject

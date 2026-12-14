@@ -24,6 +24,7 @@ from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
+from framework.llm.llm_parameter_receipts import get_parameters, response_format_digest
 from framework.models.candidate_config_overrides import (
     request_settings,
 )
@@ -33,7 +34,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
-from framework.services.llm_parameter_receipts import get_parameters, response_format_digest
 from framework.utils.invariants import present
 
 router = APIRouter(tags=["Agent Lab evaluations"])

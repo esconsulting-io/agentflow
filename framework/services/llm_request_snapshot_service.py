@@ -82,13 +82,13 @@ from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMRequestBlob
 from framework.execution.root_turn_authority import current_root_turn
+from framework.llm.llm_parameter_receipts import record_parameters, retain_parameters
 from framework.llm.message_seq import strip_seq_keys
 from framework.llm.provider_request import provider_request_snapshot, scrubbed_provider_value
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.security.redaction import exception_log_data, redact_value
-from framework.services.llm_parameter_receipts import record_parameters, retain_parameters
 from framework.services.outbox_service import enqueue_outbox, schedule_outbox_apply
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject

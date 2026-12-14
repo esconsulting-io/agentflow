@@ -14,10 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.endpoints import conversation_views, conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_current_tenant, get_database
-from framework.services import llm_parameter_receipts as receipts, llm_request_snapshot_service as snapshots
+from framework.llm import llm_parameter_receipts as receipts
+from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
+from framework.services import llm_request_snapshot_service as snapshots
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.services.outbox_service import drain_outbox
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401

@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.database.connection import close_database, tenant_context
-from framework.services.llm_parameter_receipts import backfill_parameter_page
+from framework.llm.llm_parameter_receipts import backfill_parameter_page
 
 
 def parser() -> argparse.ArgumentParser:

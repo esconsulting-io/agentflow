@@ -135,6 +135,7 @@ from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootT
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
+from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
@@ -143,7 +144,6 @@ from framework.services.budget_warning_service import list_for_viewer as list_bu
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
-from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.services.timeline_service import is_visible_feedback_assistant_part
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
