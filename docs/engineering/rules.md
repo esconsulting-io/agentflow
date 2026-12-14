@@ -57,7 +57,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-6/float-money](#data_6_float_money) | money stored as Float | block | script |
 | [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | block | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
-| [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
+| [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | block | visitor |
 | [ERR-1/HTTPException](#err_1_httpexception) | HTTPException raised | block | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | block | visitor |
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | block | visitor |
@@ -2651,12 +2651,12 @@ def build(code: str):
 
 ## ERR-1/generic-code: error raised without a specific error code
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_1_generic_code.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-1/generic-code:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-1/generic-code:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A generic code says no more than the HTTP status, so clients branch on the message text instead. Each site gets a stable, documented code (x-error-codes in OpenAPI).
-- Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to framework/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES only keep converted HTTPException sites wire-neutral. See docs/api-errors.md.
+- Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to framework/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md.
 - Good example in the tree: `app/endpoints/document_viewer.py:118`
 
 Violation (`framework/rules_fixture.py`):
@@ -2694,7 +2694,7 @@ def missing(agent_id: str) -> None:
 - Detector: visitor in `rules/err_1_http_exception.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a code registered in framework/error_codes.py (the status's generic code, e.g. ErrorCode.NOT_FOUND, keeps the wire unchanged; ERR-1/generic-code then asks for a specific one). Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
+- Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a specific code registered in framework/error_codes.py, e.g. ErrorCode.AGENT_NOT_FOUND. Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
 - Good example in the tree: `app/endpoints/document_viewer.py:102`
 
 Violation (`framework/rules_fixture.py`):

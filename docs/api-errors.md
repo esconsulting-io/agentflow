@@ -39,11 +39,10 @@ Generic codes (`bad_request`, `authentication_required`, `permission_denied`, `n
 specific code (`agent_not_found`, `turn_in_flight`, …) is the contract to branch on.
 
 The generic codes are **transitional** (`TRANSITIONAL_GENERIC_CODES`, and `"transitional": true` in
-`x-error-codes`). Converting an `HTTPException` uses the status's generic code so the wire does not change; each raise
-site should then move to a specific code. The `ERR-1/generic-code` ratchet counts raise sites with no specific code
-(`HTTPException(...)` and `ApiError` with a transitional code), per file, and only lets that count shrink, so a new file
-cannot add one. Handlers that render framework errors (request validation, unknown routes, the 500 fallback) use the
-generic codes by design.
+`x-error-codes`). The `ERR-1/generic-code` rule blocks `HTTPException(...)` and `ApiError` calls that use a transitional
+code or `default_error_code(...)`. Reuse an existing specific code for the same failure, or register a new one.
+Handlers that render framework errors (request validation, unknown routes, the 500 fallback) still use generic codes
+by design.
 
 ## Layering
 

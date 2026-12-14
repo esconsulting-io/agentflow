@@ -1,8 +1,7 @@
 """ERR-1/generic-code: an error raised without a specific registered code.
 
-Counts ``HTTPException(...)`` and ``ApiError(...)`` whose code is one of ``TRANSITIONAL_GENERIC_CODES`` (or comes from
-``default_error_code(...)``). Converting an ``HTTPException`` to ``ApiError`` with the status's generic code keeps the
-wire unchanged and leaves this count flat; giving the site its own code lowers it.
+Reject ``HTTPException(...)`` and ``ApiError(...)`` whose code is one of ``TRANSITIONAL_GENERIC_CODES`` or comes from
+``default_error_code(...)``. Framework fallback handlers still need the per-status codes.
 """
 
 from __future__ import annotations
@@ -57,12 +56,12 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ERR-1/generic-code",
     title="error raised without a specific error code",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(check),
     fix=(
         "Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a "
         "member to framework/error_codes.py with its owner and description. The per-status codes in "
-        "TRANSITIONAL_GENERIC_CODES only keep converted HTTPException sites wire-neutral. See docs/api-errors.md."
+        "TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md."
     ),
     example="app/endpoints/document_viewer.py:118",
     rationale=(

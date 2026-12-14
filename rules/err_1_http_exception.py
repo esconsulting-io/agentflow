@@ -21,8 +21,8 @@ RULE = Rule(
     detector=Visitor(check),
     fix=(
         "Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from "
-        "app.api_errors with a code registered in framework/error_codes.py (the status's generic code, e.g. "
-        "ErrorCode.NOT_FOUND, keeps the wire unchanged; ERR-1/generic-code then asks for a specific one). Extensions "
+        "app.api_errors with a specific code registered in framework/error_codes.py, e.g. "
+        "ErrorCode.AGENT_NOT_FOUND. Extensions "
         "use `define_error_code` from app.extension_api. See docs/api-errors.md."
     ),
     example="app/endpoints/document_viewer.py:102",
