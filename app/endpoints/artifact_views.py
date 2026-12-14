@@ -27,7 +27,7 @@ async def register_artifact_viewer(
     try:
         validate_view_registration(body)
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Invalid artifact viewer state.") from exc
+        raise ApiError(422, ErrorCode.ARTIFACT_VIEW_STATE_INVALID, "Invalid artifact viewer state.") from exc
     return await register_viewer(current_user.tenant_name, current_user.user_id, body)
 
 
@@ -40,9 +40,9 @@ async def respond_to_view_command(
     try:
         accepted = await acknowledge_view(current_user.tenant_name, current_user.user_id, command_id, body)
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.ARTIFACT_VIEW_DENIED, str(exc)) from exc
     if not accepted:
-        raise ApiError(409, ErrorCode.CONFLICT, "View request expired or already answered.")
+        raise ApiError(409, ErrorCode.ARTIFACT_VIEW_REQUEST_CLOSED, "View request expired or already answered.")
     return {"accepted": True}
 
 
@@ -61,11 +61,11 @@ async def refresh_artifact_viewer(
     try:
         validate_view_registration(body.registration)
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Invalid artifact viewer state.") from exc
+        raise ApiError(422, ErrorCode.ARTIFACT_VIEW_STATE_INVALID, "Invalid artifact viewer state.") from exc
     try:
         refreshed = await refresh_viewer(current_user.tenant_name, current_user.user_id, body, body.registration)
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.ARTIFACT_VIEW_DENIED, str(exc)) from exc
     if not refreshed:
-        raise ApiError(409, ErrorCode.CONFLICT, "Artifact viewer expired.")
+        raise ApiError(409, ErrorCode.ARTIFACT_VIEW_EXPIRED, "Artifact viewer expired.")
     return {"refreshed": True}

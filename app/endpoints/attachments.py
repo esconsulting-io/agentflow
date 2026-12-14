@@ -197,19 +197,23 @@ def _validate_conversation_id(value: str | None, *, required: bool) -> str | Non
     """Exact validation for ``conversation_id`` Form/Query params."""
     if value is None:
         if required:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id is required")
+            raise ApiError(400, ErrorCode.ATTACHMENT_CONVERSATION_REQUIRED, "conversation_id is required")
         return None
     if not isinstance(value, str):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id must be a string")
+        raise ApiError(400, ErrorCode.ATTACHMENT_CONVERSATION_INVALID, "conversation_id must be a string")
     if value == "":
         if required:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot be empty")
+            raise ApiError(400, ErrorCode.ATTACHMENT_CONVERSATION_INVALID, "conversation_id cannot be empty")
         return None
     stripped = value.strip()
     if value != stripped:
         if not stripped:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot be empty")
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot include leading or trailing whitespace")
+            raise ApiError(400, ErrorCode.ATTACHMENT_CONVERSATION_INVALID, "conversation_id cannot be empty")
+        raise ApiError(
+            400,
+            ErrorCode.ATTACHMENT_CONVERSATION_INVALID,
+            "conversation_id cannot include leading or trailing whitespace",
+        )
     return value
 
 
@@ -217,12 +221,16 @@ def _validate_upload_source(source: object) -> str | None:
     if source is None or source == "" or isinstance(source, FormParam):
         return None
     if not isinstance(source, str):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "source must be a string")
+        raise ApiError(400, ErrorCode.ATTACHMENT_SOURCE_INVALID, "source must be a string")
     if source != source.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "source cannot include leading or trailing whitespace")
+        raise ApiError(400, ErrorCode.ATTACHMENT_SOURCE_INVALID, "source cannot include leading or trailing whitespace")
     allowed_sources = _allowed_upload_sources()
     if source not in allowed_sources:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unsupported source: {source}. Allowed: {sorted(allowed_sources)}")
+        raise ApiError(
+            400,
+            ErrorCode.ATTACHMENT_SOURCE_INVALID,
+            f"Unsupported source: {source}. Allowed: {sorted(allowed_sources)}",
+        )
     return source
 
 
@@ -230,7 +238,7 @@ def _validate_size_category(value: str | None) -> str | None:
     if value is None:
         return None
     if value not in {"small", "medium", "large"}:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "size_category must be one of: small, medium, large")
+        raise ApiError(400, ErrorCode.ATTACHMENT_SIZE_INVALID, "size_category must be one of: small, medium, large")
     return value
 
 
@@ -238,9 +246,9 @@ def _safe_attachment_filename(value: str | None) -> str:
     """Validate attachment filenames before using them in temp paths or storage keys."""
     filename = str(value or "").strip()
     if not filename:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "File must have a name")
+        raise ApiError(400, ErrorCode.ATTACHMENT_NAME_REQUIRED, "File must have a name")
     if filename in {".", ".."} or any(ch in filename for ch in ("/", "\\")) or any(ord(ch) < 32 for ch in filename):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Filename contains invalid characters")
+        raise ApiError(400, ErrorCode.ATTACHMENT_NAME_INVALID, "Filename contains invalid characters")
     return filename
 
 
@@ -259,7 +267,7 @@ async def _get_agent_metadata_id(agent_id: str, *, session: DbSession | None = N
 def _upload_size_error(file_size: int) -> HTTPException:
     return ApiError(
         400,
-        ErrorCode.BAD_REQUEST,
+        ErrorCode.ATTACHMENT_TOO_LARGE,
         f"File too large: {file_size / 1024 / 1024:.1f}MB (max: {MAX_UPLOAD_SIZE / 1024 / 1024:.0f}MB)",
     )
 
@@ -307,7 +315,7 @@ async def upload_attachment(
     agent_metadata_id = _agent_metadata_id(agent, id)
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"conversation_id not found: {conversation_id}")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"conversation_id not found: {conversation_id}")
     require_conversation_agent_scope(conversation, agent_metadata_id)
     logger.debug(f"Upload for agent: {agent.name}")
 
@@ -318,7 +326,9 @@ async def upload_attachment(
     if not FileType.is_supported(file_ext):
         supported_types = ", ".join(FileType.get_supported_extensions())
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, f"Unsupported file type: {file_ext}. Supported types: {supported_types}"
+            400,
+            ErrorCode.ATTACHMENT_TYPE_UNSUPPORTED,
+            f"Unsupported file type: {file_ext}. Supported types: {supported_types}",
         )
 
     # Stream to temp for parsing, then upload to S3.
@@ -350,7 +360,7 @@ async def upload_attachment(
         )
 
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.ATTACHMENT_UPLOAD_INVALID, str(e)) from e
 
     finally:
         # Always clean up temp file/dir
@@ -455,7 +465,7 @@ async def list_attachments(
             event="attachment.list.metadata_invalid",
             exc_info=True,
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Invalid attachment metadata in storage") from None
+        raise ApiError(500, ErrorCode.ATTACHMENT_METADATA_INVALID, "Invalid attachment metadata in storage") from None
 
     return AttachmentListResponse(
         attachments=attachments,
@@ -482,7 +492,7 @@ async def _attachment_details(file_id: str, tenant: str, metadata: dict[str, Any
         metadata=metadata,
     )
     if not file_content:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Attachment not found: {file_id}")
+        raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, f"Attachment not found: {file_id}")
     content = file_content["content"]
     text = content["text"]
     return AttachmentDetails(
@@ -510,7 +520,7 @@ async def get_attachment_details(
 
     # Verify attachment belongs to this agent
     if metadata.get("agent_id") != agent_metadata_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Attachment belongs to different agent")
+        raise ApiError(403, ErrorCode.ATTACHMENT_AGENT_MISMATCH, "Attachment belongs to different agent")
 
     return await _attachment_details(file_id, current_user.tenant_name, metadata)
 
@@ -531,13 +541,13 @@ async def delete_attachment_endpoint(
 
     # Verify attachment belongs to this agent
     if metadata.get("agent_id") != agent_metadata_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Attachment belongs to different agent")
+        raise ApiError(403, ErrorCode.ATTACHMENT_AGENT_MISMATCH, "Attachment belongs to different agent")
 
     # Delete the attachment
     success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
     if not success:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to delete attachment")
+        raise ApiError(500, ErrorCode.ATTACHMENT_DELETE_FAILED, "Failed to delete attachment")
 
     logger.info(f"Deleted attachment {file_id} for agent {agent_metadata_id}")
 
@@ -568,7 +578,7 @@ async def download_attachment(
 
     # Verify attachment belongs to this agent
     if metadata.get("agent_id") != agent_metadata_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Attachment belongs to different agent")
+        raise ApiError(403, ErrorCode.ATTACHMENT_AGENT_MISMATCH, "Attachment belongs to different agent")
 
     return await _attachment_download_response(file_id, metadata, current_user.tenant_name)
 
@@ -578,7 +588,7 @@ async def _attachment_download_response(file_id: str, metadata: dict, tenant_nam
     # Get file from S3 (no local fallback)
     s3_key = metadata.get("s3_key")
     if not s3_key:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Attachment {file_id} has no S3 key")
+        raise ApiError(404, ErrorCode.ATTACHMENT_KEY_MISSING, f"Attachment {file_id} has no S3 key")
 
     s3_service = get_s3_service(tenant_name)
 
@@ -657,7 +667,9 @@ async def upload_universal_attachment(
             await require_attachment_upload_access(conversation_id, current_user.user_id)
         except HTTPException as exc:
             if exc.status_code == 404:
-                raise ApiError(400, ErrorCode.BAD_REQUEST, f"conversation_id not found: {conversation_id}") from exc
+                raise ApiError(
+                    400, ErrorCode.CONVERSATION_NOT_FOUND, f"conversation_id not found: {conversation_id}"
+                ) from exc
             raise
 
     # Validate file type
@@ -667,14 +679,16 @@ async def upload_universal_attachment(
     if not FileType.is_supported(file_ext):
         supported_types = ", ".join(FileType.get_supported_extensions())
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, f"Unsupported file type: {file_ext}. Supported types: {supported_types}"
+            400,
+            ErrorCode.ATTACHMENT_TYPE_UNSUPPORTED,
+            f"Unsupported file type: {file_ext}. Supported types: {supported_types}",
         )
 
     if normalized_source == "chart_png" and file_ext != ".png":
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"source=chart_png requires a .png upload, got {file_ext}")
+        raise ApiError(400, ErrorCode.CHART_PNG_REQUIRED, f"source=chart_png requires a .png upload, got {file_ext}")
 
     if normalized_source == "artifact_image" and file_ext not in VISION_FILE_TYPES:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "artifact_image requires a PNG, JPEG or WebP image.")
+        raise ApiError(400, ErrorCode.ARTIFACT_IMAGE_UNSUPPORTED, "artifact_image requires a PNG, JPEG or WebP image.")
 
     # Stream to temp for parsing, then upload to S3.
     temp_dir, file_path = await _write_upload_to_temp(file, original_filename)
@@ -708,7 +722,7 @@ async def upload_universal_attachment(
         )
 
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.ATTACHMENT_UPLOAD_INVALID, str(e)) from e
 
     finally:
         # Always clean up temp file/dir
@@ -875,7 +889,7 @@ async def delete_universal_attachment(
     success = await delete_attachment(file_id, tenant=current_user.tenant_name)
 
     if not success:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to delete attachment")
+        raise ApiError(500, ErrorCode.ATTACHMENT_DELETE_FAILED, "Failed to delete attachment")
 
     logger.info(f"Deleted universal attachment {file_id}")
 

@@ -77,7 +77,9 @@ class ArtifactReviewDiscardResponse(BaseModel):
 def require_artifact_tool_action_config(artifact_type: str, action_name: str) -> ArtifactToolActionConfig:
     config = get_artifact_tool_action_config(artifact_type, action_name)
     if config is None:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{artifact_type}.{action_name} is not a tool-backed action")
+        raise ApiError(
+            400, ErrorCode.ARTIFACT_TOOL_ACTION_REQUIRED, f"{artifact_type}.{action_name} is not a tool-backed action"
+        )
     return config
 
 
@@ -87,9 +89,11 @@ def require_discardable_artifact_tool_action_config(artifact_type: str) -> Artif
         config for config in artifact_tool_action_configs_for_type(artifact_type) if config.discarded_state is not None
     ]
     if not matches:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{artifact_type} does not support reviewed discard")
+        raise ApiError(
+            400, ErrorCode.ARTIFACT_DISCARD_UNSUPPORTED, f"{artifact_type} does not support reviewed discard"
+        )
     if len(matches) > 1:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Artifact discard configuration is ambiguous.")
+        raise ApiError(500, ErrorCode.ARTIFACT_DISCARD_AMBIGUOUS, "Artifact discard configuration is ambiguous.")
     return matches[0]
 
 
@@ -107,7 +111,9 @@ async def require_writable_artifact(
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
     if artifact_type is not None and artifact.artifact_type != artifact_type:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Artifact {artifact_id} is not a {artifact_type} artifact")
+        raise ApiError(
+            400, ErrorCode.ARTIFACT_TYPE_MISMATCH, f"Artifact {artifact_id} is not a {artifact_type} artifact"
+        )
     return artifact
 
 
@@ -121,18 +127,18 @@ def to_artifact_action_http_error(exc: Exception) -> HTTPException:
             ArtifactToolUnavailableError,
         ),
     ):
-        return ApiError(409, ErrorCode.CONFLICT, str(exc))
+        return ApiError(409, ErrorCode.ARTIFACT_ACTION_CONFLICT, str(exc))
     if isinstance(exc, ArtifactToolInputValidationError):
-        return ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc), max_chars=500))
+        return ApiError(400, ErrorCode.ARTIFACT_ACTION_INPUT_INVALID, redact_text(str(exc), max_chars=500))
     if isinstance(exc, ArtifactToolPreparationError):
-        return ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Artifact action is temporarily unavailable.")
+        return ApiError(503, ErrorCode.ARTIFACT_ACTION_UNAVAILABLE, "Artifact action is temporarily unavailable.")
     if isinstance(exc, ArtifactToolActionConfigurationError):
-        return ApiError(500, ErrorCode.SERVER_ERROR, "Artifact action configuration is invalid.")
+        return ApiError(500, ErrorCode.ARTIFACT_ACTION_MISCONFIGURED, "Artifact action configuration is invalid.")
     if isinstance(exc, ArtifactToolExecutionError):
-        return ApiError(502, ErrorCode.SERVER_ERROR, redact_text(str(exc), max_chars=500))
+        return ApiError(502, ErrorCode.ARTIFACT_TOOL_FAILED, redact_text(str(exc), max_chars=500))
     if isinstance(exc, ArtifactToolActionError):
-        return ApiError(500, ErrorCode.SERVER_ERROR, "Artifact action failed.")
-    return ApiError(500, ErrorCode.SERVER_ERROR, "Artifact action failed.")
+        return ApiError(500, ErrorCode.ARTIFACT_ACTION_FAILED, "Artifact action failed.")
+    return ApiError(500, ErrorCode.ARTIFACT_ACTION_FAILED, "Artifact action failed.")
 
 
 def require_exact_tool_result_string(value: Any, *, field_name: str) -> str:
@@ -275,14 +281,24 @@ async def discard_reviewed_artifact(
     except ArtifactContentValidationError as exc:
         error_detail = {"message": str(exc), "errors": exc.errors}
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_CONTENT_INVALID,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     try:
         content_is_canonical = json_values_equal(expected_content, body.expected_content)
     except (TypeError, ValueError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "expectedContent must contain valid JSON values.") from exc
+        raise ApiError(
+            400, ErrorCode.ARTIFACT_EXPECTED_JSON_INVALID, "expectedContent must contain valid JSON values."
+        ) from exc
     if not content_is_canonical:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "expectedContent must use the artifact's canonical JSON shape.")
+        raise ApiError(
+            400,
+            ErrorCode.ARTIFACT_EXPECTED_SHAPE_INVALID,
+            "expectedContent must use the artifact's canonical JSON shape.",
+        )
 
     already_discarded = bool(
         config.discarded_state is not None

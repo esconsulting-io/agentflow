@@ -441,7 +441,7 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
     }
     body = response.json()
     assert (body["code"], body["message"], body["details"], body["detail"]) == (
-        "bad_request",
+        "artifact_state_keys_forbidden",
         forbidden["message"],
         forbidden,
         forbidden,

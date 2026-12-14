@@ -335,7 +335,7 @@ async def test_agent_scoped_attachment_document_viewer_rejects_mismatched_agent(
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.code == "permission_denied"
+    assert exc_info.value.code == "attachment_agent_mismatch"
     assert exc_info.value.message == "Attachment belongs to different agent"
 
 

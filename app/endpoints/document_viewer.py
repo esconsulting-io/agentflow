@@ -493,7 +493,9 @@ async def get_attachment_document_view(
         )
 
     if agent_scope_id and metadata.get("agent_id") != agent_scope_id:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Attachment belongs to different agent")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, ErrorCode.ATTACHMENT_AGENT_MISMATCH, "Attachment belongs to different agent"
+        )
 
     file_content = await get_attachment_content(
         normalized_file_id,

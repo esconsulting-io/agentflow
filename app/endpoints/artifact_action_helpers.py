@@ -37,7 +37,7 @@ RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
 async def require_artifact(artifact_id: str) -> ArtifactData:
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
     return artifact
 
 
@@ -81,9 +81,9 @@ async def apply_artifact_state_delta_if_matches(
     )
     updated_artifact, _previous, updated = update_result
     if updated_artifact is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
     if not updated:
-        raise ApiError(409, ErrorCode.CONFLICT, conflict_detail)
+        raise ApiError(409, ErrorCode.ARTIFACT_CONTENT_CONFLICT, conflict_detail)
 
 
 async def queue_goal_progress_after_artifact_action(

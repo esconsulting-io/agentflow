@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError, default_error_code
+from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -57,7 +57,9 @@ class RegeneratePodcastEpisodeAudioResponse(BaseModel):
 
 def _require_podcast_episode_artifact(artifact: ArtifactData, artifact_id: str) -> None:
     if artifact.artifact_type != _ARTIFACT_TYPE:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Artifact {artifact_id} is not a podcast_episode artifact")
+        raise ApiError(
+            400, ErrorCode.ARTIFACT_TYPE_MISMATCH, f"Artifact {artifact_id} is not a podcast_episode artifact"
+        )
 
 
 def _resolve_language(value: str | None) -> str:
@@ -66,7 +68,7 @@ def _resolve_language(value: str | None) -> str:
     try:
         return podcast_audio.language_code(value)
     except ToolError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, _tool_error_message(exc)) from exc
+        raise ApiError(400, ErrorCode.PODCAST_LANGUAGE_INVALID, _tool_error_message(exc)) from exc
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -91,7 +93,7 @@ def _tool_error_status(exc: ToolError) -> int:
 
 def _tool_api_error(exc: ToolError, message: str) -> ApiError:
     status_code = _tool_error_status(exc)
-    return ApiError(status_code, default_error_code(status_code), message)
+    return ApiError(status_code, ErrorCode.PODCAST_TOOL_FAILED, message)
 
 
 def _audio_failure_copy(status_code: int, *, invalid: str, failed: str) -> str:
@@ -113,17 +115,21 @@ def _content_with_updated_voices(
     updated = deepcopy(content)
     script = updated.get("script")
     if not isinstance(script, list) or not script:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Podcast transcript is required before audio can be regenerated.")
+        raise ApiError(
+            400,
+            ErrorCode.PODCAST_TRANSCRIPT_REQUIRED,
+            "Podcast transcript is required before audio can be regenerated.",
+        )
 
     voice_by_speaker = {"A": voice_a_id, "B": voice_b_id}
     updated_script: list[dict[str, Any]] = []
     for raw_segment in script:
         if not isinstance(raw_segment, dict):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Podcast transcript contains an invalid segment.")
+            raise ApiError(400, ErrorCode.PODCAST_SEGMENT_INVALID, "Podcast transcript contains an invalid segment.")
         speaker = raw_segment.get("speaker")
         text = raw_segment.get("text")
         if speaker not in voice_by_speaker or not isinstance(text, str) or not text.strip():
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Podcast transcript contains an invalid segment.")
+            raise ApiError(400, ErrorCode.PODCAST_SEGMENT_INVALID, "Podcast transcript contains an invalid segment.")
         segment = dict(raw_segment)
         segment["voice_id"] = voice_by_speaker[speaker]
         updated_script.append(segment)
@@ -146,7 +152,7 @@ async def _set_progress(artifact_id: str, *, index: int) -> None:
             event="podcast.progress_contract_error",
             data={"error": str(exc)},
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, _PROGRESS_CONTRACT_ERROR_DETAIL) from exc
+        raise ApiError(500, ErrorCode.PODCAST_PROGRESS_INVALID, _PROGRESS_CONTRACT_ERROR_DETAIL) from exc
     await ArtifactService.update_artifact_state(
         artifact_id,
         {
@@ -173,7 +179,7 @@ async def regenerate_podcast_episode_audio(
     _require_podcast_episode_artifact(artifact, artifact_id)
 
     if not isinstance(artifact.content, dict):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Podcast artifact content is invalid.")
+        raise ApiError(400, ErrorCode.PODCAST_CONTENT_INVALID, "Podcast artifact content is invalid.")
 
     try:
         voice_a_id = podcast_audio.voice_id(
@@ -227,7 +233,7 @@ async def regenerate_podcast_episode_audio(
             server_managed_write=True,
         )
         if updated is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+            raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
         return RegeneratePodcastEpisodeAudioResponse(
             success=True,
@@ -265,7 +271,7 @@ async def regenerate_podcast_episode_audio(
             artifact_id,
             {"stream_status": "error", "status_label": "Failed to regenerate podcast audio."},
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to regenerate podcast audio") from None
+        raise ApiError(500, ErrorCode.PODCAST_REGENERATION_FAILED, "Failed to regenerate podcast audio") from None
 
 
 __all__ = [

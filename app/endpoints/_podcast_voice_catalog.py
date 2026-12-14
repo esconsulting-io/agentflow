@@ -43,7 +43,7 @@ def _builtin_voice(voice_id: str) -> podcast_audio.XAITTSVoice:
             return voice
     raise ApiError(
         400,
-        ErrorCode.BAD_REQUEST,
+        ErrorCode.PODCAST_VOICE_UNSUPPORTED,
         f"Voice previews are available only for built-in voices: {', '.join(podcast_audio.XAI_TTS_VOICE_IDS)}.",
     )
 

@@ -208,7 +208,11 @@ def _validate_action_summary(
             "errors": exc.errors(),
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_SUMMARY_INVALID,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     return model.model_dump(mode="json")
 
@@ -250,7 +254,7 @@ async def list_artifacts(
 ) -> ArtifactListResponse:
     """Artifacts in conversations the caller can read, newest first."""
     if current_user.principal_kind != "human":
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Artifact listing requires a user principal")
+        raise ApiError(403, ErrorCode.USER_PRINCIPAL_REQUIRED, "Artifact listing requires a user principal")
     skip = legacy_offset(offset, cursor)
     context = listing_context(
         listing="artifacts",
@@ -297,7 +301,7 @@ async def get_artifact(
     """
     artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -314,7 +318,7 @@ async def delete_artifact(
 ) -> None:
     artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -323,7 +327,7 @@ async def delete_artifact(
     )
 
     if not await ArtifactService.delete_artifact(artifact_id):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
     return None
 
 
@@ -371,14 +375,18 @@ async def update_artifact_state(
         )
         artifact, action_events, review_marker = state_result
     except ArtifactContentConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.ARTIFACT_CONTENT_CONFLICT, str(exc)) from exc
     except ArtifactStatePermissionError as exc:
         error_detail = {
             "message": str(exc),
             "forbidden_keys": exc.forbidden_keys,
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_STATE_KEYS_FORBIDDEN,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except ArtifactStateValidationError as exc:
         error_detail = {
@@ -386,11 +394,15 @@ async def update_artifact_state(
             "errors": exc.errors,
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_STATE_INVALID,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
 
     if not artifact:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await queue_goal_progress_for_artifact_state_actions(
         conversation_id=artifact.conversation_id,
@@ -468,7 +480,7 @@ async def record_artifact_action(
     """
     artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -485,7 +497,9 @@ async def record_artifact_action(
     )
     if not spec:
         raise ApiError(
-            500, ErrorCode.SERVER_ERROR, f"Artifact type '{artifact.artifact_type}' is not registered in this tenant."
+            500,
+            ErrorCode.ARTIFACT_TYPE_UNREGISTERED,
+            f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
         )
     declared_events = get_event_actions(artifact.artifact_type)
     form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
@@ -493,7 +507,7 @@ async def record_artifact_action(
         declared = ", ".join(sorted(declared_events)) or "(none)"
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.ARTIFACT_ACTION_UNDECLARED,
             f"Event action '{body.action_name}' is not declared on artifact type "
             f"'{artifact.artifact_type}'. Declared event actions: {declared}",
         )
@@ -524,7 +538,7 @@ async def record_artifact_action(
                 summary = prepared.summary
                 expected_updated_at = prepared.expected_updated_at
         except ArtifactContentConflict as exc:
-            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+            raise ApiError(409, ErrorCode.ARTIFACT_CONTENT_CONFLICT, str(exc)) from exc
         except ValidationError as exc:
             error_detail = {
                 "message": "Form response is invalid",
@@ -532,13 +546,13 @@ async def record_artifact_action(
             }
             raise ApiError(
                 400,
-                ErrorCode.BAD_REQUEST,
+                ErrorCode.ARTIFACT_FORM_INVALID,
                 legacy_detail_message(error_detail),
                 error_detail,
                 legacy_detail=error_detail,
             ) from exc
         except ValueError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+            raise ApiError(400, ErrorCode.ARTIFACT_FORM_INVALID, str(exc)) from exc
     else:
         summary = _validate_action_summary(
             artifact_type=artifact.artifact_type,
@@ -562,7 +576,9 @@ async def record_artifact_action(
     outbox_intent = None
     if triggers_follow_up:
         if execution_user.runtime_budget_context is None:
-            raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for artifact follow-up.")
+            raise ApiError(
+                503, ErrorCode.ARTIFACT_BUDGET_UNAVAILABLE, "Budget context is unavailable for artifact follow-up."
+            )
         follow_up_part_id = artifact_action_follow_up_part_id(
             artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
         )
@@ -607,7 +623,7 @@ async def record_artifact_action(
             outbox_intent=outbox_intent,
         )
     except (ArtifactActionEventLimitError, ArtifactContentConflict, ArtifactCatalogChangedError) as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.ARTIFACT_ACTION_CONFLICT, str(exc)) from exc
     if not is_new_action:
         return ArtifactActionResponse(
             ok=True,
@@ -652,13 +668,13 @@ async def _apply_plan_ops(
             user_id=current_user.user_id,
         )
     except UserPlanOpError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.PLAN_OPERATION_INVALID, str(exc)) from exc
     except PlanStepNotFoundError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.PLAN_STEP_MISSING, str(exc)) from exc
     except OptimisticLockError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.PLAN_REVISION_CONFLICT, str(exc)) from exc
     if not updated:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     return await artifact_to_response(updated)
 
@@ -694,7 +710,11 @@ async def update_artifact_content(
             "forbidden_keys": exc.forbidden_keys,
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_CONTENT_FORBIDDEN,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except ArtifactContentValidationError as exc:
         error_detail = {
@@ -702,14 +722,20 @@ async def update_artifact_content(
             "errors": exc.errors,
         }
         raise ApiError(
-            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            400,
+            ErrorCode.ARTIFACT_CONTENT_INVALID,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except OptimisticLockError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.ARTIFACT_CONTENT_CONFLICT, str(exc)) from exc
     except ArtifactCatalogChangedError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "This artifact type changed. Reload it before editing.") from exc
+        raise ApiError(
+            409, ErrorCode.ARTIFACT_TYPE_CHANGED, "This artifact type changed. Reload it before editing."
+        ) from exc
     if not updated:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
 
     return await artifact_to_response(updated)
 
@@ -741,21 +767,25 @@ async def download_artifact(
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
     if sheet_name is not None and output_format != "csv":
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "sheet_name is only supported for spreadsheet CSV exports")
+        raise ApiError(
+            400, ErrorCode.EXPORT_SHEET_UNSUPPORTED, "sheet_name is only supported for spreadsheet CSV exports"
+        )
     if output_format in {"xlsx", "csv"}:
         if artifact.artifact_type != "spreadsheet":
             raise ApiError(
-                400, ErrorCode.BAD_REQUEST, f"{output_format.upper()} export requires a spreadsheet artifact"
+                400, ErrorCode.SPREADSHEET_REQUIRED, f"{output_format.upper()} export requires a spreadsheet artifact"
             )
         try:
             export_bytes = (
                 workbook_csv(content, sheet_name=sheet_name) if output_format == "csv" else workbook_xlsx(content)
             )
         except ValidationError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Spreadsheet has no valid calculated snapshot") from exc
+            raise ApiError(
+                400, ErrorCode.SPREADSHEET_SNAPSHOT_INVALID, "Spreadsheet has no valid calculated snapshot"
+            ) from exc
         except ValueError as exc:
             detail = str(exc) if output_format == "csv" else "Spreadsheet has no valid calculated snapshot"
-            raise ApiError(400, ErrorCode.BAD_REQUEST, detail) from exc
+            raise ApiError(400, ErrorCode.SPREADSHEET_EXPORT_INVALID, detail) from exc
         return Response(
             content=export_bytes,
             media_type=CSV_CONTENT_TYPE if output_format == "csv" else XLSX_CONTENT_TYPE,
@@ -766,7 +796,7 @@ async def download_artifact(
     title = str(content.get("title") or "Report")
 
     if not isinstance(markdown, str) or not markdown:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Artifact has no markdown content to export")
+        raise ApiError(400, ErrorCode.MARKDOWN_MISSING, "Artifact has no markdown content to export")
 
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
     try:
@@ -793,7 +823,9 @@ async def download_artifact(
             data={"artifact_id": artifact_id, "output_format": output_format, **exception_log_data(e)},
             exc_info=True,
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, f"Failed to convert artifact to {output_format.upper()}") from e
+        raise ApiError(
+            500, ErrorCode.ARTIFACT_CONVERSION_FAILED, f"Failed to convert artifact to {output_format.upper()}"
+        ) from e
 
     return Response(
         content=export_bytes,

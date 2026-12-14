@@ -77,22 +77,22 @@ def attachment_deletable_by(metadata: JsonObject, current_user: AuthenticatedPri
 
 def _require_unpadded_id(value: str, *, field_name: str) -> str:
     if not isinstance(value, str) or not value:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} is required")
+        raise ApiError(400, ErrorCode.ATTACHMENT_ID_REQUIRED, f"{field_name} is required")
     stripped = value.strip()
     if value != stripped:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} cannot contain surrounding whitespace")
+        raise ApiError(400, ErrorCode.ATTACHMENT_ID_PADDED, f"{field_name} cannot contain surrounding whitespace")
     if field_name == "file_id":
         try:
             validate_attachment_file_id(value)
         except ValueError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "file_id must be a canonical UUID") from exc
+            raise ApiError(400, ErrorCode.ATTACHMENT_FILE_ID_INVALID, "file_id must be a canonical UUID") from exc
     return value
 
 
 async def _require_attachment_metadata(file_id: str, tenant: str) -> JsonObject:
     metadata = await get_attachment_metadata(file_id, tenant=tenant)
     if not metadata:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Attachment not found: {file_id}")
+        raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, f"Attachment not found: {file_id}")
     return metadata
 
 
@@ -116,7 +116,7 @@ async def require_attachment_access(metadata: JsonObject, current_user: Authenti
     if attachment_uploader_id(metadata) == current_user.user_id:
         return
 
-    raise ApiError(404, ErrorCode.NOT_FOUND, "Attachment not found")
+    raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, "Attachment not found")
 
 
 async def require_attachment_access_via_message_reference(
@@ -128,13 +128,13 @@ async def require_attachment_access_via_message_reference(
     """Authorize a cross-conversation attachment through its destination message."""
     part = await ConversationService.get_conversation_part(message_id)
     if part is None or file_id not in conversation_part_attachment_reference_ids(part):
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Attachment not found")
+        raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, "Attachment not found")
 
     try:
         await require_conversation_access(part.conversation_id, current_user.user_id)
     except HTTPException as exc:
         if exc.status_code in _INACCESSIBLE_STATUS_CODES:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Attachment not found") from exc
+            raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, "Attachment not found") from exc
         raise
 
 
@@ -177,7 +177,7 @@ async def get_deletable_attachment_metadata(file_id: str, current_user: Authenti
     is_admin = await is_tenant_admin_principal(current_user, detail="Tenant admin required.")
     if attachment_deletable_by(metadata, current_user, is_admin=is_admin):
         return metadata
-    raise ApiError(404, ErrorCode.NOT_FOUND, "Attachment not found")
+    raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, "Attachment not found")
 
 
 async def gather_authorized_attachment_metadata_by_file_id(
@@ -210,15 +210,15 @@ async def gather_authorized_attachment_metadata_by_file_id(
     for file_id in file_ids:
         metadata = metadata_by_id.get(file_id)
         if metadata is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Attachment not found: {file_id}")
+            raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, f"Attachment not found: {file_id}")
         if is_admin:
             continue
         conversation_id = metadata_conversation_id(metadata)
         if conversation_id:
             if conversation_id not in accessible:
-                raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
+                raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation not found")
         elif attachment_uploader_id(metadata) != current_user.user_id:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Attachment not found")
+            raise ApiError(404, ErrorCode.ATTACHMENT_NOT_FOUND, "Attachment not found")
     return {file_id: metadata_by_id[file_id] for file_id in file_ids}
 
 
@@ -251,28 +251,28 @@ async def require_attachment_access_via_artifact(
 
     artifact = await ArtifactService.get_artifact(artifact_id)
     if artifact is None:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied")
+        raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied")
 
     conversation_id = artifact.conversation_id
     if not isinstance(conversation_id, str) or not conversation_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied")
+        raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied")
     if conversation_id != conversation_id.strip():
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied")
+        raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied")
 
     referenced_ids = collect_file_ids_from_artifact_content(artifact.content or {})
     if file_id not in referenced_ids:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied")
+        raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied")
 
     metadata = await _require_attachment_metadata(file_id, current_user.tenant_name)
 
     if not _metadata_matches_conversation(metadata, conversation_id):
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied")
+        raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied")
 
     try:
         await require_conversation_access(conversation_id, current_user.user_id)
     except HTTPException as exc:
         if exc.status_code in _INACCESSIBLE_STATUS_CODES:
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Access denied") from exc
+            raise ApiError(403, ErrorCode.ATTACHMENT_ACCESS_DENIED, "Access denied") from exc
         raise
 
     return metadata
@@ -288,4 +288,4 @@ async def gather_authorized_attachment_contents(
         metadata_by_file_id = await gather_authorized_attachment_metadata_by_file_id(attachment_ids, current_user)
         return await gather_attachment_contents(attachment_ids, authorized_metadata_by_file_id=metadata_by_file_id)
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.ATTACHMENT_READ_INVALID, str(exc)) from exc
