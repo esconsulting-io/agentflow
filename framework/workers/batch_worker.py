@@ -57,7 +57,6 @@ from framework.services.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,
 )
-from framework.services.goal_wait_setup import process_goal_wait_setup_job
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
@@ -68,6 +67,7 @@ from framework.workers.batch_capacity import (
     get_batch_job_background_capacity,
     job_capacity_context,
 )
+from framework.workers.goal_wait_setup import process_goal_wait_setup_job
 
 logger = get_logger()
 _metrics = MetricsClient.get()

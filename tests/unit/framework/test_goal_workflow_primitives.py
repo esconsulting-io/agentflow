@@ -15,9 +15,9 @@ from framework.plugins.workflow_events import (
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.services import goal_workflow_primitives
 from framework.services.goal_service import GoalServiceError
-from framework.services.goal_workflow_primitives import (
+from framework.workers import goal_workflow_primitives
+from framework.workers.goal_workflow_primitives import (
     request_goal_workflow_primitive,
     start_goal_external_wait,
 )

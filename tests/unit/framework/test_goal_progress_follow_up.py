@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.agents.goal_follow_up_context import GoalFollowUpContext
 from framework.agents.goal_progress_follow_up import goal_progress_follow_up_prompt, run_goal_progress_follow_up
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
@@ -15,7 +16,6 @@ from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_follow_up_context import GoalFollowUpContext
 
 
 def _now() -> datetime:

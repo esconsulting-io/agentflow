@@ -310,8 +310,8 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
 async def test_due_system_recheck_enters_the_goal_wake_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from framework.agents import goal_wake
     from framework.goals.wake_types import WakeReason
-    from framework.services import goal_wake
 
     wake = AsyncMock()
     mark_completed = AsyncMock()
@@ -344,7 +344,7 @@ async def test_system_recheck_job_requeues_a_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from config import settings as config_settings
-    from framework.services import goal_wake
+    from framework.agents import goal_wake
 
     monkeypatch.setattr(config_settings.settings, "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", 7)
     retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)

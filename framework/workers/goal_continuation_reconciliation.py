@@ -14,6 +14,7 @@ from config.settings import (
     GOAL_CONTINUATION_RECONCILE_LIMIT,
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
+from framework.agents.goal_wake import wake_goal
 from framework.database import clock as database_clock
 from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
 from framework.database.connection import get_database
@@ -34,7 +35,6 @@ from framework.services.goal_service import (
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.services.goal_wake import wake_goal
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
 

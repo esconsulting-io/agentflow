@@ -19,12 +19,12 @@ from framework.database import clock as database_clock
 from framework.decorators.tool import tool
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
 from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_workflow_primitives import (
+from framework.tool_arguments import AppliesWhen, ToolArgumentModel
+from framework.utils.validation import validate_exact_string
+from framework.workers.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
-from framework.tool_arguments import AppliesWhen, ToolArgumentModel
-from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
 from tools.workflows.events import load_workflow_event_catalog
 

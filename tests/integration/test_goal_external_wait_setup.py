@@ -7,8 +7,8 @@ import pytest
 
 from framework.goals.models import GoalContinuationCreate
 from framework.plugins.workflow_events import WorkflowEventWaitHandle, workflow_event_provider_registry
-from framework.services import goal_workflow_primitives
 from framework.services.goal_service import GoalService, GoalServiceError
+from framework.workers import goal_workflow_primitives
 from tests.integration.test_atomic_goal_timer_wait import timer_goal  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

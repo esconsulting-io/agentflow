@@ -4,13 +4,13 @@ from typing import Any
 
 import pytest
 
+from framework.goals import goal_workflow_cancellation
 from framework.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.services import goal_workflow_cancellation
 
 
 class _WorkflowEventProvider:

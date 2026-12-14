@@ -413,7 +413,7 @@ async def test_retry_after_completed_root_output_reuses_seed_without_running_the
     assert first["run_after"] is not None
     assert job["id"] not in {pending["id"] for pending in await get_pending_jobs()}
     monkeypatch.setattr(
-        "framework.services.goal_follow_up_context.GoalService.get_active_goal",
+        "framework.agents.goal_follow_up_context.GoalService.get_active_goal",
         AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),
     )
     await make_retry_due(completion, job)
@@ -562,7 +562,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
         completion.execution.hook = blocked_model
     elif failure == "goal_unavailable":
         monkeypatch.setattr(
-            "framework.services.goal_follow_up_context.GoalService.get_active_goal",
+            "framework.agents.goal_follow_up_context.GoalService.get_active_goal",
             AsyncMock(side_effect=RuntimeError("goal state unavailable")),
         )
     elif failure == "invalid_payload":

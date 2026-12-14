@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.batch.goal_timer_jobs import enqueue_goal_timer
 from framework.database.connection import get_database
+from framework.goals.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -21,7 +22,11 @@ from framework.plugins.workflow_events import (
     require_workflow_event_provider,
 )
 from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_wait_setup import (
+from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
+from framework.utils.validation import validate_exact_string
+from framework.workers.goal_wait_setup import (
     _TOOL_NAME,
     GoalWorkflowPrimitiveResult,
     _event_transport,
@@ -31,11 +36,6 @@ from framework.services.goal_wait_setup import (
     build_goal_external_wait_request,
     request_durable_goal_wait,
 )
-from framework.services.goal_workflow_cancellation import cancel_goal_external_wait
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import validate_exact_string
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

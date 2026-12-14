@@ -8,6 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview_response
+from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.approval_config import ApprovalConfig
 from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
@@ -28,7 +29,6 @@ from framework.goals.models import (
 from framework.models.executable import EventType
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -223,7 +223,7 @@ async def test_supervised_interactive_send_keeps_existing_approval_workflow(
 async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_follow_up_context
+    from framework.agents import goal_follow_up_context
 
     monkeypatch.setattr(
         goal_follow_up_context.GoalService,
@@ -284,7 +284,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
 async def test_follow_up_context_fails_closed_without_persisted_budget_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_follow_up_context
+    from framework.agents import goal_follow_up_context
 
     monkeypatch.setattr(
         goal_follow_up_context.GoalService,

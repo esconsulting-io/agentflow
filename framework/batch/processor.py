@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Literal, assert_never
+from typing import Any, Literal, assert_never
 import uuid
 
 from pydantic import ValidationError
@@ -35,6 +35,7 @@ from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATIO
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
+import framework.agents.goal_wake as goal_wake
 from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
 from framework.agents.question_answer_follow_up import (
@@ -229,7 +230,7 @@ from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services import goal_background_run_guard, goal_wake
+from framework.services import goal_background_run_guard
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
@@ -247,9 +248,6 @@ from framework.tool_arguments import (
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.validation import require_trimmed_str
-
-if TYPE_CHECKING:
-    from framework.services.goal_wake import WakeResult
 
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
@@ -2126,7 +2124,7 @@ async def process_goal_start_follow_up_job(
 
 async def process_goal_timer_job(
     *, job_id: str, goal_id: str, continuation_id: str, branch_id: str, wake_reason: str, wake_payload: dict[str, Any]
-) -> WakeResult | None:
+) -> goal_wake.WakeResult | None:
     """Convert a due goal timer into a durable wake."""
     ownership = await mark_processing(job_id)
     if ownership is None:

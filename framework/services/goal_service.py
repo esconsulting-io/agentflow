@@ -37,6 +37,7 @@ from framework.goals.errors import (
     GoalServiceError,
     GoalVersionConflictError,
 )
+from framework.goals.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.goals.metadata import (
     GOAL_JOURNAL_METADATA_KEY,
 )
@@ -85,7 +86,6 @@ from framework.goals.wake_types import WakeReason, continuation_wake_event_type
 from framework.models.system_events import OpenConversationGoalSystemEventAction, SystemEventKind
 from framework.observability.enhanced_logger import get_logger
 from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
-from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

@@ -14,6 +14,7 @@ from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
@@ -35,7 +36,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id

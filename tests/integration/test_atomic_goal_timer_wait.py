@@ -16,9 +16,9 @@ from framework.context.tool_context import get_user_id, service_principal_contex
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goals.models import GoalContinuationCreate, GoalCreate
-from framework.services import goal_workflow_primitives
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.goal_service import GoalService
+from framework.workers import goal_workflow_primitives
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -185,7 +185,7 @@ async def test_failed_timer_wait_rolls_back_every_intent_and_same_request_can_re
 async def test_interrupted_system_recheck_retries_with_one_job_at_the_persisted_deadline(timer_goal, monkeypatch):
     import asyncio
 
-    from framework.services.goal_turn_contract import enforce_goal_turn_contract
+    from framework.agents.goal_turn_contract import enforce_goal_turn_contract
     from framework.utils.datetime_utils import as_utc_aware
 
     db, _, initial = timer_goal

@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.agents.goal_follow_up_context import load_goal_follow_up_context
+from framework.agents.goal_turn_contract import enforce_goal_turn_contract
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.goal_start_jobs import enqueue_goal_start_follow_up
 from framework.database.base import ConversationRunData
@@ -20,9 +22,7 @@ from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalCheckpoint, GoalService
-from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

@@ -13,6 +13,7 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
+from framework.agents.goal_wake import wake_goal
 from framework.database import clock as database_clock
 from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
@@ -25,7 +26,6 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
 )
-from framework.services.goal_wake import wake_goal
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])
 logger = get_logger()
