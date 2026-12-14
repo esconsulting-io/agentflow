@@ -1569,3 +1569,27 @@ A descriptor-only host sets both package lists empty, disables optional default 
 configures its extension modules. Its agents retain the same required kernel-tool authority and prompt validation.
 The API can boot in `AGENTFLOW_ALLOW_NO_DATABASE` mode with health200 and readiness503; its lifecycle still requires
 budget Redis. A migrated tenant can bootstrap and load such an agent without importing top-level bundled packages.
+## Installation tenant discovery
+
+An installation can configure `AGENTFLOW_TENANT_DISCOVERY_PROVIDER=your_extension.tenants:discover`
+to supply its active tenant roster. The callable implements
+`framework.extensions.tenant_discovery.TenantDiscoveryProvider`: it accepts the environment mapping and returns
+a list of unique, exact tenant names. Reads must be bounded, read-only, and raise when no fresh authoritative
+roster is available. Core imports this callable directly; migration discovery does not register HTTP routers.
+The module path is trusted deployment configuration, like an extension package name; never derive it from
+request headers, tenant settings or agent input. Install the provider package and configure the same resolver
+on API, migration and worker processes before relying on shared discovery.
+
+The explicit `TENANT` operation target takes precedence, allowing provisioning and single-database migrations.
+Otherwise the provider is exclusive with `TENANT_NAMES` and `TENANT_DATABASES`. Without a provider, existing
+explicit-list and PostgreSQL catalog discovery apply. A provider failure never falls back to catalog discovery.
+Single-tenant local installations need no provider or AWS dependency.
+
+Migrations, fleet readiness, general workers, and Slack workers use the shared resolver. Readiness still verifies
+the selected databases' migration catalog evidence; admission alone cannot make an unmigrated database ready.
+General workers use only the provider's discovered roster, pause new polling after a failed refresh, and do not
+reintroduce removed tenants from initialized connection pools. Discovery refreshes every 60 seconds; work already
+in flight is not revoked by a roster change. Provider caching adds its documented freshness interval.
+Pausing after an expired/unavailable authoritative roster is intentional: retaining old membership could keep
+polling a tenant whose admission was removed. Restore the provider's healthy authoritative read to resume;
+do not switch to catalog fallback. Unconfigured discovery retains its existing last-good refresh behavior.

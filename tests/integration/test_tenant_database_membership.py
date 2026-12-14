@@ -275,7 +275,10 @@ def test_migrating_missing_explicit_tenant_fails_without_creating_database():
 
 
 @pytest.mark.integration
-async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(processing_tenant, monkeypatch):
+@pytest.mark.parametrize("roster_source", ["static", "extension"])
+async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(
+    processing_tenant, monkeypatch, roster_source
+):
     from dataclasses import replace
 
     from framework.database import schema_readiness
@@ -287,6 +290,11 @@ async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(proc
     env = dict(os.environ)
     env.pop("TENANT", None)
     env["TENANT_NAMES"] = processing_tenant
+    roster = [processing_tenant]
+    if roster_source == "extension":
+        env.pop("TENANT_NAMES")
+        env["AGENTFLOW_TENANT_DISCOVERY_PROVIDER"] = "installation:tenants"
+        monkeypatch.setattr("framework.tenant_discovery.discover_extension_tenants", lambda _env: list(roster))
     env["POSTGRES_ADMIN_DB"] = make_url(env["DATABASE_URL"]).database
     plan = build_migration_plan()
     async with db.async_session_factory() as session:
@@ -294,7 +302,11 @@ async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(proc
         register_migrated_tenant(processing_tenant, env)
         assert await schema_readiness.fleet_migrations_current(session, plan, env)
         missing = {**env, "TENANT_NAMES": f"{processing_tenant},missing-migration-fixture"}
+        if roster_source == "extension":
+            missing.pop("TENANT_NAMES")
+            roster.append("missing-migration-fixture")
         assert not await schema_readiness.fleet_migrations_current(session, plan, missing)
+        roster[:] = [processing_tenant]
         # Model a newly deployed image that requires a revision beyond the installed one.
         core = replace(
             plan.targets[0], head="next_release", known_revisions=plan.targets[0].known_revisions | {"next_release"}

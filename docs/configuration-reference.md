@@ -274,6 +274,7 @@ Declared in `config/environment.py`; code reads them through `EnvVar.get()`.
 | `AGENTFLOW_LOG_TRACE_CORRELATION_ENABLED` | string, read at call time | `unset` |  | 'false' stops stamping trace ids onto log records (default on). |
 | `AGENTFLOW_METRICS_ENABLED` | string, read at call time | `unset` |  | 'false' turns metrics off (default on). |
 | `AGENTFLOW_OBSERVABILITY_BACKEND` | string, read at call time | `unset` |  | Telemetry backend: datadog (default, needs the [datadog] extra), none, or a registered name. |
+| `AGENTFLOW_TENANT_DISCOVERY_PROVIDER` | string, read at call time | `unset` |  | Optional installation-owned module:function returning the active tenant roster for migrations and workers. |
 | `AGENTFLOW_TRACING_ENABLED` | string, read at call time | `unset` |  | 'false' turns trace spans off (default on). |
 | `ANTHROPIC_ADMIN_KEY` | string, read at call time | `unset` |  | Anthropic admin key for provider cost reconciliation. |
 | `ANTHROPIC_API_BASE` | string, read at call time | `unset` |  | Anthropic API base URL override. |

@@ -59,6 +59,10 @@ def process_environment() -> Mapping[str, str]:
 
 TENANT = EnvVar("TENANT", "Single tenant database a standalone process serves.")
 TENANT_NAMES = EnvVar("TENANT_NAMES", "Comma- or space-separated tenant databases served by this deployment.")
+AGENTFLOW_TENANT_DISCOVERY_PROVIDER = EnvVar(
+    "AGENTFLOW_TENANT_DISCOVERY_PROVIDER",
+    "Optional installation-owned module:function returning the active tenant roster for migrations and workers.",
+)
 TENANT_DATABASES = EnvVar("TENANT_DATABASES", "Explicit tenant database list (alternative to TENANT_NAMES).")
 PREWARM_TENANTS = EnvVar("PREWARM_TENANTS", "Tenants whose database pools are opened at startup.")
 DATABASE_URL = EnvVar("DATABASE_URL", "PostgreSQL URL; its database is replaced per tenant.")

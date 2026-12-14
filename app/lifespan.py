@@ -519,6 +519,8 @@ def _get_all_tenant_names() -> set[str]:
     so hot polling loops never perform PostgreSQL discovery I/O.
     """
 
+    if envvars.AGENTFLOW_TENANT_DISCOVERY_PROVIDER.get():
+        return set(_worker_tenants.discovered)
     initialized_tenant_names = set(get_initialized_tenants()).difference(_worker_tenants.removed)
     return set(_worker_tenants.discovered).union(initialized_tenant_names)
 
@@ -578,15 +580,18 @@ async def _initialize_worker_tenant_names() -> None:
 
 
 async def _refresh_worker_tenant_names() -> None:
-    """One discovery refresh; a failure retains the last-good tenants."""
+    """Refresh discovery; installation-owned admission pauses on failed refresh."""
 
     try:
         tenant_names = await _discover_worker_tenant_names()
     except asyncio.CancelledError:
         raise
-    except Exception:  # noqa: BLE001 — refresh must retain last-good tenants after unexpected failures
+    except Exception:  # noqa: BLE001 — isolate discovery failures and enforce the installation's admission policy
+        if envvars.AGENTFLOW_TENANT_DISCOVERY_PROVIDER.get():
+            _worker_tenants.removed = _worker_tenants.removed.union(_worker_tenants.discovered)
+            _worker_tenants.discovered = frozenset()
         logger.warning(
-            "Worker tenant discovery refresh failed; retaining previous tenants",
+            "Worker tenant discovery refresh failed",
             event="worker_tenant_discovery_refresh_failed",
             data={"tenant_count": len(_worker_tenants.discovered)},
             exc_info=True,

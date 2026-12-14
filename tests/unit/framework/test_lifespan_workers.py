@@ -278,7 +278,7 @@ async def test_worker_tenant_discovery_refresh_retains_last_good_cache(monkeypat
 
     assert lifespan_module._worker_tenants.discovered == frozenset({"tenant-a"})
     logger_warning.assert_called_once_with(
-        "Worker tenant discovery refresh failed; retaining previous tenants",
+        "Worker tenant discovery refresh failed",
         event="worker_tenant_discovery_refresh_failed",
         data={"tenant_count": 1},
         exc_info=True,
@@ -348,3 +348,23 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
     assert polled_tenants == ["tenant-a", "tenant-b"]
     assert sorted(stopped_tenants) == ["tenant-a", "tenant-b"]
     assert len(capacity_owner_ids) == 1
+
+
+async def test_extension_roster_removals_cannot_be_resurrected_by_initialized_pools(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_TENANT_DISCOVERY_PROVIDER", "installation:tenants")
+    _tenant_resolution(monkeypatch, lambda: ["new_site"])
+    monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"removed_site"}))
+    monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset())
+    monkeypatch.setattr("app.lifespan.get_initialized_tenants", lambda: {"removed_site", "unadmitted"})
+    await lifespan_module._refresh_worker_tenant_names()
+    assert lifespan_module._get_all_tenant_names() == {"new_site"}
+
+
+async def test_extension_roster_failure_pauses_work_instead_of_using_stale_admission(monkeypatch):
+    monkeypatch.setenv("AGENTFLOW_TENANT_DISCOVERY_PROVIDER", "installation:tenants")
+    _tenant_resolution(monkeypatch, _raise(OSError("registry unavailable")))
+    monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"old_site"}))
+    monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset())
+    monkeypatch.setattr("app.lifespan.get_initialized_tenants", lambda: {"old_site"})
+    await lifespan_module._refresh_worker_tenant_names()
+    assert lifespan_module._get_all_tenant_names() == set()

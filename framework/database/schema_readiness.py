@@ -1,5 +1,6 @@
 """Migration evidence for single databases and installations with a tenant fleet."""
 
+import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +13,7 @@ from config.settings import production_like_environment
 from framework.database.errors import TenantSchemaNotReady
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
 from framework.extensions.migrations import MigrationPlan, build_migration_plan
+from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
 from framework.logging.enhanced_logger import get_logger
 from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants
 from framework.utils.db_session import session_scope
@@ -23,7 +25,10 @@ _QUOTE = dialect().identifier_preparer.quote_identifier
 def uses_fleet_readiness() -> bool:
 
     return not envvars.TENANT.get("").strip() and (
-        any(envvars.read_env(key) for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE"))
+        any(
+            envvars.read_env(key)
+            for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE", TENANT_DISCOVERY_PROVIDER_ENV)
+        )
         or production_like_environment()
     )
 
@@ -63,8 +68,8 @@ async def database_migrations_current(session: Any, plan: MigrationPlan) -> bool
 
 async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[str, str]) -> bool:
     """One cluster-catalog read, including missing databases named by an explicit roster."""
-    explicit = any(env.get(key, "").strip() for key in TENANT_LIST_ENV_VARS)
-    roster = resolve_business_tenants(env) if explicit else []
+    explicit = any(env.get(key, "").strip() for key in (*TENANT_LIST_ENV_VARS, TENANT_DISCOVERY_PROVIDER_ENV))
+    roster = await asyncio.to_thread(resolve_business_tenants, env) if explicit else []
     rows = (
         await session.execute(
             # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds

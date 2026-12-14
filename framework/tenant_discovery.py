@@ -23,6 +23,7 @@ from framework.database_endpoint import (
     validate_tenant_name as normalize_tenant_name,
 )
 from framework.extensions import migrations
+from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
 from framework.logging.enhanced_logger import get_logger
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
@@ -139,6 +140,7 @@ def resolve_tenants(
 
     Precedence:
     - TENANT
+    - Installation extension provider (exclusive with explicit lists)
     - TENANT_NAMES or TENANT_DATABASES
     - PostgreSQL database discovery
     """
@@ -150,6 +152,18 @@ def resolve_tenants(
         reject_control_database_tenants([tenant], env_map)
         logger.info("Using TENANT override", event="tenant_discovery_override", data={"tenant": tenant})
         return [tenant]
+
+    if env_map.get(TENANT_DISCOVERY_PROVIDER_ENV):
+        if any(env_map.get(name, "").strip() for name in TENANT_LIST_ENV_VARS):
+            raise ValueError("Tenant discovery provider cannot be combined with TENANT_NAMES or TENANT_DATABASES")
+        tenants = discover_extension_tenants(env_map)
+        assert tenants is not None
+        if len(tenants) != len(set(tenants)) or any(normalize_tenant_name(tenant) != tenant for tenant in tenants):
+            raise ValueError("Tenant discovery provider must return unique exact tenant names")
+        reject_control_database_tenants(tenants, env_map)
+        if set(tenants) & excluded_tenant_database_names(env_map):
+            raise ValueError("Tenant discovery provider returned an infrastructure database")
+        return tenants
 
     for env_var in TENANT_LIST_ENV_VARS:
         raw_tenant_list = env_map.get(env_var, "").strip()
