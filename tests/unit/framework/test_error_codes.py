@@ -4,22 +4,21 @@ import re
 
 import pytest
 
-from framework import error_codes
+from framework import error_codes, extension_error_codes
 from framework.error_codes import (
     ErrorCode,
-    ExtensionErrorCode,
-    define_error_code,
     is_registered_error_code,
     registered_error_codes,
 )
+from framework.extension_error_codes import ExtensionErrorCode, define_error_code
 
 
 @pytest.fixture
 def isolated_extension_codes():
-    saved = error_codes.snapshot_extension_error_codes_for_testing()
-    error_codes.restore_extension_error_codes_for_testing({})
+    saved = extension_error_codes.snapshot_extension_error_codes_for_testing()
+    extension_error_codes.restore_extension_error_codes_for_testing({})
     yield
-    error_codes.restore_extension_error_codes_for_testing(saved)
+    extension_error_codes.restore_extension_error_codes_for_testing(saved)
 
 
 def test_every_core_code_has_one_owner_and_a_description():

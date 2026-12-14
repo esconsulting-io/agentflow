@@ -10,6 +10,7 @@ from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware import auth0_middleware
 import config.settings as config_settings
@@ -1194,6 +1195,8 @@ async def test_get_current_principal_machine_token_surfaces_machine_failure_once
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Machine token has expired"
+    assert isinstance(exc_info.value, ApiError)
+    assert exc_info.value.code == "machine_token_expired"
 
 
 @pytest.mark.protected_behavior("security-0166")
@@ -1990,6 +1993,8 @@ async def test_runtime_session_reports_snapshot_store_outage_as_retryable(monkey
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Runtime session verification is temporarily unavailable."
+    assert isinstance(exc_info.value, ApiError)
+    assert exc_info.value.code == "runtime_verification_unavailable"
 
 
 @pytest.mark.protected_behavior("security-0215")

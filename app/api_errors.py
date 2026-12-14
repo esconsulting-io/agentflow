@@ -17,7 +17,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from framework.error_codes import ErrorCode, ExtensionErrorCode, is_registered_error_code, registered_error_codes
+from framework.error_codes import ErrorCode, is_registered_error_code, registered_error_codes
+from framework.extension_error_codes import ExtensionErrorCode
 
 AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
 

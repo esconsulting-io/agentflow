@@ -26,7 +26,9 @@ def test_structured_errors_include_legacy_detail_and_request_id(monkeypatch):
     assert response.status_code == 401
     body = response.json()
     assert body["detail"] == "Authentication required"
-    assert body["code"] == "authentication_required"
+    assert body["code"] == "bearer_token_required"
+    assert response.headers["X-AgentFlow-Error-Code"] == body["code"]
+    assert response.headers["WWW-Authenticate"] == "Bearer"
     assert body["message"] == "Authentication required"
     assert body["request_id"] == "req-test-123"
     assert response.headers["X-Request-ID"] == "req-test-123"

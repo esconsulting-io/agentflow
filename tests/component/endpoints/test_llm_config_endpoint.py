@@ -283,7 +283,7 @@ def test_validate_generation_configs_requires_authentication(monkeypatch):
     response = TestClient(_build_test_app()).post("/internal/llm/config/validate", json={"configs": [{}]})
 
     assert response.status_code == 401
-    assert response.json() == _error_body("authentication_required", "Authentication required")
+    assert response.json() == _error_body("bearer_token_required", "Authentication required")
 
 
 async def _non_admin_user_principal() -> AuthenticatedPrincipal:
@@ -303,7 +303,7 @@ def test_resolve_llm_api_key_requires_authentication(monkeypatch):
     response = client.get("/internal/llm/config/resolve-key/openai")
 
     assert response.status_code == 401
-    assert response.json() == _error_body("authentication_required", "Authentication required")
+    assert response.json() == _error_body("bearer_token_required", "Authentication required")
 
 
 def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):

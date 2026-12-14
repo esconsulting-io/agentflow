@@ -35,7 +35,7 @@ def test_bearer_token_is_still_validated_with_dev_bypass(api: httpx.Client) -> N
     # A non-JWT bearer is tried as a user token; this stack configures no verifier, so it fails closed.
     assert response.status_code == 503, response.text
     body = response.json()
-    assert body["code"] == "service_unavailable", body
+    assert body["code"] == "token_trust_missing", body
     assert body["message"] == body["detail"] == "User token verification is not configured.", body
 
 

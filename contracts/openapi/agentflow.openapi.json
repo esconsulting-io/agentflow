@@ -99243,8 +99243,74 @@
       "transitional": false
     },
     {
+      "code": "active_call_not_found",
+      "description": "No active call matches the requested identifier.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "admin_credentials_invalid",
+      "description": "Admin credentials are invalid or expired.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "admin_provider_unavailable",
+      "description": "The admin authentication provider is unavailable.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "admin_run_filter_invalid",
+      "description": "The run listing filters are invalid.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "admin_tenant_denied",
+      "description": "The admin tenant mapping is not authorized.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "admin_tenant_required",
+      "description": "An admin needs a verified tenant mapping.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "admission_diagnostics_invalid",
+      "description": "The diagnostics query is invalid.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "admission_diagnostics_unavailable",
+      "description": "Admission diagnostics cannot reach the authority.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "agent_admin_required",
+      "description": "This agent requires tenant admin access.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "agent_always_available",
       "description": "Example message: ... is always available.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "agent_catalog_denied",
+      "description": "The caller cannot access a referenced catalog item.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "agent_chat_failed",
+      "description": "Agent chat execution failed.",
       "owner": "agents",
       "transitional": false
     },
@@ -99267,8 +99333,26 @@
       "transitional": false
     },
     {
+      "code": "agent_database_id_invalid",
+      "description": "The stored agent identifier is not canonical.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "agent_export_scope_denied",
+      "description": "An agent knowledge base is outside the export scope.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "agent_export_unsupported",
       "description": "Example message: Code-defined agents must be installed from their package.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "agent_id_required",
+      "description": "An agent identifier is required.",
       "owner": "agents",
       "transitional": false
     },
@@ -99339,6 +99423,12 @@
       "transitional": false
     },
     {
+      "code": "agent_lab_candidate_chat_required",
+      "description": "The turn needs a candidate conversation.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "agent_lab_candidate_conflict",
       "description": "The candidate changed while the Lab operation was in progress.",
       "owner": "agent_lab",
@@ -99381,6 +99471,12 @@
       "transitional": false
     },
     {
+      "code": "agent_lab_candidate_running",
+      "description": "The candidate is still running.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
       "code": "agent_lab_candidate_unavailable",
       "description": "The selected Lab candidate cannot run.",
       "owner": "agent_lab",
@@ -99414,6 +99510,18 @@
       "code": "agent_lab_comparison_too_large",
       "description": "The selected answers exceed the advisory comparison size limit.",
       "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_conversation_changed",
+      "description": "The candidate conversation changed.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_creation_required",
+      "description": "Create this conversation through Agent Lab.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -99483,6 +99591,12 @@
       "transitional": false
     },
     {
+      "code": "agent_lab_metadata_invalid",
+      "description": "Conversation metadata for Agent Lab is malformed.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
       "code": "agent_lab_model_settings_required",
       "description": "The proposed model and reasoning settings must be selected explicitly.",
       "owner": "agent_lab",
@@ -99539,6 +99653,12 @@
     {
       "code": "agent_lab_prompt_block_not_found",
       "description": "A prompt block selected for removal is unavailable.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_prompt_unavailable",
+      "description": "The experiment prompt is unavailable.",
       "owner": "agent_lab",
       "transitional": false
     },
@@ -99629,6 +99749,12 @@
     {
       "code": "agent_lab_request_key_conflict",
       "description": "The Lab request key belongs to another accepted prompt.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_response_changed",
+      "description": "The response changed before the write.",
       "owner": "agent_lab",
       "transitional": false
     },
@@ -99885,6 +100011,12 @@
       "transitional": false
     },
     {
+      "code": "agent_not_chat_root",
+      "description": "The agent cannot serve as a chat root.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "agent_not_found",
       "description": "A referenced agent does not exist or is not visible to the caller.",
       "owner": "core",
@@ -99921,6 +100053,12 @@
       "transitional": false
     },
     {
+      "code": "agent_use_denied",
+      "description": "The caller cannot use this agent.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "agent_version_incompatible",
       "description": "Example message: The historical definition no longer satisfies current agent rules.",
       "owner": "agents",
@@ -99945,15 +100083,243 @@
       "transitional": false
     },
     {
+      "code": "approval_cancel_denied",
+      "description": "The caller cannot cancel this approval.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_not_found",
+      "description": "The requested approval was not found.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_orphaned",
+      "description": "The approval no longer has an active owner.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_policy_conflict",
+      "description": "A tool has conflicting approval policies.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "approval_policy_forbidden",
+      "description": "Only trusted workflows can set approval policies.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "approval_resolution_pending",
+      "description": "The approval decision could not be confirmed yet.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_resolved",
+      "description": "The approval is no longer open for a decision.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_response_denied",
+      "description": "The caller cannot answer this approval.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_response_invalid",
+      "description": "The approval status or arguments are invalid.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_statistics_missing",
+      "description": "No approval statistics exist for this tool.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
       "code": "approval_statistics_unavailable",
       "description": "Approval statistics cannot be read right now.",
       "owner": "tools",
       "transitional": false
     },
     {
+      "code": "approval_summary_unavailable",
+      "description": "The approval dashboard summary is unavailable.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_tool_disabled",
+      "description": "The approval policy names a disabled tool.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "approval_tools_unknown",
+      "description": "An approval policy references unknown tools.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "approval_view_denied",
+      "description": "The caller cannot view this approval.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_conflict",
+      "description": "The action conflicts with current artifact state.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_failed",
+      "description": "The artifact action failed.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_input_invalid",
+      "description": "The tool action input is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_misconfigured",
+      "description": "The action configuration is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_unavailable",
+      "description": "The artifact action could not be prepared.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_action_undeclared",
+      "description": "The artifact type does not declare this event.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_budget_unavailable",
+      "description": "The follow-up lacks budget context.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_content_conflict",
+      "description": "The artifact changed before the write.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_content_forbidden",
+      "description": "The update changes protected content fields.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_content_invalid",
+      "description": "The content violates the artifact schema.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_conversion_failed",
+      "description": "Artifact export conversion failed.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_discard_ambiguous",
+      "description": "The discard configuration is ambiguous.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_discard_unsupported",
+      "description": "The artifact does not support reviewed discard.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_expected_json_invalid",
+      "description": "Expected content is not valid JSON.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_expected_shape_invalid",
+      "description": "Expected content is not canonical.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_form_invalid",
+      "description": "The submitted form response is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_image_unsupported",
+      "description": "The image must be PNG, JPEG or WebP.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "artifact_not_found",
+      "description": "The artifact does not exist or is not visible.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
       "code": "artifact_private_snapshot_withheld",
       "description": "The request snapshot contains private artifact authoring payloads.",
       "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "artifact_state_invalid",
+      "description": "The artifact state failed validation.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_state_keys_forbidden",
+      "description": "The update changes protected state fields.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_summary_invalid",
+      "description": "The action summary failed validation.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_tool_action_required",
+      "description": "The selected action has no backing tool.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_tool_failed",
+      "description": "The tool executing the artifact action failed.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_type_admin_required",
+      "description": "Artifact type changes require admin access.",
+      "owner": "artifacts",
       "transitional": false
     },
     {
@@ -99965,6 +100331,12 @@
     {
       "code": "artifact_type_authoring_details_invalid",
       "description": "The artifact type's authoring details are invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_type_changed",
+      "description": "The artifact type changed during the edit.",
       "owner": "artifacts",
       "transitional": false
     },
@@ -99983,6 +100355,12 @@
     {
       "code": "artifact_type_invalid",
       "description": "The artifact type definition is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_type_mismatch",
+      "description": "The artifact has a different type.",
       "owner": "artifacts",
       "transitional": false
     },
@@ -100017,8 +100395,20 @@
       "transitional": false
     },
     {
+      "code": "artifact_type_scope_mismatch",
+      "description": "Edit the artifact type in its creation scope.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
       "code": "artifact_type_unavailable",
       "description": "Example message: Artifact type '...' is unavailable and cannot be assigned to an agent.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_type_unregistered",
+      "description": "The tenant has no registration for this type.",
       "owner": "artifacts",
       "transitional": false
     },
@@ -100041,9 +100431,201 @@
       "transitional": false
     },
     {
+      "code": "artifact_view_denied",
+      "description": "The caller cannot use this artifact viewer.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_view_expired",
+      "description": "The artifact viewer expired.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_view_request_closed",
+      "description": "The view request expired or was answered.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "artifact_view_state_invalid",
+      "description": "The artifact viewer state is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "attachment_access_denied",
+      "description": "The artifact does not grant attachment access.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_agent_mismatch",
+      "description": "The attachment belongs to another agent.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_conversation_invalid",
+      "description": "The conversation identifier is invalid.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_conversation_required",
+      "description": "The upload requires a conversation.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_delete_failed",
+      "description": "Attachment deletion failed.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_file_id_invalid",
+      "description": "The file identifier is not a canonical UUID.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_id_padded",
+      "description": "An attachment identifier contains outer whitespace.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_id_required",
+      "description": "A required attachment identifier is missing.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_key_missing",
+      "description": "The attachment lacks a storage key.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_link_failed",
+      "description": "The message could not link its attachments.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "attachment_metadata_invalid",
+      "description": "Stored attachment metadata is invalid.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_name_invalid",
+      "description": "The filename contains invalid characters.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_name_required",
+      "description": "Uploads need a filename.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
       "code": "attachment_not_found",
       "description": "Example message: Attachment not found: ...",
       "owner": "documents",
+      "transitional": false
+    },
+    {
+      "code": "attachment_read_invalid",
+      "description": "The attachment contents cannot be read as requested.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_reference_invalid",
+      "description": "Attachment reference metadata is invalid.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "attachment_size_invalid",
+      "description": "The requested size category is invalid.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_source_invalid",
+      "description": "The attachment source is invalid or unsupported.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_too_large",
+      "description": "The attachment exceeds the upload limit.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_type_unsupported",
+      "description": "The upload file type is unsupported.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "attachment_upload_invalid",
+      "description": "The upload failed attachment validation.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "auth_check_rejected",
+      "description": "An authentication or tenant check rejected the request.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_dependency_unavailable",
+      "description": "An authentication dependency could not respond.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_claims_conflict",
+      "description": "Auth service principal claims contradict each other.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_payload_invalid",
+      "description": "The auth service token payload is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_token_expired",
+      "description": "The auth service token has expired.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_token_invalid",
+      "description": "The auth service token is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_unconfigured",
+      "description": "Auth service token verification is not configured.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "auth_service_verification_unavailable",
+      "description": "Auth service verification failed temporarily.",
+      "owner": "auth",
       "transitional": false
     },
     {
@@ -100053,15 +100635,225 @@
       "transitional": true
     },
     {
+      "code": "background_task_not_found",
+      "description": "The background task was not found.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
       "code": "bad_request",
       "description": "The request is malformed or not allowed in the current state.",
       "owner": "core",
       "transitional": true
     },
     {
+      "code": "batch_budget_mismatch",
+      "description": "The existing job has a different budget context.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_budget_unavailable",
+      "description": "Budget context is unavailable for this batch.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_cancel_conflict",
+      "description": "The current batch state prevents cancellation.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_cancel_failed",
+      "description": "The provider could not cancel the batch.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_categories_invalid",
+      "description": "Runtime categories must be a JSON object.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_config_missing",
+      "description": "The stored request configuration is missing.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_delete_conflict",
+      "description": "The batch cannot be deleted in its current state.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_fields_invalid",
+      "description": "Batch fields must be a JSON array.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_file_empty",
+      "description": "The file contains no batch items.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_file_invalid",
+      "description": "The uploaded batch file cannot be parsed.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_file_unsupported",
+      "description": "This batch file format is unsupported.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_job_not_found",
+      "description": "The requested batch job was not found.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_lookup_failed",
+      "description": "The provider could not return the batch for recovery.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_no_failed_items",
+      "description": "The batch has no failed items to retry.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_policy_mismatch",
+      "description": "The existing job used a different model policy.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_recovery_conflict",
+      "description": "Recovery conflicts with the provider batch state.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_recovery_invalid",
+      "description": "The provider batch recovery request is invalid.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_recovery_not_found",
+      "description": "The provider batch recovery was not found.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_response_format_invalid",
+      "description": "The batch response format is not valid JSON.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_retry_conflict",
+      "description": "The batch cannot be retried in its current state.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_scope_mismatch",
+      "description": "The existing job used a different runtime scope.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_submission_invalid",
+      "description": "The provider batch submission was rejected.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_submission_unknown",
+      "description": "Resolve the provider submission before retrying.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "batch_temperature_invalid",
+      "description": "The temperature is outside the model range.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "bearer_token_required",
+      "description": "The request requires a bearer token.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "bedrock_discovery_failed",
+      "description": "Bedrock model discovery failed.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "blocking_tool_required",
+      "description": "Direct tools require blocking execution.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "bot_budget_tenant_mismatch",
+      "description": "The bot budget belongs to another tenant.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "brand_assets_invalid",
+      "description": "The submitted brand assets are invalid.",
+      "owner": "branding",
+      "transitional": false
+    },
+    {
+      "code": "brand_generation_conflict",
+      "description": "Brand generation conflicts with the current profile.",
+      "owner": "branding",
+      "transitional": false
+    },
+    {
+      "code": "brand_generation_failed",
+      "description": "The provider failed to generate the brand profile.",
+      "owner": "branding",
+      "transitional": false
+    },
+    {
+      "code": "brand_generation_invalid",
+      "description": "Brand generation input is invalid.",
+      "owner": "branding",
+      "transitional": false
+    },
+    {
       "code": "brand_unavailable",
       "description": "Example message: Website autofill is unavailable in this installation.",
       "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "budget_activation_required",
+      "description": "No budget authority is enrolled this month.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_activation_unavailable",
+      "description": "The authority cannot activate the budget.",
+      "owner": "budget",
       "transitional": false
     },
     {
@@ -100071,9 +100863,159 @@
       "transitional": false
     },
     {
+      "code": "budget_flag_invalid",
+      "description": "The user budget flag must be boolean.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
       "code": "budget_limit_reached",
       "description": "The workspace's monthly LLM budget is reached.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "budget_not_provisioned",
+      "description": "The budget policy has not been provisioned.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "budget_policy_conflict",
+      "description": "Budget policy changed or conflicts with current state.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_policy_not_found",
+      "description": "The active budget policy was not found.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_provisioning_pending",
+      "description": "Budget policy provisioning is incomplete.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_reporting_denied",
+      "description": "The reporting scope is invalid or unauthorized.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_reporting_unavailable",
+      "description": "Budget reporting authorization is unavailable.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_scope_denied",
+      "description": "The budget scope is invalid or unauthorized.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "budget_scope_unavailable",
+      "description": "The budget scope could not be resolved.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "budget_sync_pending",
+      "description": "The policy was saved but admission must synchronize.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_usage_unavailable",
+      "description": "Usage is unavailable during budget synchronization.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_user_invalid",
+      "description": "The budget user identifier is padded.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "budget_user_required",
+      "description": "A user budget needs a user identifier.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "call_id_in_use",
+      "description": "Another active call has this identifier.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "callback_registration_failed",
+      "description": "The completion callback could not be registered.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "callback_run_unavailable",
+      "description": "The run could not be recorded for its callback.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "cancel_evidence_unavailable",
+      "description": "Retained cancellation evidence is unavailable.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancel_identity_missing",
+      "description": "The caller lacks a client execution identity.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancel_scope_not_found",
+      "description": "The client cancellation scope was not found.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancel_scope_unavailable",
+      "description": "Client cancellation scope could not be prepared.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancel_state_unavailable",
+      "description": "Client cancellation state cannot be read.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancellation_delivery_unavailable",
+      "description": "The stop signal could not be delivered.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancellation_registration_failed",
+      "description": "Durable cancellation registration failed.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "cancellation_unconfirmed",
+      "description": "The previous turn may still be running.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "cancellation_visibility_unavailable",
+      "description": "Durable cancellation state cannot be read.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -100137,6 +101079,30 @@
       "transitional": false
     },
     {
+      "code": "chart_png_required",
+      "description": "A chart PNG upload requires a PNG file.",
+      "owner": "attachments",
+      "transitional": false
+    },
+    {
+      "code": "chat_attachments_invalid",
+      "description": "No valid chat attachments were found.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "chat_preparation_timeout",
+      "description": "A required chat preparation step timed out.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "compression_in_progress",
+      "description": "Chat history summarization is already running.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
       "code": "conflict",
       "description": "The request conflicts with the current state of the resource.",
       "owner": "core",
@@ -100146,6 +101112,12 @@
       "code": "connection_completion_url_invalid",
       "description": "Example message: completion_url must use https.",
       "owner": "integrations",
+      "transitional": false
+    },
+    {
+      "code": "connection_member_required",
+      "description": "Connections require a signed-in member.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -100175,6 +101147,12 @@
     {
       "code": "conversation_agent_mismatch",
       "description": "The conversation belongs to a different agent.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "conversation_agent_missing",
+      "description": "The conversation lacks a root agent.",
       "owner": "conversations",
       "transitional": false
     },
@@ -100217,6 +101195,12 @@
     {
       "code": "conversation_create_invalid",
       "description": "The conversation creation request violates a conversation constraint.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "conversation_cursor_invalid",
+      "description": "The conversation cursor does not match this query.",
       "owner": "conversations",
       "transitional": false
     },
@@ -100371,6 +101355,12 @@
       "transitional": false
     },
     {
+      "code": "conversation_scope_unsupported",
+      "description": "The conversation scope type is unsupported.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
       "code": "conversation_search_query_empty",
       "description": "The conversation search query must not be blank.",
       "owner": "conversations",
@@ -100431,9 +101421,141 @@
       "transitional": false
     },
     {
+      "code": "cost_coverage_refreshing",
+      "description": "Cost coverage is refreshing.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "cost_report_timeout",
+      "description": "Cost reporting exceeded its deadline.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "council_default_invalid",
+      "description": "The council default is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
       "code": "database_busy",
       "description": "Database capacity is temporarily exhausted; retry shortly.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "decision_conflict",
+      "description": "The decision request conflicts with an existing operation.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "decision_default_invalid",
+      "description": "The decision model default is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "decision_invalid",
+      "description": "The decision evaluation request is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "decision_not_found",
+      "description": "The decision operation was not found.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "decision_retry_conflict",
+      "description": "The current decision state prevents retry.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "decision_retry_invalid",
+      "description": "The decision retry request is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "delegated_scope_required",
+      "description": "The delegated principal lacks a required scope.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "delegation_binding_conflict",
+      "description": "The event binding cannot accept this change.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "delegation_binding_not_found",
+      "description": "The delegation event binding is missing.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "delegation_cancel_unavailable",
+      "description": "The event binding cannot be cancelled.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "delegation_claims_incomplete",
+      "description": "Delegated actor claims are incomplete.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "delegation_delivery_unavailable",
+      "description": "The delegation event cannot be delivered.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "delegation_scope_required",
+      "description": "The machine token lacks delegation scope.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "delegation_state_unavailable",
+      "description": "Delegation event state cannot be read.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "delegation_unconfigured",
+      "description": "Machine delegation is not configured.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "direct_retry_unsupported",
+      "description": "Failed turns can only be retried through chat.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "direct_run_unavailable",
+      "description": "Persisted execution requires a durable run.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "direct_tool_failed",
+      "description": "Direct tool execution failed.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "dispatch_cancelled",
+      "description": "Execution was cancelled before dispatch.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -100473,9 +101595,63 @@
       "transitional": false
     },
     {
+      "code": "domain_access_denied",
+      "description": "The caller cannot perform this domain operation.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_capacity",
+      "description": "The operation exceeded its capacity limit.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_conflict",
+      "description": "The operation conflicts with current domain state.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_invalid_request",
+      "description": "The domain operation rejected its input.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_not_found",
+      "description": "The domain operation could not find its target.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_unavailable",
+      "description": "The requested domain operation is unavailable.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "domain_validation",
+      "description": "The domain operation failed validation.",
+      "owner": "core",
+      "transitional": false
+    },
+    {
       "code": "duplicate_in_flight",
       "description": "The same request is already being processed.",
       "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "duplicate_knowledge_base",
+      "description": "A knowledge base appears more than once.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "embedding_availability_invalid",
+      "description": "The embedding model settings are invalid.",
+      "owner": "llm",
       "transitional": false
     },
     {
@@ -100521,9 +101697,27 @@
       "transitional": false
     },
     {
+      "code": "evaluation_budget_exceeded",
+      "description": "The bulk action exceeds its remaining budget.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_budget_unavailable",
+      "description": "Evaluation budget headroom cannot be read.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
       "code": "evaluation_cancel_conflict",
       "description": "The evaluation run cannot be cancelled in its current state.",
       "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_cancel_required",
+      "description": "Cancel this run through the evaluation API.",
+      "owner": "batches",
       "transitional": false
     },
     {
@@ -100677,8 +101871,20 @@
       "transitional": false
     },
     {
+      "code": "evaluation_question_set_denied",
+      "description": "The caller cannot edit this question set.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
       "code": "evaluation_question_set_not_found",
       "description": "The requested evaluation question set does not exist.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_question_sets_changed",
+      "description": "A rerun must use the original question sets.",
       "owner": "evals",
       "transitional": false
     },
@@ -100691,6 +101897,12 @@
     {
       "code": "evaluation_question_version_conflict",
       "description": "The evaluation question is not at its expected saved version.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_questions_changed",
+      "description": "Lab comparisons need the tested questions.",
       "owner": "evals",
       "transitional": false
     },
@@ -100761,8 +101973,26 @@
       "transitional": false
     },
     {
+      "code": "evaluation_snapshot_invalid",
+      "description": "The retained questions no longer meet the contract.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
       "code": "evaluation_source_changed",
       "description": "The evaluation question's source changed since it was read.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_source_config_required",
+      "description": "Select the source draft for model comparison.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "evaluation_tool_mocks_invalid",
+      "description": "The question tool mocks are invalid.",
       "owner": "evals",
       "transitional": false
     },
@@ -100770,6 +102000,30 @@
       "code": "evaluation_workflow_continuation_required",
       "description": "The evaluation turn requires a workflow-backed continuation.",
       "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "execution_stopping",
+      "description": "Cancellation was requested for this execution.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "experiment_chat_required",
+      "description": "The turn needs an experiment-owned conversation.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "export_sheet_unsupported",
+      "description": "Only spreadsheet CSV exports accept a sheet name.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "external_provider_unsupported",
+      "description": "Manage external providers through integrations.",
+      "owner": "llm",
       "transitional": false
     },
     {
@@ -100794,6 +102048,12 @@
       "code": "goal_budget_context_unavailable",
       "description": "The trusted budget context needed to run a goal is unavailable.",
       "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "goal_callback_unavailable",
+      "description": "The goal continuation could not be queued.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -100851,9 +102111,21 @@
       "transitional": false
     },
     {
+      "code": "guardrail_admin_required",
+      "description": "Guardrail changes require admin access.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
       "code": "guardrail_built_in",
       "description": "Built-in guardrails cannot be changed.",
       "owner": "guardrails",
+      "transitional": false
+    },
+    {
+      "code": "guardrail_delete_denied",
+      "description": "The caller cannot delete this guardrail.",
+      "owner": "catalog",
       "transitional": false
     },
     {
@@ -100872,6 +102144,12 @@
       "code": "guardrail_unavailable",
       "description": "The guardrail cannot be evaluated right now.",
       "owner": "guardrails",
+      "transitional": false
+    },
+    {
+      "code": "helper_models_invalid",
+      "description": "The helper model selection is invalid.",
+      "owner": "llm",
       "transitional": false
     },
     {
@@ -100917,6 +102195,24 @@
       "transitional": false
     },
     {
+      "code": "identity_header_conflict",
+      "description": "Two forms of an identity header disagree.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "identity_header_invalid",
+      "description": "An identity header is empty or padded.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "image_default_invalid",
+      "description": "The image generation default is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
       "code": "integration_action_conflict",
       "description": "The integration action conflicts with its current state.",
       "owner": "integrations",
@@ -100938,6 +102234,12 @@
       "code": "integration_action_not_found",
       "description": "Example message: Integration action request was not found.",
       "owner": "integrations",
+      "transitional": false
+    },
+    {
+      "code": "integration_assignment_denied",
+      "description": "The caller cannot assign this integration.",
+      "owner": "catalog",
       "transitional": false
     },
     {
@@ -101067,6 +102369,12 @@
       "transitional": false
     },
     {
+      "code": "integration_state_denied",
+      "description": "The caller cannot inspect integration state.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
       "code": "integration_status_unavailable",
       "description": "The integration status could not be resolved.",
       "owner": "integrations",
@@ -101088,6 +102396,12 @@
       "code": "integration_topic_curated",
       "description": "Example message: Catalog integration topics are curated.",
       "owner": "integrations",
+      "transitional": false
+    },
+    {
+      "code": "invalid_chat_configuration_change",
+      "description": "The chat configuration change is invalid.",
+      "owner": "conversations",
       "transitional": false
     },
     {
@@ -101136,6 +102450,12 @@
       "code": "invalid_wiki_request",
       "description": "The wiki request is invalid.",
       "owner": "wiki",
+      "transitional": false
+    },
+    {
+      "code": "issuer_config_invalid",
+      "description": "The trusted issuer and audience settings are invalid.",
+      "owner": "auth",
       "transitional": false
     },
     {
@@ -101475,9 +102795,39 @@
       "transitional": false
     },
     {
+      "code": "legacy_machine_auth_disabled",
+      "description": "Direct legacy machine sign-in is disabled.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "legacy_user_auth_disabled",
+      "description": "Direct legacy user sign-in is disabled.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "listing_offset_with_cursor",
       "description": "A listing request sent both the deprecated offset and a cursor; page with the cursor alone.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "llm_agent_id_invalid",
+      "description": "The model request agent identifier is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_configuration_invalid",
+      "description": "The model configuration is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_configuration_not_found",
+      "description": "The model configuration was not found.",
+      "owner": "llm",
       "transitional": false
     },
     {
@@ -101487,9 +102837,129 @@
       "transitional": false
     },
     {
+      "code": "llm_delete_invalid",
+      "description": "The model configuration deletion is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_key_mode_invalid",
+      "description": "The model key mode is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_key_required",
+      "description": "A new model configuration requires an API key.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_key_resolution_failed",
+      "description": "The provider API key could not be resolved.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
       "code": "llm_rate_limit_exceeded",
       "description": "The tenant or user LLM request rate limit was reached.",
       "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_request_failed",
+      "description": "The language model request failed.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "llm_service_unavailable",
+      "description": "The language model service is unavailable.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "machine_actor_forbidden",
+      "description": "An auth service machine token declares a user actor.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_payload_invalid",
+      "description": "The machine token payload is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_principal_required",
+      "description": "A machine principal is required.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_reexchange_required",
+      "description": "Machine sessions require a new exchange.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_scope_required",
+      "description": "The machine token lacks a required scope.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_subject_mismatch",
+      "description": "The declared user differs from the machine subject.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_tenant_mismatch",
+      "description": "The machine tenant does not match the header.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_token_expired",
+      "description": "The machine token has expired.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_token_forbidden",
+      "description": "This request cannot use a machine token.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_token_invalid",
+      "description": "The machine token is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_token_required",
+      "description": "The token does not identify a machine.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "machine_verification_unavailable",
+      "description": "Machine token verification failed temporarily.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "main_agent_unavailable",
+      "description": "The main agent is unavailable.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "markdown_missing",
+      "description": "The artifact has no Markdown to export.",
+      "owner": "artifacts",
       "transitional": false
     },
     {
@@ -101502,6 +102972,18 @@
       "code": "mcp_catalog_review_conflict",
       "description": "The MCP catalog review changed since it was read.",
       "owner": "mcp",
+      "transitional": false
+    },
+    {
+      "code": "mcp_connection_denied",
+      "description": "This sign-in cannot manage MCP connections.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "mcp_connection_not_found",
+      "description": "The requested MCP connection is missing.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -101520,6 +103002,12 @@
       "code": "mcp_discovery_failed",
       "description": "Discovering the MCP server's tools failed.",
       "owner": "mcp",
+      "transitional": false
+    },
+    {
+      "code": "mcp_exposure_not_found",
+      "description": "The requested MCP server exposure is missing.",
+      "owner": "agents",
       "transitional": false
     },
     {
@@ -101574,6 +103062,12 @@
       "code": "mcp_reauth_required",
       "description": "The MCP OAuth grant is no longer valid; re-authorize the server.",
       "owner": "mcp",
+      "transitional": false
+    },
+    {
+      "code": "mcp_server_access_denied",
+      "description": "The caller lacks MCP server permissions.",
+      "owner": "catalog",
       "transitional": false
     },
     {
@@ -101637,6 +103131,12 @@
       "transitional": false
     },
     {
+      "code": "mention_type_admin_required",
+      "description": "Mention type changes require admin access.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
       "code": "mention_type_invalid",
       "description": "The mention type definition is invalid.",
       "owner": "mentions",
@@ -101685,6 +103185,66 @@
       "transitional": false
     },
     {
+      "code": "model_access_denied",
+      "description": "Model access requires a permitted non-delegated user.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_access_referenced",
+      "description": "Agents still reference the selected models.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_access_unavailable",
+      "description": "Model access cannot be verified right now.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_availability_invalid",
+      "description": "The model availability settings are invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_capability_error",
+      "description": "The model cannot support the requested capabilities.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_discovery_unsupported",
+      "description": "This provider does not support model discovery.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_options_invalid",
+      "description": "The model options request is invalid.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_output_limit_missing",
+      "description": "The model output limit is unavailable.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_settings_unavailable",
+      "description": "Saved model access settings cannot be read.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "model_top_p_invalid",
+      "description": "The requested top_p is invalid for this model.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
       "code": "native_install_not_started",
       "description": "The install was not started because its audit record could not be written.",
       "owner": "integrations",
@@ -101703,6 +103263,24 @@
       "transitional": true
     },
     {
+      "code": "outbox_entry_not_found",
+      "description": "The requested outbox entry was not found.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "outbox_retry_conflict",
+      "description": "The outbox entry cannot be retried in its current state.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "outbox_retry_invalid",
+      "description": "The outbox retry request is invalid.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
       "code": "permission_denied",
       "description": "The caller is not allowed to perform this operation.",
       "owner": "core",
@@ -101715,9 +103293,93 @@
       "transitional": false
     },
     {
+      "code": "plan_operation_invalid",
+      "description": "The requested plan edit is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "plan_revision_conflict",
+      "description": "The plan changed during the edit.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "plan_step_missing",
+      "description": "The targeted step is no longer in the plan.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
       "code": "platform_credential_unavailable",
       "description": "Platform credentials are temporarily unavailable.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "podcast_content_invalid",
+      "description": "The podcast artifact content is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_language_invalid",
+      "description": "The podcast language is unsupported.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_progress_invalid",
+      "description": "Podcast progress violates its contract.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_regeneration_failed",
+      "description": "Podcast audio could not be regenerated.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_segment_invalid",
+      "description": "A transcript segment is invalid.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_tool_failed",
+      "description": "The podcast audio tool rejected or failed the request.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_transcript_required",
+      "description": "Regenerating audio requires a transcript.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "podcast_voice_unsupported",
+      "description": "Only built-in voices support previews.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "preauthorization_forbidden",
+      "description": "Only trusted workflows can preauthorize tools.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "prewarm_unsupported",
+      "description": "The model provider cannot prewarm prompts.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "principal_id_invalid",
+      "description": "The authenticated principal identifier is invalid.",
+      "owner": "auth",
       "transitional": false
     },
     {
@@ -101763,6 +103425,12 @@
       "transitional": false
     },
     {
+      "code": "prompt_block_scope_mismatch",
+      "description": "Edit the shared block at its creation scope.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
       "code": "prompt_block_scope_unavailable",
       "description": "Example message: Prompt-block ownership validation is temporarily unavailable.",
       "owner": "prompts",
@@ -101778,6 +103446,12 @@
       "code": "prompt_block_snapshot_missing",
       "description": "Example message: Prompt block '...' has no previous snapshot.",
       "owner": "prompts",
+      "transitional": false
+    },
+    {
+      "code": "prompt_block_tenant_required",
+      "description": "Built-in shared blocks require tenant scope.",
+      "owner": "catalog",
       "transitional": false
     },
     {
@@ -101859,6 +103533,24 @@
       "transitional": false
     },
     {
+      "code": "question_closed",
+      "description": "The question is missing, expired or already answered.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "question_response_denied",
+      "description": "The caller cannot answer this question.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
+      "code": "question_response_invalid",
+      "description": "The question response is invalid.",
+      "owner": "approvals",
+      "transitional": false
+    },
+    {
       "code": "question_set_create_deleted",
       "description": "The question set created with this Idempotency-Key was deleted since.",
       "owner": "evals",
@@ -101885,6 +103577,42 @@
     {
       "code": "reasoning_not_supported",
       "description": "The selected model cannot honour the requested reasoning control.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_candidates_required",
+      "description": "Recommendations need at least two candidates.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_choices_missing",
+      "description": "The model returned no recommendation choices.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_empty",
+      "description": "The model returned an empty recommendation.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_index_invalid",
+      "description": "The recommended candidate index is out of range.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_invalid",
+      "description": "The recommendation failed schema validation.",
+      "owner": "llm",
+      "transitional": false
+    },
+    {
+      "code": "recommendation_json_invalid",
+      "description": "The recommendation was not valid JSON.",
       "owner": "llm",
       "transitional": false
     },
@@ -101940,6 +103668,18 @@
       "code": "refresh_result_unavailable",
       "description": "Example message: Completed refresh result is unavailable.",
       "owner": "knowledge_bases",
+      "transitional": false
+    },
+    {
+      "code": "regeneration_id_reused",
+      "description": "Regeneration requires a new message identifier.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "regeneration_target_invalid",
+      "description": "Only user messages can be regenerated.",
+      "owner": "conversations",
       "transitional": false
     },
     {
@@ -102033,6 +103773,12 @@
       "transitional": false
     },
     {
+      "code": "resource_scope_required",
+      "description": "The machine lacks a required resource scope.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "root_turn_busy",
       "description": "The conversation's root turn is busy; retry when it finishes.",
       "owner": "conversations",
@@ -102042,6 +103788,282 @@
       "code": "run_budget_reached",
       "description": "The run's spend cap was reached before the request was sent.",
       "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "run_cancel_denied",
+      "description": "The caller cannot cancel this conversation run.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "run_cancel_handle_missing",
+      "description": "The run lacks a cancellation handle.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "run_owner_missing",
+      "description": "Cancellation requires a run owner.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "run_target_ambiguous",
+      "description": "Multiple runs match the cancellation target.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "runtime_assignment_denied",
+      "description": "Sessions cannot change agent integrations.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "runtime_auth_failed",
+      "description": "The runtime provider did not authenticate the caller.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_authority_invalid",
+      "description": "Runtime tenant authority is missing or stale.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_budget_missing",
+      "description": "The session lacks budget authority.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_client_invalid",
+      "description": "The session client identity is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_config_invalid",
+      "description": "Effective runtime settings violate their contract.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_grant_denied",
+      "description": "The runtime scope or grants do not allow this request.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_identity_invalid",
+      "description": "The session identity is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_identity_missing",
+      "description": "The session has no principal.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_payload_invalid",
+      "description": "The runtime token payload is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_policy_budget_invalid",
+      "description": "The runtime policy budget context is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_policy_budget_missing",
+      "description": "The runtime policy lacks budget context.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_policy_unavailable",
+      "description": "The selected runtime policy could not be resolved.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "runtime_principal_unsupported",
+      "description": "The runtime principal type is unsupported.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_provider_claim_missing",
+      "description": "The session lacks its principal provider.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_provider_missing",
+      "description": "The runtime authentication provider is not registered.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_provider_unavailable",
+      "description": "The runtime authentication provider is unavailable.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_resource_write_denied",
+      "description": "A runtime session cannot modify resource definitions.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_resources_denied",
+      "description": "The requested resources violate runtime policy.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "runtime_scope_invalid",
+      "description": "Session scope authority is stale or invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_scope_missing",
+      "description": "The session lacks scope authority.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_scope_override_denied",
+      "description": "Headers cannot change session scope.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "runtime_scope_policy_invalid",
+      "description": "The session scope policy is missing or invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_scope_unavailable",
+      "description": "Runtime scope verification failed temporarily.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_session_invalid",
+      "description": "The runtime session is stale or invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_session_path_invalid",
+      "description": "The runtime tenant or scope path is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_session_required",
+      "description": "Refresh requires a live runtime session.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_session_unavailable",
+      "description": "Runtime session context could not be resolved.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_settings_invalid",
+      "description": "Runtime session settings are invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_subject_mismatch",
+      "description": "The session user differs from its signed identity.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_tenant_changed",
+      "description": "Session tenant authority changed.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_tenant_missing",
+      "description": "The runtime token lacks its tenant claim.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_token_expired",
+      "description": "The runtime session token has expired.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_token_invalid",
+      "description": "The runtime session token is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_verification_unavailable",
+      "description": "Session verification failed temporarily.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "runtime_verifier_unconfigured",
+      "description": "Runtime token verification is not configured.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "schedule_activation_failed",
+      "description": "The job could not be activated.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "schedule_filter_invalid",
+      "description": "The scheduled job filters are invalid.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "schedule_list_failed",
+      "description": "Scheduled jobs could not be listed.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "schedule_not_found",
+      "description": "The scheduled job was not found.",
+      "owner": "jobs",
+      "transitional": false
+    },
+    {
+      "code": "scope_account_mismatch",
+      "description": "The selected scope belongs to another account.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "scope_account_required",
+      "description": "Selecting a scope requires a signed account claim.",
+      "owner": "scopes",
       "transitional": false
     },
     {
@@ -102078,6 +104100,18 @@
       "code": "scope_effective_config_invalid",
       "description": "The effective scope configuration request is invalid.",
       "owner": "scopes",
+      "transitional": false
+    },
+    {
+      "code": "scope_headers_incomplete",
+      "description": "Supply all required scope headers.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "scope_headers_invalid",
+      "description": "The selected scope headers are invalid.",
+      "owner": "auth",
       "transitional": false
     },
     {
@@ -102141,6 +104175,12 @@
       "transitional": false
     },
     {
+      "code": "scope_resolver_unavailable",
+      "description": "The scope resolver is temporarily unavailable.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "scope_resource_binding_invalid",
       "description": "The scoped resource binding request is invalid.",
       "owner": "scopes",
@@ -102177,6 +104217,18 @@
       "transitional": false
     },
     {
+      "code": "scope_tenant_mismatch",
+      "description": "The scope is not mapped to the authenticated tenant.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "selected_scope_denied",
+      "description": "The selected scope is invalid or unauthorized.",
+      "owner": "scopes",
+      "transitional": false
+    },
+    {
       "code": "server_error",
       "description": "An unexpected server failure; the request id correlates the server logs.",
       "owner": "core",
@@ -102187,6 +104239,12 @@
       "description": "A dependency is temporarily unavailable; retrying may succeed.",
       "owner": "core",
       "transitional": true
+    },
+    {
+      "code": "skill_admin_required",
+      "description": "Skill changes require admin access.",
+      "owner": "catalog",
+      "transitional": false
     },
     {
       "code": "skill_assignment_conflict",
@@ -102237,6 +104295,12 @@
       "transitional": false
     },
     {
+      "code": "skill_preview_chat_required",
+      "description": "Skill preview needs its private draft conversation.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "skill_preview_conflict",
       "description": "Example message: Reload the draft and its preview before continuing.",
       "owner": "skills",
@@ -102255,15 +104319,195 @@
       "transitional": false
     },
     {
+      "code": "skill_scope_mismatch",
+      "description": "Edit the skill in its creation scope.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
       "code": "skill_unavailable",
       "description": "Example message: Skill '...' is unavailable and cannot be assigned to an agent.",
       "owner": "skills",
       "transitional": false
     },
     {
+      "code": "skill_usage_failed",
+      "description": "Skill usage could not be loaded.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
       "code": "skill_version_not_found",
       "description": "Example message: No stored definition for skill revision ....",
       "owner": "skills",
+      "transitional": false
+    },
+    {
+      "code": "slack_accept_timeout",
+      "description": "The Slack request could not be accepted in time.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_app_mismatch",
+      "description": "The Slack application identity does not match the bot.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_bot_invalid",
+      "description": "The Slack bot settings are invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_bot_not_found",
+      "description": "The requested Slack bot was not found.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_callback_not_found",
+      "description": "The tenant callback route was not found.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_challenge_missing",
+      "description": "Slack URL verification requires a challenge.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_command_invalid",
+      "description": "The Slack command is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_command_missing",
+      "description": "This bot does not configure the requested command.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_exchange_invalid",
+      "description": "The Slack installation exchange input is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_identity_failed",
+      "description": "Slack could not verify the linking identity.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_install_failed",
+      "description": "Slack did not complete the installation.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_install_unconfigured",
+      "description": "Slack installation is not configured for this bot.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_installation_disabled",
+      "description": "The Slack workspace installation is disabled.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_installation_invalid",
+      "description": "The Slack workspace installation is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_installation_not_found",
+      "description": "This bot has no such workspace installation.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_callback_invalid",
+      "description": "The Slack link callback failed validation.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_conflict",
+      "description": "The Slack account link conflicts with another assignment.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_invalid",
+      "description": "The Slack account link request is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_not_found",
+      "description": "The Slack account link was not found.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_redirect_invalid",
+      "description": "The Slack linking redirect URI is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_link_unconfigured",
+      "description": "Slack account linking is not configured.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_provisioning_failed",
+      "description": "Slack app provisioning could not complete.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_reconnect_required",
+      "description": "Reconnect the bot to verify workspace membership.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_redirect_invalid",
+      "description": "The Slack installation redirect URI is invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_settings_invalid",
+      "description": "The Slack application settings are invalid.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_test_failed",
+      "description": "Slack rejected the installation test.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_verification_failed",
+      "description": "The Slack request could not be verified.",
+      "owner": "slack",
+      "transitional": false
+    },
+    {
+      "code": "slack_workspace_denied",
+      "description": "The bot is unavailable in this workspace.",
+      "owner": "slack",
       "transitional": false
     },
     {
@@ -102339,9 +104583,159 @@
       "transitional": false
     },
     {
+      "code": "spreadsheet_export_invalid",
+      "description": "The spreadsheet cannot produce this export.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "spreadsheet_required",
+      "description": "This export requires a spreadsheet artifact.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "spreadsheet_snapshot_invalid",
+      "description": "No valid calculated snapshot exists.",
+      "owner": "artifacts",
+      "transitional": false
+    },
+    {
+      "code": "stream_capacity_exhausted",
+      "description": "No streaming slots are available.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "sub_agent_id_required",
+      "description": "A sub-agent identifier is required.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "sub_agent_not_found",
+      "description": "The requested sub-agent is missing or unavailable.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "sub_agent_relationship_inactive",
+      "description": "The sub-agent relationship is inactive.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "sub_agent_route_required",
+      "description": "Use the sub-agent route for this execution.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "sub_agent_run_failed",
+      "description": "Sub-agent execution failed.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "task_cancel_conflict",
+      "description": "The task cannot accept this cancellation.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "task_cancel_denied",
+      "description": "The caller cannot cancel this background task.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "task_cancel_handle_missing",
+      "description": "The running task lacks a cancellation handle.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "task_conversation_invalid",
+      "description": "The task filter has a padded conversation ID.",
+      "owner": "batches",
+      "transitional": false
+    },
+    {
+      "code": "task_state_conflict",
+      "description": "The current task state prevents cancellation.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "team_budgets_unsupported",
+      "description": "Team budgets are unsupported.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "teams_activity_invalid",
+      "description": "The request must contain a Teams activity.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_app_assigned",
+      "description": "Another agent uses this Microsoft app.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_auth_failed",
+      "description": "Microsoft activity authentication failed.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_auth_required",
+      "description": "Teams requires Microsoft authentication.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_email_taken",
+      "description": "Another account uses this email.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_message_invalid",
+      "description": "The Teams message activity is invalid.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_target_mismatch",
+      "description": "The message targets a different bot or tenant.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "teams_tenant_invalid",
+      "description": "The Teams tenant is invalid.",
+      "owner": "teams",
+      "transitional": false
+    },
+    {
+      "code": "tenant_admin_required",
+      "description": "This operation requires a tenant administrator.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "tenant_bootstrap_deferred",
       "description": "Tenant catalog convergence is already in progress; retry shortly.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "tenant_confirmation_mismatch",
+      "description": "Confirmation must match the tenant path.",
+      "owner": "tenants",
       "transitional": false
     },
     {
@@ -102351,15 +104745,123 @@
       "transitional": false
     },
     {
+      "code": "tenant_context_unavailable",
+      "description": "Tenant context initialization failed.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_database_not_found",
+      "description": "The tenant database was not found.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_deletion_conflict",
+      "description": "Tenant state prevents deprovisioning.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_deletion_invalid",
+      "description": "The deprovisioning request is invalid.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_identity_invalid",
+      "description": "The authenticated tenant identity is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_mapper_missing",
+      "description": "The selected scope cannot map tenants.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_mapper_unavailable",
+      "description": "The tenant mapping provider is unavailable.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_mapping_invalid",
+      "description": "The principal has an invalid tenant mapping.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_mapping_mismatch",
+      "description": "The requested tenant differs from the verified mapping.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_mapping_missing",
+      "description": "The account has no associated tenant.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "tenant_model_policy_violation",
       "description": "The tenant's model policy blocks this model request.",
       "owner": "llm",
       "transitional": false
     },
     {
+      "code": "tenant_operation_not_found",
+      "description": "No such provisioning operation exists.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_override_denied",
+      "description": "This scope does not allow the requested tenant.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_override_invalid",
+      "description": "The requested tenant override is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_override_scope_required",
+      "description": "Tenant override requires scope headers.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tenant_provisioning_conflict",
+      "description": "Provisioning conflicts with current tenant state.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_provisioning_failed",
+      "description": "Tenant provisioning failed.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
+      "code": "tenant_provisioning_invalid",
+      "description": "The tenant provisioning request is invalid.",
+      "owner": "tenants",
+      "transitional": false
+    },
+    {
       "code": "tenant_schema_not_ready",
       "description": "The tenant database is being upgraded; retry shortly.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "tenant_status_unavailable",
+      "description": "Provisioning status is temporarily unavailable.",
+      "owner": "tenants",
       "transitional": false
     },
     {
@@ -102372,6 +104874,48 @@
       "code": "tenant_storage_unavailable",
       "description": "Tenant storage is unavailable or misconfigured.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "terminal_run_missing",
+      "description": "The owned terminal run source is missing.",
+      "owner": "cancellation",
+      "transitional": false
+    },
+    {
+      "code": "token_issuer_invalid",
+      "description": "The token lacks a trusted issuer.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "token_payload_invalid",
+      "description": "The token payload is not an object.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "token_tenant_missing",
+      "description": "The token lacks a required tenant claim.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "token_trust_missing",
+      "description": "No trust entry is configured for this token type.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "token_use_unsupported",
+      "description": "The auth service token use is unsupported.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "tool_access_denied",
+      "description": "The caller lacks tool configuration permissions.",
+      "owner": "catalog",
       "transitional": false
     },
     {
@@ -102393,8 +104937,38 @@
       "transitional": false
     },
     {
+      "code": "tool_authority_changed",
+      "description": "Tool execution authority changed.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "tool_change_forbidden",
       "description": "Only the tool's creator or a tenant admin may change it.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_choice_empty",
+      "description": "No enabled tool is available for tool choice.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_choice_excluded",
+      "description": "The chosen tool is excluded by the selection.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_choice_invalid",
+      "description": "The tool choice function is malformed.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_choice_unknown",
+      "description": "The chosen tool is unknown.",
       "owner": "tools",
       "transitional": false
     },
@@ -102489,6 +105063,12 @@
       "transitional": false
     },
     {
+      "code": "tool_reference_unknown",
+      "description": "A tool reference could not be resolved.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
       "code": "tool_registration_conflict",
       "description": "Example message: The tool registration changed; reload the catalog and retry.",
       "owner": "tools",
@@ -102513,8 +105093,26 @@
       "transitional": false
     },
     {
+      "code": "tool_runtime_disabled",
+      "description": "Runtime policy disables this tool.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "tool_runtime_policy_invalid",
+      "description": "The tool cannot run under this runtime policy.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
       "code": "tool_sandbox_unavailable",
       "description": "The tool sandbox is unavailable.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_selection_invalid",
+      "description": "The selected tools cannot be resolved.",
       "owner": "tools",
       "transitional": false
     },
@@ -102549,6 +105147,54 @@
       "transitional": false
     },
     {
+      "code": "toolkit_import_invalid",
+      "description": "The toolkit cannot be imported as submitted.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "toolkit_not_found",
+      "description": "The requested toolkit was not found.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "toolkit_validation_failed",
+      "description": "The toolkit failed validation.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "toolkits_disabled",
+      "description": "Customer toolkits are disabled here.",
+      "owner": "catalog",
+      "transitional": false
+    },
+    {
+      "code": "topic_conflict",
+      "description": "The topic change conflicts with current state.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "topic_date_range_invalid",
+      "description": "Topic reports require a range of 1 to 366 days.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "topic_name_taken",
+      "description": "Another topic already uses this name.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
+      "code": "topic_settings_conflict",
+      "description": "Topic settings conflict with current state.",
+      "owner": "conversations",
+      "transitional": false
+    },
+    {
       "code": "turn_in_flight",
       "description": "Another turn is running in this conversation.",
       "owner": "conversations",
@@ -102567,15 +105213,117 @@
       "transitional": false
     },
     {
+      "code": "usage_comparison_failed",
+      "description": "Usage comparisons could not be loaded.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_cursor_invalid",
+      "description": "The usage events cursor does not match this query.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_latency_failed",
+      "description": "Latency stages could not be loaded.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_metrics_failed",
+      "description": "Usage metrics could not be loaded.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_summary_refreshing",
+      "description": "Historical cost summaries are refreshing.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_timeout",
+      "description": "The usage query exceeded its deadline.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
+      "code": "usage_window_mismatch",
+      "description": "The usage window does not match the range.",
+      "owner": "usage",
+      "transitional": false
+    },
+    {
       "code": "user_budget_limit_reached",
       "description": "The caller's monthly LLM budget is reached.",
       "owner": "core",
       "transitional": false
     },
     {
+      "code": "user_budgets_unavailable",
+      "description": "User budgets are unavailable.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "user_budgets_unsupported",
+      "description": "User budgets are unsupported.",
+      "owner": "budget",
+      "transitional": false
+    },
+    {
+      "code": "user_claim_invalid",
+      "description": "The user identity claim is not an object.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_or_machine_scope_required",
+      "description": "Supply a user token or a scoped machine token.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_payload_invalid",
+      "description": "The user token payload is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_principal_required",
+      "description": "This operation requires a user principal.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_token_expired",
+      "description": "The user token has expired.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_token_invalid",
+      "description": "The user token is invalid.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
+      "code": "user_verification_unavailable",
+      "description": "User token verification failed temporarily.",
+      "owner": "auth",
+      "transitional": false
+    },
+    {
       "code": "validation_error",
       "description": "A request value is outside what the server accepts.",
       "owner": "core",
+      "transitional": false
+    },
+    {
+      "code": "variants_require_streaming",
+      "description": "Response variants require streaming.",
+      "owner": "agents",
       "transitional": false
     },
     {

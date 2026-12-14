@@ -13,7 +13,7 @@ import jwt
 import redis.exceptions
 from sqlalchemy import exc as sqlalchemy_exc
 
-from app.api_errors import ApiError, default_error_code
+from app.api_errors import ApiError
 from framework.error_codes import ErrorCode
 from framework.plugins.contracts import PluginProviderUnavailableError
 
@@ -54,8 +54,8 @@ def is_infrastructure_failure(exc: BaseException) -> bool:
 def auth_rejection(exc: BaseException, *, status_code: int, detail: str) -> ApiError:
     """The error for an auth check that failed with ``exc``: 503 for an outage, ``status_code`` otherwise.
 
-    The detail stays the same either way, so only the status tells the two apart.
+    The detail stays the same either way, so the status and code tell the two apart.
     """
     if is_infrastructure_failure(exc):
-        return ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, detail)
-    return ApiError(status_code, default_error_code(status_code), detail)
+        return ApiError(503, ErrorCode.AUTH_DEPENDENCY_UNAVAILABLE, detail)
+    return ApiError(status_code, ErrorCode.AUTH_CHECK_REJECTED, detail)

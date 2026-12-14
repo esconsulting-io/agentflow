@@ -10,7 +10,6 @@
       "app/agent_run_callbacks.py": 2,
       "app/agent_start_service.py": 16,
       "app/agent_tool_preflight.py": 10,
-      "app/auth_failures.py": 2,
       "app/domain_errors.py": 1,
       "app/endpoints/_artifact_podcast_episode.py": 10,
       "app/endpoints/_podcast_voice_catalog.py": 1,
@@ -68,7 +67,6 @@
       "app/endpoints/principal_guards.py": 6,
       "app/endpoints/prompt_blocks.py": 2,
       "app/endpoints/questions.py": 3,
-      "app/endpoints/runtime_auth.py": 14,
       "app/endpoints/scheduled_jobs.py": 4,
       "app/endpoints/scope_selection.py": 10,
       "app/endpoints/scope_tenant_authorization.py": 2,
@@ -85,7 +83,6 @@
       "app/endpoints/turn_operations.py": 3,
       "app/endpoints/usage.py": 11,
       "app/endpoints/usage_events.py": 1,
-      "app/middleware/auth0_middleware.py": 94,
       "app/runtime_call_ids.py": 1,
       "app/sse_admission.py": 1,
       "app/sub_agent_start_service.py": 8
