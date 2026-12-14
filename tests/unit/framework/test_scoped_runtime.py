@@ -454,7 +454,7 @@ def test_configuration_decisions_project_effective_documents_into_runtime_consum
     )
 
     from framework.first_party.brand.overview import apply_runtime_brand_profile
-    from framework.services.tenant_config_store import apply_runtime_brand_assets
+    from framework.settings.tenant_config_store import apply_runtime_brand_assets
 
     assert apply_runtime_brand_profile({"company_name": "Tenant", "overview": "Tenant overview"}, principal) == {
         "company_name": "Athens Cycle",
@@ -561,7 +561,7 @@ def test_empty_branding_configuration_resets_assets_without_legacy_config_fallba
         resource_decisions=[asdict(empty_branding) | {"registered": empty_branding.registered}],
     )
 
-    from framework.services.tenant_config_store import apply_runtime_brand_assets
+    from framework.settings.tenant_config_store import apply_runtime_brand_assets
 
     assert apply_runtime_brand_assets({"logo_url": "https://cdn.example/tenant.svg"}, principal) == {
         "logo_url": "https://cdn.example/tenant.svg"

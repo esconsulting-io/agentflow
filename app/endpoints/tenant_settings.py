@@ -33,7 +33,7 @@ from framework.services.tenant_config_service import (
     set_tenant_web_search_provider,
     update_brand_assets,
 )
-from framework.services.tenant_config_store import get_brand_assets
+from framework.settings.tenant_config_store import get_brand_assets
 
 router = APIRouter(tags=["tenant"])
 

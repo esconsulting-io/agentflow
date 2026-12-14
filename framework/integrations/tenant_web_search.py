@@ -11,7 +11,7 @@ from framework.database.connection import (
     require_matching_tenant_identity,
 )
 from framework.integrations.web_search import validate_web_search_provider
-from framework.services.tenant_config_store import TENANT_CONFIG_ID
+from framework.settings.tenant_config_store import TENANT_CONFIG_ID
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 

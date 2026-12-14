@@ -40,7 +40,7 @@
       "framework.icons -> framework.database": 1,
       "framework.identity -> framework.budget": 1,
       "framework.identity -> framework.execution": 1,
-      "framework.knowledge -> framework.services": 21,
+      "framework.knowledge -> framework.services": 20,
       "framework.llm -> framework.extensions": 1,
       "framework.llm -> framework.services": 3,
       "framework.memory -> framework.agents": 1,
@@ -252,7 +252,7 @@
       "framework/tools/tool.py": 2582
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 125
+      "framework/services/__init__.py": 124
     }
   }
 }

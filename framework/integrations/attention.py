@@ -17,7 +17,7 @@ from framework.integrations.directory import get_integration_directory
 from framework.integrations.failure_ledger import record_integration_failure
 from framework.integrations.states import IntegrationState, integration_actions, resolve_integration_states
 from framework.services.access_control_service import get_accessible_conversation_ids
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.db_session import write_scope
 from framework.utils.display_name import resolve_agent_display_name

@@ -15,7 +15,7 @@ from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -19,7 +19,7 @@ from framework.content_layout import validate_agent_names
 from framework.content_paths import content_sources
 from framework.content_sources import ContentSource, validate_extension_collision
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_config_store import get_brand_assets
+from framework.settings.tenant_config_store import get_brand_assets
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()

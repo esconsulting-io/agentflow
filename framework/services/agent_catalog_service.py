@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agent_registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.database.connection import get_database
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.db_session import session_scope
 
 

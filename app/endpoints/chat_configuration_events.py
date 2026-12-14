@@ -28,7 +28,7 @@ from framework.services.chat_configuration_events import (
     write_root_agent_chat_configuration_change_event,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.display_name import resolve_agent_display_name
 
 

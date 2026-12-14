@@ -11,7 +11,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.tenant_config_store import (
+from framework.settings.tenant_config_store import (
     apply_runtime_brand_assets,
 )
 from framework.utils.db_session import session_scope

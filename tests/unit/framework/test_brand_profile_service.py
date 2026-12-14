@@ -72,7 +72,7 @@ def test_runtime_brand_profile_is_noop_without_authenticated_scope_path():
 
 
 def test_runtime_brand_assets_overlay_only_public_asset_urls():
-    from framework.services.tenant_config_store import apply_runtime_brand_assets
+    from framework.settings.tenant_config_store import apply_runtime_brand_assets
 
     principal = principal_namespace(
         runtime_provider="external",
@@ -107,7 +107,7 @@ def test_runtime_brand_assets_overlay_only_public_asset_urls():
 
 
 def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
-    from framework.services.tenant_config_store import apply_runtime_brand_assets
+    from framework.settings.tenant_config_store import apply_runtime_brand_assets
 
     assets = {"logo_url": "https://tenant.example.com/logo.svg"}
     principal = principal_namespace(

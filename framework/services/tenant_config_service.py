@@ -39,7 +39,7 @@ from framework.services.brand_profile_service import (
     validate_brand_rendering,
 )
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.tenant_config_store import (
+from framework.settings.tenant_config_store import (
     BRAND_ASSET_FIELDS,
     get_agent_display_name_overrides,
     get_persisted_brand_assets,

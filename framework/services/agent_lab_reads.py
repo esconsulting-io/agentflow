@@ -14,7 +14,7 @@ from framework.database.migration_models import Agent, AgentSubagents, Conversat
 from framework.models.agent_models import AgentConfig
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

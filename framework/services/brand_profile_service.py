@@ -37,7 +37,7 @@ from framework.first_party.brand.website import suggest_brand_profile_from_url
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.tenant_config_store import (
+from framework.settings.tenant_config_store import (
     get_brand_assets,
     get_persisted_brand_assets,
 )

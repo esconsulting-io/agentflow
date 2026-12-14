@@ -69,10 +69,10 @@ from framework.services.agent_tool_requirements import sync_agent_tool_requireme
 from framework.services.brand_profile_service import validate_brand_rendering
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
-from framework.services.tenant_config_store import get_persisted_brand_assets
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )
+from framework.settings.tenant_config_store import get_persisted_brand_assets
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 from framework.tools.discovery import import_tool_modules
 from framework.tools.tenant_registry import tenant_tools

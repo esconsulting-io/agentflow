@@ -46,7 +46,7 @@ from framework.services.goal_continuation_runner import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.services.tenant_config_store import get_agent_display_name_overrides
+from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name
 
