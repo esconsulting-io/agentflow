@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.agents.agent_factory import AgentFactory
+from framework.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.database import connection
 from framework.database.connection import require_resolved_tenant_name
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -19,7 +20,6 @@ from framework.extensions import contributions
 from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key

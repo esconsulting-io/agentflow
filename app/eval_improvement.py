@@ -40,6 +40,7 @@ from app.endpoints.evaluation_configurations import (
 from app.eval_approval_cards import candidate_changes, candidate_comparison, candidate_results, rollback_changes
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.database._agent_catalog_mixin import require_agent_name_available
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import tenant_session_scope
@@ -61,7 +62,6 @@ from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import (
     AgentInUse,

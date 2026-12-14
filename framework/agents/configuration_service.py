@@ -22,6 +22,11 @@ from framework.catalog.agent_catalog_access import (
     require_agent_resource_visibility,
     require_configurable_agents,
 )
+from framework.catalog.agent_resource_tool_requirements import (
+    InvalidToolAssignmentsError,
+    lock_catalog_resource_assignments,
+    validate_tool_assignment_ids,
+)
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
@@ -68,11 +73,6 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services import evaluation_config_integrity
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
-from framework.services.agent_resource_tool_requirements import (
-    InvalidToolAssignmentsError,
-    lock_catalog_resource_assignments,
-    validate_tool_assignment_ids,
-)
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration

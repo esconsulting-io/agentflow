@@ -15,9 +15,9 @@ from framework.agents.database_registry import (
     _cached_agent_integration_availability_is_current,
 )
 from framework.agents.sub_agent import SubAgent
+from framework.catalog.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 

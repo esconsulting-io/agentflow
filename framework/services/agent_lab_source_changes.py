@@ -17,6 +17,11 @@ from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog.agent_resource_tool_requirements import (
+    InvalidToolAssignmentsError,
+    PrivateToolAssignmentError,
+    lock_catalog_resource_assignments,
+)
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database.agent_definition_history import agent_definition_document
@@ -65,11 +70,6 @@ from framework.models.evaluation_lab import (
 from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.agent_resource_tool_requirements import (
-    InvalidToolAssignmentsError,
-    PrivateToolAssignmentError,
-    lock_catalog_resource_assignments,
-)
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.evaluation_config_integrity import (
     capture_configuration,

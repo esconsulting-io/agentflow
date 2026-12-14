@@ -9,16 +9,16 @@ from sqlalchemy import String, func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased
 
+from framework.catalog.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    sub_agent_relationships_from_rows,
+)
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import Agent as AgentRow, AgentSubagents
 from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.models.agent_models import AgentConfig
 from framework.models.tool_data import ToolData
-from framework.services.agent_relationship_authority_service import (
-    ActiveSubAgentRelationship,
-    sub_agent_relationships_from_rows,
-)
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     ActiveAgentToolCatalog,

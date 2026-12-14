@@ -124,7 +124,7 @@ class _CatalogSession(_RecordingSession):
 
 
 async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_dependencies_under_share():
-    from framework.services import agent_resource_tool_requirements as requirements
+    from framework.catalog import agent_resource_tool_requirements as requirements
 
     session = _CatalogSession(
         {

@@ -13,6 +13,7 @@ from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent_build_snapshot import AgentBuildSnapshot
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
+from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.decorators.sub_agent import sub_agent
 from framework.integrations.availability import (
     clear_integration_availability_resolvers,
@@ -20,7 +21,6 @@ from framework.integrations.availability import (
 )
 from framework.integrations.availability_types import IntegrationAvailability
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.tenant_registry import tenant_tools
 

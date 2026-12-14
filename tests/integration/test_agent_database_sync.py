@@ -243,9 +243,9 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
     from framework.agents.agent_factory import AgentFactory
     from framework.agents.sub_agent import SubAgent
     from framework.bootstrap.tenant_bootstrap import _sync_relationships, _sync_sub_agent_counts
+    from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
     from framework.extensions import register_agent_relationship_defaults
     from framework.extensions.contributions import extension_contribution_registry
-    from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 
     class Root:
         pass

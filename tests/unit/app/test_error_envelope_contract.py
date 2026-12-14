@@ -32,6 +32,7 @@ from framework.budget.errors import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
+from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
 from framework.domain_errors import DomainOperationError
 from framework.error_codes import ErrorCode, registered_error_codes
@@ -41,7 +42,6 @@ from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
-from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable

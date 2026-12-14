@@ -25,6 +25,7 @@ from framework.agents.configuration_service import (
     InvalidPromptCompositionError,
 )
 from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied
+from framework.catalog.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -53,7 +54,6 @@ from framework.services.agent_lab_source_changes import (
     apply_source_change,
     load_source_change_evidence,
 )
-from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
 )

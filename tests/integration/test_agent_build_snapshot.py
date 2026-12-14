@@ -9,14 +9,14 @@ from sqlalchemy import event, text
 
 from framework.agents import shared_registry
 from framework.agents.agent_factory import AgentFactory
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
-from framework.services.agent_relationship_authority_service import (
+from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
+from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.database.connection import get_database
+from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
 from framework.tools import assigned_catalog
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
@@ -667,7 +667,7 @@ async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_ro
     ``archived_at`` (CQ-093)."""
     from framework.agents.agent_build_snapshot import load_agent_build_snapshot
     from framework.agents.configuration_service import AgentConfigurationService
-    from framework.services.agent_relationship_authority_service import get_active_sub_agent_child_ids
+    from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_child_ids
     from framework.services.evaluation_config_integrity import configuration_fingerprint
 
     db = await get_database()

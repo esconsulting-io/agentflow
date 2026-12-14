@@ -12,6 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.catalog.agent_resource_tool_requirements import (
+    AgentResourceType,
+    InvalidToolAssignmentsError,
+    lock_catalog_resource_assignments,
+    require_private_tools_stay_with_their_creator,
+    validate_tool_assignment_ids,
+)
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session, require_agent_name_available
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.agent_assignment_store import (
@@ -40,13 +47,6 @@ from framework.models.agent_models import (
     AgentConfig,
 )
 from framework.runtime_resources.dependencies import tool_companions
-from framework.services.agent_resource_tool_requirements import (
-    AgentResourceType,
-    InvalidToolAssignmentsError,
-    lock_catalog_resource_assignments,
-    require_private_tools_stay_with_their_creator,
-    validate_tool_assignment_ids,
-)
 from framework.services.agent_tool_requirements import (
     RequiredToolError,
     get_agent_tool_requirements,

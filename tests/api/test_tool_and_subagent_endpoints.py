@@ -2478,7 +2478,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
 
 @pytest.mark.asyncio
 async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(test_registry, monkeypatch):
-    from framework.services.agent_relationship_authority_service import InactiveSubAgentRelationshipError
+    from framework.catalog.agent_relationship_authority_service import InactiveSubAgentRelationshipError
 
     master = Agent(name="MainAgent", description="stale direct sub-agent")
     sub_agent = MinimalSubAgent()

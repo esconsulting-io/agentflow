@@ -26,6 +26,11 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from framework.catalog.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    get_active_sub_agent_child_ids,
+    get_active_sub_agent_relationships,
+)
 from framework.catalog_exposure import exposed_tool_name_count
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
@@ -36,11 +41,6 @@ from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_relationship_authority_service import (
-    ActiveSubAgentRelationship,
-    get_active_sub_agent_child_ids,
-    get_active_sub_agent_relationships,
-)
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     active_tool_authority,

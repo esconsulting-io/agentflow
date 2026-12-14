@@ -57,6 +57,7 @@ from framework.budget.errors import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
+from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.database._sqlstate import constraint_name
 from framework.database.connection import DATABASE_CONNECTIVITY_ERRORS, check_migrations_current, health_check_database
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
@@ -76,7 +77,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.security.redaction import redact_text
-from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable

@@ -28,6 +28,10 @@ from framework.artifacts.result_preview import get_full_tool_result, is_private_
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.batch.payloads import AsyncJobTarget
 from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome
+from framework.catalog.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
 from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
@@ -128,10 +132,6 @@ from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metri
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_relationship_authority_service import (
-    InactiveSubAgentRelationshipError,
-    require_active_sub_agent_relationships,
-)
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,

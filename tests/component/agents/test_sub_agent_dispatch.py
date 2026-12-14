@@ -17,6 +17,10 @@ from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
+from framework.catalog.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    require_active_sub_agent_relationships,
+)
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -28,10 +32,6 @@ from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.usage_context import get_agent_id
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.agent_relationship_authority_service import (
-    ActiveSubAgentRelationship,
-    require_active_sub_agent_relationships,
-)
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
@@ -1090,7 +1090,7 @@ def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapsho
         )
     if relationship_snapshot is not None:
         monkeypatch.setattr(
-            "framework.services.agent_relationship_authority_service.get_active_sub_agent_relationships",
+            "framework.catalog.agent_relationship_authority_service.get_active_sub_agent_relationships",
             relationship_snapshot,
         )
 

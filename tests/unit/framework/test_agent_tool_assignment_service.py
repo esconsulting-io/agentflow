@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.services.agent_relationship_authority_service import (
+from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,

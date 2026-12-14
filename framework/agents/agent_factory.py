@@ -15,6 +15,7 @@ import framework.agents as agent_types
 from framework.agents.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.agents.implementations import AgentImplementations
 from framework.approval_config import ApprovalConfig
+from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.context.tool_context import ensure_request_cache
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
@@ -25,7 +26,6 @@ from framework.integrations.availability import _required_integration_dependenci
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
-from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tool_catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools import assigned_catalog
