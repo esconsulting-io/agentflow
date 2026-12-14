@@ -22,8 +22,8 @@ from app.endpoints.knowledge_bases.file_metadata import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
 from app.endpoints.shared import _resolve_agent_db_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.attachment_policy import AttachmentProcessingStatus
 from framework.attachments import get_attachment_content
-from framework.attachments.policy import AttachmentProcessingStatus
 from framework.attachments.reader import load_attachment_text
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError

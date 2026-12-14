@@ -26,10 +26,10 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 
+from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context
-from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
 from framework.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
 from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill

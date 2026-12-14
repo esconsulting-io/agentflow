@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.memory.maintenance_progress import ClaimEvidence, ParkedClaim
+from framework.maintenance_progress import ClaimEvidence, ParkedClaim
 
 
 def classify_parked_claim(claim: ParkedClaim, evidence: ClaimEvidence) -> str:

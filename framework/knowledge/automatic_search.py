@@ -15,10 +15,10 @@ from framework.knowledge.kb_lookup import (
     list_agent_knowledge_base_records,
     resolve_knowledge_base_records,
 )
+from framework.knowledge.kb_retrieval_options import RetrievalOptions
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import ConversationHistoryMessage
-from framework.models.kb_retrieval_options import RetrievalOptions
 
 
 @dataclass(frozen=True, slots=True)

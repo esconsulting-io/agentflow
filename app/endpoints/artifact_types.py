@@ -71,6 +71,7 @@ from framework.artifacts.defaults import (
 from framework.artifacts.history import ArtifactTypeRevisionConflict
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
 from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from framework.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
@@ -92,7 +93,6 @@ from framework.execution.runtime_partition import (
     current_runtime_scope_partition,
     selected_scope_partition,
 )
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.icons.contracts import IconSelection
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef

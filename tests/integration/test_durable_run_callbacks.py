@@ -15,20 +15,18 @@ from app.agent_run_callbacks import _register_completion_callback
 from app.endpoints.shared import BaseAgentRequest
 from framework.database import conversation_run_store as run_rows
 from framework.database.connection import get_async_session, get_database
-from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
+from framework.execution import run_callback_delivery as delivery
+from framework.execution.root_turn_authority import bind_root_turn
+from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.run_callback_registry import (
     read_callback_delivery,
     read_run_callback_for_testing,
     register_run_callback,
 )
-from framework.services import run_callback_delivery as delivery
-from framework.services.conversation_root_turn_service import (
-    acquire_root_turn,
-    conversation_run_store,
-    release_root_turn,
-)
+from framework.execution.run_writes import conversation_run_store
+from framework.job_control.root_turn_authority import RootTurnLease
+from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration import (

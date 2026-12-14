@@ -16,7 +16,6 @@ import sqlalchemy as sa
 
 from app.endpoints import admin_scopes, budget
 from config import settings as config
-from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_runtime
 from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
@@ -34,6 +33,7 @@ from framework.llm.providers import litellm_transport
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.usage_contracts.canonical_json import canonical_json_digest
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_first_use import dispatch

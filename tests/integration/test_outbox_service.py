@@ -28,14 +28,14 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.child_message_wake_jobs import child_message_wake_job_id
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, TerminalOutboxError
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.outbox_service import (
+from framework.outbox_service import (
     _handlers,
     drain_outbox,
     enqueue_outbox,
@@ -136,7 +136,7 @@ class TestEnqueue:
 
     @pytest.mark.asyncio
     async def test_inline_apply_uses_stored_handler_and_payload(self):
-        from framework.services.outbox_service import _apply_with_claim
+        from framework.outbox_service import _apply_with_claim
 
         applied = []
 
@@ -347,10 +347,10 @@ class TestDrainOutbox:
     async def test_legacy_child_message_wake_drains_into_a_part_id_only_job(self, monkeypatch, scope_partition_key):
         """Fails if an intent persisted with message text and seq is lost, copies the text into its job,
         or runs its wake outside the conversation's durable partition."""
+        from framework import outbox_service
         from framework.agents import child_message_wake_jobs
         from framework.batch.processor import process_async_job
         from framework.budget.providers import tenant_budget_context
-        from framework.services import outbox_service
         from framework.workers.batch_worker import _request_payload_from_job
 
         def _capture_post_commit(coro, **_kwargs):
@@ -526,6 +526,7 @@ def protected_writer():
 
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
+    from framework import outbox_service
     from framework.execution.recording import ExecutionService
     from framework.outbox_contract import (
         HANDLER_COMPLETE_EXECUTION_PART,
@@ -533,7 +534,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,
         HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     )
-    from framework.services import llm_request_snapshot_service, outbox_service
+    from framework.services import llm_request_snapshot_service
 
     def retain_durable_row(coro, **_kwargs):
         coro.close()
@@ -639,14 +640,14 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
             await ConversationService.finalize_run(writer.run_id, status=outcome)
     else:
-        from framework.batch.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
-        from framework.batch.job_identity import sub_agent_async_job_id
         from framework.batch.job_store import BatchJobDeletionConflict, JobMetadata, create_job, delete_job, get_job
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import wait_for_call_inactive
         from framework.context.call_registration import register_call
         from framework.execution.recording import ExecutionService
-        from framework.execution.root_turn_authority import current_root_turn
+        from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
+        from framework.job_control.job_identity import sub_agent_async_job_id
+        from framework.job_control.root_turn_authority import current_root_turn
         from framework.models.executable import Event, EventType
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
@@ -995,7 +996,7 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
 
 @pytest.mark.asyncio
 async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_successor(protected_writer, monkeypatch):
-    from framework.execution.root_turn_authority import RootTurnAuthorityLost
+    from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
@@ -1080,7 +1081,8 @@ async def test_unproven_protected_rows_park_without_invoking_their_writer(handle
 
 @pytest.mark.asyncio
 async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_path(monkeypatch):
-    from framework.services import llm_request_snapshot_service, outbox_service
+    from framework import outbox_service
+    from framework.services import llm_request_snapshot_service
 
     monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
 
@@ -1111,7 +1113,7 @@ async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_pat
 @pytest.mark.asyncio
 async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(protected_writer, monkeypatch):
     """The unlocked hint cannot turn genuine normal completion into lost authority."""
-    from framework.services import response_write_fences
+    from framework import response_write_fences
     from framework.services.conversation_service import ConversationService
 
     hint_read = asyncio.Event()

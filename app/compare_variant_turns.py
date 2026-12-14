@@ -21,6 +21,7 @@ from app.endpoints.shared import (
     logger,
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
+from framework import conversation_part_store
 from framework.agent_chat_error_classifier import (
     enrich_error_info,
 )
@@ -31,16 +32,15 @@ from framework.database.base import (
     compare_variant_group,
 )
 from framework.database.connection import tenant_write_scope
-from framework.execution.root_turn_authority import (
+from framework.execution.runtime_context import RuntimeContext
+from framework.job_control.root_turn_authority import (
     RootTurnAuthorityLost,
     current_root_turn,
 )
-from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata
+from framework.response_write_fences import register_response_roots_in_session
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services import agent_chat_runtime
-from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import register_response_roots_in_session
 from framework.utils.kwargs_utils import (
     build_call_id,
 )
@@ -338,8 +338,8 @@ async def allocate_compare_variant_slots(
             variant_request_context = base_request_context
         else:
             await ensure_runtime_call_id_available(variant_root_call_id)
-            variant_initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
-            variant_seq_block_end = variant_initial_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            variant_initial_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
+            variant_seq_block_end = variant_initial_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
             # RuntimeContext is mutated during a run, so concurrent variants each get their own copy.
             variant_request_context = copy.deepcopy(base_request_context)
         # The public primary ID remains the whole-turn Stop handle.

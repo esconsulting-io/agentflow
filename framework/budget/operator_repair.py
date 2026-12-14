@@ -19,7 +19,6 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import settings as config
-from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
@@ -42,6 +41,7 @@ from framework.database.connection import get_current_tenant, validate_tenant_na
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
+from framework.usage_contracts.canonical_json import canonical_json_digest
 from framework.utils.async_tasks import bounded_gather
 
 

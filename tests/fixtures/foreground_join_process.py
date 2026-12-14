@@ -63,7 +63,7 @@ async def main():
     )
     save = foreground_continuations.save_foreground_join
     if phase == "approval-after-recovery":
-        from framework.models.approval_models import ApprovalConfig
+        from framework.approval_config import ApprovalConfig
 
         tool_registry.register_tool(
             Tool(
@@ -82,7 +82,7 @@ async def main():
         await save(*args, **kwargs)
         if phase in {"joined", "live", "shutdown", "service-sync", "approval-after-recovery"}:
             from framework.outbox_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
-            from framework.services.outbox_service import enqueue_outbox
+            from framework.outbox_service import enqueue_outbox
 
             context = args[0]
             await enqueue_outbox(

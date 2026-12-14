@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
@@ -14,7 +15,6 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.models.approval_models import (
-    ApprovalConfig,
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
     ApprovalResponse,

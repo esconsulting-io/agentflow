@@ -301,7 +301,7 @@ class TestOutboxExactlyOnceDrain:
         import sqlalchemy as sa
 
         from framework.database.connection import get_database, set_current_tenant
-        from framework.services.outbox_service import (
+        from framework.outbox_service import (
             _handlers,
             drain_outbox,
             enqueue_outbox,

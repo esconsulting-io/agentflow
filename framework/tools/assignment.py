@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from framework.models.approval_models import ApprovalTimeoutSeconds
+from framework.approval_config import ApprovalTimeoutSeconds
 
 
 class ToolAssignmentOverrides(BaseModel):

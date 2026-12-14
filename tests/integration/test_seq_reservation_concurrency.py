@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from framework import conversation_part_store
 from framework.services.conversation_service import ConversationService
 
 pytestmark = [
@@ -25,7 +26,7 @@ async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parall
     try:
         starts = await asyncio.gather(
             *[
-                ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+                conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
                 for _ in range(workers)
             ]
         )
@@ -34,7 +35,7 @@ async def test_reserve_conversation_part_seq_block_atomic_for_single_slot_parall
         assert len(set(starts)) == workers
         assert sorted(starts) == list(range(workers))
 
-        next_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        next_start = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         assert next_start == workers
     finally:
         await ConversationService.delete_conversation(conversation_id)
@@ -53,7 +54,7 @@ async def test_reserve_conversation_part_seq_block_non_overlapping_ranges_under_
     try:
         starts = await asyncio.gather(
             *[
-                ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
+                conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
                 for _ in range(workers)
             ]
         )
@@ -70,7 +71,7 @@ async def test_reserve_conversation_part_seq_block_non_overlapping_ranges_under_
         assert min(reserved_slots) == 0
         assert max(reserved_slots) == total_reserved - 1
 
-        next_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        next_start = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         assert next_start == total_reserved
     finally:
         await ConversationService.delete_conversation(conversation_id)

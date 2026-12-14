@@ -12,28 +12,52 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
+from framework.approval_config import ApprovalConfig
 from framework.budget.providers import tenant_budget_context
 from framework.context.service_tier import clear_tenant_service_tier
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, current_auth_principal
-from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.identity.principal import (
+    AuthenticatedPrincipal,
+    DelegatedActor,
+    current_auth_principal,
+    current_is_tenant_admin,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.observability.usage_context import current_agent_id, current_agent_name
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
 from framework.tenant_scope.context_values import validate_optional_context_value, validate_required_context_value
 from framework.utils.principal_ref import PrincipalKind, PrincipalRef, parse_canonical_principal_id
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
+
+
+class _RequestBindings(Protocol):
+    """Run settings read when binding an executing request to the current task."""
+
+    tool_approval_policies: str | dict[str, list[str]] | None
+    automated: bool
+    origin_type: str | None
+    interactive_client: bool | None
+    goal_mode_active: bool
+    knowledge_bases: list[str] | None
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None
+    skills: list[str] | None
+    artifacts: list[str] | None
+
+
+class _PrincipalScope(Protocol):
+    """Verified fields restored when constructing a queued principal."""
+
+    def principal_updates(self) -> dict[str, Any]: ...
+
 
 ToolApprovalPolicy = Literal["always", "never"]
 _TOOL_APPROVAL_POLICIES: frozenset[str] = frozenset(get_args(ToolApprovalPolicy))
@@ -44,7 +68,6 @@ current_conversation_id: ContextVar[str | None] = ContextVar("current_conversati
 current_conversation_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
     "current_conversation_metadata", default=None
 )
-current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[MemoryPolicy | None] = ContextVar("current_memory_policy", default=None)
@@ -296,7 +319,7 @@ def get_knowledge_base_scope() -> KnowledgeBaseScopeProjection | None:
     """Return the bound KB authority projection.
 
     ``None`` means the execution has no saved projection, and KB reads fall back to the principal's own
-    runtime scope (``framework.knowledge.scope_policy``).
+    runtime scope (``framework.plugins.knowledge_scope``).
     """
     cache = current_request_cache.get()
     return None if cache is None else cache.get(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY)
@@ -446,14 +469,14 @@ def bind_tool_runtime_scopes(
         current_request_cache.reset(token)
 
 
-def bind_tool_approval_policies_from_request_context(request_context: RuntimeContext | None) -> None:
+def bind_tool_approval_policies_from_request_context(request_context: _RequestBindings | None) -> None:
     """Bind the run's approval policy overrides, including those a background job carried."""
     if request_context is None:
         return
     set_tool_approval_policies(request_context.tool_approval_policies)
 
 
-def bind_client_capabilities_from_request_context(request_context: RuntimeContext | None) -> None:
+def bind_client_capabilities_from_request_context(request_context: _RequestBindings | None) -> None:
     """Bind whether the run's caller can answer in-turn prompts."""
     if request_context is None:
         return
@@ -485,7 +508,7 @@ def bind_goal_mode_active(goal_mode_active: bool) -> None:
     _set_request_cache_value(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY, goal_mode_active)
 
 
-def bind_resource_scopes_from_request_context(request_context: RuntimeContext | None) -> None:
+def bind_resource_scopes_from_request_context(request_context: _RequestBindings | None) -> None:
     """Bind the run's goal mode and resource allowlists, including those a background job carried."""
     if request_context is None:
         return
@@ -674,7 +697,7 @@ def build_internal_proxy_principal(
     tenant_id: str,
     user_id: str,
     runtime_budget_context: BudgetContext | None = None,
-    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
+    runtime_scope_snapshot: _PrincipalScope | None = None,
 ) -> AuthenticatedPrincipal:
     """Build the principal used by background workers acting through internal proxy auth."""
     validated_tenant_id = validate_required_context_value(tenant_id, "tenant_id")
@@ -708,7 +731,7 @@ def build_service_principal(
     *,
     tenant_id: str,
     runtime_budget_context: BudgetContext | None = None,
-    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
+    runtime_scope_snapshot: _PrincipalScope | None = None,
 ) -> AuthenticatedPrincipal:
     """Build a tenant-scoped service principal for background jobs with no delegated human.
 
@@ -741,7 +764,7 @@ def service_principal_context(
     tenant_id: str,
     *,
     runtime_budget_context: BudgetContext | None = None,
-    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
+    runtime_scope_snapshot: _PrincipalScope | None = None,
 ) -> Iterator[None]:
     """Scope a block to a tenant service principal, restoring prior context on exit.
 

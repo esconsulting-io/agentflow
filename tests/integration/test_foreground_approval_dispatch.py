@@ -108,7 +108,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             output.write(json.dumps({"body": body, "call_id": runtime.execution.call_id}) + "\n")
         return {"delivered": body}
 
-    from framework.models.approval_models import ApprovalConfig
+    from framework.approval_config import ApprovalConfig
 
     model_requests = []
     if is_chat:

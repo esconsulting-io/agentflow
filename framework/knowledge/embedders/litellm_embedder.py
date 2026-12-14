@@ -36,11 +36,10 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 from framework.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend
-from framework.llm.retry_manager import RetryManager
+from framework.llm.retry_manager import RetryManager, RetryStrategy
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import RetryStrategy
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
 from framework.services.tenant_llm_service import (

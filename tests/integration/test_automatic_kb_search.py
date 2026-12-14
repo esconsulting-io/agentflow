@@ -12,8 +12,8 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.models.agent_models import AgentConfig
-from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 
@@ -221,7 +221,7 @@ async def test_live_prompt_catalog_matches_run_access_under_selection_and_execut
     from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
     from framework.database.connection import get_current_tenant
     from framework.knowledge.run_access import readable_run_knowledge_bases
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+    from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
     from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import _list_readable_knowledge_bases
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from pydantic_core import PydanticCustomError
 
 from framework.agents.agent import Agent
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.defaults import ProgressPhrase
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -37,7 +38,6 @@ from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event, ExecutionContext, ensure_owned_seq_capacity, progress_delta_event
 from framework.personalization import (
     STYLE_OPTIONS,

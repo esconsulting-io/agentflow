@@ -9,7 +9,6 @@ import sqlalchemy as sa
 
 from framework.agents.sub_agent_continuation import continue_sub_agent
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.subtree_cancellation import (
     cancel_delivery_from_stopped_sender_in_session,
     require_background_source_not_stopped,
@@ -28,6 +27,7 @@ from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, ToolRuntimeContext
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up

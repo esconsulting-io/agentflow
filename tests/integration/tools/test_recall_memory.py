@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from tests.fixtures.retrieval_metrics import relevance_metrics
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tests.utils.real_data_factory import RealTestDataFactory

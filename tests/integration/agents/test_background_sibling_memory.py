@@ -20,11 +20,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.agents.agent import Agent
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import get_job, parse_job_metadata
 from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import (
@@ -38,11 +37,12 @@ from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.principal_ref import canonical_principal_id
@@ -246,7 +246,7 @@ async def test_background_sibling_dispatched_while_first_runs_does_not_see_its_t
             message_id="m_turn_one",
             conversation_history=[],
         )
-        turn_one.seq_counter = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+        turn_one.seq_counter = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
         await _dispatch_background(master, context=turn_one, tool_name=research.name, call_id=call_a, message=_TASK_A)
         research.gate(_TASK_A)
         task_a_job = asyncio.create_task(_run_background_job(research, conversation_id, call_a))

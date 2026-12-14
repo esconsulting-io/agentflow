@@ -7,10 +7,10 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from framework.knowledge.kb_retrieval_options import search_tuning_values
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_default, get_global_mmr_lambda
 from framework.knowledge.search_models import ConversationHistoryMessage, SearchParams
-from framework.models.kb_retrieval_options import search_tuning_values
 
 
 def _unique_knowledge_base_ids(kb_ids: list[UUID]) -> list[UUID]:

@@ -30,6 +30,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from config import settings as config
+from framework import file_views
 from framework.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     HYDRATION_TTL_USER_TURNS,
@@ -43,15 +44,14 @@ from framework.database.connection import get_database, tenant_context
 from framework.document_parsing import slide_archive
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.sources import slide_deck
 from framework.llm.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
-from framework.vision import file_views
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

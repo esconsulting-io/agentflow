@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework.services import outbox_service
+from framework import outbox_service
 
 
 class _FakeMappingResult:

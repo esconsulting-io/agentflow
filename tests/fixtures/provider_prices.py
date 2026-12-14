@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 
 
 def captured_chat_price_snapshot(*, ceiling: str = "0.25") -> AttemptPriceSnapshot:

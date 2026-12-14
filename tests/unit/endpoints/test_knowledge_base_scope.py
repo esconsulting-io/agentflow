@@ -62,7 +62,7 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
 
 async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents(monkeypatch) -> None:
     from framework.context.tool_context import clear_context, get_knowledge_base_scope
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+    from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
     owner = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     context = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)))

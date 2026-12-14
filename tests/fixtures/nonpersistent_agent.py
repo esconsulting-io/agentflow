@@ -18,7 +18,7 @@ def nonpersistent_agent_admission() -> Iterator[None]:
     """Issue no run or writer authority; unexpected SQL has no execution API."""
     with (
         patch(
-            "framework.agents.standalone_writer.standalone_conversation_writer",
+            "framework.services.response_write_fences.standalone_conversation_writer",
             new=lambda **_kwargs: nullcontext(),
         ),
         patch(
@@ -26,7 +26,7 @@ def nonpersistent_agent_admission() -> Iterator[None]:
             new=lambda _session: nullcontext(_NoPersistenceSession()),
         ),
         patch(
-            "framework.services.response_write_fences.fence_generated_writer_in_session",
+            "framework.response_write_fences.fence_generated_writer_in_session",
             new=AsyncMock(return_value=None),
         ),
         patch(

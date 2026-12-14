@@ -8,8 +8,8 @@ from app.endpoints import chat_message_persistence, chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
+from framework.memory_policy import MemoryPolicy
 from framework.models.executable import ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
 from framework.prompts.metadata_overrides import (

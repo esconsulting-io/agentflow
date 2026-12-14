@@ -74,7 +74,7 @@ from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
@@ -83,6 +83,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
+from framework.job_control.root_turn_authority import RootTurnLease
 from framework.observability.tracing import tag_span
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.services import agent_chat_runtime

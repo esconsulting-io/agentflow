@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import BaseModel, ValidationError
 
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
-from framework import stored_tool_results
+from framework import conversation_part_store, stored_tool_results
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
@@ -25,7 +25,6 @@ from framework.agents.hydration_retention import evict_tool_results_for_compacti
 from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.artifacts.result_preview import get_full_tool_result, is_private_artifact_read_result
-from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.batch.payloads import AsyncJobTarget
 from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome
@@ -61,7 +60,6 @@ from framework.execution.admitted_runtime_identity import capture_admitted_runti
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -85,6 +83,8 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.job_control.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from framework.job_control.root_turn_authority import check_current_root_turn
 from framework.live_content import LIVE_STREAM_CONTENT_TYPES
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq
@@ -126,13 +126,13 @@ from framework.observability.tracing import start_span as _te_start_span
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
-from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -144,7 +144,6 @@ from framework.services.foreground_approvals import (
     scoped_foreground_approval_events,
 )
 from framework.services.foreground_continuations import foreground_join_is_eligible
-from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
@@ -2437,7 +2436,7 @@ class ToolExecutor:
             delegated_query_seq = context.next_seq()
             return delegated_query_seq, context.seq_counter, None
 
-        block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+        block_size = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
         block_start = await adopt_owned_seq_block(context, child_block_size=block_size)
         return block_start, block_start + 1, block_start + block_size
 

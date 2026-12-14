@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.billing.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
 from framework.database.connection import get_database
 from framework.database.migration_models import visible_root_message_sql
+from framework.usage_contracts.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

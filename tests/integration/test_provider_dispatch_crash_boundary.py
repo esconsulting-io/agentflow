@@ -25,12 +25,12 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
 )
 from framework.database.connection import get_database
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 
 pytestmark = [
     pytest.mark.integration,

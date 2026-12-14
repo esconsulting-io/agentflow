@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from framework.batch.job_identity import sub_agent_async_job_id
+from framework.job_control.job_identity import sub_agent_async_job_id
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,

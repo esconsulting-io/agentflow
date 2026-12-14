@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
 from framework.artifacts import StateAction, artifact
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.podcast_audio import (
+from framework.first_party.podcast_audio import (
     DEFAULT_LANGUAGE,
     DEFAULT_VOICE_A,
     DEFAULT_VOICE_B,

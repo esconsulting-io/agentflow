@@ -23,9 +23,9 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live, pytest.mark.asyncio(loop_scope="module")]

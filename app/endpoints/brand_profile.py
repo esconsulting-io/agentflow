@@ -18,8 +18,8 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, scope_or_tenant_admin
 from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.error_codes import ErrorCode
-from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data

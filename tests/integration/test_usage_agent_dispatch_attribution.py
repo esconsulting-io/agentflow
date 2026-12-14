@@ -12,8 +12,8 @@ from framework.billing import dispatch_admission
 from framework.billing.provider_dispatch_attempt import load_provider_dispatch_attempt
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.executable import EventMetadata
+from framework.outbox_service import drain_outbox
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.outbox_service import drain_outbox
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 

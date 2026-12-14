@@ -8,15 +8,15 @@ import pytest
 from starlette.requests import Request
 
 from app.endpoints import artifact_action_helpers as action_helpers, artifacts
-from framework.artifacts import follow_up
+from framework.agents import artifact_follow_up as follow_up
 from framework.budget.providers import tenant_budget_context
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

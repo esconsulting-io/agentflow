@@ -26,6 +26,7 @@ Usage:
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from enum import Enum
 import math
 from typing import Any, TypeVar
 
@@ -43,7 +44,6 @@ from tenacity import (
 
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import RetryStrategy
 from framework.utils.http_headers import parse_retry_after
 
 # Type variable for generic return type
@@ -101,6 +101,14 @@ def _retry_if_retryable_exception_type(exception_types: tuple[type[Exception], .
         return not (isinstance(exc, ToolError) and not exc.is_retryable)
 
     return retry_if_exception(_is_retryable_exception)
+
+
+class RetryStrategy(str, Enum):
+    """Retry strategy for tool execution."""
+
+    NONE = "none"  # No retries
+    FIXED = "fixed"  # Retry with a fixed delay
+    EXPONENTIAL = "exponential"  # Retry with exponential backoff
 
 
 class RetryManager:

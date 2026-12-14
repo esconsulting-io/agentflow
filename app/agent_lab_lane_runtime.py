@@ -18,12 +18,6 @@ from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN
 from app.sub_agent_start_service import start_sub_agent
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
-from framework.batch.job_claim import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    job_claim_scope,
-    lock_processing_claim_in_session,
-)
 from framework.batch.job_store import (
     defer_processing_job,
     expire_stopped_dispatch_claim,
@@ -42,6 +36,12 @@ from framework.execution.model_policy_snapshot import require_runtime_model_poli
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import SETUP_KEY
 from framework.models.proposed_setup import ProposedSetup

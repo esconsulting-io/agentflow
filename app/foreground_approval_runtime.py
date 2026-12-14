@@ -18,9 +18,9 @@ from app.foreground_continuation import (
     _resume_accepted_agent_frame,
     _resumed_root_cancellation,
 )
+from framework import conversation_part_store
 from framework.agents.agent_factory import AgentFactory
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.job_store import mark_failed
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import read_admission_headroom
@@ -53,6 +53,7 @@ from framework.execution_contract import (
     build_execution_response_part_id,
     execution_status_for_terminal_outcome,
 )
+from framework.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
@@ -193,7 +194,7 @@ async def process_foreground_approval_job(
                                 if execution_status_for_terminal_outcome(stopped.terminal_outcome) == "cancelled":
                                     await settle_conversation_run(run_id=run.id, status="cancelled")
                                 raise stopped
-                            seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id)
+                            seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id)
 
                             async def authorized_events() -> AsyncGenerator[Event, None]:
                                 try:
@@ -285,7 +286,7 @@ async def process_foreground_approval_job(
                                         stream=True,
                                         cancellation_token=cancellation_token,
                                         initial_seq=seq,
-                                        seq_block_end=seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+                                        seq_block_end=seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
                                         persist_trace_phases=checkpoint.persist_trace_phases,
                                         runtime=runtime,
                                         approval_config_override=await approval_policy_for_dispatch(

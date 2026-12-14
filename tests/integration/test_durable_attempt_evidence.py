@@ -22,8 +22,6 @@ from framework.billing import (
 )
 from framework.billing.attempt_evidence import transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.context.usage import LLMUsageContext
 from framework.database import connection
@@ -34,8 +32,10 @@ from framework.database.migration_models import (
     PersistenceOutboxLlmUsage,
 )
 from framework.llm import litellm_service as llm
+from framework.outbox_service import enqueue_outbox_in_session
 from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
-from framework.services.outbox_service import enqueue_outbox_in_session
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -624,7 +624,7 @@ async def test_outcome_and_delivery_intent_roll_back_together(monkeypatch, defer
 
 
 async def test_usage_delivery_recovers_after_commit_before_acknowledgement(monkeypatch, deferred_projection):
-    from framework.services import outbox_service
+    from framework import outbox_service
 
     async with isolated_attempts(monkeypatch) as (sessions, engine):
         attempt = await arm(scope("a"))

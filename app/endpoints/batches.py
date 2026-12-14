@@ -25,7 +25,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_listing import JobListPosition, list_jobs
-from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     BatchJobDeletionConflict,
@@ -52,6 +51,7 @@ from framework.batch.provider_batches import (
 )
 from framework.cancellation import cancel_call
 from framework.error_codes import ErrorCode
+from framework.job_control.job_metadata import parse_metadata_dict
 from framework.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamp_cursor,

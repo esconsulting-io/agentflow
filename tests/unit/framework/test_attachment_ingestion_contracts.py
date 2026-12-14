@@ -12,14 +12,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.attachment_policy import (
+    ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
+    MAX_ATTACHMENT_CONTEXT_TOKENS,
+)
 from framework.attachments import (
     extracted_text as extracted_text_module,
     ingestion as ingestion_module,
     slide_deck_queue,
-)
-from framework.attachments.policy import (
-    ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
-    MAX_ATTACHMENT_CONTEXT_TOKENS,
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.image_formats import MAX_IMAGE_SIZE

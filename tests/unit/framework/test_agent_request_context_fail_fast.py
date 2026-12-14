@@ -2,8 +2,8 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
+from framework.memory_policy import MemoryPolicy
 from framework.models.executable import ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptContext
 
 

@@ -38,12 +38,7 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.embedding import (
-    embed_memory_query,
-    resolve_memory_embedding_model,
-    validate_memory_embedding_pricing,
-)
-from framework.memory.maintenance_progress import (
+from framework.maintenance_progress import (
     MAX_MAINTENANCE_REVIEW_PARTS,
     REVIEW_OUTCOMES,
     MaintenanceClaim,
@@ -59,6 +54,11 @@ from framework.memory.maintenance_progress import (
     maintenance_usage_context,
     prepare_maintenance,
     record_maintenance_application,
+)
+from framework.memory.embedding import (
+    embed_memory_query,
+    resolve_memory_embedding_model,
+    validate_memory_embedding_pricing,
 )
 from framework.memory.memory_service import (
     MAX_MEMORY_OPERATIONS,

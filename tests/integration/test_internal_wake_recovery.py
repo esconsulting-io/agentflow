@@ -6,8 +6,9 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import async_job_recovery, job_recovery, job_store
+from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
+from framework.job_control import job_recovery
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

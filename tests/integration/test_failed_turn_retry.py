@@ -25,15 +25,16 @@ from app.endpoints import (
     execution as execution_routes,
     shared as shared_endpoint,
 )
+from framework import conversation_part_store
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.prompt_store import PromptStore
 from framework.database.user_settings_store import UserSettingsStore
 from framework.execution import root_turn
+from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigService
@@ -425,8 +426,8 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
             assert retried.json()["run_status"] == "completed", retried.text
             fresh, retry = prepared_ranges
             assert run_ranges == [(start, end) for start, end, _user in prepared_ranges]
-            assert fresh[1] == fresh[0] - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-            assert retry[1] == retry[0] + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            assert fresh[1] == fresh[0] - 1 + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
+            assert retry[1] == retry[0] + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
             assert fresh[2] == retry[2] and retry[0] >= fresh[1]
         finally:
             async with get_async_session() as session, session.begin():

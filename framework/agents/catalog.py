@@ -16,11 +16,11 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.catalog.agent_catalog_service import read_catalog_rows
+from framework.catalog_exposure import exposed_tool_names
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
 from framework.execution_contract import ExecutionType
-from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_contract import parse_mcp_tool_configuration

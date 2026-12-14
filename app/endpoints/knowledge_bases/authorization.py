@@ -39,10 +39,10 @@ from framework.knowledge.knowledge_base_scope_service import (
     knowledge_base_scope_authorizer,
     runtime_session_knowledge_base_projection,
 )
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.conversation_service import ConversationService
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService

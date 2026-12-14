@@ -33,6 +33,7 @@ from app.endpoints.agent_lab_session_state import AgentLabCandidate, _create_age
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user
+from framework import file_views
 from framework.agents import history_rebuilder
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent
@@ -48,8 +49,13 @@ from framework.database.migration_models import ConversationPart
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
+from framework.file_inputs import attachment_images
+from framework.file_inputs.attachment_images import resolve_attachment_images
+from framework.file_inputs.user_content import build_user_content
+from framework.file_views import _unsupported
 from framework.image_formats import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import strip_seq_keys
@@ -62,7 +68,6 @@ from framework.llm.model_registry import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
-from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.services import llm_request_snapshot_service
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -72,11 +77,7 @@ from framework.services.tenant_llm_service import resolve_vision_model
 from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
-from framework.vision import attachment_images, file_views
 from framework.vision.analyzer import VisionAnalyzer
-from framework.vision.attachment_images import resolve_attachment_images
-from framework.vision.file_views import _unsupported
-from framework.vision.user_content import build_user_content
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.tools.kb_files_world import (

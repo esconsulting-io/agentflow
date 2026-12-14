@@ -17,6 +17,7 @@ from app.endpoints import (
 )
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
+from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
@@ -32,8 +33,8 @@ from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
+from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
-from framework.models.memory_policy import MemoryPolicy
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.utils.datetime_utils import utc_now_naive
@@ -272,7 +273,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_parts", _mock_get_conversation_parts)
     monkeypatch.setattr(execution_endpoints.ConversationService, "list_runs", _mock_list_runs)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -580,7 +581,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
     )
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1027,7 +1028,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1129,7 +1130,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1222,7 +1223,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1296,7 +1297,7 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         reserve_conversation_part_seq_block,
     )
@@ -1375,7 +1376,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1444,7 +1445,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1520,9 +1521,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=1)
-    )
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=1))
     record_persisted_error_messages(monkeypatch, persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
@@ -1594,9 +1593,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "start_detached_agent_events", start_detached)
-    monkeypatch.setattr(
-        execution_endpoints.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=1)
-    )
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=1))
     record_persisted_error_messages(monkeypatch, persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
@@ -1714,7 +1711,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1814,7 +1811,7 @@ async def test_subagent_run_direct_persists_trace_phases_only_when_debug(
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1871,7 +1868,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
@@ -1907,7 +1904,6 @@ async def test_tool_run_aggregated_events_returns_events_key(
     # Reuse same agent; register a trivial tool that returns a dict
     from framework.context.tool_context import get_auth_principal
     from framework.observability.usage_context import get_agent_id
-    from framework.services.conversation_service import ConversationService
     from framework.tools.tool import Tool
 
     seen: dict[str, str | None] = {}
@@ -1978,7 +1974,7 @@ async def test_tool_run_aggregated_events_returns_events_key(
         assert seen["account_id"] == ("account-1" if selected_scope else None)
 
     [(initial_seq, seq_block_end)] = sequence_ranges
-    assert seq_block_end - initial_seq == ConversationService.DEFAULT_SEQ_BLOCK_SIZE - 1
+    assert seq_block_end - initial_seq == conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE - 1
 
 
 @pytest.mark.asyncio
@@ -2983,7 +2979,8 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_agent_approval_override(test_registry, monkeypatch):
-    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.approval_config import ApprovalConfig
+    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
     from framework.services import executable_approval as approval_module
     from framework.tools.tool import Tool
 
@@ -3051,7 +3048,8 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
 async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_registry, monkeypatch):
     """A tool disabled mid-approval-wait must not execute after approval: the
     on_approved recheck raises the authority error through the tool-error path."""
-    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.approval_config import ApprovalConfig
+    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
     from framework.services import executable_approval as approval_module
     from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.tools.tool import Tool
@@ -3236,7 +3234,7 @@ async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test
 
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(
-        execution_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _raise_http_exception,
     )
@@ -3392,7 +3390,8 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
-    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.approval_config import ApprovalConfig
+    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
     from framework.services import executable_approval as approval_module
     from framework.tools.tool import Tool
 

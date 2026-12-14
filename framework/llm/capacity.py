@@ -6,7 +6,7 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from weakref import WeakValueDictionary
 
-from framework.batch.job_claim import current_job_claim
+from framework.job_control.job_claim import current_job_claim
 
 _bulk_provider_work = ContextVar("bulk_provider_work", default=False)
 

@@ -69,7 +69,7 @@ def _resolved_credentials(params: dict) -> SimpleNamespace:
 
 
 def _successful_usage_accounting(total: str = "0") -> dict[str, object]:
-    from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     amount = Decimal(total)
     charge = ExecutionCharge(
@@ -2394,9 +2394,9 @@ async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_eve
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_identity(monkeypatch):
-    from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
     from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
     from framework.billing.usage_recording import record_llm_usage_event
+    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     finalized = capture_dispatch_finalization(monkeypatch)
     attempt = ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-charge")
@@ -2689,12 +2689,8 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     service, api, stream, authority_end, fake_tenant_llm
 ):
     """A copied producer cannot start paid work after its original owner ends while admission waits."""
-    from framework.execution.root_turn_authority import (
-        RootTurnAuthority,
-        RootTurnAuthorityLost,
-        RootTurnLease,
-        bind_root_turn,
-    )
+    from framework.execution.root_turn_authority import bind_root_turn
+    from framework.job_control.root_turn_authority import RootTurnAuthority, RootTurnAuthorityLost, RootTurnLease
 
     admitted, release = asyncio.Event(), asyncio.Event()
     lease = RootTurnLease(RootTurnAuthority("conv-owner", uuid4(), 1, "owner-attempt", "tenant"), time.monotonic() + 60)

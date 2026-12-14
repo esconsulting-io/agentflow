@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.services import outbox_service
+from framework import outbox_service
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.workers import outbox_handlers  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
 
 

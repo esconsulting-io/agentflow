@@ -26,10 +26,9 @@ from framework.knowledge.enrichment.models import (
     EnrichmentType,
 )
 from framework.llm.response_formats import strict_json_schema
-from framework.llm.retry_manager import RetryManager
+from framework.llm.retry_manager import RetryManager, RetryStrategy
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import RetryStrategy
 
 logger = get_logger()
 

@@ -14,9 +14,10 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import maintenance_progress as progress
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.memory import maintenance_progress as progress, sleep_time
+from framework.memory import sleep_time
 from framework.memory.store import MemoryStore
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
@@ -241,9 +242,9 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
     from framework.context.tool_context import current_auth_principal
     from framework.database.connection import get_current_tenant
     from framework.execution.runtime_partition import current_runtime_scope_partition
-    from framework.execution.runtime_scope_keys import canonical_scope_partition
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.identity.principal import AuthenticatedPrincipal
+    from framework.identity.scope_partition import canonical_scope_partition
     from framework.utils.principal_ref import parse_canonical_principal_id
 
     db, identity, user = maintenance_conversation

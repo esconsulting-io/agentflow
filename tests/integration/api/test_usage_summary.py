@@ -1145,7 +1145,7 @@ async def _record_known_priced_query(
             total_cost_usd=breakdown["total_cost_usd"],
         ),
     }
-    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     event = LlmUsageOutboxPayload.decode(payload)
     db = await get_database()

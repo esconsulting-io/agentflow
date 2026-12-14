@@ -28,7 +28,7 @@ from framework.database.base import ConversationData
 from framework.database.connection import set_current_tenant
 from framework.database.conversation_pages import ConversationPage
 from framework.execution import runtime_partition
-from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services import conversation_service
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig

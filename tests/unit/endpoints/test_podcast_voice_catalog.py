@@ -8,7 +8,7 @@ import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.artifacts import podcast_audio
+from framework.first_party import podcast_audio
 from framework.services import xai_tts_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

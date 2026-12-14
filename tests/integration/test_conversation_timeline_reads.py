@@ -25,8 +25,8 @@ from framework.database.migration_models import (
     ConversationRun,
     ExecutionMetric,
 )
+from framework.execution.run_writes import conversation_run_store
 from framework.observability.trace_payloads import encode_trace_phase_payload
-from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

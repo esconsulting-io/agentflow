@@ -19,12 +19,10 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.artifacts.json_contract import json_values_equal
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.database.queue_claim import skip_locked_claim
-from framework.execution.root_turn_authority import RootTurnAuthorityLost
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.outbox_contract import (
@@ -35,15 +33,17 @@ from framework.outbox_contract import (
     TerminalOutboxError,
     protected_outbox_target,
 )
-from framework.security.redaction import redact_text
-from framework.services.response_write_fences import (
+from framework.response_write_fences import (
     WriterIssuer,
     capture_current_writer_in_session,
     guard_saved_writer_in_session,
     register_writer_intent_in_session,
     release_writer_intent_in_session,
 )
+from framework.security.redaction import redact_text
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.canonical_json import canonical_json_bytes
 from framework.utils.db_session import per_item_transactions, session_scope, write_scope
 from framework.utils.json_types import JsonObject
 
@@ -539,7 +539,7 @@ async def _claim_matching_hint(session: Any, hint: Any) -> Any:
         row is None
         or row["handler"] != hint["handler"]
         or row["attempts"] != hint["attempts"]
-        or not json_values_equal(row["payload"], hint["payload"])
+        or canonical_json_bytes(row["payload"]) != canonical_json_bytes(hint["payload"])
     ):
         return None
     return row

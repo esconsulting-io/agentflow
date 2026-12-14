@@ -26,13 +26,13 @@ from framework.database.connection import get_database
 from framework.database.wiki_store import WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
-from framework.memory.wiki_summaries import validate_wiki_list_limit
+from framework.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.text_edits import replace_exact_text
 from framework.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
 from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
+from framework.wiki_summaries import validate_wiki_list_limit
 
 MAX_WIKI_PAGE_CHARS = 64_000
 MAX_WIKI_SEARCH_QUERY_CHARS = 500

@@ -23,7 +23,9 @@ import sqlalchemy as sa
 
 from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
 from app.api_errors import ApiError, api_error_handler
+from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.first_party.model_council.personas import COUNCIL_ROSTER
@@ -32,7 +34,6 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -541,7 +542,7 @@ async def _dispatch(
             id=RealTestDataFactory.create_unique_id("user"),
             conversation_id=council.conversation_id,
             part_type="user",
-            seq=await ConversationService.reserve_conversation_part_seq_block(council.conversation_id, 1),
+            seq=await conversation_part_store.reserve_conversation_part_seq_block(council.conversation_id, 1),
             content="Convene the council",
             started_at=utc_now_aware(),
         )

@@ -19,13 +19,13 @@ from sqlalchemy import text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history, format_tool_response_content, rebuild
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.file_views import append_view_images
 from framework.integrations import custom_api_runtime
 from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import build_custom_api_operation_configuration
@@ -37,7 +37,7 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.models.tool_data import ToolData
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
     count_tool_message_tokens,
@@ -51,7 +51,6 @@ from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 from framework.tools.tool_manager import ToolManager
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from framework.utils.async_tasks import drain_background_tasks
-from framework.vision.file_views import append_view_images
 from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

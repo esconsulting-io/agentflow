@@ -18,8 +18,8 @@ from framework.llm.model_registry import (
     get_model_spec,
     is_reasoning_effort,
 )
-from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 logger = get_logger()
 

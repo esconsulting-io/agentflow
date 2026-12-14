@@ -24,8 +24,8 @@ from typing import Any
 from config.settings import settings
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
 
 PERSONAL_SCOPE_TYPES = frozenset({"account", "hq"})

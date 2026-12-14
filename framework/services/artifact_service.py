@@ -17,6 +17,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, TimeoutError as SQLAlchemyTimeoutError
 
+from framework.approval_config import validate_approval_timeout_seconds
 from framework.artifacts import Artifact, derive_status, get_artifact, plans
 from framework.artifacts.artifact_review_markers import (
     artifact_review_marker_projection,
@@ -55,6 +56,7 @@ from framework.artifacts.html_safety import HtmlValidationError, validate_html_c
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.plans import PLAN_ARTIFACT_TYPE
 from framework.artifacts.progress import terminal_artifact_state
+from framework.artifacts.reader import ArtifactReader
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -94,7 +96,6 @@ from framework.models.approval_models import (
     ApprovalTimelineState,
     PendingApprovalPage,
     parse_approval_datetime,
-    validate_approval_timeout_seconds,
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
@@ -697,12 +698,8 @@ def artifact_creator_part_id(call_id: str) -> str:
     return f"{_ARTIFACT_CREATOR_PART_PREFIX}{call_id}"
 
 
-class ArtifactService:
+class ArtifactService(ArtifactReader):
     """Service for managing artifacts and their states."""
-
-    @staticmethod
-    def is_internal_artifact_type(artifact_type: str) -> bool:
-        return artifact_type in INTERNAL_ARTIFACT_TYPES
 
     @staticmethod
     async def _update_state_with_events_core_and_action_events(
@@ -872,27 +869,6 @@ class ArtifactService:
         return created
 
     @staticmethod
-    async def get_artifact(artifact_id: str) -> ArtifactData | None:
-        """Get an artifact as the current execution sees it.
-
-        A draft is visible only to the execution that owns it; that execution reads its own draft revision in
-        place of the published artifact it revises. Every other reader sees published artifacts only.
-        """
-        db = await get_database()
-        artifact = await ArtifactReadStore(db).get_artifact(artifact_id)
-        if artifact is None:
-            return None
-        scope = current_artifact_authoring_scope()
-        if artifact.draft is not None:
-            owned = scope is not None and scope.agent_call_id == artifact.draft.owner_call_id
-            return artifact if owned else None
-        if scope is not None and scope.writes_drafts and scope.conversation_id == artifact.conversation_id:
-            revision = await ArtifactReadStore(db).get_artifact_draft_revision(artifact_id, scope.agent_call_id)
-            if revision is not None:
-                return revision
-        return artifact
-
-    @staticmethod
     async def present_artifact(artifact_id: str, *, presenter: ArtifactAuthoringScope) -> str:
         if presenter.defer_publication:
             raise ValueError("Publish private response artifacts only after the candidate is accepted")
@@ -984,12 +960,6 @@ class ArtifactService:
                 "so it was not overwritten. "
                 "Tell the user and offer to redo the change on the current version."
             ) from exc
-
-    @staticmethod
-    async def get_artifacts_by_conversation(conversation_id: str) -> list[ArtifactData]:
-        """Get all artifacts for a conversation."""
-        db = await get_database()
-        return await ArtifactReadStore(db).get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
     async def list_listed_conversation_artifacts(conversation_id: str, *, limit: int) -> list[ArtifactData]:

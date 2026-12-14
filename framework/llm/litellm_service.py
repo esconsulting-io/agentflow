@@ -74,9 +74,6 @@ from framework.billing.errors import (
     ProviderChargeUnknownError,
     StreamTokenCountingError,
 )
-from framework.billing.execution_charges import (
-    ExecutionCharge,
-)
 from framework.billing.pricing import get_pricing_version
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -113,8 +110,8 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.context.usage import get_usage_principal_id
 from framework.database.connection import require_matching_tenant_identity
-from framework.execution import root_turn_authority
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.job_control import root_turn_authority
 from framework.llm import counter_redis
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
@@ -150,7 +147,6 @@ from framework.llm.model_registry import (
     temperature_range_error,
     validate_model_response_format,
 )
-from framework.llm.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
 from framework.llm.provider_request import NativeRequestSnapshot
 from framework.llm.provider_request_ledger import (
     NonStreamUsage,
@@ -223,12 +219,16 @@ from framework.observability import llmobs, metrics, tracing
 from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.metrics import MetricsClient as _MC
 from framework.observability.usage_context import get_agent_name, llm_metrics_context
+from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
+)
+from framework.usage_contracts.execution_charges import (
+    ExecutionCharge,
 )
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.lru_cache import LruCache

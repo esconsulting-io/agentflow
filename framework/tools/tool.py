@@ -33,16 +33,13 @@ import uuid
 from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
 from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
-from framework.artifacts.child_drafts import (
-    child_scope_live_payload,
-    current_artifact_authoring_scope,
-)
+from framework.approval_config import ApprovalConfig
+from framework.artifacts.child_drafts import child_scope_live_payload, current_artifact_authoring_scope
 from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
-from framework.batch import job_claim
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.egress import expand_citation_arguments
 from framework.connections.requirements import Connection, normalize_connection_requirements
@@ -78,10 +75,11 @@ from framework.extensions.tool_runtime_policy import require_tool_runtime_enable
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
+from framework.job_control import job_claim
 from framework.live_content import validate_live_stream_content_type
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
+from framework.models.approval_models import ApprovalStatus, RequiredApproval
 from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,

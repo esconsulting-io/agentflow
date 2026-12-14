@@ -14,14 +14,15 @@ from app.endpoints.conversation_streams import (
     _build_conversation_stream_change_state,
     _build_conversation_stream_snapshot,
 )
-from framework.batch import background_follow_up, job_identity
+from framework.batch import background_follow_up
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_recovery import PENDING_ROOT_WAKE_SQL
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.job_control import job_identity
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.outbox_service import enqueue_outbox
 from framework.services.background_follow_up_jobs import background_follow_up_job_id
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import enqueue_outbox
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent
@@ -56,7 +57,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     actual_runs = []
 
     async def hold_generation() -> None:
-        from framework.execution.root_turn_authority import current_root_turn
+        from framework.job_control.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         assert lease is not None and lease.run_id is not None

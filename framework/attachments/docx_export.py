@@ -13,7 +13,7 @@ a placeholder paragraph makes the absence visible in the exported document
 rather than silently dropping the chart.
 
 Chart-fence parsing, ``attachment://`` URI handling, and the concurrent fetcher
-are shared with the PDF exporter via ``framework.services.markdown_render``.
+are shared with the PDF exporter via ``framework.attachments.markdown_render``.
 """
 
 from __future__ import annotations
@@ -31,8 +31,7 @@ from docx.oxml.ns import qn
 from docx.shared import Emu, Inches, Length, Pt
 
 from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
-from framework.logging.enhanced_logger import get_logger
-from framework.services.markdown_render import (
+from framework.attachments.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     IMAGE_PLACEHOLDER_TEXT,
     collect_referenced_file_ids,
@@ -41,6 +40,7 @@ from framework.services.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

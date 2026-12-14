@@ -11,13 +11,9 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
+from framework.database.migration_plan import _build_migration_plan
 from framework.extensions import AgentFlowExtension, ExtensionMigrationSet
-from framework.extensions.migrations import (
-    _build_migration_plan,
-    alembic_config_for_target,
-    extension_migration_schema,
-    run_migration_plan,
-)
+from framework.extensions.migrations import alembic_config_for_target, extension_migration_schema, run_migration_plan
 from framework.extensions.public_ddl_guard import PublicSchemaChangedError
 from migrations.schema_contract import get_database_url
 

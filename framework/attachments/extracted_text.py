@@ -9,7 +9,6 @@ attachment text search) come from one extraction and never re-run a parser or a 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -67,12 +66,6 @@ def extracted_text_key(original_key: str, original_sha256: str) -> str:
     if len(original_sha256) != 64 or any(char not in "0123456789abcdef" for char in original_sha256):
         raise ValueError("Attachment original checksum must be a SHA-256 hex digest")
     return original_key + "." + original_sha256 + EXTRACTED_TEXT_SUFFIX
-
-
-def file_sha256(file_path: str) -> str:
-    """The SHA-256 hex digest of a local file."""
-    with Path(file_path).open("rb") as original:
-        return hashlib.file_digest(original, "sha256").hexdigest()
 
 
 async def extract_attachment_text(
@@ -158,7 +151,6 @@ __all__ = [
     "StoredExtraction",
     "extract_attachment_text",
     "extracted_text_key",
-    "file_sha256",
     "load_extraction",
     "store_extraction",
 ]

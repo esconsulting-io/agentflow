@@ -14,11 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints import agent_lab_datasets as rows, evals
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
+from framework.job_control.job_metadata import parse_metadata_dict
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

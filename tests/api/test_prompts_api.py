@@ -40,11 +40,11 @@ from framework.extensions import RequestUserProfile
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.tool_data import ToolData
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem

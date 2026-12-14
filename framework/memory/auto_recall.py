@@ -15,15 +15,15 @@ from dataclasses import dataclass, replace
 from typing import Generic, Literal, TypeVar
 
 from framework.cancellation import OperationCancelled
+from framework.conversations import recall
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import recall_archival_matches
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.recall import MemoryRecallMatch
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 
@@ -146,7 +146,7 @@ async def auto_recall_conversations(
 
     return await _run_auto_recall(
         # Keyword ranks use the search service's default cutoff, not archival similarity.
-        ConversationService.search_conversations_for_recall(
+        recall.search_conversations_for_recall(
             query,
             user_id=user_id,
             agent_id=agent_id,

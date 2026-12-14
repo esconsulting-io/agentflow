@@ -5,7 +5,7 @@
     "framework/agents/discovery.py",
     "framework/artifacts/magazine_charts.py",
     "framework/artifacts/markers.py",
-    "framework/artifacts/podcast_audio.py",
+    "framework/first_party/podcast_audio.py",
     "framework/billing/provider_usage_recording.py",
     "framework/channels",
     "framework/content_paths.py",

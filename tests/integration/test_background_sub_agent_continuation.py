@@ -12,10 +12,10 @@ from pydantic import BaseModel, ConfigDict
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.standalone_writer import standalone_conversation_writer
+from framework import conversation_part_store
 from framework.agents.sub_agent import SubAgent
+from framework.approval_config import ApprovalConfig
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     JobMetadata,
@@ -34,6 +34,7 @@ from framework.batch.processor import (
 )
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context.tool_context import clear_context, get_user_id, set_tool_approval_policies
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -43,15 +44,15 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.job_control.job_identity import sub_agent_async_job_id
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_id
 from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,
@@ -290,7 +291,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             assert delegated.extra_metadata["message_kind"] == "parent_agent_message"
             assert resumed["initial_seq"] > delegated.seq > part.seq
             next_reserved = await ConversationPartStore(db).reserve_conversation_part_seq_block(conv.id, 1)
-            assert next_reserved >= part.seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            assert next_reserved >= part.seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
             # Business terminal fixture for another continuation; this asserts no worker execution.
             await ExecutionService.complete_execution_part(
                 build_execution_part_id(conv.id, successor_call_id),

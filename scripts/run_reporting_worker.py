@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
-from framework.services.outbox_service import OutboxQueue
+from framework.outbox_service import OutboxQueue
 from framework.workers.outbox_worker import poll_tenant as poll_financial_outbox, run_financial_projection_worker
 from framework.workers.scheduled_job_registry import register_job_handler
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant

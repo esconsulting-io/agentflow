@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
@@ -28,9 +27,10 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from framework.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.services.conversation_service import ConversationService

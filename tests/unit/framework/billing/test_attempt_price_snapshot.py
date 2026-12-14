@@ -3,16 +3,13 @@ from decimal import Decimal
 
 import pytest
 
-from framework.billing.attempt_price_snapshot import (
-    AttemptPriceRate,
-    AttemptPriceSnapshot,
-    snapshot_provider_rate_card,
-)
-from framework.billing.canonical_json import canonical_json_digest
+from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateEntry,
 )
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.usage_contracts.canonical_json import canonical_json_digest
 
 
 @pytest.mark.parametrize("base_model", ["anthropic.claude-sonnet-4-6", "anthropic.claude-haiku-4-5-20251001-v1:0"])

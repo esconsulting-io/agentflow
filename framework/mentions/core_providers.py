@@ -6,11 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.attachments import search_attachment_files
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_context
 from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal, current_is_tenant_admin
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
@@ -94,12 +93,12 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             agent_id=None,
             scope=unique_ref_ids,
             user_id=None,
-            include_private=get_is_tenant_admin(),
+            include_private=current_is_tenant_admin.get(),
             enforce_read_policy=True,
         )
         matches = {kb.id: kb for kb in knowledge_bases if kb.id in requested_ids}
         visible_ids = set(await runtime_visible_knowledge_base_scope(list(matches)))
-        principal = get_auth_principal()
+        principal = current_auth_principal.get()
         results: dict[str, MentionHydrationResult | None] = {}
         for ref_id in unique_ref_ids:
             match = matches.get(ref_id)
@@ -131,7 +130,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
             db=db,
             agent_id=context.agent_id if context else None,
             user_id=user_id,
-            include_private=get_is_tenant_admin(),
+            include_private=current_is_tenant_admin.get(),
             enforce_read_policy=True,
         )
         visible_ids = set(await runtime_visible_knowledge_base_scope([kb.id for kb in knowledge_bases]))
@@ -181,7 +180,7 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
             query=query.strip(),
             agent_id=context.agent_id or "",
             limit=limit,
-            viewer_user_id=None if get_is_tenant_admin() else user_id,
+            viewer_user_id=None if current_is_tenant_admin.get() else user_id,
             tenant=tenant,
         )
 
@@ -221,7 +220,8 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
     async def hydrate_many(
         self, definition: MentionDefinition, *, ref_ids: list[str], session: AsyncSession | None = None
     ) -> dict[str, MentionHydrationResult]:
-        _tenant_id, user_id = get_tenant_context()
+        principal = current_auth_principal.get()
+        user_id = principal.user_id if principal is not None else None
         async with session_scope(await get_database(), session) as scoped:
             metadata = await get_attachment_metadata_by_ids(list(dict.fromkeys(ref_ids)), session=scoped)
             visible = await self._filter_visible_attachments(list(metadata.values()), user_id, session=scoped)
@@ -244,7 +244,7 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
     async def _filter_visible_attachments(
         self, attachments: list[dict[str, Any]], user_id: str | None, *, session: AsyncSession
     ) -> list[dict[str, Any]]:
-        if get_is_tenant_admin():
+        if current_is_tenant_admin.get():
             return attachments
         user_id = exact_str_or_none(user_id)
         if user_id is None:

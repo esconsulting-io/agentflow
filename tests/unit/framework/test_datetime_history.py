@@ -21,6 +21,7 @@ from uuid import uuid4
 import pytest
 
 from app.endpoints import chat_message_persistence
+from framework import conversation_part_store
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
@@ -311,7 +312,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
 
     monkeypatch.setattr(prep_mod.ConversationService, "add_user_message_part", _fake_persist)
     monkeypatch.setattr(
-        prep_mod.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         AsyncMock(return_value=7),
     )

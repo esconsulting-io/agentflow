@@ -17,6 +17,7 @@ from framework.execution.scoped_runtime import (
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
+from framework.guardrails import evaluation_store
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
@@ -42,7 +43,6 @@ from framework.guardrails.llm_evaluator import evaluate_guardrail_policies
 from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.validation import validate_guardrail_check_every_n_messages, validate_guardrail_on_violation
 from framework.observability.metrics import safe_increment
-from framework.services.conversation_service import ConversationService
 
 if TYPE_CHECKING:
     from framework.tenant_model_policy import TenantModelPolicy
@@ -350,7 +350,7 @@ async def record_guardrail_run_evaluation(
         error_message=error_message,
         remediation_skip_reason=remediation_skip_reason,
     )
-    await ConversationService.record_run_guardrail_evaluation(
+    await evaluation_store.record_run_guardrail_evaluation(
         run_id,
         f"{stage}:{execution_mode}",
         payload,

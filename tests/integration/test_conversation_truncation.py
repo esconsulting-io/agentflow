@@ -10,8 +10,8 @@ from sqlalchemy import select, text
 from app.endpoints import conversations
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationPart
-from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
+from framework.services import root_turn
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -104,11 +104,11 @@ async def test_delete_tail_rejects_a_live_root_owner_then_replaces_and_invalidat
 
 
 async def test_tail_retry_keeps_unsettled_child_after_its_root_finishes(monkeypatch):
-    from framework.batch.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
     from framework.cancellation import deregister_call
     from framework.context.call_registration import register_call
     from framework.database.base import ConversationTruncationBlocked
     from framework.database.migration_models import ConversationRun
+    from framework.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 
     tenant = get_current_tenant()
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id("truncate-descendant-owner"))

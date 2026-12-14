@@ -3,14 +3,14 @@ from __future__ import annotations
 import pytest
 
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
-from framework.knowledge.scope_policy import (
+from framework.plugins.catalog_scope import scope_refs_from_runtime_path
+from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import (
     KnowledgeBaseOwnerError,
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
 )
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.plugins.contracts import ScopeRef
 from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")

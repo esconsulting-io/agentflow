@@ -25,12 +25,12 @@ from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
 import docstring_parser
 
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.defaults import ProgressPhraseInput
 from framework.base_client import get_client_dependencies
 from framework.connections.requirements import Connection
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
-from framework.models.approval_models import ApprovalConfig
 from framework.tool_auth import ToolAuth
 from framework.tools.execution_safety import ToolOperation
 from framework.tools.integration_dependencies import (

@@ -1817,7 +1817,7 @@ class Tool:
 - Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
 - Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
-- Good example in the tree: `framework/workers/outbox_handlers.py:215`
+- Good example in the tree: `framework/workers/outbox_handlers.py:214`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -2416,7 +2416,7 @@ class PersistenceOutboxLlmUsage:
 - Waiver: `# allow[DATA-7/raw-skip-locked:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog in one transaction, and one over a join without OF locks rows it does not own (CQ-033).
 - Fix: Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py.
-- Good example in the tree: `framework/services/outbox_service.py`
+- Good example in the tree: `framework/outbox_service.py`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -4665,7 +4665,7 @@ def by_keyword(response) -> float | None:
 - Scope: framework/services/**; excluding **/__pycache__/**
 - Waiver: none
 - Fix: Put new code in the domain package it belongs to (framework/execution, framework/evals, ...) rather than framework/services; moving a module out lowers the count.
-- Good example in the tree: `framework/batch/job_metadata.py:1`
+- Good example in the tree: `framework/job_control/job_metadata.py:1`
 
 <a id="qry_1_mixed_session_styles"></a>
 

@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
@@ -20,9 +21,9 @@ from framework.database.connection import get_current_tenant, get_database, set_
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.outbox_service import OutboxQueue, enqueue_outbox
 from framework.services import background_follow_up_jobs
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import OutboxQueue, enqueue_outbox
 from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker
@@ -232,7 +233,7 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
     state = completion_intent
     seed_id = background_follow_up.background_follow_up_seed_part_id(state.source_id)
     with bound_scope_partition(state.partition):
-        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=2)
         await ConversationService.add_user_message_part(
             conversation_id=state.cid,
             content="A non-blocking sub-agent call you initiated has finished.",
@@ -316,9 +317,9 @@ async def goal_runtime_catalog(processing_tool_catalog):
 
 async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
     """Fails if the active goal's contract enforcement runs after the root turn is released."""
-    from framework.execution.root_turn_authority import current_root_turn
     from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
     from framework.goals.models import GoalCreate
+    from framework.job_control.root_turn_authority import current_root_turn
     from framework.plugins.budget_context import BudgetContext, BudgetSubject
     from framework.services import goal_turn_contract
     from framework.services.goal_service import GoalService

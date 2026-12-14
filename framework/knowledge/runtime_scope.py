@@ -5,12 +5,12 @@ from __future__ import annotations
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.execution.scoped_runtime import has_runtime_scope_context
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.catalog_scope import (
     owner_is_readable,
     scope_refs_from_runtime_path,
 )
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 
 
 def runtime_principal_can_read_owner(principal: AuthenticatedPrincipal | None, owner_scope: ScopeRef | None) -> bool:

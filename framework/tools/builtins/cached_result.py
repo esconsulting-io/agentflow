@@ -25,7 +25,6 @@ from framework.artifacts.result_preview import (
     is_private_artifact_read_result,
     private_artifact_read_result,
 )
-from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.citations.authority import search_source_hint
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
@@ -45,6 +44,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.job_control.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_retrieval_view
 from framework.observability.metrics import safe_increment

@@ -21,7 +21,7 @@ from app.endpoints.mention_types import (
     list_mention_data_objects,
     preview_mention_data_object,
 )
-from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
+from framework.mention_resolvers.dynamic_mentions import resolve_dynamic_mention_entities
 from framework.mentions import defaults as mention_defaults
 from framework.mentions.catalog import (
     find_mention_type_by_id,
@@ -678,7 +678,7 @@ async def test_dynamic_mention_resolver_hydrates_custom_refs(monkeypatch):
     async def get_test_database():
         return db
 
-    monkeypatch.setattr("framework.context.resolvers.dynamic_mentions.get_database", get_test_database)
+    monkeypatch.setattr("framework.mention_resolvers.dynamic_mentions.get_database", get_test_database)
 
     hydrated = await resolve_dynamic_mention_entities(
         [
@@ -714,7 +714,7 @@ async def test_dynamic_mention_resolver_rejects_repaired_structured_refs(monkeyp
     async def get_test_database():
         return db
 
-    monkeypatch.setattr("framework.context.resolvers.dynamic_mentions.get_database", get_test_database)
+    monkeypatch.setattr("framework.mention_resolvers.dynamic_mentions.get_database", get_test_database)
 
     hydrated = await resolve_dynamic_mention_entities(
         [
@@ -1754,7 +1754,7 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
         ]
 
     monkeypatch.setattr("framework.mentions.core_providers.search_attachment_files", _search)
-    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr("framework.mentions.core_providers.current_is_tenant_admin", SimpleNamespace(get=lambda: False))
 
     options = await FileMentionProvider().search(
         definition,

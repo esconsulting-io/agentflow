@@ -9,23 +9,23 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.agents.conversation_memory import ConversationMemoryManager, build_memory_checkpoint_fingerprint
 from framework.agents.history_rebuilder import rebuild
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent, Conversation, ConversationPart
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import current_root_turn
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.memory_config import MemoryConfig
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import set_full_context_fixture
 
@@ -232,7 +232,9 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                 else:
                     before = await ConversationService.get_conversation(conversation_id)
                     assert before is not None
-                    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+                    seq = await conversation_part_store.reserve_conversation_part_seq_block(
+                        conversation_id, block_size=1
+                    )
                     response = await ExecutionService.record_agent_text_segment(
                         conversation_id=conversation_id,
                         call_id=root,

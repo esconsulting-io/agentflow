@@ -12,7 +12,7 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import LLMUsageAccountingError

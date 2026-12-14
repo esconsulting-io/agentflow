@@ -37,6 +37,7 @@ from config.settings import (
     SLACK_EVENT_RECEIPT_RETENTION_DAYS,
     settings as config_settings,
 )
+from framework import maintenance_progress
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.conversation_topics.runner import run as run_conversation_topics
@@ -47,8 +48,8 @@ from framework.database.queue_claim import skip_locked_claim
 from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from framework.knowledge import system_kb_reindex_job
 from framework.logging.enhanced_logger import get_logger
-from framework.memory import maintenance_progress, sleep_time
-from framework.memory.maintenance_progress import MaintenanceReconciliation
+from framework.maintenance_progress import MaintenanceReconciliation
+from framework.memory import sleep_time
 from framework.memory.sleep_time import sleep_time_enabled
 from framework.oauth import flow_states as oauth_flow_states
 from framework.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService

@@ -75,6 +75,7 @@ from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
+from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
 from framework.context.system_context import PromptPart
@@ -108,9 +109,11 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
 )
 from framework.extensions import RequestUserProfile
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.file_inputs.attachment_images import resolve_attachment_images
+from framework.file_inputs.user_content import build_user_content
 from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
 from framework.knowledge.catalog import list_knowledge_bases
+from framework.knowledge.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
 from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
 from framework.llm.providers.chat import InputTokenCounter
@@ -124,7 +127,6 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import MemoryRecallMatch
-from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
@@ -172,9 +174,7 @@ from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.utils.retrieval_mode import resolve_retrieval_mode
-from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.file_status import is_ready_vision_file
-from framework.vision.user_content import build_user_content
 
 router = APIRouter(tags=["prompt-blocks"])
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")

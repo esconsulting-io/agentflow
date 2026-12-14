@@ -17,7 +17,7 @@ from framework.execution.runtime_partition import (
     bound_scope_partition,
     clear_request_selected_scope_for_testing,
 )
-from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

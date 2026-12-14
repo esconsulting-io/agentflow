@@ -19,7 +19,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from framework.agents.standalone_writer import standalone_conversation_writer
+from framework import conversation_part_store
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
@@ -33,14 +33,14 @@ from framework.artifacts.html_safety import (
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
@@ -196,7 +196,7 @@ async def _canvas_writer(canvas_tenant: str, canvas_conversation: tuple[str, str
                             id=message_id,
                             conversation_id=conversation_id,
                             part_type="agent_text",
-                            seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, 1),
+                            seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, 1),
                             call_id=root_call_id,
                             parent_call_id=root_call_id,
                             root_call_id=root_call_id,

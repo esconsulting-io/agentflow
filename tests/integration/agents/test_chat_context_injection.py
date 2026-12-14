@@ -9,6 +9,7 @@ import pytest
 from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework import conversation_part_store
 from framework.database.attachment_store import AttachmentStore
 from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import ExecutionType
@@ -20,8 +21,8 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase as _RealKB,  # noqa: F401
 )
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.memory_policy import MemoryPolicy
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -237,7 +238,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(prep_mod, "load_conversation_system_prompt", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "prompt_configuration_digest", lambda *_args, **_kwargs: "component-prompt-config")
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq)
-    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=0))
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=0))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-context"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
     patch_root_turn_ownership(monkeypatch, exec_mod)
@@ -690,7 +691,7 @@ async def test_text_only_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.vision import user_content as attach_mod
+    from framework.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -757,7 +758,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.vision import user_content as attach_mod
+    from framework.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -817,7 +818,7 @@ async def test_processing_placeholder_injection(monkeypatch):
             "content": {"text": "", "structured": {}, "summary": "Processing..."},
         }
 
-    from framework.vision import user_content as attach_mod
+    from framework.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -958,7 +959,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
             "content": {"text": "col1,col2\n1,2", "structured": {}, "summary": "CSV"},
         }
 
-    from framework.vision import user_content as attach_mod
+    from framework.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -1058,7 +1059,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
             },
         }
 
-    from framework.vision import user_content as attach_mod
+    from framework.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -1106,7 +1107,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
     from framework.attachments import ingestion
     from framework.database.base import AttachmentData
     from framework.database.connection import get_database
-    from framework.execution.root_turn_authority import current_root_turn
+    from framework.job_control.root_turn_authority import current_root_turn
     from framework.services.conversation_service import ConversationService
     from framework.utils.datetime_utils import utc_now_aware
     from tests.utils.unified_test_utils import TestServiceFactory
@@ -1275,8 +1276,8 @@ async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monk
     from framework.execution.runtime_context import RuntimeContext
     from framework.knowledge import automatic_search, delegated_retrieval, multi_kb_search
     from framework.knowledge.base import Document
+    from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
     from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.models.kb_retrieval_options import KBRetrievalOptions
     from tests.fixtures.knowledge_bases import make_knowledge_base
 
     healthy_id, failed_id = str(uuid4()), str(uuid4())

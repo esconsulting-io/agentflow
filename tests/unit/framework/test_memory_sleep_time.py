@@ -15,8 +15,8 @@ from framework.llm.response_formats import (
     validate_json_schema_response,
     validate_strict_json_schema_response_format,
 )
+from framework.maintenance_progress import PendingMaintenance
 from framework.memory import sleep_time
-from framework.memory.maintenance_progress import PendingMaintenance
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
 from framework.memory.prompt_memory import MemoryScopePartition
 from framework.memory.sleep_time import (
@@ -710,7 +710,7 @@ def _patch_sleep_time_runtime(
 
     from uuid import uuid4
 
-    from framework.memory.maintenance_progress import MaintenanceClaim
+    from framework.maintenance_progress import MaintenanceClaim
 
     wiki_progress = {}
 
@@ -1389,7 +1389,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
 async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(monkeypatch):
     from uuid import uuid4
 
-    from framework.memory.maintenance_progress import MaintenanceClaim
+    from framework.maintenance_progress import MaintenanceClaim
 
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)

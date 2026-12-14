@@ -14,7 +14,6 @@ from typing import Any, cast
 from framework.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.artifacts.result_preview import bounded_tool_result_to_jsonable
-from framework.batch.job_identity import async_job_id
 from framework.billing.assistant_metadata import build_assistant_metadata
 from framework.conversations.delegation_timeline import project_delegation_timelines
 from framework.database.base import (
@@ -50,6 +49,7 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
+from framework.job_control.job_identity import async_job_id
 from framework.live_content import get_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState

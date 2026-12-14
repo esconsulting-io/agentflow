@@ -22,8 +22,6 @@ import sqlalchemy as sa
 
 from framework.billing import usage_recording
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt, record_provider_dispatch_unknown
 from framework.budget import funder_runtime
 from framework.budget.funder_admission import admit_prepared_attempt
@@ -35,6 +33,8 @@ from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.providers import litellm_transport
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.workers import funder_recovery_worker as worker
 from tests.fixtures.budget_expiry import paused_expiry_snapshot
 from tests.integration.test_durable_attempt_evidence import record

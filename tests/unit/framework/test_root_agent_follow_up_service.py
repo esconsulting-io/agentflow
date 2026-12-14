@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework import conversation_part_store
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
@@ -111,7 +112,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
             new=AsyncMock(return_value=[{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]),
         ) as history_mock,
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -213,7 +214,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             new=AsyncMock(return_value=[]),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -272,7 +273,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
             new=AsyncMock(return_value=[]),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -325,7 +326,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
             new=AsyncMock(return_value=[]),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -391,7 +392,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
             new=AsyncMock(return_value=[]),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -451,7 +452,7 @@ async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuil
         rebuild_history,
     )
     monkeypatch.setattr(
-        root_agent_follow_up_service.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         reserve_seq,
     )
@@ -502,7 +503,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
             new=AsyncMock(return_value=[{"role": "user", "content": "Background job finished", SEQ_KEY: 7}]),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -553,7 +554,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
             ),
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -656,7 +657,7 @@ async def _serialization_patches(events: list[str]):
             new=_rebuild,
         ),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=_reserve,
         ),
         patch(
@@ -733,7 +734,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
         ),
         patch("framework.agents.history_rebuilder.rebuild", new=AsyncMock(return_value=[])),
         patch(
-            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
@@ -803,7 +804,7 @@ def _background_follow_up_stubs(monkeypatch: pytest.MonkeyPatch, *, existing_run
     monkeypatch.setattr(service, "get_run_by_root_call_id", AsyncMock(return_value=existing_run))
     monkeypatch.setattr(service, "list_runs", AsyncMock(return_value=list(active_attempts)))
     monkeypatch.setattr(root_agent_follow_up_service, "build_call_id", lambda prefix: f"{prefix}_built")
-    monkeypatch.setattr(service, "reserve_conversation_part_seq_block", AsyncMock(return_value=10))
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=10))
     monkeypatch.setattr(
         service,
         "add_user_message_part",

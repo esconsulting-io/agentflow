@@ -10,7 +10,7 @@ vision-aware consumers decide whether media is present.
 from typing import Any
 
 # A durable reference to an uploaded image, resolved to pixels before each model request (see
-# ``framework.vision.attachment_images``).
+# ``framework.file_inputs.attachment_images``).
 ATTACHMENT_IMAGE_PART_TYPE = "attachment_image"
 
 # Content-part ``type`` values that carry non-text media: the image reference, the provider ``image_url`` part and

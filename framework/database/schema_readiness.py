@@ -10,9 +10,9 @@ from sqlalchemy.exc import ProgrammingError
 from config import environment as envvars
 from config.settings import production_like_environment
 from framework.database.errors import TenantSchemaNotReady
+from framework.database.migration_plan import MigrationPlan, build_migration_plan
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
 from framework.extensions.lineage import lineage_query
-from framework.extensions.migrations import MigrationPlan, build_migration_plan
 from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
 from framework.logging.enhanced_logger import get_logger
 from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants

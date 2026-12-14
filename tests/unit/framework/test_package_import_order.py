@@ -82,7 +82,7 @@ def test_attachment_admission_imports_without_storage_or_parser_backends():
     """Attachment policy is used before a tenant or an extraction backend is selected."""
     script = (
         "import sys\n"
-        "from framework.attachments import policy\n"
+        "from framework import attachment_policy\n"
         "loaded = {'boto3', 'sqlalchemy', 'pypdfium2'}.intersection(sys.modules)\n"
         "assert not loaded, sorted(loaded)\n"
     )

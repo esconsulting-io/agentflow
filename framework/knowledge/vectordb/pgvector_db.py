@@ -17,10 +17,10 @@ import uuid
 import asyncpg
 
 from config.settings import settings
-from framework.batch.job_claim import BatchJobClaimLost
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile_asyncpg
 from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
 from framework.domain_errors import SourceGenerationConflict
+from framework.job_control.job_claim import BatchJobClaimLost
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.file_access import managed_file_read_predicate
@@ -36,7 +36,7 @@ from framework.storage.source_keys import validate_kb_source_object_key
 from framework.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
-    from framework.batch.job_claim import BatchJobOwnership
+    from framework.job_control.job_claim import BatchJobOwnership
 
 logger = get_logger()
 

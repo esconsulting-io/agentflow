@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
@@ -18,7 +19,6 @@ from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCreate
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_service import GoalService

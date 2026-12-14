@@ -11,8 +11,7 @@ Metadata is stored in PostgreSQL database (attachments table).
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
-from framework.attachments.policy import (
+from framework.attachment_policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
     ATTACHMENT_ERROR_PROCESSING_FAILED,
@@ -26,6 +25,7 @@ from framework.attachments.policy import (
     attachment_policy_payload,
     validate_attachment_file_id,
 )
+from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
 
 if TYPE_CHECKING:
     from framework.attachments.ingestion import (

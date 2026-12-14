@@ -6,13 +6,15 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
-from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnLease, bind_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
+from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution_contract import ExecutionType
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnLease
 from framework.models.executable import Executable, ExecutionContext, reserve_owned_seq_block
-from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
+from framework.outbox_service import drain_outbox, enqueue_outbox
+from framework.response_write_fences import revoke_response_writers_in_session
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
-from framework.services.response_write_fences import bind_response_root, revoke_response_writers_in_session
+from framework.services.response_write_fences import bind_response_root
 from tests.integration import test_root_turn_ownership as ownership
 
 conversation = ownership.conversation
@@ -50,7 +52,7 @@ async def test_terminal_marker_replays_after_terminal_producer_and_release(
         seq_block_end=end,
     )
     # Kill the fast-apply wake, preserving the actual protected durable intent.
-    monkeypatch.setattr("framework.services.outbox_service.schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr("framework.outbox_service.schedule_outbox_apply", lambda *_args: None)
     agent = MarkerAgent(name="marker-agent")
     metadata = {"cancelled": True, "terminal_outcome": "user_stopped"} if status == "cancelled" else {"is_error": True}
     content = "" if status == "cancelled" else "**Error**: Agent run failed."

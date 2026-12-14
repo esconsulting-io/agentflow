@@ -16,6 +16,7 @@ from framework.artifacts import (
     Artifact,
     artifact_review_markers as artifact_review_markers_module,
     artifact_store as artifact_store_module,
+    reader as artifact_reader,
     specs as artifact_specs,
 )
 from framework.artifacts.artifact_store import ArtifactStore
@@ -416,6 +417,8 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
+    monkeypatch.setattr(artifact_reader, "get_database", _get_database)
+    monkeypatch.setattr(artifact_reader, "ArtifactReadStore", lambda database: database)
     _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(label=name, actions={}, artifact_type=name))
 
 

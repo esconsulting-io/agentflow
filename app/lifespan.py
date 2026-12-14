@@ -41,9 +41,9 @@ from framework.llm.provider_metadata_http import close_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions
 from framework.observability.backend import start_observability
+from framework.outbox_service import OutboxQueue
 from framework.security.redaction import exception_log_data
 from framework.services.approval_manager import get_approval_manager
-from framework.services.outbox_service import OutboxQueue
 from framework.streaming.capacity import mark_sse_shutting_down
 from framework.tenant_discovery import resolve_business_tenants
 from framework.tools.result_cache import get_result_cache

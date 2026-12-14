@@ -13,6 +13,7 @@ from app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
 from app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
 from app.endpoints.evals import _require_private_preview_access
 from app.endpoints.principal_guards import is_tenant_admin_principal
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.catalog_ownership import catalog_owners
 from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.conversation_access import verify_conversation_access
@@ -26,7 +27,6 @@ from framework.database.catalog_origins import (
 )
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_lab_promotions import load_promotion_evidence
 from framework.utils.prompt_validation import validate_prompt_block_name

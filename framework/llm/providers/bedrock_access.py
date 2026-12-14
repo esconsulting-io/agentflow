@@ -20,8 +20,8 @@ from framework.llm.model_registry import (
     get_model_spec,
     sort_model_ids_for_display,
 )
-from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.llm.providers.bedrock_identity import create_aws_client
+from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 from framework.security.fingerprints import credential_fingerprint
 from framework.utils.http_client import create_http_client
 from framework.utils.validation import is_unpadded_str

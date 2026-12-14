@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_identity, job_store
+from framework import conversation_part_store
+from framework.batch import job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
@@ -45,10 +45,12 @@ from framework.batch.provider_batch_recovery import (
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.job_control import job_identity
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.conversation_part_store import ConversationPartStore
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _TEST_USER_ID = RealTestDataFactory.create_unique_id("claim-owner")
@@ -862,20 +864,20 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     """A reclaimed child retires interrupted waits without overwriting durable completions or siblings."""
     from uuid import uuid4
 
-    from framework.batch.job_identity import (
-        TOOL_ASYNC_JOB_ID_PREFIX,
-        async_job_id as build_async_job_id,
-        sub_agent_async_job_id,
-    )
     from framework.database.base import ConversationPartData
     from framework.execution.recording import ExecutionService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.execution_contract import build_execution_response_part_id
+    from framework.job_control.job_identity import (
+        TOOL_ASYNC_JOB_ID_PREFIX,
+        async_job_id as build_async_job_id,
+        sub_agent_async_job_id,
+    )
     from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.outbox_service import _apply_with_claim, enqueue_outbox
     from framework.services.conversation_service import ConversationService
-    from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
     from framework.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
@@ -907,7 +909,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                 input_data={"label": label},
                 parent_call_id=parent_call_id,
                 root_call_id=root_id,
-                seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1),
             )
 
         wrong_root_call_id = f"other_root_{uuid4().hex}"
@@ -950,7 +952,9 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     input_data={"task": "Run nested work"},
                     parent_call_id=root_call_id,
                     root_call_id=root_call_id,
-                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                    seq=await conversation_part_store.reserve_conversation_part_seq_block(
+                        conversation_id, block_size=1
+                    ),
                 )
                 child_job_id = sub_agent_async_job_id(conversation_id, child_call_id)
                 job_ids.append(child_job_id)
@@ -1044,7 +1048,9 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     input_data={"task": "Other child"},
                     parent_call_id=root_call_id,
                     root_call_id=root_call_id,
-                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                    seq=await conversation_part_store.reserve_conversation_part_seq_block(
+                        conversation_id, block_size=1
+                    ),
                 )
                 other_nested = await start_nested_request(
                     "other_nested", parent_call_id=other_child_call_id, root_id=root_call_id
@@ -1053,7 +1059,9 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
                     id=f"child_message_{uuid4().hex}",
                     conversation_id=conversation_id,
                     part_type="agent_text",
-                    seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                    seq=await conversation_part_store.reserve_conversation_part_seq_block(
+                        conversation_id, block_size=1
+                    ),
                     call_id=child_call_id,
                     parent_call_id=child_call_id,
                     root_call_id=root_call_id,
@@ -1288,7 +1296,7 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
                 input_data={"task": "recover"},
                 parent_call_id=root_call_id,
                 root_call_id=root_call_id,
-                seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+                seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1),
             )
     prefix = (
         job_identity.TOOL_ASYNC_JOB_ID_PREFIX

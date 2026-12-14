@@ -6,8 +6,8 @@ from framework.context.tool_context import clear_context, set_auth_principal, se
 from framework.knowledge.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
 )
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")

@@ -24,7 +24,6 @@ import sqlalchemy as sa
 
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
@@ -39,7 +38,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
 from framework.wiki.wiki_service import wiki_version_token

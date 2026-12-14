@@ -14,8 +14,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.standalone_writer import standalone_conversation_writer
-from framework.batch.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from framework import conversation_part_store
 from framework.batch.job_store import JobMetadata, create_job, get_results, get_status
 from framework.batch.processor import process_tool_job
 from framework.context.tool_context import (
@@ -31,12 +30,13 @@ from framework.context.tool_context import (
 from framework.database.connection import get_async_session
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,
@@ -213,7 +213,7 @@ async def test_async_job_question_returns_at_once_and_is_durable(processing_tena
     ) as run:
         assert run is not None
         with bind_response_root(root_id):
-            seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=2)
+            seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id, block_size=2)
             await ExecutionService.start_execution_part(
                 call_id=call_id,
                 conversation_id=conversation.id,

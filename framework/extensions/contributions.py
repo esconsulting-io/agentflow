@@ -19,7 +19,6 @@ from fastapi import APIRouter
 from framework import base_client
 from framework.base_client import BaseClientSingleton
 from framework.exceptions import ExtensionContributionError
-from framework.extensions.scoped_config import builtin_scoped_config_sections
 from framework.llm.model_pricing import (
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,
@@ -47,6 +46,7 @@ from framework.plugins.contributed_resources import (
     contributed_resources,
 )
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
+from framework.scoped_config_sections import scoped_config_sections
 from framework.security.redaction import redact_text
 from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
 from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
@@ -207,8 +207,7 @@ class ExtensionContributionRegistry:
             self._state.scoped_config_sections[handler.section] = handler
 
     def scoped_config_sections(self) -> Mapping[str, ScopedConfigSectionHandler]:
-        with self._lock:
-            return {**builtin_scoped_config_sections(), **self._state.scoped_config_sections}
+        return scoped_config_sections(self._resources)
 
     def _refresh_read_views(self) -> None:
         """Rebuild the immutable views that request-path reads use without the lock; callers hold the lock."""
@@ -217,7 +216,10 @@ class ExtensionContributionRegistry:
         ]
         self._models.refresh(model_policies)
         self._resources.bind(
-            self._state.resource_policies, self._state.streaming_tags, self._state.catalog_exposure_policies.values()
+            self._state.resource_policies,
+            self._state.streaming_tags,
+            self._state.catalog_exposure_policies.values(),
+            self._state.scoped_config_sections,
         )
         self._disabled_runtime_tools = frozenset(
             name for policy in self._state.tool_runtime_policies.values() for name in policy.disabled_tools

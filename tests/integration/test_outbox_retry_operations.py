@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import outbox_operations as api
 from app.middleware.auth0_middleware import get_current_principal
+from framework import outbox_service as outbox
 from framework.database.connection import get_async_session
-from framework.services import outbox_service as outbox
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

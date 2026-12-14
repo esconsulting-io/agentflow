@@ -1,6 +1,6 @@
 """Entity resolver module discovery.
 
-Imports ``framework/context/resolvers/`` and every entity-resolver root from base content, bundled content packs and
+Imports ``framework/mention_resolvers/`` and every entity-resolver root from base content, bundled content packs and
 extensions, so their ``@entity_resolver`` decorators register.
 """
 
@@ -99,7 +99,7 @@ def _loaded_module_for_path(path: Path) -> str | None:
 def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
-    _scan_package("framework.context.resolvers", result)
+    _scan_package("framework.mention_resolvers", result)
     for source in content_sources("entity_resolvers", framework_root=None):
         if source.root is not None:
             _scan_path(source.root, result)

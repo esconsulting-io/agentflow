@@ -15,8 +15,8 @@ from framework.execution.runtime_partition import (
     current_personal_scope_partition,
     current_runtime_scope_partition,
 )
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.memory import memory_service
 from framework.utils.principal_ref import PrincipalRef
 from framework.wiki import wiki_service

@@ -13,26 +13,22 @@ import pytest
 import sqlalchemy as sa
 
 from app.agent_start_service import _schedule_auto_title_if_needed
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import (
-    RootTurnAuthorityLost,
-    RootTurnAuthorityUnavailable,
-    RootTurnLease,
-    bind_root_turn,
-)
+from framework.execution.root_turn_authority import bind_root_turn
+from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.run_callback_registry import read_run_callback_for_testing, register_run_callback
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable, RootTurnLease
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
 from framework.services import conversation_title_generation, root_agent_follow_up_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.utils import async_tasks, redis_pool
@@ -96,11 +92,11 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
 ):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
-    from framework.services import conversation_root_turn_service
+    from framework.execution import root_turn_leases
 
     # Both recorded ownership claims survive the holder. Neither teardown runs.
     monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", 1)
-    monkeypatch.setattr(conversation_root_turn_service, "ROOT_TURN_LEASE_SECONDS", 1)
+    monkeypatch.setattr(root_turn_leases, "ROOT_TURN_LEASE_SECONDS", 1)
     run_id = await _start_run(conversation, "dead-owner")
     dead_key = root_turn._LegacyTurnKey(processing_tenant, conversation.id)
     assert await dead_key.claim()
@@ -323,10 +319,10 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
 @pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
 async def test_async_job_admission_requires_its_live_root_in_the_insertion_transaction(conversation, operation):
     """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""
-    from framework.batch.job_claim import job_claim_scope
     from framework.batch.job_store import JobMetadata, create_job, get_status, mark_processing
     from framework.database.base import ConversationPartData
     from framework.execution_contract import build_execution_part_id
+    from framework.job_control.job_claim import job_claim_scope
 
     run_id = await _start_run(conversation, "async-dispatch")
     grant = await acquire_root_turn(conversation.id, "async-dispatch", run_id=run_id)
@@ -612,7 +608,7 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
 
     async def turn(seed: str) -> AgentFollowUpResult:
         from framework.execution.recording import ExecutionService
-        from framework.execution.root_turn_authority import current_root_turn
+        from framework.job_control.root_turn_authority import current_root_turn
 
         assert await _run_status(run_id) == "running"
         lease = current_root_turn()
@@ -878,7 +874,7 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
 async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
     from framework.database.migration_models import EXECUTION_KIND_KEY
     from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn_authority import current_root_turn
+    from framework.job_control.root_turn_authority import current_root_turn
 
     observed = []
     seed_part_id = RealTestDataFactory.create_unique_id("nullable-seed")

@@ -18,8 +18,9 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.agents.tool_executor import _background_child_context
-from framework.batch import async_job_recovery, job_identity, job_store
+from framework.batch import async_job_recovery, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.execution.recording import ExecutionService
@@ -27,6 +28,7 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.job_control import job_identity
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
@@ -100,7 +102,7 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
         )
         async with hold_root_turn(tenant_id=state.tenant, conversation_id=state.cid, run_id=run.id) as lease:
             with bind_root_turn(lease):
-                request_seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+                request_seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
                 await ExecutionService.start_execution_part(
                     call_id,
                     state.cid,
@@ -112,7 +114,7 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
                     seq=request_seq,
                     status="queued",
                 )
-                block = await ConversationService.reserve_conversation_part_seq_block(state.cid)
+                block = await conversation_part_store.reserve_conversation_part_seq_block(state.cid)
                 await ExecutionService.record_delegated_query(
                     conversation_id=state.cid,
                     parent_call_id=call_id,

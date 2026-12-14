@@ -19,10 +19,10 @@ import pytest
 
 from app.endpoints import manifests
 from framework.agents.agent import Agent
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.tool_pre_authorization import approval_fingerprint

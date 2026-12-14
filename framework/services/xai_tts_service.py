@@ -14,7 +14,6 @@ import httpx
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.execution_charges import ExecutionCharge
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import (
     cancel_provider_dispatch_attempt,
@@ -33,6 +32,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
+from framework.usage_contracts.execution_charges import ExecutionCharge
 from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()

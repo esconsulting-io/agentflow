@@ -38,11 +38,7 @@ from framework.artifacts.artifact_review_markers import artifact_review_marker_p
 from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
 from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
 from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
-from framework.artifacts.follow_up import (
-    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-    KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
-    artifact_action_follow_up_part_id,
-)
+from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
 from framework.artifacts.plans import (
     MAX_PLAN_UPDATES,
     PlanStepNotFoundError,
@@ -56,6 +52,8 @@ from framework.artifacts.specs import (
     get_event_actions,
     get_event_schema,
 )
+from framework.attachments.docx_export import markdown_to_docx
+from framework.attachments.pdf_export import markdown_to_pdf
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
 from framework.database.connection import get_database
@@ -68,6 +66,7 @@ from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_c
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
@@ -75,8 +74,6 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.services.docx_export import markdown_to_docx
-from framework.services.pdf_export import markdown_to_pdf
 from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
 
 logger = get_logger()

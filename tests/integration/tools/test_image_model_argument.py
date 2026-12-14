@@ -20,15 +20,16 @@ import pytest
 import pytest_asyncio
 
 from app.api_errors import ApiError, api_error_handler
+from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.models.executable import Event, EventType
+from framework.outbox_service import drain_outbox
 from framework.services import image_generation_service as images
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
@@ -152,7 +153,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
             id=RealTestDataFactory.create_unique_id("user"),
             conversation_id=workspace.conversation_id,
             part_type="user",
-            seq=await ConversationService.reserve_conversation_part_seq_block(workspace.conversation_id, 1),
+            seq=await conversation_part_store.reserve_conversation_part_seq_block(workspace.conversation_id, 1),
             content="Make it",
             started_at=utc_now_aware(),
         )

@@ -4,7 +4,6 @@ from copy import deepcopy
 from typing import Any
 
 from framework.llm.model_registry import ModelSpec, get_model_spec
-from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.providers.errors import ProviderTransportError
 from framework.llm.reasoning import (
     REASONING_BUDGET_TOKENS,
@@ -14,6 +13,7 @@ from framework.llm.reasoning import (
     encode_openrouter_reasoning_visibility,
 )
 from framework.llm.utils import extract_provider
+from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 OPENROUTER_REASONING_TYPES = frozenset({"reasoning.text", "reasoning.summary", "reasoning.encrypted"})
 _REPLAY_TEXT_FIELDS = {

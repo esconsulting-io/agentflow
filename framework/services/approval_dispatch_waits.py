@@ -7,17 +7,19 @@ from typing import TYPE_CHECKING, Any, cast
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.json_contract import json_values_equal
-from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ForegroundApprovalCheckpoint,
 )
-from framework.execution.root_turn_authority import current_root_turn
-from framework.models.approval_models import ApprovalConfig, ApprovalRequest
+from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
+from framework.job_control.root_turn_authority import current_root_turn
+from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import ExecutionContext
+from framework.response_write_fences import seal_job_writer_in_session
 from framework.services.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
@@ -25,7 +27,6 @@ from framework.services.approval_manager import (
     queue_resolved_dispatch_waits,
 )
 from framework.services.foreground_approvals import prepare_foreground_approval
-from framework.services.response_write_fences import seal_job_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

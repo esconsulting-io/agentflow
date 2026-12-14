@@ -28,6 +28,7 @@ from app.endpoints import (
     direct_runs as direct_run_mod,
     shared as shared_mod,
 )
+from framework import conversation_part_store
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
@@ -42,15 +43,15 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
 )
 from framework.memory.auto_recall import AutoRecallOutcome
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactService
 from framework.tools.tool_manager import ToolManager
 from framework.utils.datetime_utils import utc_now_aware
@@ -103,7 +104,7 @@ def _direct_run_authority(monkeypatch):
     # are covered by the workflow run integration tests.
     monkeypatch.setattr(ArtifactService, "list_approval_requests", AsyncMock(return_value=[]))
     monkeypatch.setattr(ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
-    monkeypatch.setattr(shared_mod.ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         "app.agent_chat_execution.prepare_prompt_guardrails", AsyncMock(return_value=GuardrailExecutionPlan())
     )
@@ -288,7 +289,7 @@ def _fake_root_answer(
             )
         ]
 
-    monkeypatch.setattr(shared_mod.ConversationService, "get_conversation_parts", get_conversation_parts)
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", get_conversation_parts)
     # Plain answers present no artifacts.
     monkeypatch.setattr(ArtifactService, "presented_artifact_descriptors", AsyncMock(return_value=[]))
 
@@ -332,10 +333,10 @@ def _fake_replay_reads(
         list_runs=AsyncMock(side_effect=list_runs),
         budget_warning=AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(shared_mod.ConversationService, "get_conversation_part", reads.part_lookup)
-    monkeypatch.setattr(shared_mod.ConversationService, "list_runs", reads.list_runs)
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_part", reads.part_lookup)
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", reads.list_runs)
     monkeypatch.setattr(
-        shared_mod.ConversationService,
+        exec_mod.ConversationService,
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
     )
@@ -626,7 +627,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(
-        prep_mod.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
@@ -1045,7 +1046,7 @@ async def test_reserve_seq_and_persist_user_message_recovers_seq_collision(monke
         if len(persisted_seqs) == 1:
             raise _unique_violation_error(_CONVERSATION_PART_SEQ_CONSTRAINT)
 
-    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", _reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", _add_user_message_part)
 
     next_seq, started_at = await chat_message_persistence.reserve_seq_and_persist_user_message(
@@ -1075,7 +1076,7 @@ async def test_reserve_seq_and_persist_user_message_exhausts_seq_collision_retri
         persisted_seqs.append(kwargs["seq"])
         raise _unique_violation_error(_CONVERSATION_PART_SEQ_CONSTRAINT)
 
-    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", _reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", _add_user_message_part)
     monkeypatch.setattr(chat_message_persistence, "safe_increment", safe_increment_mock)
 
@@ -1629,7 +1630,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(prep_mod, "build_context_snapshot_map", Mock(return_value={}))
         monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(0, None)))
         monkeypatch.setattr(
-            prep_mod.ConversationService,
+            conversation_part_store,
             "reserve_conversation_part_seq_block",
             AsyncMock(return_value=0),
         )
@@ -3625,9 +3626,7 @@ async def test_preflight_failure_bounds_persistence_then_settlement_and_releases
     monkeypatch.setattr(
         det_mod, "current_root_turn", lambda: SimpleNamespace(run_id=run_id, preserved_for_recovery=False)
     )
-    monkeypatch.setattr(
-        shared_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=7)
-    )
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=7))
     monkeypatch.setattr(shared_mod.ExecutionService, "record_agent_text_segment", persist_error)
     monkeypatch.setattr(det_mod.agent_chat_runtime, "settle_conversation_run", settle)
     record_request_lock_releases(monkeypatch, release)
@@ -5034,9 +5033,7 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "derive_run_status_from_events", derive_status)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_best_effort_mock)
-    monkeypatch.setattr(
-        shared_mod.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=7)
-    )
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=7))
     monkeypatch.setattr(shared_mod.ExecutionService, "record_agent_text_segment", persist_error_mock)
 
     async def _build_response(_events, final_status, response_error_info):

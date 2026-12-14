@@ -1,4 +1,4 @@
-"""Tests for framework.services.docx_export — markdown to DOCX conversion."""
+"""Tests for framework.attachments.docx_export — markdown to DOCX conversion."""
 
 import io
 
@@ -7,8 +7,8 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches
 import pytest
 
-from framework.services import markdown_render
-from framework.services.docx_export import markdown_to_docx
+from framework.attachments import markdown_render
+from framework.attachments.docx_export import markdown_to_docx
 
 pytestmark = pytest.mark.asyncio
 

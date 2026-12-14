@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_claim import BatchJobOwnership, current_job_claim
 from framework.evals.tool_behavior import (
     RecordedToolCall,
     ToolBehavior,
@@ -15,6 +14,7 @@ from framework.evals.tool_behavior import (
     recorded_call_key,
 )
 from framework.exceptions import ToolError
+from framework.job_control.job_claim import BatchJobOwnership, current_job_claim
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

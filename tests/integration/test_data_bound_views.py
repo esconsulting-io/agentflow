@@ -44,6 +44,7 @@ from app.endpoints import (
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import conversation_part_store
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.history_rebuilder import invalidate_history_caches
 from framework.artifacts.defaults import get_artifact_default
@@ -52,22 +53,22 @@ from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.report_charts import ReportChartError, validate_report_charts
 from framework.artifacts.report_markdown import render_markdown_to_html
 from framework.artifacts.specs import ArtifactContentValidationError
+from framework.attachments.docx_export import markdown_to_docx, render_report_docx
+from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
+from framework.attachments.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.context.tool_context import current_auth_principal, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.dataset_store import resolve_dataset
+from framework.mention_resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
-from framework.services.docx_export import markdown_to_docx, render_report_docx
-from framework.services.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
-from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import get_result_cache
@@ -1578,7 +1579,7 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
         }
         for index in range(3)
     ]
-    start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=3)
+    start = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=3)
     parts = [
         ConversationPartData(
             id="legacy_public_" + uuid4().hex,
@@ -1743,7 +1744,7 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
         ttl_seconds=60,
     )
     pending_id = pending_id_ref.cache_id if pending_id_ref is not None else None
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     await insert_historical_conversation_parts(
         ConversationPartData(
             id="legacy_request_" + uuid4().hex,
@@ -4835,7 +4836,7 @@ async def test_stored_canvas_tool_call_replays_and_a_reissued_call_is_told_to_au
     """Fails when a conversation holding a create_html_canvas call no longer replays it to the model, or when the
     model reissuing the retired tool runs anything or is not told to author the canvas inline."""
     conversation_id = await data_view_harness.new_conversation()
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, 4)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, 4)
     started_at = utc_now_aware()
     call_id = RealTestDataFactory.create_unique_id("call")
     stored_input = {"brief": "Revenue snapshot", "style_hint": "editorial"}

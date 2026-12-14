@@ -21,19 +21,18 @@ import pytest
 
 from app import agent_run_callbacks
 from framework.database.base import ConversationRunData
-from framework.execution import run_callback_registry as registry_mod
-from framework.security.url_safety import (
-    UnsafeUrlError,
-    UrlHostResolutionError,
-    UrlHostResolutionTimeoutError,
-)
-from framework.services import run_callback_delivery as delivery_mod
-from framework.services.run_callback_delivery import (
+from framework.execution import run_callback_delivery as delivery_mod, run_callback_registry as registry_mod
+from framework.execution.run_callback_delivery import (
     CALLBACK_SIGNATURE_HEADER,
     canonical_callback_body,
     deliver_run_callback,
     enqueue_run_completion_callback,
     sign_callback_body,
+)
+from framework.security.url_safety import (
+    UnsafeUrlError,
+    UrlHostResolutionError,
+    UrlHostResolutionTimeoutError,
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
@@ -87,7 +86,7 @@ async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id:
     )
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock(return_value="outbox-1")
-    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     assert await enqueue_run_completion_callback(
         run_id=run_id, conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -120,7 +119,7 @@ def test_handler_is_registered_with_the_default_set() -> None:
     delivery module through the enqueue path, so relying on that import parks
     every row as an unknown handler.
     """
-    from framework.services.outbox_service import _handlers
+    from framework.outbox_service import _handlers
     from framework.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
@@ -216,7 +215,7 @@ async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(
     redis.store[registry_mod._key("run-1")] = original
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock()
-    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
     assert (
         await enqueue_run_completion_callback(
             run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -449,9 +448,9 @@ async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: p
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        "framework.services.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
+        "framework.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -470,12 +469,12 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     """
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
-        "framework.services.run_callback_delivery.read_legacy_run_callback",
+        "framework.execution.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
     cleared = AsyncMock()
-    monkeypatch.setattr("framework.services.run_callback_delivery.clear_legacy_run_callback", cleared)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.clear_legacy_run_callback", cleared)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="failed"
@@ -505,10 +504,10 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     """
     enqueue = AsyncMock()
     monkeypatch.setattr(
-        "framework.services.run_callback_delivery.read_legacy_run_callback",
+        "framework.execution.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.services.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     with pytest.raises(ValueError, match="message_id"):
         await enqueue_run_completion_callback(
@@ -527,7 +526,7 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
     registry lookup would reject a perfectly normal goal follow-up run.
     """
     monkeypatch.setattr(
-        "framework.services.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
+        "framework.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
 
     assert (
@@ -608,7 +607,7 @@ async def test_a_terminal_run_enqueues_its_delivery(
 ) -> None:
     """The positive path: reaching a terminal status must queue the callback.
 
-    Every other test around ``_notify_run_terminal`` asserts that it stays
+    Every other test around ``notify_run_terminal`` asserts that it stays
     *silent* — a lost compare-and-set, a still-running run, an enqueue that
     raised. All of those keep passing if the enqueue call is deleted outright,
     which is the one mutation that breaks the whole feature. This is the test
@@ -619,12 +618,12 @@ async def test_a_terminal_run_enqueues_its_delivery(
     ``cancelled`` would leave it parked forever on exactly the runs it most
     needs to hear about.
     """
-    from framework.services import conversation_service as service_mod
+    from framework.execution import run_recovery as service_mod
 
     enqueue = AsyncMock(return_value=True)
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
-    await service_mod._notify_run_terminal(_run(status=terminal_status))
+    await service_mod.notify_run_terminal(_run(status=terminal_status))
 
     enqueue.assert_awaited_once_with(
         run_id="run-1",
@@ -640,35 +639,35 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
     ``None`` means the run was already terminal, so another caller owns the
     notification. This is what keeps delivery once-per-run.
     """
-    from framework.services import conversation_service as service_mod
+    from framework.execution import run_recovery as service_mod
 
     enqueue = AsyncMock()
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
-    await service_mod._notify_run_terminal(None)
+    await service_mod.notify_run_terminal(None)
 
     enqueue.assert_not_awaited()
 
 
 async def test_notify_is_silent_for_a_run_that_is_not_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import conversation_service as service_mod
+    from framework.execution import run_recovery as service_mod
 
     enqueue = AsyncMock()
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
-    await service_mod._notify_run_terminal(_run(status="running"))
+    await service_mod.notify_run_terminal(_run(status="running"))
 
     enqueue.assert_not_awaited()
 
 
 async def test_a_failed_notification_does_not_fail_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run's outcome is already committed; losing the wake is the lesser harm."""
-    from framework.services import conversation_service as service_mod
+    from framework.execution import run_recovery as service_mod
 
     enqueue = AsyncMock(side_effect=RuntimeError("outbox unavailable"))
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
 
-    await service_mod._notify_run_terminal(_run())
+    await service_mod.notify_run_terminal(_run())
 
     # Assert the attempt happened, not merely that nothing propagated. Without
     # this the test passes just as happily when no enqueue is ever attempted,

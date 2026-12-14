@@ -26,6 +26,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
+from framework.memory_policy import MemoryPolicy
 from framework.models.enums import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
@@ -33,7 +34,6 @@ from framework.models.enums import (
     normalize_role,
 )
 from framework.models.executable import ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import (
     PromptComponentProvenance,
     prompt_sha256,

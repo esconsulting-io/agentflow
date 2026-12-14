@@ -33,6 +33,8 @@ import hashlib
 import json
 from typing import Any
 
+from framework.utils import canonical_json
+
 
 def canonical_json_bytes(value: Any, *, coerce_unserializable: bool = False) -> bytes:
     """Serialize one JSON value to canonical UTF-8 bytes.
@@ -41,14 +43,7 @@ def canonical_json_bytes(value: Any, *, coerce_unserializable: bool = False) -> 
     know (``datetime``, ``Enum``) through ``str`` instead of raising; see the
     module docstring for when that is the right contract.
     """
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-        default=str if coerce_unserializable else None,
-    ).encode("utf-8")
+    return canonical_json.canonical_json_bytes(value, default=str if coerce_unserializable else None)
 
 
 def json_values_equal(left: Any, right: Any) -> bool:

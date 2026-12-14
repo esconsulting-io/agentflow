@@ -13,7 +13,6 @@ from sqlalchemy.exc import DBAPIError
 from config.settings import settings as config
 from framework.billing.attempt_evidence import claim_prepared_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     observe_prepared_provider_dispatch_attempt,
@@ -48,6 +47,7 @@ from framework.budget.user_redis import MemberProjectionMissing, UserCounter, Us
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import RunBudget
 from framework.plugins.budget_principals import has_individual_budget
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.usd import MAX_COUNTER_USD
 

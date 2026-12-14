@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework import outbox_service
 from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, Conversation
@@ -18,9 +19,8 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.services import outbox_service
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.utils.validation import require_trimmed_str
 
 

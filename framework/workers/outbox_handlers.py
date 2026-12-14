@@ -68,11 +68,9 @@ from framework.agents.child_message_wake_jobs import (
 )
 from framework.agents.integration_connected_follow_up import enqueue_integration_connected_follow_up
 from framework.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
-from framework.artifacts import follow_up
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-from framework.batch import processor
+from framework.batch import artifact_follow_up as follow_up, processor
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
@@ -86,9 +84,9 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.recording import ExecutionService
+from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
@@ -105,6 +103,8 @@ from framework.outbox_contract import (
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     TerminalOutboxError,
 )
+from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.services.llm_request_snapshot_service import (
@@ -114,8 +114,7 @@ from framework.services.llm_request_snapshot_service import (
     provider_request_blob,
     upsert_request_blobs,
 )
-from framework.services.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
-from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
 

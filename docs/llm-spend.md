@@ -6,7 +6,7 @@ or an in-flight copy that can be rebuilt from it. When two disagree, the ledger 
 ## The source of truth: `llm_usage_events`
 
 `llm_usage_events` is the ledger: one row per provider call, written once by the `record_llm_usage` outbox
-handler (`framework/billing/llm_usage_outbox.py`) with `ON CONFLICT (usage_event_key) DO NOTHING`. Its cost
+handler (`framework/usage_contracts/llm_usage_outbox.py`) with `ON CONFLICT (usage_event_key) DO NOTHING`. Its cost
 columns (`input_cost_usd`, `output_cost_usd`, `cached_cost_usd`, `cache_write_cost_usd`, `total_cost_usd`) are
 unconstrained `NUMERIC` (revision 0211). `tenant_name`, `created_at`, `total_cost_usd`, `user_id` and
 `principal_type` are immutable once inserted (`llm_usage_events_inputs_immutable`, revision 0472).

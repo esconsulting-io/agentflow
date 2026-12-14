@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.credential_binding import secret_associated_data
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp import initial_assignment

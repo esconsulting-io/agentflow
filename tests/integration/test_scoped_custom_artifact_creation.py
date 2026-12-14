@@ -12,7 +12,7 @@ from framework.database.migration_models import (
     Conversation,
     ScopedResourceBindingModel,
 )
-from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.custom_artifact_service import CustomArtifactDraftInvalidError, finalize_custom_artifact_draft

@@ -25,9 +25,9 @@ from app.endpoints.cancellation import (
     cancel_conversation_run,
 )
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
-from framework import cancellation
+from framework import cancellation, conversation_part_store
 from framework.agents import message_queue
-from framework.batch import job_cancellation, job_identity, job_store
+from framework.batch import job_cancellation, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call
 from framework.context.call_registration import register_call
@@ -37,11 +37,12 @@ from framework.database.connection import get_async_session, set_current_tenant,
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from framework.job_control import job_identity
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 from framework.services import retained_run_cancellation
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
@@ -109,7 +110,7 @@ async def background_child(
         )
     await job_store.create_job(job_id, owner or state.owner, [], metadata)
     with bound_scope_partition(state.partition):
-        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
         await insert_historical_conversation_parts(
             ConversationPartData(
                 id=build_execution_part_id(state.cid, call_id),

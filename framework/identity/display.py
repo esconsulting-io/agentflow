@@ -9,8 +9,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.tenant_scope import CURRENT_TENANT
 from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_unpadded_str

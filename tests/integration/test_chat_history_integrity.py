@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -65,7 +66,7 @@ async def test_chat_refuses_invalid_persisted_reasoning_without_calling_the_prov
 ):
     client, agent_id, conversation_id = chat
     part_id = "invalid_reasoning_" + uuid4().hex
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
     async with get_async_session() as session, session.begin():
         session.add(
             ConversationPart(

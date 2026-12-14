@@ -20,6 +20,7 @@ from weakref import WeakValueDictionary
 
 from sqlalchemy import text
 
+from framework import response_write_fences
 from framework.agents import checkpoint_source
 from framework.agents.memory_checkpoint import (
     MemoryCheckpoint,
@@ -43,7 +44,11 @@ from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.context.system_context import escape_context_body, is_system_event_message
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import tenant_session_scope
-from framework.execution.root_turn_authority import current_root_turn
+from framework.file_inputs.attachment_images import (
+    content_image_refs,
+    image_placeholder_text,
+)
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import message_seq, strip_seq_keys
 from framework.llm.model_registry import get_model_spec
@@ -58,15 +63,10 @@ from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.models.system_events import SystemEventKind
 from framework.outbox_contract import WriterIntentTarget
-from framework.services import response_write_fences
 from framework.services.child_notice_receipts import pinned_receipt_seqs
 from framework.services.conversation_service import ConversationService
 from framework.services.system_events import write_system_event
 from framework.tools.result_bounding import fit_tool_messages_to_model
-from framework.vision.attachment_images import (
-    content_image_refs,
-    image_placeholder_text,
-)
 
 logger = get_logger()
 

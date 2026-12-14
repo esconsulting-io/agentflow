@@ -6,13 +6,13 @@ proves an old producer did not dispatch an effect.
 
 from typing import TYPE_CHECKING
 
-from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ForegroundApprovalCheckpoint
 from framework.execution.foreground_step_recovery import ForegroundStepRecovery, StepPhase
-from framework.execution.root_turn_authority import current_root_turn
+from framework.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.outbox_contract import WriterIntentTarget
-from framework.services.response_write_fences import capture_current_writer_in_session
+from framework.response_write_fences import capture_current_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

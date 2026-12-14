@@ -19,10 +19,10 @@ from framework.context.tool_context import (
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.executable import EventType
 from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
 from framework.tools.tool import Tool
 

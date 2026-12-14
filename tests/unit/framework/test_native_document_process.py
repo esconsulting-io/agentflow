@@ -95,8 +95,8 @@ async def test_stopped_native_reader_reaps_process_and_releases_capacity(tmp_pat
     ],
 )
 async def test_pdf_view_distinguishes_worker_failure_from_encryption(monkeypatch, failure, error_type):
+    from framework import file_views
     from framework.exceptions import ToolError
-    from framework.vision import file_views
 
     monkeypatch.setattr(
         file_views,

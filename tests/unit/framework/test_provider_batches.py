@@ -15,15 +15,7 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch import (
-    job_claim,
-    job_recovery,
-    job_store,
-    processor,
-    provider_batch_pricing,
-    provider_batches,
-    webhooks,
-)
+from framework.batch import job_store, processor, provider_batch_pricing, provider_batches, webhooks
 from framework.batch.job_store import PendingJobItem
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -42,6 +34,7 @@ from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRate
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import tenant_context
+from framework.job_control import job_claim, job_recovery
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
@@ -2394,7 +2387,7 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
 ) -> None:
     from framework.billing.attempt_funding import AttemptFundingEvidence
     from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     outcomes = capture_dispatch_finalization(monkeypatch)
     dimensions = {"long_context_tier": "standard", "service_tier": "batch"}

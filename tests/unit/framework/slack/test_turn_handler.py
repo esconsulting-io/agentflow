@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
 from framework.slack.file_ingest import SlackFileIngestError
 from framework.slack.interactive import (

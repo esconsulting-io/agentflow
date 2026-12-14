@@ -20,7 +20,7 @@ from framework.database.connection import tenant_session_scope, tenant_write_sco
 from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
 from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.prompts.catalog import (

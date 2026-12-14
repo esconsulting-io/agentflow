@@ -33,6 +33,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.connections.key_provider import ConnectionSecretDecryptionError
 from framework.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
@@ -51,7 +52,6 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord

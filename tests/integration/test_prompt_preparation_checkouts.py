@@ -28,7 +28,7 @@ from framework.database.migration_models import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - discover the production builders
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from tests.fixtures.knowledge_bases import stored_config
@@ -103,10 +103,11 @@ async def counted_pool(db):
 @asynccontextmanager
 async def preparation_fixture(monkeypatch, count):
     """Only database resolution is replaced; SQL, auth filters, builders and caches are real."""
+    from framework import wiki_summaries
     from framework.database import connection
     from framework.first_party.brand import overview
     from framework.knowledge import kb_lookup, kb_persistence
-    from framework.memory import prompt_memory, wiki_summaries
+    from framework.memory import prompt_memory
     from framework.prompts import catalog_block
     from framework.services import brand_profile_service, tenant_config_service
     from framework.wiki import wiki_service

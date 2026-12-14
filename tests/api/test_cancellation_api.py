@@ -13,6 +13,7 @@ import pytest
 
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework import conversation_part_store
 from framework.database.connection import tenant_context
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_manager import ApprovalManager
@@ -420,7 +421,7 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
     monkeypatch.setattr(ArtifactService, "get_artifacts_by_type", _counted_list_approval_artifacts)
     monkeypatch.setattr(manager.redis_coordination, "respond", _notify_approval_owner)
     monkeypatch.setattr(
-        cancellation_endpoints.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _reserve_seq_block,
     )

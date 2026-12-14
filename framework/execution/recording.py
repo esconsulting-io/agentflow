@@ -13,7 +13,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 
 from framework.agent_chat_error_classifier import classification_from_error_info
-from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
+from framework.conversation_part_store import ConversationPartStore
 from framework.database._sqlstate import (
     is_conversation_part_seq_collision,
 )
@@ -39,10 +39,10 @@ from framework.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
+from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import TracePhasePayloadWrite
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.response_write_fences import cancelled_job_settlement_in_session
+from framework.response_write_fences import cancelled_job_settlement_in_session
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject, json_object_arg

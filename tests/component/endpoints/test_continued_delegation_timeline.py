@@ -7,8 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.database.base import ConversationPartData
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.services.timeline_service import TimelineBuilder
 
 

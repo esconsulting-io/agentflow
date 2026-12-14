@@ -45,7 +45,7 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecall, MemoryRecallMatch
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.services.settings_service import DEFAULT_SETTINGS
 from framework.utils.settings_merge import merge_settings_objects
 from tests.fixtures.prompt_blocks import prompt_block_row
@@ -327,7 +327,7 @@ class TestRemovedFieldsRejected:
         match_sentinel = object()
         search_mock = AsyncMock(return_value=[match_sentinel])
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -357,7 +357,7 @@ class TestRemovedFieldsRejected:
         """Whitespace queries can't produce useful FTS matches — short-circuit early."""
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -378,7 +378,7 @@ class TestRemovedFieldsRejected:
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
         policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
@@ -400,7 +400,7 @@ class TestRemovedFieldsRejected:
         search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))
         warning_mock = MagicMock()
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
         monkeypatch.setattr("framework.memory.auto_recall.logger.warning", warning_mock)
@@ -420,7 +420,7 @@ class TestRemovedFieldsRejected:
 
         search_mock = AsyncMock(side_effect=OperationCancelled("call-1"))
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -439,7 +439,7 @@ class TestRemovedFieldsRejected:
             await asyncio.Event().wait()
 
         monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            "framework.conversations.recall.search_conversations_for_recall",
             _hang,
         )
 

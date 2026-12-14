@@ -26,5 +26,5 @@ RULE = Rule(
         "Put new code in the domain package it belongs to (framework/execution, framework/evals, ...) rather than "
         "framework/services; moving a module out lowers the count."
     ),
-    example="framework/batch/job_metadata.py:1",
+    example="framework/job_control/job_metadata.py:1",
 )

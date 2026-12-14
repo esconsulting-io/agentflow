@@ -4,7 +4,7 @@ import uuid
 import litellm
 import pytest
 
-from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.context.attached_document import attached_document
 from framework.context.document_rendering import AttachedDocument
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
@@ -566,7 +566,7 @@ def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():
 def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, included):
     from app.endpoints.chat_preparation import _prepare_enriched_llm_input
     from app.endpoints.shared import BaseAgentRequest
-    from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
+    from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 
     options = resolve_agent_retrieval_options(KBRetrievalOptions(limit=3, neighboring_chunks_count=neighbors), None)
     request = BaseAgentRequest(message="Use the matched passages", message_id="kb-settings-packing")

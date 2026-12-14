@@ -16,9 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.artifacts.defaults import load_artifact_defaults
+from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
 from framework.execution_contract import ExecutionType
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.extensions.contributions import extension_contribution_registry
 from framework.mentions.catalog import list_mention_types
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids

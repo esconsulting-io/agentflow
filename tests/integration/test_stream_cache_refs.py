@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from framework import conversation_part_store
 from framework.artifacts import artifact
 from framework.artifacts.defaults import get_artifact_default, register_default
 from framework.artifacts.markers import iter_artifact_markers
@@ -102,7 +103,7 @@ async def _cache(conversation_id: str, payload: dict[str, Any], *, tool_name: st
     )
     cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     await insert_historical_conversation_parts(
         ConversationPartData(
             id=RealTestDataFactory.create_unique_id("part"),

@@ -16,15 +16,14 @@ from datetime import datetime
 from typing import Any
 
 from config.settings import settings
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.json_contract import json_values_equal
-from framework.batch import job_claim
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import approval_can_reach_approver, get_user_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import current_root_turn
 from framework.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
@@ -34,9 +33,10 @@ from framework.execution_contract import (
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
+from framework.job_control import job_claim
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
-    ApprovalConfig,
     ApprovalOrphanedError,
     ApprovalRequest,
     ApprovalResponse,

@@ -20,13 +20,13 @@ from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
 )
-from framework.knowledge.scope_policy import (
+from framework.plugins.catalog_scope import scope_refs_from_runtime_path
+from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,
 )
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.plugins.contracts import ScopeRef
 
 
 def runtime_session_knowledge_base_projection(principal: AuthenticatedPrincipal) -> KnowledgeBaseScopeProjection:

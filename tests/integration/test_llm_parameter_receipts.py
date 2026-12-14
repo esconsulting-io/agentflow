@@ -15,9 +15,9 @@ from framework.database.migration_models import (
 )
 from framework.llm.llm_parameter_receipts import get_parameters
 from framework.llm.providers import litellm_transport
+from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import capture_configuration
-from framework.services.outbox_service import drain_outbox
 from framework.workers.scheduled_job_handlers import (
     handle_agent_lab_trace_phase_reaper,
     handle_llm_request_snapshot_reaper,

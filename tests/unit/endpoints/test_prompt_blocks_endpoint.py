@@ -28,7 +28,7 @@ from app.endpoints.prompt_blocks import (
     update_prompt_block,
 )
 from framework.database.base import PromptBlockData
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import prompt_block, static_block
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row

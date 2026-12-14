@@ -11,8 +11,7 @@ import pytest
 from tenacity import wait_fixed
 
 from framework.exceptions import ToolExecutionError
-from framework.llm.retry_manager import RetryManager
-from framework.models.enums import RetryStrategy
+from framework.llm.retry_manager import RetryManager, RetryStrategy
 
 
 def _retry_state(attempt_number: int) -> SimpleNamespace:

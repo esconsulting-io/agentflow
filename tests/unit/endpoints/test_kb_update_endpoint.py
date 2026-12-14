@@ -13,7 +13,7 @@ from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update 
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

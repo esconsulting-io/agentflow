@@ -26,9 +26,9 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM
+from framework.memory_policy import MemoryPolicy
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
-from framework.models.memory_policy import MemoryPolicy
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context

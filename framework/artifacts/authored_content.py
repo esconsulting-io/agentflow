@@ -15,6 +15,7 @@ from framework.artifacts.generation_errors import AuthoredArtifactValidationErro
 from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.reader import ArtifactReader as ArtifactService
 from framework.attachments import artifact_export, search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.dataset_store import (
@@ -24,7 +25,6 @@ from framework.dataset_store import (
     resolve_datasets,
 )
 from framework.datasets import DatasetColumn
-from framework.services.artifact_service import ArtifactService
 from framework.utils.validation import is_unpadded_str
 
 MAX_ARTIFACT_ATTACHMENTS = 100
@@ -334,6 +334,7 @@ class AuthoredArtifactContent:
         if art_id in cache:
             return cache[art_id]
 
+        # Draft carriers in extensions also substitute this lookup when testing attachments.
         artifact = await ArtifactService.get_artifact(art_id)
 
         if not artifact or artifact.conversation_id != self.conversation_id:

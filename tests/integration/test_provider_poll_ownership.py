@@ -12,7 +12,6 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
     JobMetadata,
     ProviderPollOwnership,
@@ -37,6 +36,7 @@ from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
+from framework.job_control.job_claim import BatchJobClaimLost
 from framework.utils.principal_ref import PrincipalRef
 from tests.utils.real_data_factory import RealTestDataFactory
 

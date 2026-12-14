@@ -312,7 +312,7 @@ class TestContentRoots:
 
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
-        monkeypatch.setattr("framework.first_party.default_content_roots", lambda: ())
+        monkeypatch.setattr("framework.content_sources.first_party.default_content_roots", lambda: ())
 
         framework_only = scan_skill_root(skill_defaults_module.default_skills_root())
         default_call = load_skill_defaults()

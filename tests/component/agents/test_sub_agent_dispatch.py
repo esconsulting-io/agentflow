@@ -16,12 +16,13 @@ from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import ApprovalStatus
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -59,7 +60,7 @@ def _reserve_child_seq_block():
         return start
 
     with patch(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        "framework.conversation_part_store.reserve_conversation_part_seq_block",
         side_effect=_reserve,
     ):
         yield

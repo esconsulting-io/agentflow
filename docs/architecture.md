@@ -349,7 +349,7 @@ DB on the same request. Hot-path writes are routed through a
 not leave the DB inconsistent with what the user saw.
 
 - **Outbox contract.** `enqueue_outbox(handler_name, payload)` in
-  `framework/services/outbox_service.py` INSERTs into
+  `framework/outbox_service.py` INSERTs into
   `persistence_outbox` and commits synchronously — once it returns,
   the intent to write is durable. Handlers are registered at import
   time in `framework/workers/outbox_handlers.py`; unknown names fail
@@ -449,7 +449,7 @@ lineages and catalog bootstrap.
   Defaults bootstrap into every tenant's `artifacts` table.
 - **Prompt blocks and entity resolvers.** `@prompt_block(name)` in a
   `PROMPT.py`, or `@entity_resolver(system)` under
-  `framework/context/resolvers/`. Both register at import time.
+  `framework/mention_resolvers/`. Both register at import time.
 - **Auth and tenant selection.** Admin/runtime authentication, scope directory,
   scope resolution, and tenant mapping implementations register through the
   typed provider contracts in `framework.plugins`.

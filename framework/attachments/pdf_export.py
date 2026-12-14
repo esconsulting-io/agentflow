@@ -4,7 +4,7 @@ Pipeline:
 
 1. Replace ``chart`` fences with sentinel HTML elements so the markdown library
    leaves them alone (shared with the DOCX exporter via
-   ``framework.services.markdown_render``).
+   ``framework.attachments.markdown_render``).
 2. Render the markdown to HTML with the same extensions as the DOCX path.
 3. Resolve every referenced attachment (chart PNGs + ``attachment://`` images)
    into bytes via the shared concurrent fetcher.
@@ -26,16 +26,15 @@ import html as html_lib
 import io
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from bs4 import BeautifulSoup, Comment, Tag  # pyright: ignore[reportPrivateImportUsage]
 from PIL import Image
 from xhtml2pdf import pisa
+from xhtml2pdf.context import pisaContext
 
 from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
-from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
-from framework.services.markdown_render import (
+from framework.attachments.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     collect_referenced_file_ids,
     extract_attachment_file_id,
@@ -43,15 +42,14 @@ from framework.services.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
-
-if TYPE_CHECKING:
-    from xhtml2pdf.context import pisaContext
 
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
-_CJK_FONT = Path(__file__).parent / "fonts" / "droid_sans_fallback" / "DroidSansFallback.ttf"
+_CJK_FONT = Path(__file__).parents[1] / "services" / "fonts" / "droid_sans_fallback" / "DroidSansFallback.ttf"
 _CJK_TEXT = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+")
 
 # The content box of the @page rule below (letter, 0.75in margins), in points. xhtml2pdf ignores max-width,
@@ -176,7 +174,7 @@ def render_report_pdf(
     )
 
     buf = io.BytesIO()
-    result = cast("pisaContext", pisa.CreatePDF(src=full_html, dest=buf, link_callback=_block_external_pdf_resources))
+    result = cast(pisaContext, pisa.CreatePDF(src=full_html, dest=buf, link_callback=_block_external_pdf_resources))
     if result.err:
         raise ToolError(
             f"Failed to render report PDF (xhtml2pdf reported {result.err} error(s)).",

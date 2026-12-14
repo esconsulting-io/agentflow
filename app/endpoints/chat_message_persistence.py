@@ -13,6 +13,7 @@ from app.endpoints.shared import (
     conflict_error,
     logger,
 )
+from framework import conversation_part_store
 from framework.context.turn_input import build_turn_input_artifact
 from framework.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
@@ -212,7 +213,7 @@ async def reserve_seq_and_persist_user_message(
         initial_seq = await reserved_seq_task
     else:
         initial_seq = (
-            await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
+            await conversation_part_store.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
         )
 
     if conversation_id and message_id:
@@ -261,7 +262,7 @@ async def reserve_seq_and_persist_user_message(
                         "Retry the request.",
                     ) from exc
 
-                recovered_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+                recovered_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
                 runtime_events.log_chat_user_message_seq_recovered(
                     logger, conversation_id, message_id, attempt, seq_to_persist, recovered_seq
                 )

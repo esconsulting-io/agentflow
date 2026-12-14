@@ -25,7 +25,6 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_status, parse_job_metadata
 from framework.batch.processor import process_tool_job
@@ -35,7 +34,7 @@ from framework.models.executable import ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.service_registry import ServiceRegistry

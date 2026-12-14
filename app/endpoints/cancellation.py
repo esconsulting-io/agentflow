@@ -30,8 +30,8 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework import conversation_part_store
 from framework.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
-from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.batch.job_store import get_status, validate_async_job_access
 from framework.cancellation import (
     cancel_all_calls,
@@ -54,6 +54,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
+from framework.job_control.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
@@ -115,7 +116,7 @@ async def _record_cancelled_approval_projections(
         return
 
     try:
-        first_seq = await ConversationService.reserve_conversation_part_seq_block(
+        first_seq = await conversation_part_store.reserve_conversation_part_seq_block(
             conversation_id,
             block_size=len(approvals_with_calls),
         )

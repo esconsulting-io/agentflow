@@ -10,8 +10,8 @@ import pytest
 from app.endpoints import chat_preparation as chat_preparation_module
 from app.endpoints.shared import BaseAgentRequest
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.query_media import RetrievalQueryText
-from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 
 TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 

@@ -22,6 +22,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import conversation_part_store
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.attached_document import attached_document
@@ -57,7 +58,6 @@ from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_timezone
-from framework.execution import root_turn
 from framework.execution.request_preparation import (
     _prompt_config_for_agent,
     build_request_context,
@@ -68,6 +68,7 @@ from framework.execution.request_preparation import (
 )
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
+from framework.file_inputs.user_content import build_user_content
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
@@ -75,6 +76,7 @@ from framework.goals.turn_context import (
     add_goal_prompt_blocks,
 )
 from framework.knowledge.automatic_search import automatic_knowledge_search
+from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.llm.message_seq import without_input_seq
@@ -86,8 +88,7 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import build_archival_recall_items
-from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.personalization import response_preferences_override_block
@@ -111,7 +112,7 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.services import agent_chat_runtime
+from framework.services import agent_chat_runtime, root_turn
 from framework.services.agent_chat_runtime import conversation_run_freshness
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
@@ -134,7 +135,6 @@ from framework.vision.content_parts import extract_text_from_content
 from framework.vision.file_status import is_ready_vision_file
 from framework.vision.image_parts import count_attachment_images
 from framework.vision.slide_selection import build_automatic_slide_context
-from framework.vision.user_content import build_user_content
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks
@@ -895,7 +895,7 @@ async def admit_agent_chat_input(
         root_call_id=root_call_id,
         content=request.message,
         initial_seq=initial_seq,
-        seq_block_end=initial_seq - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+        seq_block_end=initial_seq - 1 + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
         user_seq=initial_seq - 1,
         started_at=started_at,
         file_contents=file_contents,
@@ -961,7 +961,7 @@ async def admit_failed_chat_turn_retry(
             root_call_id=root_call_id,
             content=request.message,
             initial_seq=admission.initial_seq,
-            seq_block_end=admission.initial_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+            seq_block_end=admission.initial_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
             user_seq=admission.user_seq,
             started_at=admission.user_started_at,
             file_contents=file_contents,
@@ -1293,7 +1293,7 @@ async def prepare_agent_chat_run(
     async def _reserve_input_seq() -> int:
         if admitted_input is not None:
             return admitted_input.initial_seq
-        return await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+        return await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
 
     seq_reservation_task = create_preparation_task("seq_reservation", _reserve_input_seq())
 
@@ -1917,7 +1917,7 @@ async def prepare_agent_chat_run(
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
         seq_block_end=(
-            initial_seq - 1 + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+            initial_seq - 1 + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
             if admitted_input is None
             else admitted_input.seq_block_end
         ),

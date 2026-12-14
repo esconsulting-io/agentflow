@@ -10,14 +10,14 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.batch import processor, provider_batch_pricing
-from framework.batch.job_claim import BatchJobOwnership
 from framework.batch.models import CompletionRequest
 from framework.billing import provider_charge_plan as charge_plans
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
+from framework.job_control.job_claim import BatchJobOwnership
 from framework.llm import litellm_service as llm
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.principal_ref import PrincipalRef
 from tests.component.llm.test_litellm_service_core import _resolved_credentials
 from tests.integration.test_funder_recovery import recovery_stack

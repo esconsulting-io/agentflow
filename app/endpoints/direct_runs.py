@@ -47,6 +47,7 @@ from app.middleware.auth0_middleware import (
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sub_agent_start_service import adopt_direct_root, start_sub_agent
+from framework import conversation_part_store
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import get_knowledge_base_scope, get_user_id, set_knowledge_bases
 from framework.database.connection import get_database
@@ -69,20 +70,19 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.executable import Event, EventType
-from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
 )
-from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
-from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
@@ -604,7 +604,7 @@ async def run_tool_directly(
                 raise TypeError(f"Registered tool '{tool_id}' is a {type(tool).__name__}, not a Tool")
             locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
             filled_arguments = await framework_filled_arguments(tool, request.arguments, locked_arguments)
-            tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+            tool_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
             execution_part_started = False
             await ExecutionService.start_execution_part(
                 call_id=lifecycle.runtime_call_id,
@@ -637,7 +637,7 @@ async def run_tool_directly(
                 "stream": request.stream,
                 "persist_trace_phases": persist_trace_phases,
                 "initial_seq": tool_seq + 1,
-                "seq_block_end": tool_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+                "seq_block_end": tool_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
                 "runtime": build_tool_runtime_context(
                     call_id=lifecycle.runtime_call_id,
                     root_call_id=lifecycle.runtime_call_id,

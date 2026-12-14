@@ -10,6 +10,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from framework import conversation_part_store
+
 
 async def main() -> None:
     job_id, tenant, user_id, tool_name, sink_path = sys.argv[1:]
@@ -24,11 +26,12 @@ async def main() -> None:
     patch.setattr(httpx.AsyncClient, "send", local_only)
     from agents import register_agent_implementations
     from config import settings
+    from framework import outbox_service
+    from framework.approval_config import ApprovalConfig
     from framework.budget.funder_runtime import start_funder_runtime
     from framework.database.connection import tenant_context
     from framework.llm.litellm_service import LiteLLMService
-    from framework.models.approval_models import ApprovalConfig
-    from framework.services import foreground_approvals, outbox_service
+    from framework.services import foreground_approvals
     from framework.tools.discovery import import_tool_modules
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -69,14 +72,13 @@ async def main() -> None:
     park = foreground_approvals.park_foreground_approval
 
     async def crash_after_park(job_id):
-        from framework.execution.root_turn_authority import current_root_turn
+        from framework.job_control.root_turn_authority import current_root_turn
         from framework.outbox_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
-        from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import bind_response_root
 
         lease = current_root_turn()
         assert lease is not None
-        seq = await ConversationService.reserve_conversation_part_seq_block(lease.authority.conversation_id)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(lease.authority.conversation_id)
         with bind_response_root(lease.root_call_id):
             await outbox_service.enqueue_outbox(
                 HANDLER_RECORD_AGENT_REASONING_SEGMENT,

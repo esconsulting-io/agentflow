@@ -9,7 +9,6 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import settings as config
-from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
@@ -22,6 +21,7 @@ from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import ScopeRef
+from framework.usage_contracts.canonical_json import canonical_json_digest
 
 logger = get_logger()
 

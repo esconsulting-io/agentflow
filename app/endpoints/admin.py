@@ -35,9 +35,9 @@ from framework.listing_cursor import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
+from framework.outbox_service import get_outbox_queue_depth
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import get_outbox_queue_depth
 
 logger = get_logger()
 router = APIRouter(prefix="/admin", tags=["admin"])

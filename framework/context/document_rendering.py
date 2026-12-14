@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.context.system_context import (
     named_context_block,
 )

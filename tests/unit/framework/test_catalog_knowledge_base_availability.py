@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
+from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
 from framework.services import content_catalog_store as catalog_mixin_module
 from framework.services.content_catalog_store import ContentCatalogStore
 

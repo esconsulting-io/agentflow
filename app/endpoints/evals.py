@@ -74,7 +74,6 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     PendingJobItem,
     get_status,
@@ -145,6 +144,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.model_registry import (
     is_supported_model,

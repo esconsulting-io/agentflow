@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from framework.attachment_policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
 from framework.attachments.ingestion import get_attachment_content
-from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
 from framework.citations.handles import PageCitation
 from framework.citations.read_pages import cited_read_page
 from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header

@@ -21,7 +21,7 @@ from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import active_kb_scope_rows
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
-from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.plugins.knowledge_scope import owner_scope_from_columns
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

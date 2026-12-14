@@ -9,8 +9,8 @@ from uuid import uuid4
 from framework import cancellation
 from framework.context.call_registration import register_call
 from framework.database.connection import set_current_tenant
-from framework.execution import root_turn, root_turn_authority
-from framework.services import client_request_cancellation, conversation_root_turn_service
+from framework.execution import root_turn, root_turn_authority, root_turn_leases
+from framework.services import client_request_cancellation
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import set_full_context_fixture
 
@@ -57,6 +57,6 @@ async def hold(tenant: str, owner: str, conversation_id: str, agent_id: str) -> 
 if __name__ == "__main__":
     cancellation._DISTRIBUTED_ACTIVE_LEASE_SECONDS = 2
     cancellation._DISTRIBUTED_ACTIVE_RENEW_SECONDS = 1
-    root_turn.ROOT_TURN_LEASE_SECONDS = conversation_root_turn_service.ROOT_TURN_LEASE_SECONDS = 4
+    root_turn.ROOT_TURN_LEASE_SECONDS = root_turn_leases.ROOT_TURN_LEASE_SECONDS = 4
     root_turn.ROOT_TURN_RENEWAL_SECONDS = 1
     asyncio.run(hold(*sys.argv[1:5]))

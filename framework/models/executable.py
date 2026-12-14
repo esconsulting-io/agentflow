@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from framework import conversation_part_store, outbox_service
 from framework.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
     classify_agent_chat_error,
@@ -32,12 +33,12 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.interrupted_join import preserve_interrupted_foreground_join
-from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.execution_contract import (
     ExecutionType,
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
 )
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 from framework.live_content import get_live_stream_content_type, is_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models import trace_phases
@@ -63,8 +64,6 @@ from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text, redact_value
-from framework.services import outbox_service
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.decimal_format import canonical_decimal
 from framework.utils.display_name import resolve_tool_display_name
@@ -304,8 +303,8 @@ async def reserve_owned_seq_block(conversation_id: str) -> tuple[int, int]:
     and ``seq_block_end=end`` so every seq it emits is one it owns.
     """
 
-    block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-    start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
+    block_size = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
+    start = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=block_size)
     return start, start + block_size
 
 
@@ -326,8 +325,8 @@ async def adopt_owned_seq_block(context: ExecutionContext, *, child_block_size: 
         raise ValueError("adopt_owned_seq_block requires a conversation_id")
     if type(child_block_size) is not int or child_block_size < 0:
         raise ValueError("child_block_size must be a non-negative integer")
-    block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
-    reservation_start = await ConversationService.reserve_conversation_part_seq_block(
+    block_size = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
+    reservation_start = await conversation_part_store.reserve_conversation_part_seq_block(
         context.conversation_id, block_size=child_block_size + block_size
     )
     owned_start = reservation_start + child_block_size
@@ -348,7 +347,7 @@ async def ensure_owned_seq_capacity(context: ExecutionContext) -> None:
     if context.conversation_id is None or context.seq_block_end is None:
         return
 
-    reserve = max(1, ConversationService.DEFAULT_SEQ_BLOCK_SIZE // 2)
+    reserve = max(1, conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE // 2)
     if context.seq_block_end - context.seq_counter >= reserve:
         return
     async with context._seq_rollover_lock:

@@ -11,7 +11,7 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory import memory_service
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.memory import memory_tools

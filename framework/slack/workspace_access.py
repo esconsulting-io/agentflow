@@ -15,8 +15,8 @@ from framework.database.migration_models import (
     SlackWorkspaceAccess,
     UserBudgetConfig,
 )
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, record_profiles
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.slack.identity import slack_bot_identity, slack_member_identity
 from framework.slack.stream_sink import _call_slack_api, _ensure_ok
 from framework.utils.datetime_utils import utc_now_aware

@@ -8,9 +8,6 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 
 from framework.batch.background_follow_up import enqueue_cancelled_child_notice_in_session
-from framework.batch.job_identity import (
-    sub_agent_async_job_id,
-)
 from framework.batch.job_store import (
     _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
     validate_async_job_access,
@@ -24,6 +21,9 @@ from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import (
     build_execution_part_id,
+)
+from framework.job_control.job_identity import (
+    sub_agent_async_job_id,
 )
 from framework.knowledge.source_job_failure import fail_source_job_in_session
 from framework.utils.db_session import write_scope

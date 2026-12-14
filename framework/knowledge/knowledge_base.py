@@ -36,7 +36,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.attachments.extracted_text import file_sha256
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.domain_errors import SourceGenerationConflict
@@ -73,7 +72,6 @@ from framework.knowledge.kb_persistence import (
 from framework.knowledge.processing_status import with_processing_status
 from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
-from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.knowledge.source_files import (
     SourceFileRecord,
     SourceProcessingFailure,
@@ -91,14 +89,16 @@ from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVecto
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.security.redaction import exception_log_data, redact_value
 from framework.services.tenant_llm_service import resolve_tenant_model, validate_tenant_embedding_model
 from framework.storage.source_keys import validate_kb_source_object_key
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.file_digest import file_sha256
 
 if TYPE_CHECKING:
-    from framework.batch.job_claim import BatchJobOwnership
+    from framework.job_control.job_claim import BatchJobOwnership
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.image_text import file_image_text_config
 from framework.storage.s3_service import get_s3_service, get_tenant_s3_bucket_name

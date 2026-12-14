@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.guardrails import evaluation_store
 from framework.guardrails.catalog import assign_agent_guardrail, get_guardrail_settings
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -97,7 +98,7 @@ async def test_a_tenant_holding_the_retired_guardrails_lists_resolves_and_review
 
         conversation = await ConversationService.create_conversation(agent_id=agent.id, title="Retired guardrails")
         run = await ConversationService.create_run(conversation_id=conversation.id, user_id="retire-test")
-        await ConversationService.record_run_guardrail_evaluation(
+        await evaluation_store.record_run_guardrail_evaluation(
             run.id,
             "response:blocking",
             build_guardrail_evaluation_record(

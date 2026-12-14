@@ -46,7 +46,7 @@ from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService

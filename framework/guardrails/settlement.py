@@ -15,9 +15,9 @@ from typing import Any, Literal
 
 from framework.cancellation import wait_for_call_inactive
 from framework.database.base import ConversationRunData
+from framework.guardrails import evaluation_store
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 
@@ -44,7 +44,7 @@ async def _transition(
     updates: dict[str, Any],
     expected_record: dict[str, Any] | None = None,
 ) -> bool:
-    updated = await ConversationService.update_guardrail_evaluation_if_status(
+    updated = await evaluation_store.update_guardrail_evaluation_if_status(
         run_id,
         evaluation_key=PROMPT_BACKGROUND_EVALUATION_KEY,
         expected_status=expected,

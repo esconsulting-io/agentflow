@@ -11,7 +11,6 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
-from framework.mcp.runtime_cache import mcp_runtime_cache_key
 from framework.mcp.runtime_tool import (
     MCP_REQUEST_FAILURES,
     mark_mcp_request_success,
@@ -67,7 +66,7 @@ async def _connected_server(server_name: str, *, tool_name: str, inputs: dict[st
         return server
 
     cache = runtime.mcp_runtime_cache
-    server = await cache.resolve(cache.servers, mcp_runtime_cache_key(runtime, f"name:{server_name}"), load)
+    server = await cache.resolve(cache.servers, runtime.mcp_cache_key(f"name:{server_name}"), load)
     if not runtime_resource_is_enabled(
         get_auth_principal(), resource_type="mcp_server", resource_name=server.id, resource_id=server.id
     ):

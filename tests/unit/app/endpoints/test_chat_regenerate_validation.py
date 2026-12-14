@@ -33,6 +33,7 @@ from app.endpoints import (
 )
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework import conversation_part_store
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.request_lock import RequestLockLease
@@ -40,10 +41,10 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
 from framework.utils.datetime_utils import utc_now_aware
@@ -330,7 +331,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     patch_root_turn_ownership(monkeypatch, execution_module)
     from tests.fixtures.root_turn import owned_root_turn
 
-    monkeypatch.setattr("framework.execution.root_turn.hold_root_turn", owned_root_turn)
+    monkeypatch.setattr("framework.services.root_turn.hold_root_turn", owned_root_turn)
 
     async def conversation_for_truncation(_conversation_id):
         return _make_conversation(metadata=captured["conversation_metadata"])
@@ -364,7 +365,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     )
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
     monkeypatch.setattr(
-        ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         staticmethod(_stub_reserve_conversation_part_seq_block),
     )

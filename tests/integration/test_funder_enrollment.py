@@ -82,7 +82,7 @@ async def enrollment_stack(
 
 
 async def historical_event(sessions, fence, amount, *, user_id=None):
-    from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     charge = ExecutionCharge(
         source="provider_receipt",

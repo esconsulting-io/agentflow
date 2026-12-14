@@ -9,9 +9,9 @@ from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def _base_agent_request(*, call_id: object = None) -> BaseAgentRequest:

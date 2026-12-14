@@ -5,9 +5,9 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
 from framework.plugins.budget_context import BudgetContext, RunBudget
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.principal_ref import is_chat_bot_principal, parse_canonical_principal_id
 from framework.utils.validation import is_exact_str
 

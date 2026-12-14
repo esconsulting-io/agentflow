@@ -17,7 +17,7 @@ from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.scoped_runtime import filter_runtime_resource_catalog
 from framework.knowledge import run_access
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.plugins.knowledge_scope import owner_scope_from_columns
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
 from framework.prompts.errors import PromptBlockEmpty

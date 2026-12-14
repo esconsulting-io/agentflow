@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.batch import async_job_recovery, background_follow_up, job_store
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_database
@@ -23,10 +24,10 @@ from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm.providers import litellm_transport
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.outbox_service import enqueue_outbox
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import enqueue_outbox
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import (
@@ -294,7 +295,8 @@ async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
 
 async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent, monkeypatch):
     """Each receipt reaches provider input once, including one saved after lease acquisition."""
-    from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
+    from framework.execution.root_turn_authority import detached_root_turn
+    from framework.job_control.root_turn_authority import current_root_turn
     from framework.services import root_agent_follow_up_service as follow_up
 
     state = completion_intent
@@ -406,7 +408,7 @@ async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, mon
     monkeypatch.setattr(litellm_transport.litellm, "aresponses", provider)
     client, agent_id, conversation_id = chat
     try:
-        seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         receipt_part = await ConversationService.add_user_message_part(
             conversation_id=conversation_id,
             content="Undelivered child result: supported finding 41.",

@@ -21,33 +21,33 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql.asyncpg import dialect as asyncpg_dialect
 from sqlalchemy.exc import IntegrityError
 
-from framework.batch.job_claim import (
+from framework.database.connection import get_database
+from framework.database.dml_result import affected_rows
+from framework.database.legacy_offset import legacy_offset_sql
+from framework.database.queue_claim import skip_locked_claim
+from framework.execution.completion_callback import enqueue_batch_completion
+from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_control import root_turn_authority
+from framework.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     _ownership_params,
     current_job_claim,
     lock_processing_claim_in_session,
 )
-from framework.batch.job_identity import (
+from framework.job_control.job_identity import (
     _INTERNAL_WAKE_OPERATIONS,
     BACKGROUND_FOLLOW_UP_OPERATION,
     SUBTREE_CANCELLATION_OPERATION,
 )
-from framework.batch.job_metadata import parse_metadata_dict
-from framework.batch.job_recovery import _decode_json_column
-from framework.database.connection import get_database
-from framework.database.dml_result import affected_rows
-from framework.database.legacy_offset import legacy_offset_sql
-from framework.database.queue_claim import skip_locked_claim
-from framework.execution import root_turn_authority
-from framework.execution.completion_callback import enqueue_batch_completion
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.root_turn_authority import check_current_root_turn
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_control.job_metadata import parse_metadata_dict
+from framework.job_control.job_recovery import _decode_json_column
+from framework.job_control.root_turn_authority import check_current_root_turn
 from framework.knowledge.source_job_failure import fail_source_job_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.services.response_write_fences import (
+from framework.response_write_fences import (
     fence_generated_writer_in_session,
     fence_run_admission_in_session,
     seal_job_writer_in_session,

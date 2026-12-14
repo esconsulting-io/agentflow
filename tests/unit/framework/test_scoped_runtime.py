@@ -21,7 +21,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding

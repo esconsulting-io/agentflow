@@ -12,6 +12,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.integrations.custom_api_references import validate_custom_api_references
@@ -20,7 +21,6 @@ from framework.integrations.tool_dependencies import parse_tool_integration_depe
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.tool_data import ToolData
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, tool_lock_key

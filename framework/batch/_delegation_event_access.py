@@ -10,8 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from config.settings import settings as config_settings
-from framework.batch.job_claim import BatchJobOwnership, current_job_claim
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import validate_async_job_access
 from framework.batch.subtree_cancellation import (
     require_background_source_not_stopped,
@@ -26,7 +24,6 @@ from framework.execution.delegation_event_contract import (
     DelegationEventConflict,
 )
 from framework.execution.delegation_events import DelegationResumeUnavailable
-from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import (
     bound_scope_partition,
@@ -35,6 +32,9 @@ from framework.execution.runtime_partition import (
 )
 from framework.execution_contract import build_execution_part_id
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.job_control.job_claim import BatchJobOwnership, current_job_claim
+from framework.job_control.job_identity import sub_agent_async_job_id
+from framework.job_control.root_turn_authority import check_current_root_turn
 from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry

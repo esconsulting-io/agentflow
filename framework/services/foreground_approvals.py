@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_auth_principal
 from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
@@ -31,28 +30,25 @@ from framework.database.migration_models import (
 from framework.database.queue_claim import skip_locked_select
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.execution.root_turn_authority import RootTurnLease, current_root_turn
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution.tool_runtime import ToolRuntimeSnapshot
+from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
+from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
+from framework.job_control.root_turn_authority import RootTurnLease, current_root_turn
 from framework.models.approval_models import ApprovalRequest
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.outbox_contract import WriterIntentTarget
+from framework.response_write_fences import RUN_WRITER_KEY, WriterIssuer, capture_current_writer_in_session
 from framework.services.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
-)
-from framework.services.response_write_fences import (
-    RUN_WRITER_KEY,
-    WriterIssuer,
-    capture_current_writer_in_session,
-    park_root_writer_for_approval_in_session,
 )
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot

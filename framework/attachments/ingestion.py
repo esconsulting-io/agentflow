@@ -19,23 +19,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.attachments import slide_deck_queue
-from framework.attachments.extracted_text import (
-    METADATA_ONLY_IMAGE_SOURCES,
-    StoredExtraction,
-    extract_attachment_text,
-    extracted_text_key,
-    file_sha256,
-    load_extraction,
-    store_extraction,
-)
-from framework.attachments.parsers import (
-    MAX_TEXT_LENGTH,
-    AttachmentParseError,
-    TextParser,
-    truncate_context_text,
-)
-from framework.attachments.policy import (
+from framework.attachment_policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
     ATTACHMENT_ERROR_PROCESSING_FAILED,
@@ -45,6 +29,21 @@ from framework.attachments.policy import (
     MAX_ATTACHMENT_CONTEXT_TOKENS,
     MAX_ATTACHMENT_FILE_COUNT,
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
+)
+from framework.attachments import slide_deck_queue
+from framework.attachments.extracted_text import (
+    METADATA_ONLY_IMAGE_SOURCES,
+    StoredExtraction,
+    extract_attachment_text,
+    extracted_text_key,
+    load_extraction,
+    store_extraction,
+)
+from framework.attachments.parsers import (
+    MAX_TEXT_LENGTH,
+    AttachmentParseError,
+    TextParser,
+    truncate_context_text,
 )
 from framework.context.tool_context import get_tenant_id
 from framework.database import connection
@@ -60,6 +59,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.storage.s3_service import get_s3_service
 from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
+from framework.utils.file_digest import file_sha256
 
 logger = get_logger()
 

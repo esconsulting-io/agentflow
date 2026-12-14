@@ -19,7 +19,7 @@ from framework.execution.request_preparation import (
 from framework.execution.scoped_runtime import effective_memory_policy
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.sleep_time import _memory_learning_enabled
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SettingsPatch
 from framework.services.settings_service import SettingsService
 from framework.tools.builtins.read_conversation import read_conversation

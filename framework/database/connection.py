@@ -26,6 +26,7 @@ from config.settings import settings
 import framework.database as database
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
+from framework.database.migration_plan import ExtensionMigrationError, build_migration_plan
 from framework.database.schema_readiness import (
     database_migrations_current,
     fleet_migrations_current,
@@ -33,7 +34,6 @@ from framework.database.schema_readiness import (
 )
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
-from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.identity.principal import current_auth_principal
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data

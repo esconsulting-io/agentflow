@@ -50,6 +50,7 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import conversation_part_store
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.conversation_access import verify_conversation_access
 from framework.database.connection import get_database
@@ -147,7 +148,7 @@ async def _create_in_flight_workflow_conversation(
         execution_kind="foreground",
     )
 
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id)
     await ConversationService.add_user_message_part(
         conversation_id=conversation.id,
         content="Summarize the latest journey signals for this account.",
@@ -417,7 +418,7 @@ async def test_tenant_viewer_attaches_mid_run_and_streams_durable_checkpoints():
         # the real existing run before issuing progressive checkpoints.
         await exit_stack.enter_async_context(_workflow_writer(seeded))
         # First durable checkpoint: the run begins streaming assistant text.
-        part_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+        part_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
         part_id = f"seg_{uuid.uuid4().hex[:12]}"
         await ExecutionService.begin_assistant_message_state(
             conversation_id=conversation_id,
@@ -481,7 +482,7 @@ async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
     resources = AsyncExitStack()
     try:
         await resources.enter_async_context(_workflow_writer(seeded))
-        part_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+        part_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
         await ExecutionService.begin_assistant_message_state(
             conversation_id=conversation_id,
             call_id=root_call_id,

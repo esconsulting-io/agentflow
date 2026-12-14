@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.database.connection import get_async_session
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
@@ -25,8 +26,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_durable_rollovers_coalesce_and_exclude_an_interleaved_child_range(
     conversation, processing_tenant, monkeypatch
 ):
-    monkeypatch.setattr(ConversationService, "DEFAULT_SEQ_BLOCK_SIZE", 128)
-    reserve = ConversationService.reserve_conversation_part_seq_block
+    monkeypatch.setattr(conversation_part_store, "DEFAULT_SEQ_BLOCK_SIZE", 128)
+    reserve = conversation_part_store.reserve_conversation_part_seq_block
     grants = []
 
     async def observe_grant(conversation_id, block_size=None, *, session=None):
@@ -34,7 +35,7 @@ async def test_durable_rollovers_coalesce_and_exclude_an_interleaved_child_range
         grants.append((start, start + block_size))
         return start
 
-    monkeypatch.setattr(ConversationService, "reserve_conversation_part_seq_block", observe_grant)
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", observe_grant)
     root = f"rollover_{uuid4().hex}"
     run = await ConversationService.create_run(
         conversation_id=conversation.id, root_call_id=root, user_id=ownership.OWNER
@@ -83,14 +84,14 @@ async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_
 
     async with background_children(monkeypatch) as start:
         harness = await start(script)
-        monkeypatch.setattr(ConversationService, "DEFAULT_SEQ_BLOCK_SIZE", 128)
-        reserve = ConversationService.reserve_conversation_part_seq_block
+        monkeypatch.setattr(conversation_part_store, "DEFAULT_SEQ_BLOCK_SIZE", 128)
+        reserve = conversation_part_store.reserve_conversation_part_seq_block
         grants = []
         foreign_range = None
 
         async def observe_grant(conversation_id, block_size=None, *, session=None):
             nonlocal foreign_range
-            size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
+            size = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
             if len(grants) == 1 and foreign_range is None:
                 foreign_start = await reserve(conversation_id, size, session=session)
                 foreign_range = (foreign_start, foreign_start + size)
@@ -98,7 +99,7 @@ async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_
             grants.append((lower, lower + size))
             return lower
 
-        monkeypatch.setattr(ConversationService, "reserve_conversation_part_seq_block", observe_grant)
+        monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", observe_grant)
         run_agent = Agent.run
         emitted = []
 

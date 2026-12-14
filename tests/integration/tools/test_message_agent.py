@@ -13,9 +13,9 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import message_queue
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.process_settings import configure_process_settings

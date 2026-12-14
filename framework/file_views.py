@@ -36,9 +36,9 @@ from pydantic import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.attachment_policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
-from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
 from framework.attachments.resolve import require_attachment_context_access
 from framework.citations.citation_locator import parse_kb_document_locator
 from framework.context.tool_context import get_tenant_id

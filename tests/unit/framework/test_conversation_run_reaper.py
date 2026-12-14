@@ -89,6 +89,9 @@ async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch
     store = Mock(fail_orphaned_conversation_run=single, fail_orphaned_conversation_runs=bulk)
     monkeypatch.setattr("framework.services.conversation_service.conversation_run_store", Mock(return_value=store))
 
+    monkeypatch.setattr("framework.execution.run_recovery.get_database", AsyncMock())
+    monkeypatch.setattr("framework.execution.run_recovery.conversation_run_store", Mock(return_value=store))
+
     stamped = utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(minutes=1)
     run = ConversationRunData(
         id="run-1",

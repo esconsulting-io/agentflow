@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints import evals as evals_endpoint
+from framework import conversation_part_store
 from framework.database.base import ConversationPartData
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
@@ -321,7 +322,7 @@ async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(multi
         ConversationPartData(
             id=f"inject_{uuid4().hex[:12]}",
             conversation_id=conversation_id,
-            seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+            seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1),
             part_type="user",
             content="Find the account first.",
             parent_call_id=f"{root_call_id}_records_agent",
@@ -340,7 +341,7 @@ async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(multi
     await ConversationService.add_user_message_part(
         conversation_id=conversation_id,
         content="The draft email was saved; review it.",
-        seq=await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1),
+        seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1),
         part_id=f"seed_{uuid4().hex[:12]}",
         root_call_id=f"artifact_follow_up_{uuid4().hex[:12]}",
         extra_metadata={

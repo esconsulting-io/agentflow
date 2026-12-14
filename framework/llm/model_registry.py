@@ -26,8 +26,8 @@ from framework.image_formats import PROVIDER_IMAGE_BUDGETS
 from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.platform_models import platform_models
-from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
+from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:

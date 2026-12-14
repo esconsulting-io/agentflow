@@ -31,6 +31,7 @@ from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     merge_inherited_llm_config,
 )
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_lab_source_change import (
     AgentLabSourceApplyIntent,
     AgentLabSourceChangeReceipt,
@@ -42,7 +43,6 @@ from framework.models.evaluation_lab import (
     AgentLabPromotionEvidence,
     source_change_validation,
 )
-from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_resource_reads import (

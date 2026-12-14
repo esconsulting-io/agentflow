@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.billing.attempt_price_snapshot import AttemptPriceRate
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 

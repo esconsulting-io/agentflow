@@ -13,8 +13,8 @@ from app.api_errors import ApiError
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
-from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
 
 
 class KnowledgeBaseNotFound(ApiError):

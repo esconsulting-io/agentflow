@@ -9,12 +9,12 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.brand_values import has_brand_value
+from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.database.connection import (
     get_current_tenant,
     get_database,
     set_current_tenant,
 )
-from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import require_brand_capability
 from framework.first_party.brand.overview import BRAND_PROFILE_FIELDS
 from framework.first_party.brand.website import suggest_brand_profile_from_url

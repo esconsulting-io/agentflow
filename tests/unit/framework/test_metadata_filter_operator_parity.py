@@ -1,7 +1,11 @@
 """API retrieval options retain typed filter values through runtime conversion."""
 
 from app.schemas.knowledge_bases import KBSearchRequest
-from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions, resolve_agent_retrieval_options
+from framework.knowledge.kb_retrieval_options import (
+    KBRetrievalOptions,
+    RetrievalOptions,
+    resolve_agent_retrieval_options,
+)
 
 
 def test_typed_filters_survive_direct_and_agent_request_conversion():

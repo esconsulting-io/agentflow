@@ -32,8 +32,8 @@ from framework.catalog_ownership import require_catalog_writes_available
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.connection import get_current_tenant, get_database, tenant_write_scope
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_catalog_store import AgentCatalogStore

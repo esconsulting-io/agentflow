@@ -14,7 +14,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_claim import BatchJobClaimLost
 from framework.batch.job_store import (
     BatchJobAlreadyExists,
     defer_processing_job,
@@ -26,6 +25,7 @@ from framework.batch.processor import process_kb_index_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
 from framework.domain_errors import SourceGenerationConflict
+from framework.job_control.job_claim import BatchJobClaimLost
 from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import BaseChunker

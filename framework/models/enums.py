@@ -171,14 +171,3 @@ class FileType(str, Enum):
 
 if not FileType._value2member_map_.keys() >= VISION_FILE_TYPES:
     raise RuntimeError("Every vision image format must be an accepted attachment FileType")
-
-
-# === OPERATIONAL ENUMS ===
-
-
-class RetryStrategy(str, Enum):
-    """Retry strategy for tool execution."""
-
-    NONE = "none"  # No retries
-    FIXED = "fixed"  # Retry with a fixed delay
-    EXPONENTIAL = "exponential"  # Retry with exponential backoff

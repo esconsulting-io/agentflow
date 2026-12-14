@@ -11,16 +11,16 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from framework.database.base import PromptBlockDefinition
 from framework.evals.tool_behavior import EvaluationToolMock
-from framework.execution.mcp_runtime_cache import McpRuntimeCache
+from framework.execution.mcp_runtime_cache import CacheKey, McpRuntimeCache
 from framework.execution_contract import ToolOperation
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
-from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.memory_policy import MemoryPolicy
 from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
 from framework.plugins.budget_context import BudgetContext
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.utils.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
@@ -1006,6 +1006,16 @@ class ToolRuntimeContext:
     # The connected accounts a tool declared with ``requires=``, bound by ``Tool`` for one execution from this
     # context's principal. ``None`` for a tool without connection requirements; never serialized.
     connections: ToolConnections | None = field(default=None, repr=False, compare=False)
+
+    def mcp_cache_key(self, server_id: str) -> CacheKey:
+        """Scope each server lookup to the actor, executing agent and root turn."""
+        return (
+            self.identity.tenant_id,
+            self.identity.user_id,
+            self.identity.agent_id,
+            self.execution.root_call_id or self.execution.call_id,
+            server_id,
+        )
 
     def require_connections(self) -> ToolConnections:
         """The bound connected accounts; raises when the tool declared no ``requires=``."""

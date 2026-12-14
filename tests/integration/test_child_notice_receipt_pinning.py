@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from app.endpoints.chat_preparation import _rebuild_chat_history_for_request
 from app.endpoints.shared import BaseAgentRequest
+from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
@@ -64,7 +65,7 @@ async def use_model(agent_id: str, model: str) -> None:
 async def ordinary_turns(state: CompletionIntent, *, turns: int, filler_tokens: int) -> None:
     """Seed pre-existing completed turns; receipt delivery below uses real run ownership."""
     with bound_scope_partition(state.partition):
-        start = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2 * turns)
+        start = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=2 * turns)
         for turn in range(turns):
             call_id = f"foreground_{uuid4().hex}"
             for offset, kind, content in (
@@ -90,7 +91,7 @@ async def ordinary_turns(state: CompletionIntent, *, turns: int, filler_tokens: 
 async def saved_receipt(state: CompletionIntent, *, body: str) -> ConversationPartData:
     """A receipt whose delivery turn never succeeded: saved, registered, unconsumed."""
     with bound_scope_partition(state.partition):
-        seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
         return await ConversationService.add_user_message_part(
             conversation_id=state.cid,
             content=body,
@@ -225,7 +226,7 @@ async def test_chat_checkpoint_window_never_hides_an_unconsumed_receipt(completi
     fingerprint = build_memory_checkpoint_fingerprint(keep_messages=2, summary_model="openai/gpt-5.4").model_dump()
     await ordinary_turns(state, turns=2, filler_tokens=10)
     with bound_scope_partition(state.partition):
-        covered = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        covered = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
     checkpoint = {
         "summary_text": "Checkpoint summary",
         "covered_until_seq": covered,
@@ -250,7 +251,7 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
     state = completion_intent
     await ordinary_turns(state, turns=3, filler_tokens=10)
     with bound_scope_partition(state.partition):
-        covered = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+        covered = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
         conversation = await ConversationService.get_conversation(state.cid)
     assert UNCONSUMED_RECEIPT_SEQS_KEY not in conversation.metadata
     keep_messages = (await AgentFactory.create_from_db(state.agent_id)).config.keep_messages
@@ -442,11 +443,11 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "next_start_seconds": None,
                 "duration_seconds": 60,
             }
-            from framework.batch.job_claim import job_claim_scope
             from framework.execution.root_turn_authority import detached_root_turn
+            from framework.job_control.job_claim import job_claim_scope
 
             with job_claim_scope(private_ownership), detached_root_turn():
-                seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=2)
+                seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=2)
                 await ExecutionService.start_execution_part(
                     private_call,
                     state.cid,

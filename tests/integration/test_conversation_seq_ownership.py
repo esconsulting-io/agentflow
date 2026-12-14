@@ -30,7 +30,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
-from framework.agents.standalone_writer import standalone_conversation_writer
+from framework import conversation_part_store
 from framework.context.tool_context import get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
@@ -38,6 +38,7 @@ from framework.execution.recording import ExecutionService
 from framework.observability.usage_context import get_agent_id
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import standalone_conversation_writer
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.tools.background_children import (
@@ -51,7 +52,7 @@ from tests.integration.tools.background_children import (
 
 pytestmark = [pytest.mark.integration]
 
-_BLOCK_SIZE = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+_BLOCK_SIZE = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
 _SETTLE_TIMEOUT_SECONDS = 120.0
 
 
@@ -505,7 +506,7 @@ async def test_a_duplicate_part_seq_fails_loudly(seq_harness, framework_logs):
         message_id=None,
         agent_id=get_agent_id(),
     ) as run:
-        seq = await ConversationService.reserve_conversation_part_seq_block(harness.conversation_id, block_size=1)
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(harness.conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
             conversation_id=harness.conversation_id,
             call_id="root_call",

@@ -36,13 +36,13 @@ import asyncpg
 import httpx
 import redis.asyncio as aioredis
 
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.billing.execution_charges import BillableLineItem
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import local_dev_principal_ref
 from framework.security.redaction import redact_text
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.usage_contracts.execution_charges import BillableLineItem
 from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.usd import SCALE
 

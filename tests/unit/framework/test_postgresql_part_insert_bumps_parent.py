@@ -27,9 +27,9 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.conversation_call_store import ConversationCallStore
-from framework.services.conversation_part_store import ConversationPartStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -53,8 +53,8 @@ pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # These sessions record SQL shape, not writer admission. Actual PG ownership
     # and parent timestamp behavior have their own integration flows.
-    monkeypatch.setattr("framework.services.response_write_fences.fence_part_writer_in_session", AsyncMock())
-    monkeypatch.setattr("framework.services.response_write_fences.fence_execution_completion_in_session", AsyncMock())
+    monkeypatch.setattr("framework.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("framework.response_write_fences.fence_execution_completion_in_session", AsyncMock())
 
 
 class _FakePartRow:

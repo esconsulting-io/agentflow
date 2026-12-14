@@ -29,9 +29,9 @@ from pydantic import Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework import conversation_part_store
 from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import (
     get_status,
     increment_child_message_wake_count_in_session,
@@ -52,6 +52,7 @@ from framework.batch.wake_throttle import (
     increment_conversation_wake_count_in_session,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import (
     get_current_tenant,
@@ -70,14 +71,13 @@ from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import PENDING_EXECUTION_STATUSES
-from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, WriterIntentTarget
+from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from framework.response_write_fences import capture_current_writer_in_session
 from framework.security.redaction import redact_text
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.response_write_fences import capture_current_writer_in_session
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
@@ -721,7 +721,7 @@ async def deliver_to_parent(
             )
             if rejection is not None:
                 raise ParentMessageRefused(rejection)
-            message_seq = await ConversationService.reserve_conversation_part_seq_block(
+            message_seq = await conversation_part_store.reserve_conversation_part_seq_block(
                 conversation_id, block_size=1, session=write_session
             )
             persisted = await _persist_child_message_in_scope(

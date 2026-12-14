@@ -206,9 +206,9 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
 
 
 async def test_openrouter_embedding_persists_exact_provider_receipt_total(monkeypatch):
-    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
     from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     response = SimpleNamespace(
         id="gen-embedding-2",

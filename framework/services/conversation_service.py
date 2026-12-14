@@ -1,7 +1,7 @@
 """Manage conversations, messages, and chat history."""
 
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any
@@ -9,6 +9,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_list_filters import (
     validate_conversation_attention_viewer_scope,
@@ -19,6 +20,7 @@ from framework.conversation_list_filters import (
     validate_conversation_owner_filter,
     validate_conversation_owner_ids_filter,
 )
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
@@ -35,17 +37,18 @@ from framework.database.conversation_title_store import (
     validate_title_metadata,
 )
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
-from framework.execution.root_turn_authority import detached_root_turn
+from framework.execution import run_recovery
+from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONVERSATION_RUN_AFTER
+from framework.execution.run_writes import conversation_run_store
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.conversation_root_turn_service import conversation_run_store, memory_checkpoint_store
-from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
-from framework.services.run_callback_delivery import enqueue_run_completion_callback
+from framework.services.compare_selection import select_conversation_compare_variant
+from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 if TYPE_CHECKING:
-    from framework.services.response_write_fences import SelectedResponseWriter
+    from framework.response_write_fences import SelectedResponseWriter
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -87,14 +90,13 @@ from framework.database.base import (
     ConversationInboxCountsData,
     ConversationMarkerData,
     ConversationPartData,
-    ConversationRecallMatch,
     ConversationRunData,
     GoalBackgroundTurnCountsData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_current_tenant, require_canonical_tenant_session
+from framework.database.connection import get_current_tenant
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
 from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -102,10 +104,8 @@ from framework.execution.runtime_partition import current_runtime_creation_scope
 from framework.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
-    TERMINAL_OUTCOME_INCOMPLETE,
 )
 from framework.goals.metadata import validate_goal_metadata_update
-from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
@@ -114,25 +114,6 @@ from framework.utils.json_types import JsonObject, json_object_arg
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()
-
-# How long an in-flight run may go without a liveness stamp before recovery
-# treats it as abandoned. This is *not* a run duration budget: a live run
-# refreshes ``updated_at`` every ``CONVERSATION_RUN_FRESHNESS_INTERVAL`` (60s)
-# for as long as it executes, so a legitimately long run is never stale. The
-# window is a multiple of that heartbeat, so tripping it means the owning
-# process stopped stamping entirely — it crashed, was cancelled mid-shutdown,
-# or lost its host.
-STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
-
-# Both orphan recovery paths — the targeted compare-and-set and the bulk sweep —
-# write the same shape, so a recovered run is indistinguishable by whichever
-# noticed it first.
-ORPHANED_RUN_ERROR_INFO = {
-    "error_type": "OrphanedConversationRun",
-    "error_message": "Conversation run lost its owner before it settled.",
-    "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
-    "recovered": True,
-}
 
 # Ceiling on rows a single sweep pass will terminalise for one tenant.
 ORPHANED_RUN_SWEEP_LIMIT = 500
@@ -230,31 +211,6 @@ _RESOLVED_MARKER_AND_RUN_STATUS_SQL = """
                 """
 
 
-async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
-    """Wake an already-committed callback delivery, or bridge an older registration.
-
-    PostgreSQL's terminal CAS commits the callback outbox intent atomically, so this optional low-latency wake
-    may fail without losing a modern delivery. Legacy Redis registrations keep their post-commit limitation.
-    """
-    if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
-        return
-
-    try:
-        await enqueue_run_completion_callback(
-            run_id=settled.id,
-            conversation_id=settled.conversation_id,
-            message_id=settled.message_id,
-            run_status=settled.status,
-        )
-    except Exception:  # noqa: BLE001 — a lost notification must not fail the run it describes
-        logger.warning(
-            f"Failed to queue completion callback for run {settled.id}",
-            event="run_callback.enqueue_failed",
-            data={"run_id": settled.id, "conversation_id": settled.conversation_id},
-            exc_info=True,
-        )
-
-
 def is_stale_conversation_run(run: ConversationRunData) -> bool:
     """Whether an in-flight run has missed liveness stamps long enough to be abandoned.
 
@@ -290,7 +246,6 @@ def is_duplicate_conversation_part_error(exc: Exception) -> bool:
 class ConversationService:
     """Service for managing conversations and messages."""
 
-    DEFAULT_SEQ_BLOCK_SIZE = 65536
     MEMORY_CHECKPOINT_METADATA_KEY = "llm_memory_checkpoint"
     SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY = "llm_scoped_memory_checkpoints"
     TOOL_RESULT_EVICTION_METADATA_KEY = "llm_tool_result_evicted_through_seq"
@@ -982,67 +937,11 @@ class ConversationService:
         )
 
     @staticmethod
-    async def search_conversations_for_recall(
-        query: str,
-        *,
-        user_id: str,
-        agent_id: str | None,
-        limit: int = 5,
-        min_score: float = 0.0,
-        exclude_origin_type: str | None = None,
-        exclude_conversation_id: str | None = None,
-        conversation_id: str | None = None,
-        parent_call_id: str | None = None,
-        started_after: datetime | None = None,
-        started_before: datetime | None = None,
-    ) -> list[ConversationRecallMatch]:
-        """FTS-rank conversations for the recall tool layer.
-
-        Past recall returns one best anchor per conversation. Exact
-        current-chat recall may return several part anchors from its one
-        conversation so separated matching turns are not discarded.
-        """
-        if (agent_id is None) == (conversation_id is None):
-            raise ValueError("search_conversations_for_recall requires exactly one of agent_id or conversation_id")
-        if conversation_id is not None and exclude_conversation_id is not None:
-            raise ValueError("exclude_conversation_id cannot be combined with exact conversation_id scope")
-        if parent_call_id is not None and conversation_id is None:
-            raise ValueError("parent_call_id requires exact conversation_id scope")
-        return await ConversationReadStore(await get_database()).search_conversations_for_recall(
-            query,
-            user_id=user_id,
-            agent_id=agent_id,
-            limit=limit,
-            min_score=min_score,
-            exclude_origin_type=exclude_origin_type,
-            exclude_conversation_id=exclude_conversation_id,
-            conversation_id=conversation_id,
-            parent_call_id=parent_call_id,
-            started_after=started_after,
-            started_before=started_before,
-            scope_partition_key=current_runtime_scope_partition(),
-        )
-
-    @staticmethod
     async def get_attention_status(conversation_id: str, user_id: str | None = None) -> str | None:
         """Return the priority active attention marker for one conversation."""
         db = await get_database()
         statuses = await ConversationReadStore(db).conversation_attention_statuses([conversation_id], user_id=user_id)
         return statuses.get(conversation_id)
-
-    @staticmethod
-    async def reserve_conversation_part_seq_block(
-        conversation_id: str,
-        block_size: int | None = None,
-        *,
-        session: AsyncSession | None = None,
-    ) -> int:
-        """Reserve a contiguous seq block; a supplied transaction remains caller-owned."""
-        db = await get_database()
-        size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
-        return await ConversationPartStore(db).reserve_conversation_part_seq_block(
-            conversation_id, size, session=session
-        )
 
     # ── conversation_runs lifecycle methods ──
 
@@ -1099,21 +998,6 @@ class ConversationService:
         return await conversation_run_store(await get_database()).get_conversation_run_by_root_call_id(root_call_id)
 
     @staticmethod
-    async def record_run_guardrail_evaluation(
-        run_id: str,
-        evaluation_key: str,
-        payload: JsonObject,
-    ) -> None:
-        """Atomically persist one guardrail outcome without losing peer audits."""
-        if not evaluation_key or evaluation_key != evaluation_key.strip():
-            raise ValueError("evaluation_key must be a non-empty canonical string")
-        await conversation_run_store(await get_database()).record_conversation_run_guardrail_evaluation(
-            run_id,
-            evaluation_key,
-            json_object_arg(payload, "payload"),
-        )
-
-    @staticmethod
     async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
         return await conversation_run_store(await get_database()).refresh_conversation_run_activity(run_id)
@@ -1136,7 +1020,7 @@ class ConversationService:
         settled = await conversation_run_store(await get_database()).finalize_conversation_run_if_open(
             run_id, status=status, error_info=error_info, consume_receipt_seqs=consume_receipt_seqs
         )
-        await _notify_run_terminal(settled)
+        await run_recovery.notify_run_terminal(settled)
         return settled
 
     @staticmethod
@@ -1146,32 +1030,12 @@ class ConversationService:
         Takeover, admission and stream stale detection all settle through this
         targeted path; ``sweep_orphaned_runs`` applies the same predicate in bulk.
         """
-        db = await get_database()
-        with detached_root_turn():
-            settled = await conversation_run_store(db).fail_orphaned_conversation_run(
-                run.id,
-                expected_status=run.status,
-                expected_updated_at=run.updated_at,
-                stale_before=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER,
-                error_info=dict(ORPHANED_RUN_ERROR_INFO),
-            )
-            await _notify_run_terminal(settled)
-        return settled
+        return await run_recovery.reap_orphaned_run(run)
 
     @staticmethod
     async def reap_orphaned_runs(conversation_id: str) -> list[ConversationRunData]:
         """Reap every orphaned in-flight run on a conversation."""
-        runs = await ConversationService.list_runs(
-            conversation_id,
-            statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
-            limit=None,
-        )
-        reaped: list[ConversationRunData] = []
-        for run in runs:
-            settled = await ConversationService.reap_orphaned_run(run)
-            if settled is not None:
-                reaped.append(settled)
-        return reaped
+        return await run_recovery.reap_orphaned_runs(conversation_id)
 
     @staticmethod
     async def sweep_orphaned_runs(*, limit: int = ORPHANED_RUN_SWEEP_LIMIT) -> list[str]:
@@ -1191,31 +1055,6 @@ class ConversationService:
             stale_before=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER,
             error_info=dict(ORPHANED_RUN_ERROR_INFO),
             limit=limit,
-        )
-
-    @staticmethod
-    async def update_guardrail_evaluation_if_status(
-        run_id: str,
-        *,
-        evaluation_key: str,
-        expected_status: GuardrailEvaluationStatus,
-        evaluation_updates: JsonObject,
-        expected_record: JsonObject | None = None,
-        session: AsyncSession | None = None,
-    ) -> ConversationRunData | None:
-        """Atomically merge a transition into one keyed guardrail evaluation when its durable state matches."""
-        updates = json_object_arg(evaluation_updates, "evaluation_updates")
-        if session is not None:
-            await require_canonical_tenant_session(session)
-        return await conversation_run_store(
-            await get_database()
-        ).update_conversation_run_guardrail_evaluation_if_status(
-            run_id,
-            evaluation_key=evaluation_key,
-            expected_status=expected_status,
-            evaluation_updates=updates,
-            expected_record=expected_record,
-            session=session,
         )
 
     @staticmethod
@@ -1701,7 +1540,7 @@ class ConversationService:
         )
         if existing:
             return existing
-        seq = await ConversationService.reserve_conversation_part_seq_block(
+        seq = await conversation_part_store.reserve_conversation_part_seq_block(
             conversation_id, block_size=1, **session_kwargs
         )
         try:
@@ -1733,7 +1572,7 @@ class ConversationService:
                 return replayed
             if is_conversation_part_seq_collision(exc) and hasattr(db, "repair_conversation_part_seq_counter"):
                 await ConversationPartStore(db).repair_conversation_part_seq_counter(conversation_id)
-                retry_seq = await ConversationService.reserve_conversation_part_seq_block(
+                retry_seq = await conversation_part_store.reserve_conversation_part_seq_block(
                     conversation_id,
                     block_size=1,
                 )
@@ -1849,22 +1688,6 @@ class ConversationService:
             part_type=part_type,
             extra_metadata_contains=extra_metadata_contains,
             content_limit=content_limit,
-        )
-
-    @staticmethod
-    async def get_conversation_parts_around_seqs(
-        conversation_id: str,
-        anchor_seqs: Collection[int],
-        *,
-        radius: int,
-        parent_call_id: str | None = None,
-    ) -> list[ConversationPartData]:
-        """Load bounded all-scope or exact-execution windows around current-recall anchors in one query."""
-        return await ConversationPartReadStore(await get_database()).get_conversation_parts_around_seqs(
-            conversation_id,
-            anchor_seqs,
-            radius=radius,
-            parent_call_id=parent_call_id,
         )
 
     @staticmethod
@@ -2089,8 +1912,7 @@ class ConversationService:
         conversation_id: str, kept_root_call_id: str, *, selector_user_id: str
     ) -> tuple[list[str], int, "SelectedResponseWriter | None"]:
         """Commit exact scope revocation and replacement before delivering cancellation."""
-        db = await get_database()
-        roots, replaced_parts, writer = await ConversationPartStore(db).select_conversation_compare_variant(
+        roots, replaced_parts, writer = await select_conversation_compare_variant(
             conversation_id, kept_root_call_id, selector_user_id=selector_user_id
         )
         if replaced_parts:

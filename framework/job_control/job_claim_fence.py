@@ -4,7 +4,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.execution.root_turn_authority import (
+from framework.job_control.root_turn_authority import (
     JobClaimStopped,
     RootTurnAuthorityLost,
     is_recording_own_cancellation,

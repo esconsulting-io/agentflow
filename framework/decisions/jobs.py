@@ -12,7 +12,6 @@ import sqlalchemy as sa
 
 from framework import cancellation
 from framework.batch import job_cancellation, job_store as store
-from framework.batch.job_metadata import parse_metadata_dict
 from framework.budget import budget_context_scope
 from framework.cancellation import deregister_call
 from framework.context.call_registration import register_call
@@ -37,6 +36,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.job_control.job_metadata import parse_metadata_dict
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import RunBudget
 from framework.security.redaction import redact_text

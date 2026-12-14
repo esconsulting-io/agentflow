@@ -13,7 +13,6 @@ from app.endpoints import catalog_origins, skills, tools
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.billing.pricing import apply_provider_reported_total_cost
 from framework.database.connection import get_current_tenant, get_database
@@ -27,6 +26,7 @@ from framework.services import catalog_audit_service
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError, artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.tools.discovery import import_tool_modules
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]

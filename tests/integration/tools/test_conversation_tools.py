@@ -30,8 +30,8 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.memory.auto_recall import auto_recall_conversations
 from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
+from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, EventType
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsService

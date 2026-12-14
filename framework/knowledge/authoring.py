@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from framework.attachments.policy import validate_attachment_file_id
+from framework.attachment_policy import validate_attachment_file_id
 from framework.icons.contracts import IconSelection
 from framework.knowledge.constants import MAX_KB_CRAWL_DEPTH, MAX_KB_CRAWL_PAGES, MIN_KB_CRAWL_DEPTH
 

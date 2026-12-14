@@ -15,11 +15,12 @@ import uuid
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.decorators.tool import _process_approval_config
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService

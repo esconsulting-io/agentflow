@@ -28,6 +28,7 @@ import re
 from typing import Any
 
 from framework.artifacts.content_edits import editable_artifact_content
+from framework.artifacts.reader import ArtifactReader
 from framework.context.entity_resolvers import (
     EntityResolverResult,
     UnresolvedContextRef,
@@ -40,7 +41,6 @@ from framework.conversation_access import verify_conversation_access
 from framework.database.base import ArtifactData
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
@@ -128,7 +128,7 @@ async def _resolve_artifact_ref(ref: dict[str, Any]) -> list[dict[str, Any]]:
     if not await _principal_can_read_conversation(expected_conversation_id):
         return []
 
-    artifact = await ArtifactService.get_artifact(artifact_id)
+    artifact = await ArtifactReader.get_artifact(artifact_id)
     if artifact is None:
         return []
     if artifact.conversation_id != expected_conversation_id:
@@ -149,11 +149,11 @@ async def _resolve_conversation_ref(ref: dict[str, Any]) -> list[dict[str, Any]]
     conversation_id = ref["ref_id"]
     if not await _principal_can_read_conversation(conversation_id):
         return []
-    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    artifacts = await ArtifactReader.get_artifacts_by_conversation(conversation_id)
     return [
         _build_entity(artifact, ref_id=conversation_id)
         for artifact in artifacts
-        if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
+        if not ArtifactReader.is_internal_artifact_type(artifact.artifact_type)
     ]
 
 

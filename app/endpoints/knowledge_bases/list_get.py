@@ -36,12 +36,12 @@ from framework.knowledge.access_policy import can_write_knowledge_base
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
-from framework.knowledge.scope_policy import (
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import (
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
 )
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

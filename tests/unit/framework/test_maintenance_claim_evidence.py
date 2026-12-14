@@ -8,14 +8,14 @@ from uuid import UUID, uuid4
 import pytest
 
 from framework.database.base import ConversationPartData
-from framework.memory import sleep_time
-from framework.memory.maintenance_progress import (
+from framework.maintenance_progress import (
     ClaimEvidence,
     MaintenanceClaim,
     MaintenanceReconciliation,
     ParkedClaim,
     classify_parked_claim,
 )
+from framework.memory import sleep_time
 from framework.workers.scheduled_job_handlers import (
     _positive_int_config,
     handle_sleep_time_maintenance_reconciliation,
@@ -102,9 +102,7 @@ def test_parked_claim_builds_the_token_fenced_completion_claim():
 async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
     with (
         patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", False),
-        patch(
-            "framework.memory.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock
-        ) as reconcile,
+        patch("framework.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
     ):
         result = await handle_sleep_time_maintenance_reconciliation("tenant-a", {})
     reconcile.assert_not_awaited()
@@ -114,9 +112,7 @@ async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
 async def test_enabled_switch_passes_validated_bounds_to_the_reconciliation_pass():
     with (
         patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", True),
-        patch(
-            "framework.memory.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock
-        ) as reconcile,
+        patch("framework.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
     ):
         reconcile.return_value = MaintenanceReconciliation(scanned=2, released_undispatched=1)
         result = await handle_sleep_time_maintenance_reconciliation(

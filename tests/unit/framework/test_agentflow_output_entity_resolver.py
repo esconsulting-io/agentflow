@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 import pytest
 
 from framework.context.entity_resolvers import build_unresolved_ref
-from framework.context.resolvers import agentflow_output
 from framework.database.base import ArtifactData
+from framework.mention_resolvers import agentflow_output
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +45,7 @@ async def test_agentflow_artifact_resolves_full_report_markdown(monkeypatch):
         assert artifact_id == "art_report1"
         return report
 
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
         [{"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_report1"}]
@@ -77,7 +77,7 @@ async def test_agentflow_artifact_body_cannot_close_context_block(monkeypatch):
     async def fake_get_artifact(_artifact_id):
         return report
 
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
         [{"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_inj"}]
@@ -115,7 +115,7 @@ async def test_agentflow_conversation_body_cannot_close_context_block(monkeypatc
         return [report]
 
     monkeypatch.setattr(
-        agentflow_output.ArtifactService,
+        agentflow_output.ArtifactReader,
         "get_artifacts_by_conversation",
         staticmethod(fake_get_artifacts_by_conversation),
     )
@@ -146,7 +146,7 @@ async def test_agentflow_body_plain_angle_brackets_untouched(monkeypatch):
     async def fake_get_artifact(_artifact_id):
         return report
 
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
         [{"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_md"}]
@@ -161,7 +161,7 @@ async def test_agentflow_artifact_label_overrides_title(monkeypatch):
     async def fake_get_artifact(_artifact_id):
         return report
 
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
         [
@@ -185,7 +185,7 @@ async def test_agentflow_artifact_conversation_mismatch_is_skipped(monkeypatch):
         return report
 
     warnings: list[str] = []
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
     monkeypatch.setattr(agentflow_output.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
@@ -206,7 +206,7 @@ async def test_agentflow_conversation_emits_one_entity_per_non_internal_artifact
         return [report, generic, approval]
 
     monkeypatch.setattr(
-        agentflow_output.ArtifactService,
+        agentflow_output.ArtifactReader,
         "get_artifacts_by_conversation",
         staticmethod(fake_get_artifacts_by_conversation),
     )
@@ -244,7 +244,7 @@ async def test_one_bad_ref_does_not_kill_batch(monkeypatch):
             raise RuntimeError("boom")
         return good
 
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
+    monkeypatch.setattr(agentflow_output.ArtifactReader, "get_artifact", staticmethod(fake_get_artifact))
 
     result = await agentflow_output.resolve_agentflow_output_entities(
         [

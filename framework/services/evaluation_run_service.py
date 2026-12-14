@@ -28,7 +28,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from framework.batch.job_cancellation import mark_cancelled_in_session
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     JobMetadata,
     create_job_in_session,
@@ -96,6 +95,7 @@ from framework.evals.run_status import stored_run_status
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference
 from framework.plugins.budget_context import RunBudget

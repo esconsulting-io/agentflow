@@ -23,9 +23,9 @@ from framework.agents.agent import (
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
+from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware

@@ -24,16 +24,16 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.outbox_service import get_registered_handlers
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.outbox_service import get_registered_handlers
 from framework.workers.outbox_handlers import (
     _absorb_integrity_error,
     _artifact_action_follow_up,
@@ -166,7 +166,7 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
 
 @pytest.mark.asyncio
 async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch) -> None:
-    from framework.artifacts import follow_up
+    from framework.batch import artifact_follow_up as follow_up
     from framework.budget.providers import tenant_budget_context
 
     enqueue_follow_up = AsyncMock()
@@ -235,7 +235,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypatch) -> None:
-    from framework.artifacts import follow_up
+    from framework.batch import artifact_follow_up as follow_up
     from framework.budget.providers import tenant_budget_context
 
     enqueue_goal_progress = AsyncMock()
@@ -290,7 +290,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
 
 @pytest.mark.asyncio
 async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user(monkeypatch) -> None:
-    from framework.artifacts import follow_up
+    from framework.batch import artifact_follow_up as follow_up
 
     enqueue_goal_progress = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
@@ -311,7 +311,7 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
 
 @pytest.mark.asyncio
 async def test_artifact_action_follow_up_handler_rejects_user_without_conversation_access(monkeypatch) -> None:
-    from framework.artifacts import follow_up
+    from framework.batch import artifact_follow_up as follow_up
 
     enqueue_follow_up = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)

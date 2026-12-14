@@ -9,10 +9,10 @@ from sqlalchemy import func, select
 
 from app import agent_lab_sessions
 from app.endpoints import agent_lab_datasets as rows, evals
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun, ToolModel
 from framework.evals.tool_behavior import tool_contract_hash
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool

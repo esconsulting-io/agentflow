@@ -9,7 +9,6 @@ from fastapi import HTTPException
 
 from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import JobMetadata, create_job, find_job_by_idempotency_key
 from framework.batch.models import CompletionRequest, OperationJobResponse
 from framework.batch.provider_batches import (
@@ -22,6 +21,7 @@ from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.model_registry import temperature_range_error
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.tenant_model_policy import TenantModelPolicyError

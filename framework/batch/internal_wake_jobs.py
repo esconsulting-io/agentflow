@@ -14,7 +14,6 @@ from typing import Any
 from framework.batch import async_job_payloads
 from framework.batch.async_job_payloads import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, job_claim_scope
 from framework.batch.job_store import (
     RetryProcessingOutcome,
     defer_processing_job,
@@ -30,6 +29,7 @@ from framework.context.call_registration import register_call
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, job_claim_scope
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

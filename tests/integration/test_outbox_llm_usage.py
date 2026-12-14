@@ -24,12 +24,12 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.connection import get_current_tenant, get_database
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.outbox_service import drain_outbox, enqueue_outbox
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -153,12 +153,12 @@ def funded_payload(funded_processing_tenant):
     from dataclasses import replace
 
     from framework.billing.attempt_funding import AttemptFundingEvidence
-    from framework.billing.attempt_price_snapshot import AttemptPriceRate
     from framework.billing.provider_dispatch_attempt import (
         arm_provider_dispatch_attempt,
         prepare_provider_dispatch_finalization_in_session,
     )
     from framework.budget.funder_admission import admit_prepared_attempt
+    from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     async def prepare(**overrides):
@@ -553,8 +553,8 @@ async def test_financial_only_workers_project_paid_receipts_without_running_fore
     from contextlib import asynccontextmanager, suppress
     from unittest.mock import AsyncMock
 
+    from framework import outbox_service
     from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-    from framework.services import outbox_service
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_llm_request_snapshots import _payload as snapshot_payload
 

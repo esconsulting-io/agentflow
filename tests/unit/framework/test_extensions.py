@@ -13,6 +13,8 @@ import pytest
 from framework import base_client as base_client_module, content_paths
 from framework.agents.agent_factory import AgentFactory
 from framework.base_client import BaseClientSingleton, get_client
+from framework.budget.scoped_config import BudgetScopedConfigSection, budget_scoped_config_section
+from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.content_sources.registry import ExtensionRegistry
 from framework.extensions import (
     AgentFlowExtension,
@@ -38,7 +40,6 @@ from framework.extensions import (
     register_streaming_tags,
     register_workflow_event_provider,
 )
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionContributionRegistry,
@@ -77,6 +78,7 @@ from framework.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
 )
+from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
@@ -248,6 +250,27 @@ def test_extension_agent_relationship_defaults_are_additive_and_strict() -> None
     assert extension_contribution_registry.agent_relationship_exclusions() == {
         "MainAgent": frozenset({"ResearchAgent"})
     }
+
+
+def test_scoped_config_reader_follows_shared_registry_restore_and_ignores_private_registries() -> None:
+    class ExtraSection(BudgetScopedConfigSection):
+        section = "extra"
+
+    extra = ExtraSection()
+    private = ExtensionContributionRegistry()
+    private.register_scoped_config_section(extra)
+    assert private.scoped_config_sections()["extra"] is extra
+    changed = ScopedConfigOverrideService._changed_sections
+    document = {"budget": {}, "extra": {}}
+    assert changed({}, document) == (budget_scoped_config_section,)
+
+    snapshot = extension_contribution_registry.snapshot()
+    extension_contribution_registry.register_scoped_config_section(extra)
+    assert changed({}, document) == (budget_scoped_config_section, extra)
+    with pytest.raises(ExtensionContributionError, match="already has an owner"):
+        extension_contribution_registry.register_scoped_config_section(ExtraSection())
+    extension_contribution_registry.restore(snapshot)
+    assert changed({}, document) == (budget_scoped_config_section,)
 
 
 def test_catalog_exposure_policies_union_and_accept_unknown_roll_forward_names() -> None:

@@ -6,6 +6,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import threading
 
+from framework.plugins.scoped_config import ScopedConfigSectionHandler
+
 
 @dataclass(frozen=True, slots=True)
 class ExtensionStreamingTagsContribution:
@@ -40,19 +42,21 @@ class ContributedResources:
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        self.bind({}, {}, ())
+        self.bind({}, {}, (), {})
 
     def bind(
         self,
         policies: Mapping[tuple[str, str], ResourcePolicyContribution],
         tags: Mapping[str, ExtensionStreamingTagsContribution],
         catalogs: Collection[CatalogExposurePolicyContribution],
+        sections: Mapping[str, ScopedConfigSectionHandler],
     ) -> None:
         # The registry owns these maps and mutates them under our shared lock.
         # Snapshot restoration replaces the maps, so readers must follow the new state.
         with self.lock:
             self._policies = policies
             self._tags = tags
+            self._sections = sections
             self._hidden_tools = frozenset(name for policy in catalogs for name in policy.hidden_tools)
             self._hidden_artifacts = frozenset(name for policy in catalogs for name in policy.hidden_artifacts)
 
@@ -63,6 +67,10 @@ class ContributedResources:
     def streaming_tags(self) -> tuple[ExtensionStreamingTagsContribution, ...]:
         with self.lock:
             return tuple(self._tags[owner_id] for owner_id in sorted(self._tags))
+
+    def scoped_config_sections(self) -> dict[str, ScopedConfigSectionHandler]:
+        with self.lock:
+            return dict(self._sections)
 
     def hidden_catalog_tool_names(self) -> frozenset[str]:
         return self._hidden_tools

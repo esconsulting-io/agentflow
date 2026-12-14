@@ -11,8 +11,8 @@ import re
 import tempfile
 from typing import Any
 
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.attachments.ingestion import attachment_temp_path, ingest_file
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.models.enums import FileType
 from framework.security.redaction import redact_text
 from framework.utils.validation import is_unpadded_str

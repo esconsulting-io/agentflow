@@ -7,8 +7,8 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session
-from framework.services import run_callback_delivery as delivery
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.execution import run_callback_delivery as delivery
+from framework.outbox_service import drain_outbox, enqueue_outbox
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

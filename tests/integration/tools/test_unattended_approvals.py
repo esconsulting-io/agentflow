@@ -17,10 +17,11 @@ import uuid
 import pytest
 
 from config import settings
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
+from framework.models.approval_models import ApprovalStatus, RequiredApproval
 from framework.models.executable import Event, EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview_response
+from framework.approval_config import ApprovalConfig
 from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -24,10 +25,9 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context

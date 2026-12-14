@@ -4,11 +4,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.attachment_policy import validate_attachment_file_id
 from framework.attachments import get_attachment_content
-from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
+from framework.file_inputs.attachment_images import ImageDetail, attachment_image_part
 from framework.utils.async_tasks import bounded_gather
-from framework.vision.attachment_images import ImageDetail, attachment_image_part
 from framework.vision.file_status import is_ready_vision_file
 
 
@@ -69,7 +69,7 @@ def build_user_content(
 
     The caller has already enriched ``enriched_text`` with KB results, entity context, file DOCUMENT tags and
     archival memory. Image references resolve to pixels (or to an explicit text part for a model that cannot view
-    images) at each model request; see ``framework.vision.attachment_images``.
+    images) at each model request; see ``framework.file_inputs.attachment_images``.
     """
     image_parts = [
         attachment_image_part(content["metadata"]["file_id"], content["metadata"]["original_name"], image_detail)

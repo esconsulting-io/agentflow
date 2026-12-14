@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 from config.settings import settings as config_settings
+from framework.content_sources.discovery import _load_descriptors, _normalize_module_names
 from framework.content_sources.registry import (
     ExtensionLoadError,
     ExtensionLoadResult,
@@ -13,7 +14,6 @@ from framework.content_sources.registry import (
     extension_registry,
 )
 from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.discovery import _load_descriptors, _normalize_module_names
 from framework.extensions.registry import register_descriptors
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text

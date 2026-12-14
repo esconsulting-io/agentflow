@@ -8,20 +8,20 @@ import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from config.settings import settings
-from framework.batch.job_claim import current_job_claim
 from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ConversationPart, ForegroundContinuation
-from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.job_control.job_claim import current_job_claim
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.models.executable import ExecutionContext
 from framework.outbox_contract import WriterIntentTarget
+from framework.response_write_fences import capture_current_writer_in_session
 from framework.services.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
-from framework.services.response_write_fences import capture_current_writer_in_session
 from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:

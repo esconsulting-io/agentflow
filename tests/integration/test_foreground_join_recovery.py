@@ -47,6 +47,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
 ):
     from app.job_runtimes import register_app_job_runtimes
     from config import settings
+    from framework.approval_config import ApprovalConfig
     from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
     from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
     from framework.budget.funder_runtime import (
@@ -59,7 +60,6 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     from framework.database.connection import get_async_session, get_database
     from framework.database.migration_models import ToolModel
     from framework.llm.litellm_service import LiteLLMService
-    from framework.models.approval_models import ApprovalConfig
     from framework.services.conversation_service import ConversationService
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -328,7 +328,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             period_start=fence.period_start,
         )
         if scenario != "model_dispatching":
-            from framework.services.outbox_service import drain_outbox
+            from framework.outbox_service import drain_outbox
 
             await drain_outbox(100)
             pending = await ConversationService.get_conversation_part(

@@ -16,26 +16,28 @@ import sqlalchemy as sa
 from app.endpoints import conversations, runs
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
-from framework.batch.job_claim import job_claim_scope
 from framework.batch.job_store import JobMetadata, create_job_in_session, mark_processing
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.detached_run_state import subscriber_count
-from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnLease, bind_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
+from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
+from framework.job_control.job_claim import job_claim_scope
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnLease
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
+from framework.response_write_fences import RUN_WRITER_KEY
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.services.response_write_fences import RUN_WRITER_KEY, park_root_writer_for_approval_in_session
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

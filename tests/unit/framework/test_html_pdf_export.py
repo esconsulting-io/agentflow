@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock
 from pypdf import PdfReader
 import pytest
 
+from framework.attachments.html_pdf_export import html_to_pdf
 from framework.exceptions import ToolError
-from framework.services.html_pdf_export import html_to_pdf
 from framework.utils import pdf_pages
 
 

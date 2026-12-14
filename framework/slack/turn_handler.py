@@ -12,8 +12,8 @@ from slack_sdk.errors import SlackApiError
 from config.settings import settings as deployment_settings
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.attachments import collect_file_ids_from_artifact_content
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.channels.runtime import ChannelRuntimeService
 from framework.database.migration_models import SlackThreadBinding
 from framework.logging.enhanced_logger import get_logger

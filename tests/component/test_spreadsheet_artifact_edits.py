@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 from openpyxl import load_workbook
 import pytest
 
-from framework.artifacts import artifact_review_markers as review_markers
+from framework.artifacts import artifact_review_markers as review_markers, reader as artifact_reader
 from framework.artifacts.catalog import Artifact
 from framework.artifacts.content_edits import editable_artifact_content
 from framework.artifacts.json_contract import canonical_json_hash
@@ -103,6 +103,8 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         update_artifact_content_state_with_system_events=save,
         update_artifact_content_with_system_events=save,
     )
+    monkeypatch.setattr(artifact_reader, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(artifact_reader, "ArtifactReadStore", lambda database: database)
     monkeypatch.setattr(service, "ArtifactReadStore", lambda database: database)
     monkeypatch.setattr(service, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(service, "ConversationGrantStore", lambda owner: owner)
@@ -227,7 +229,7 @@ async def test_header_download_and_agent_materialization_export_the_identical_sa
         created_by_part_id="part_sheet",
         updated_by_part_id="part_sheet",
     )
-    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=current))
+    monkeypatch.setattr(artifact_reader.ArtifactReader, "get_artifact", AsyncMock(return_value=current))
     monkeypatch.setattr(artifacts, "require_conversation_access", AsyncMock(return_value=True))
     app = FastAPI()
     app.include_router(artifacts.router)

@@ -136,7 +136,7 @@ async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
 
     with (
         patch(
-            "framework.services.outbox_service.enqueue_outbox",
+            "framework.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
         patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
@@ -184,7 +184,7 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
 
     with (
         patch(
-            "framework.services.outbox_service.enqueue_outbox",
+            "framework.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ) as record_agent_text_segment,
         patch(
@@ -247,7 +247,7 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
 
     with (
         patch(
-            "framework.services.outbox_service.enqueue_outbox",
+            "framework.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
         patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
@@ -333,7 +333,7 @@ async def test_raised_root_error_commits_terminal_intent_before_error_event():
 
     enqueue = AsyncMock()
     with (
-        patch("framework.services.outbox_service.enqueue_outbox", enqueue),
+        patch("framework.outbox_service.enqueue_outbox", enqueue),
         patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
         events = [
@@ -358,7 +358,7 @@ async def test_terminal_marker_enqueue_failure_is_not_silently_acknowledged():
     events = []
     with (
         patch(
-            "framework.services.outbox_service.enqueue_outbox",
+            "framework.outbox_service.enqueue_outbox",
             new=AsyncMock(side_effect=RuntimeError("durable marker unavailable")),
         ),
         patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),

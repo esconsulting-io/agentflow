@@ -46,9 +46,9 @@ from framework.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
 )
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import RequiredApproval
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
 from framework.models.settings_patch import SettingsPatch
 from framework.personalization import validate_style, validate_verbosity, validate_voice

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+from framework.conversation_part_store import ConversationPartStore
 from framework.database import connection
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import (
@@ -30,17 +31,16 @@ from framework.database.connection import tenant_write_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
-from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.message_seq import message_seq
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.services import conversation_root_turn_service
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.execution.root_turn_authority import RootTurnLease
+    from framework.job_control.root_turn_authority import RootTurnLease
 
 
 def _bound_root_turn() -> RootTurnLease | None:

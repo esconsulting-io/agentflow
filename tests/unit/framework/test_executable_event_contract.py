@@ -303,7 +303,7 @@ class _DeferredAgent(_SimpleAgent):
 @pytest.mark.asyncio
 async def test_background_deferral_does_not_emit_or_persist_a_terminal_response(monkeypatch):
     terminal_outbox = AsyncMock()
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", terminal_outbox)
+    monkeypatch.setattr("framework.outbox_service.enqueue_outbox", terminal_outbox)
     agent = _DeferredAgent(name="deferred")
     events = []
 
@@ -593,7 +593,7 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
     model,
 ):
     terminal_outbox = AsyncMock(return_value="terminal-write")
-    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", terminal_outbox)
+    monkeypatch.setattr("framework.outbox_service.enqueue_outbox", terminal_outbox)
     monkeypatch.setattr(
         "framework.execution.recording.ExecutionService.log_execution_metrics",
         AsyncMock(),

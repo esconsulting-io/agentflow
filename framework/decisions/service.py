@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import (
     cancel_provider_dispatch_attempt,
@@ -30,6 +29,7 @@ from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import TenantProviderConfigurationSnapshot, get_tenant_llm_service
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.decimal_format import canonical_decimal
 

@@ -17,7 +17,6 @@ from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageV
 from framework.database.connection import get_database
 from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
-from framework.memory.wiki_summaries import validate_wiki_list_limit
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.text_digest import source_text_sha256
 from framework.utils.wiki_paths import validate_wiki_page_path
@@ -30,6 +29,7 @@ from framework.wiki.wiki_service import (
     validate_wiki_cursor,
     validate_wiki_pagination,
 )
+from framework.wiki_summaries import validate_wiki_list_limit
 
 __all__ = [
     "WIKI_PAGE_VERSION_RETENTION_DAYS",

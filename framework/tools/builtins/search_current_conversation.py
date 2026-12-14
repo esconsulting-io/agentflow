@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
 from framework.conversation_access import verify_conversation_access
+from framework.conversations import recall
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.memory.conversation_records import (
@@ -16,7 +17,6 @@ from framework.memory.conversation_records import (
     log_recall_failure,
     render_current_conversation_recall,
 )
-from framework.services.conversation_service import ConversationService
 
 _MAX_QUERY_CHARS = 500
 _MAX_MATCHES = 5
@@ -99,7 +99,7 @@ async def search_current_conversation(
         else None
     )
     try:
-        matches = await ConversationService.search_conversations_for_recall(
+        matches = await recall.search_conversations_for_recall(
             query,
             user_id=user_id,
             agent_id=None,

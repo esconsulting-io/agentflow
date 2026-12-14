@@ -9,6 +9,7 @@ from urllib.parse import quote, urljoin
 
 import aiohttp
 
+from framework.approval_config import ApprovalConfig
 from framework.cancellation import await_with_cancellation
 from framework.evals.context import guard_business_egress
 from framework.exceptions import ToolExecutionError, ToolValidationError
@@ -17,7 +18,6 @@ from framework.integrations.custom_api_connection import custom_api_auth, resolv
 from framework.integrations.custom_api_models import (
     CustomApiToolConfiguration,
 )
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed

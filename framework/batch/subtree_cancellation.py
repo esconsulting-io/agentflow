@@ -25,10 +25,6 @@ from sqlalchemy.engine import RowMapping
 
 from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
-from framework.batch.job_identity import (
-    SUBTREE_CANCELLATION_OPERATION,
-    sub_agent_async_job_id,
-)
 from framework.batch.job_store import (
     JobMetadata,
     create_job_in_session,
@@ -43,9 +39,13 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.job_control.job_identity import (
+    SUBTREE_CANCELLATION_OPERATION,
+    sub_agent_async_job_id,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import WriterIntentTarget
-from framework.services.response_write_fences import (
+from framework.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIssuer,
     _parsed_run_fence,
@@ -59,8 +59,8 @@ from framework.utils.validation import is_exact_str, is_unpadded_str, require_tr
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.batch.job_claim import BatchJobOwnership
-    from framework.services.response_write_fences import SelectedResponseWriter
+    from framework.job_control.job_claim import BatchJobOwnership
+    from framework.response_write_fences import SelectedResponseWriter
 
 SUBTREE_SETTLE_TIMEOUT_SECONDS = 5.0
 STOPPED_SENDER_DELIVERY_REASON = "Sender stopped before this update was delivered"

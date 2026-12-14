@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from framework import outbox_service
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
 from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
@@ -51,9 +52,8 @@ from framework.database.migration_models import (
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus
-from framework.services import outbox_service
+from framework.response_write_fences import lock_current_processing_claim_in_session, require_non_replay_writer
 from framework.services.conversation_root_turn_service import fence_current_root_turn
-from framework.services.response_write_fences import lock_current_processing_claim_in_session, require_non_replay_writer
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject

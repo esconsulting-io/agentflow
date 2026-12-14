@@ -8,14 +8,14 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints import conversations
-from framework.agents.standalone_writer import standalone_conversation_writer
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Conversation, ConversationPart
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost, current_root_turn
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import standalone_conversation_writer
 from framework.services.timeline_service import is_visible_feedback_assistant_part
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

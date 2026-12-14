@@ -6,6 +6,7 @@ from unittest.mock import ANY, AsyncMock, call, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework import conversation_part_store
 from framework.agent_lab.conversations import (
     AGENT_LAB_METADATA_KEY,
 )
@@ -17,6 +18,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
+from framework.guardrails import evaluation_store
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.services.conversation_service import ConversationService
 
@@ -312,6 +314,7 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
 
 @pytest.fixture(autouse=True)
 def conversation_store(monkeypatch):
+    monkeypatch.setattr("framework.conversation_part_store.ConversationPartStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.conversation_service.ConversationPartStore", lambda owner: owner)
     monkeypatch.setattr("framework.services.conversation_service.ConversationStore", lambda owner: owner)
 
@@ -412,13 +415,13 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
     db = AsyncMock()
     db.reserve_conversation_part_seq_block.return_value = 7
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        await ConversationService.reserve_conversation_part_seq_block("conv_1")
-        await ConversationService.reserve_conversation_part_seq_block("conv_1", block_size=0)
+    with patch("framework.conversation_part_store.get_database", new=AsyncMock(return_value=db)):
+        await conversation_part_store.reserve_conversation_part_seq_block("conv_1")
+        await conversation_part_store.reserve_conversation_part_seq_block("conv_1", block_size=0)
 
     assert db.reserve_conversation_part_seq_block.await_args_list[0].args == (
         "conv_1",
-        ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+        conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
     )
     assert db.reserve_conversation_part_seq_block.await_args_list[1].args == ("conv_1", 0)
 
@@ -431,10 +434,10 @@ async def test_guardrail_evaluation_transition_uses_database_compare_and_set(exp
     updates = {"status": "blocked_not_applied", "error_type": "GuardrailSettlementInterrupted"}
 
     with (
-        patch("framework.services.conversation_service.conversation_run_store", return_value=db),
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.guardrails.evaluation_store.conversation_run_store", return_value=db),
+        patch("framework.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
     ):
-        result = await ConversationService.update_guardrail_evaluation_if_status(
+        result = await evaluation_store.update_guardrail_evaluation_if_status(
             "run_123",
             evaluation_key="prompt:background",
             expected_status=GuardrailEvaluationStatus.BLOCK_PENDING,
@@ -457,10 +460,10 @@ async def test_record_run_guardrail_evaluation_delegates_atomic_write():
     payload = {"status": "allowed"}
 
     with (
-        patch("framework.services.conversation_service.conversation_run_store", return_value=db),
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.guardrails.evaluation_store.conversation_run_store", return_value=db),
+        patch("framework.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
     ):
-        await ConversationService.record_run_guardrail_evaluation(
+        await evaluation_store.record_run_guardrail_evaluation(
             "run_123",
             "response_background",
             payload,
@@ -602,7 +605,7 @@ async def test_add_system_event_part_creates_system_event_part_type():
 
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
-        patch.object(ConversationService, "reserve_conversation_part_seq_block", new=AsyncMock(return_value=42)),
+        patch.object(conversation_part_store, "reserve_conversation_part_seq_block", new=AsyncMock(return_value=42)),
     ):
         result = await ConversationService.add_system_event_part(
             conversation_id="conv_1",
@@ -636,7 +639,7 @@ async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_colli
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch.object(
-            ConversationService,
+            conversation_part_store,
             "reserve_conversation_part_seq_block",
             new=AsyncMock(side_effect=[2, 3]),
         ) as reserve_seq,

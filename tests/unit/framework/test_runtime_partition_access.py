@@ -7,6 +7,7 @@ import pytest
 
 from framework import conversation_access
 from framework.artifacts.artifact_store import ArtifactStore
+from framework.conversations import recall
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation
@@ -83,7 +84,10 @@ async def test_conversation_catalog_reads_pass_runtime_partition(monkeypatch: py
     await conversation_service.ConversationService.count_conversations(user_id="auth0|alice")
     await conversation_service.ConversationService.count_conversation_inbox(user_id="auth0|alice")
     await conversation_service.ConversationService.search_conversations("hello", user_id="auth0|alice")
-    await conversation_service.ConversationService.search_conversations_for_recall(
+    monkeypatch.setattr(recall, "ConversationReadStore", lambda owner: owner)
+    monkeypatch.setattr(recall, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(recall, "current_runtime_scope_partition", lambda: partition)
+    await recall.search_conversations_for_recall(
         "hello",
         user_id="auth0|alice",
         agent_id="agent-1",

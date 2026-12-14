@@ -530,10 +530,11 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
 
     from fastapi import FastAPI
 
+    from framework.approval_config import ApprovalConfig
     from framework.context.tool_context import clear_context, get_bearer_token
     from framework.database.connection import tenant_context
     from framework.database.migration_models import AgentTools, ToolModel
-    from framework.models.approval_models import ApprovalConfig, ApprovalPermissionError, ApprovalStatus
+    from framework.models.approval_models import ApprovalPermissionError, ApprovalStatus
     from framework.services.approval_manager import ApprovalManager, get_approval_manager
     from framework.tools.registry import tool_registry
     from framework.tools.tool import Tool

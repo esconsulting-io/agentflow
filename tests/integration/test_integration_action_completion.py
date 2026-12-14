@@ -13,6 +13,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.agents.integration_connected_follow_up import (
     _completion_prompt,
     trigger_integration_connected_follow_up,
@@ -70,7 +71,7 @@ async def card(processing_tenant):
         endpoint_url=f"https://card-{suffix}.example.com/mcp",
         auth_type="none",
     )
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id, block_size=1)
     root = f"root_{suffix}"
     await ConversationService.add_user_message_part(
         conversation_id=conversation.id, content="Finish my export", seq=seq, part_id=f"msg_{suffix}", root_call_id=root
@@ -164,7 +165,7 @@ async def test_completion_is_once_only_and_stop_survives_queued_delivery(card):
 
 
 async def test_newer_user_intent_prevents_automatic_resume(card):
-    seq = await ConversationService.reserve_conversation_part_seq_block(card.conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(card.conversation_id, block_size=1)
     await ConversationService.add_user_message_part(
         conversation_id=card.conversation_id,
         content="Never mind",
@@ -260,7 +261,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
     monkeypatch.setattr(AgentFactory, "create_from_db", fresh_factory)
     from framework.batch.processor import process_artifact_goal_follow_up_job
     from framework.integrations.action_completion import integration_follow_up_call_id
-    from framework.services.outbox_service import drain_outbox
+    from framework.outbox_service import drain_outbox
     from framework.workers.batch_worker import _request_payload_from_job
 
     await drain_outbox()
@@ -490,7 +491,6 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
 async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, interactive, monkeypatch):
     from connection_providers.notion.provider import PROVIDER
     from framework.agents.conversation_memory import ConversationMemoryManager
-    from framework.agents.standalone_writer import standalone_conversation_writer
     from framework.agents.tool_executor import ToolExecutor
     from framework.integrations.directory import get_integration_directory, record_catalog_install
     from framework.integrations.states import resolve_integration_states
@@ -499,7 +499,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     from framework.mcp_contract import McpToolConfiguration
     from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
     from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-    from framework.services.response_write_fences import bind_response_root
+    from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.tools.tool_manager import ToolManager
     from framework.utils.async_tasks import drain_background_tasks
     from framework.utils.encryption import get_encryption_service

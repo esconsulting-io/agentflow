@@ -3532,7 +3532,7 @@ class TestCreateResponseLLMObs:
 
     @pytest.mark.asyncio
     async def test_llmobs_annotations_cover_prompt_input_output_and_metrics(self):
-        from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+        from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
         service = LiteLLMService()
         execution_charge = ExecutionCharge(

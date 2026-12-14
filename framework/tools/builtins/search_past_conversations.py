@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext
+from framework.conversations import recall
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
@@ -18,7 +19,6 @@ from framework.memory.conversation_records import (
     log_recall_failure,
     render_conversation_recall,
 )
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import validate_iso_datetime_tz
 
@@ -148,7 +148,7 @@ async def search_past_conversations(
         )
 
     try:
-        matches = await ConversationService.search_conversations_for_recall(
+        matches = await recall.search_conversations_for_recall(
             query,
             user_id=user_id,
             agent_id=agent_id,

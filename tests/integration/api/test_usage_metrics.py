@@ -35,7 +35,7 @@ from framework.database.tenant_registry import (
     TenantDatabaseRegistrySettings,
     sessions_are_admission_leases,
 )
-from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

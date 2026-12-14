@@ -50,7 +50,6 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     defer_usage_projection(monkeypatch)
     from redis.exceptions import ConnectionError
 
-    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
     from framework.budget import user_redis
     from framework.budget.funder_admission import admit_prepared_attempt
@@ -59,6 +58,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     from framework.budget.user_redis import UserCounter, UserRedisCounter
     from framework.llm import litellm_service as llm
     from framework.plugins.budget_context import RunBudget
+    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration import test_funder_admission as admission_tests
     from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session
 

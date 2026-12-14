@@ -66,7 +66,7 @@ def reserved_seq_blocks(monkeypatch):
         return start
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.reserve_conversation_part_seq_block",
+        "framework.conversation_part_store.reserve_conversation_part_seq_block",
         _reserve_conversation_part_seq_block,
     )
     return blocks

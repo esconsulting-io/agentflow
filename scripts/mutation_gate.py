@@ -943,7 +943,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M21-structural-bump-suppression",
-        "framework/services/conversation_part_store.py",
+        "framework/conversation_part_store.py",
         "            structural_bump = bump_structural_version or canonical_replay_change",
         "            structural_bump = True",
         "Every terminal stream checkpoint invalidates the structural history snapshot, so a lifecycle-only "
@@ -1059,7 +1059,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M34-durable-claim-single-owner",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "AND p.claim_token IS NULL",
         "",
         "Competing or restarted workers repeat a paid maintenance operation.",
@@ -1071,7 +1071,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M35-durable-completion-token-fence",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
         "                  AND p.claim_token = :token AND p.completed_seq = :after_seq",
         "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
@@ -1095,7 +1095,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M37-reviewed-source-fence",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "            if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:\n"
         "                return False\n",
         "",
@@ -1107,7 +1107,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M38-historical-enrollment-boundary",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,",
         "MIN(part.seq) - 1,",
         "Migration silently enrolls historical conversations for paid replay.",
@@ -1195,7 +1195,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M45-maintenance-claim-acquisition-cleanup",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         '                await abandon_maintenance_safely(claim, outcome="claim_acquisition_interrupted")',
         "                pass",
         "Cancellation or an error after claim commit strands a claim before the caller receives its token.",
@@ -1207,7 +1207,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M46-maintenance-abandonment-cancellation-shield",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "    return await await_cancellation_safe(abandon_maintenance(claim, outcome=outcome))",
         "    return await abandon_maintenance(claim, outcome=outcome)",
         "A second cancellation interrupts token-fenced abandonment and permanently strands pre-dispatch work.",
@@ -1374,7 +1374,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M63-maintenance-completion-requires-application",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "                  AND ((CAST(:seq AS bigint) IS NULL AND p.application_outcome IS NULL)\n"
         "                       OR (CAST(:seq AS bigint) IS NOT NULL AND p.application_outcome = :outcome))\n",
         "",
@@ -1384,7 +1384,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M60-validated-wiki-no-op-completes-claim",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         '        "wiki_skipped_empty_response": "no_op",\n',
         '        "wiki_skipped_empty_response": "unresolved",\n',
         "A validated wiki no-op keeps its claim for reconciliation, which can never resolve it, so wiki "
@@ -1397,7 +1397,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M61-recovery-resumes-partitioned-conversations",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "                    WHERE c.owner_user_id IS NOT NULL\n                      AND {_CLAIMABLE_WORK}\n",
         "                    WHERE c.owner_user_id IS NOT NULL\n"
         "                      AND c.scope_partition_key IS NULL\n"
@@ -1412,7 +1412,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M62-recovery-offers-each-conversation-once",
-        "framework/memory/maintenance_progress.py",
+        "framework/maintenance_progress.py",
         "                    SELECT DISTINCT ON (c.id)\n",
         "                    SELECT\n",
         "One recovery tick schedules a conversation once per operation snapshot; the later schedule supersedes "

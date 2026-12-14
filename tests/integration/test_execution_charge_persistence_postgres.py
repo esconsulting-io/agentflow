@@ -19,9 +19,6 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 from framework.billing.usage_adjustments import (
     LlmUsageAdjustment,
@@ -34,6 +31,9 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import parse_database_url, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services import conversation_trace_service
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

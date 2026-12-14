@@ -1,4 +1,4 @@
-"""Tests for framework.services.pdf_export — markdown to PDF conversion.
+"""Tests for framework.attachments.pdf_export — markdown to PDF conversion.
 
 Focused on the security posture of the renderer: agent-authored markdown can
 embed arbitrary HTML (``<link>`` / ``<style>`` / ``<img>``). The renderer
@@ -26,8 +26,8 @@ from PIL import Image
 from pypdf import PdfReader
 import pytest
 
-from framework.services.markdown_render import CHART_PLACEHOLDER_TEXT
-from framework.services.pdf_export import (
+from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT
+from framework.attachments.pdf_export import (
     _block_external_pdf_resources,
     _detect_image_mime,
     markdown_to_pdf,

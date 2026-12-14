@@ -22,6 +22,7 @@ from framework.catalog.agent_catalog_access import (
     require_agent_resource_visibility,
     require_configurable_agents,
 )
+from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
@@ -39,15 +40,16 @@ from framework.database.migration_models import (
 )
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
 )
 from framework.llm.llm_config import build_llm_config
 from framework.logging.enhanced_logger import get_logger
+from framework.memory_policy import MemoryPolicy
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (
     DEFAULT_KEEP_MESSAGES,
@@ -56,8 +58,6 @@ from framework.models.agent_models import (
     AgentConfig,
 )
 from framework.models.candidate_config_overrides import ResourceChanges
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PromptChip
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.prompts.catalog import (

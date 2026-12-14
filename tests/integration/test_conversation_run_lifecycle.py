@@ -14,15 +14,16 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework import conversation_part_store
 from framework.agents import message_queue
-from framework.batch import job_identity
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
+from framework.execution.run_writes import conversation_run_store
+from framework.job_control import job_identity
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
-from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
@@ -261,11 +262,11 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
-    from framework.execution.root_turn_authority import RootTurnAuthorityLost, current_root_turn
+    from framework.execution.root_turn_leases import release_root_turn
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
     from framework.execution.runtime_partition import bound_scope_partition
+    from framework.job_control.root_turn_authority import RootTurnAuthorityLost, current_root_turn
     from framework.services.client_request_cancellation import prepare_client_request_scope
-    from framework.services.conversation_root_turn_service import release_root_turn
     from framework.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -402,13 +403,15 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                         )
                     )
                     with bind_root_turn(lease):
-                        base_seq = await ConversationService.reserve_conversation_part_seq_block(owned_conversation.id)
+                        base_seq = await conversation_part_store.reserve_conversation_part_seq_block(
+                            owned_conversation.id
+                        )
                         slots = await compare_variant_turns.allocate_compare_variant_slots(
                             response_variants=[ChatResponseVariant(), ChatResponseVariant()],
                             turn_root_call_id=turn_root,
                             conversation_id=owned_conversation.id,
                             base_initial_seq=base_seq,
-                            base_seq_block_end=base_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE,
+                            base_seq_block_end=base_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
                             base_request_context=RuntimeContext(
                                 memory_enabled=True,
                                 agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -416,17 +419,17 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             ),
                             resources=resources,
                         )
-                        assert slots[0].seq_block_end == base_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+                        assert slots[0].seq_block_end == base_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
                         assert slots[1].initial_seq >= slots[0].seq_block_end
                         assert slots[1].seq_block_end == (
-                            slots[1].initial_seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+                            slots[1].initial_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
                         )
 
                         for slot in slots:
                             call_id = RealTestDataFactory.create_unique_id("compare-detached-child")
                             job_id = job_identity.sub_agent_async_job_id(owned_conversation.id, call_id)
                             with bind_response_root(slot.root_call_id):
-                                seq = await ConversationService.reserve_conversation_part_seq_block(
+                                seq = await conversation_part_store.reserve_conversation_part_seq_block(
                                     owned_conversation.id, block_size=2
                                 )
                                 request_part = await ExecutionService.start_execution_part(
@@ -471,7 +474,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                             old_call = RealTestDataFactory.create_unique_id("compare-old-cancelled")
                             old_job = job_identity.sub_agent_async_job_id(owned_conversation.id, old_call)
                             with bind_response_root(slots[0].root_call_id):
-                                old_seq = await ConversationService.reserve_conversation_part_seq_block(
+                                old_seq = await conversation_part_store.reserve_conversation_part_seq_block(
                                     owned_conversation.id, block_size=2
                                 )
                                 await ExecutionService.start_execution_part(

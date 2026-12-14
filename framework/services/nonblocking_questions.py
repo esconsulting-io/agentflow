@@ -21,6 +21,8 @@ from xml.sax.saxutils import escape
 
 import sqlalchemy as sa
 
+from framework import conversation_part_store
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
@@ -40,10 +42,8 @@ from framework.models.system_events import (
     build_system_event,
 )
 from framework.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
+from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.agent_chat_runtime import start_conversation_run
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.question_manager import validate_question_answers
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
@@ -217,7 +217,7 @@ async def answer_nonblocking_question(
         },
     )
     # A seq lost to a concurrent answer is a harmless gap in the conversation counter.
-    seq = await ConversationService.reserve_conversation_part_seq_block(record.conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(record.conversation_id, block_size=1)
     if principal.runtime_budget_context is None:
         raise ValueError("Question answer follow-up requires the caller's trusted budget context")
     follow_up_payload = {

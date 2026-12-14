@@ -25,16 +25,13 @@ from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.execution.request_lock import RequestLockLease
-from framework.execution.root_turn_authority import (
-    current_root_turn,
-    detached_root_turn,
-    stopped_by_claim_cancellation,
-)
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     terminal_outcome_from_metadata,
 )
+from framework.job_control.root_turn_authority import current_root_turn, stopped_by_claim_cancellation
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.events import is_nonblocking_question_content

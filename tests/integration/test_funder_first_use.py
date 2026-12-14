@@ -11,7 +11,6 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.billing import dispatch_admission
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.budget import funder_runtime
 from framework.budget.funder_authority import AuthorityUnavailable
@@ -20,6 +19,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.context.usage import LLMUsageContext
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_durable_attempt_evidence import record, scope

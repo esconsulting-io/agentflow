@@ -11,9 +11,9 @@ from framework.cancellation import owned_call_cancellation_outcome
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ForegroundContinuation
-from framework.execution.root_turn_authority import current_root_turn
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.outbox_contract import WriterIntentTarget
-from framework.services.response_write_fences import capture_current_writer_in_session
+from framework.response_write_fences import capture_current_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -12,11 +12,11 @@ from math import ceil
 import re
 from typing import Any
 
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.llm.image_generation import ImageGenerationOptions
 from framework.llm.model_registry import get_model_spec, validate_image_generation_model_id
 from framework.llm.providers.operation_bounds import operation_quantity_bound
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.utils.usd import usd_units
 
 

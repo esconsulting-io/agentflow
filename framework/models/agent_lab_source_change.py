@@ -6,8 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from framework.memory_policy import MemoryPolicy
 from framework.models.evaluation_lab import SourceChangeEvidence
-from framework.models.memory_policy import MemoryPolicy
 from framework.utils.retrieval_mode import RetrievalMode
 
 

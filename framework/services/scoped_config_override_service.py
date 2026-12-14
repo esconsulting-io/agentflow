@@ -14,10 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.database.scoped_config_lock import lock_scoped_config
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.extensions.contributions import extension_contribution_registry
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
+from framework.scoped_config_sections import scoped_config_sections
 from framework.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
@@ -79,7 +80,7 @@ class ScopedConfigOverrideService:
     def _changed_sections(old: dict[str, Any], new: dict[str, Any]) -> tuple[ScopedConfigSectionHandler, ...]:
         return tuple(
             handler
-            for section, handler in sorted(extension_contribution_registry.scoped_config_sections().items())
+            for section, handler in sorted(scoped_config_sections(contributed_resources).items())
             if old.get(section) != new.get(section)
         )
 

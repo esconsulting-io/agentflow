@@ -10,10 +10,10 @@ import uuid
 import sqlalchemy as sa
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_delivery import append_funder_outcome_in_session
 from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
 from framework.database.connection import get_current_tenant
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 AttemptPhase = Literal["pre_dispatch", "dispatchable", "unknown", "settled", "rejected"]
 _NEXT = {

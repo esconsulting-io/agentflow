@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from framework.cancellation import OperationCancelled
-from framework.execution.root_turn_authority import stopped_by_claim_cancellation
+from framework.job_control.root_turn_authority import stopped_by_claim_cancellation
 
 
 def early_exit_terminal_state(

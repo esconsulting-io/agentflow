@@ -13,8 +13,8 @@ from framework.agent_request_options import validate_exact_non_empty_string
 from framework.context.tool_context import get_is_tenant_admin, get_user_id
 from framework.database.proposed_assignments import assignment_text
 from framework.knowledge.access_policy import read_policy_sql_predicate
-from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import owner_scope_from_columns
 from framework.utils.db_session import session_scope
 
 

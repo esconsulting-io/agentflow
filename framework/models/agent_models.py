@@ -13,10 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, fiel
 
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import MAIN_AGENT_NAME, is_main_agent_name
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.llm_config import build_llm_config
+from framework.memory_policy import MemoryPolicy
 from framework.models.core_models import BaseAgentInfo
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
 from framework.personalization import (
     DEFAULT_STYLE,

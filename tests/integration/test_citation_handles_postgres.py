@@ -19,7 +19,6 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints import conversations
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.citations.assignment import assign_kb_search_citations, assign_web_search_citations
 from framework.citations.authority import admitted_citation_authority, search_source_hint
 from framework.citations.egress import (
@@ -52,6 +51,7 @@ from framework.knowledge.multi_kb_search import _format_search_results
 from framework.models.agent_models import RetrievalResult
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import standalone_conversation_writer
 from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.result_bounding import result_page, truncated_envelope
 from framework.tools.result_serialization import tool_result_to_json_string

@@ -2,7 +2,7 @@
 
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import stored_config
 
 

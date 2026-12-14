@@ -8,11 +8,11 @@ import httpx
 import pytest
 
 from framework.billing import dispatch_admission, usage_recording
+from framework.file_inputs.attachment_images import image_parts_as_references
 from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
 from framework.llm.provider_request import provider_request_snapshot
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
-from framework.vision.attachment_images import image_parts_as_references
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.fake_llm import FakeTenantLLMService
 
@@ -218,7 +218,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
 
 async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
-    from framework.execution.root_turn_authority import RootTurnAuthorityLost
+    from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 
     captured = False
 
@@ -233,7 +233,7 @@ async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
     async def must_not_send(*args, **kwargs):
         pytest.fail("The expired root must not reach the HTTP transport")
 
-    monkeypatch.setattr("framework.execution.root_turn_authority.check_current_root_turn", check)
+    monkeypatch.setattr("framework.job_control.root_turn_authority.check_current_root_turn", check)
     monkeypatch.setattr(httpx.AsyncClient, "send", must_not_send)
     with pytest.raises(RootTurnAuthorityLost, match="writer expired"):
         await exercise_native_request_provenance(

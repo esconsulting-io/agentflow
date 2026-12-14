@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.services.conversation_root_turn_service import conversation_run_store
+from framework.execution.run_writes import conversation_run_store
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 

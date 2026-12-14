@@ -34,7 +34,7 @@ from dotenv import load_dotenv
 import sqlalchemy as sa
 
 from framework.database.connection import close_database, get_database, tenant_context
-from framework.memory.maintenance_progress import (
+from framework.maintenance_progress import (
     _NO_PROGRESS_ACCOUNTING_SQL,
     OPERATIONS,
     STUCK_CLAIM_OBSERVATIONS,

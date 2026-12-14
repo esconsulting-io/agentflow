@@ -51,7 +51,6 @@ from framework.knowledge.creation_runtime import (
     submit_file_creation_job,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
-from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,
@@ -71,6 +70,7 @@ from framework.knowledge.upload_staging import (
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.resource_drafts import ResourceDraftAlreadyCreated

@@ -12,9 +12,9 @@ from framework.database.base import ApprovalArtifactPersistenceProjection, Conve
 from framework.database.connection import get_database
 from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
+from framework.execution.run_writes import conversation_run_store
 from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

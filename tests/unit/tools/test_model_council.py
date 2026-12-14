@@ -331,9 +331,9 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
 async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_switch():
     from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
     from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
     from framework.models.executable import Event, EventType
     from framework.plugins.contracts import ScopeRef
+    from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(

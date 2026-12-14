@@ -26,9 +26,10 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     SUB_AGENT_MAX_DEPTH,
 )
+from framework import response_write_fences
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import history_rebuilder, standalone_writer
+from framework.agents import history_rebuilder
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -76,8 +77,6 @@ from framework.agents.turn_steps import (
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
-from framework.batch.job_claim import current_job_claim, lock_processing_claim_in_session
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
@@ -107,13 +106,7 @@ from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState, resumed_delegation
 from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import (
-    RootTurnAuthorityLost,
-    RootTurnAuthorityUnavailable,
-    check_current_root_turn,
-    detached_root_turn,
-    recording_own_cancellation,
-)
+from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     effective_memory_policy,
@@ -128,6 +121,8 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions import contributions
+from framework.file_inputs.attachment_images import resolve_attachment_images
+from framework.file_views import append_view_images
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -146,6 +141,14 @@ from framework.guardrails.response_remediation import (
     remediate_published_response,
 )
 from framework.guardrails.review import guardrail_replacement_metadata
+from framework.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
+from framework.job_control.job_identity import sub_agent_async_job_id
+from framework.job_control.root_turn_authority import (
+    RootTurnAuthorityLost,
+    RootTurnAuthorityUnavailable,
+    check_current_root_turn,
+    recording_own_cancellation,
+)
 from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
@@ -165,17 +168,10 @@ from framework.llm.litellm_service import (
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
-from framework.llm.model_registry import (
-    normalize_supported_model_id,
-    supports_vision,
-    temperature_range_error,
-)
+from framework.llm.model_registry import normalize_supported_model_id, supports_vision, temperature_range_error
 from framework.llm.providers.errors import interactive_retryable_errors, sdk_refuses_retry
 from framework.llm.providers.reasoning import fold_thinking_delta
-from framework.llm.reasoning import (
-    ReasoningConfig,
-    agent_turn_reasoning,
-)
+from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.llm.response_formats import (
     ResponseFormat,
     ResponseFormatValidationError,
@@ -188,6 +184,7 @@ from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
+from framework.memory_policy import MEMORY_TOOL_NAMES
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER, LLMCallOverrides
 from framework.models.enums import (
@@ -210,7 +207,6 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
-from framework.models.memory_policy import MEMORY_TOOL_NAMES
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.models.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
@@ -242,6 +238,7 @@ from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.runtime_resources import composition as resource_composition
 from framework.runtime_resources.artifacts import list_runtime_artifacts
@@ -252,7 +249,7 @@ from framework.services import (
     agent_chat_runtime,
     foreground_approvals,
     foreground_continuations as continuations,
-    response_write_fences,
+    response_write_fences as standalone_writer,
 )
 from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
@@ -278,7 +275,6 @@ from framework.services.foreground_approvals import (
     resumed_foreground_turn_budget,
 )
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
-from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root
 from framework.services.system_events import persist_built_system_event
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
@@ -300,8 +296,6 @@ from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
-from framework.vision.attachment_images import resolve_attachment_images
-from framework.vision.file_views import append_view_images
 from framework.vision.image_parts import count_attachment_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,

@@ -64,7 +64,6 @@ from framework.database.conversation_pages import ConversationPage, Conversation
 from framework.database.conversation_recovery import ConversationRecoverySource
 from framework.database.conversation_timeline_store import ConversationTimelineData
 from framework.database.goal_vocabulary import GoalRunStatus
-from framework.execution import root_turn
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
@@ -75,7 +74,7 @@ from framework.goals.metadata import (
 )
 from framework.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
 from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.services import conversation_service
+from framework.services import conversation_service, root_turn
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive

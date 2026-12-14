@@ -11,18 +11,19 @@ from app.endpoints import (
     detached_stream as det_mod,
     direct_runs as direct_run_mod,
 )
+from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.context.tool_context import set_auth_principal
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.message_seq import SEQ_KEY
 from framework.memory.auto_recall import AutoRecallOutcome
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
@@ -716,7 +717,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     record_request_lock_releases(monkeypatch, _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
-        prep_mod.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
@@ -894,7 +895,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     record_request_lock_releases(monkeypatch, _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
-        prep_mod.ConversationService,
+        conversation_part_store,
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )

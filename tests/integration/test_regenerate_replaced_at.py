@@ -28,6 +28,7 @@ from app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
 )
 from app.endpoints.shared import BaseAgentRequest
+from framework import conversation_part_store
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -57,7 +58,7 @@ async def test_repeated_regeneration_reanchors_the_persisted_root_notice_without
             conversation_id=conversation.id,
             content="Answer with the selected agent",
             part_id=message_id,
-            seq=await ConversationService.reserve_conversation_part_seq_block(conversation.id),
+            seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation.id),
         )
         await write_root_agent_chat_configuration_change_event(
             conversation_id=conversation.id,
@@ -80,7 +81,7 @@ async def test_repeated_regeneration_reanchors_the_persisted_root_notice_without
                 conversation_id=conversation.id,
                 content="Answer with the selected agent",
                 part_id=new_message_id,
-                seq=await ConversationService.reserve_conversation_part_seq_block(conversation.id),
+                seq=await conversation_part_store.reserve_conversation_part_seq_block(conversation.id),
             )
             await persist_applied_chat_configuration_changes_best_effort(
                 request=BaseAgentRequest(message="Answer with the selected agent", message_id=new_message_id),
@@ -585,7 +586,7 @@ async def test_seq_reservation_monotonic_after_regenerate():
 
     try:
         # Reserve seqs 1..6 by burning the counter; persist at those seqs
-        seq_start = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=6)
+        seq_start = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=6)
         for offset, (part_id, part_type) in enumerate(
             [
                 ("p_u1", "user"),
@@ -612,7 +613,7 @@ async def test_seq_reservation_monotonic_after_regenerate():
         )
 
         # Fresh reservation must exceed every existing seq, replaced or not
-        fresh_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        fresh_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         max_existing_seq = seq_start + 5
         assert fresh_seq > max_existing_seq
     finally:

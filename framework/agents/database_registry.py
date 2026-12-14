@@ -26,10 +26,10 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from framework.catalog_exposure import exposed_tool_name_count
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.proposed_assignments import active_proposed_setup
-from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig

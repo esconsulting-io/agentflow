@@ -11,6 +11,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.connections.store import delete_stored_workspace_connection
 from framework.connections.workspace_keys import (
     CUSTOM_API_KEY_FIELD,
@@ -19,7 +20,6 @@ from framework.connections.workspace_keys import (
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import CustomApiIntegrationModel
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.custom_api_catalog import CustomApiCatalog, CustomApiIntegrationRecord
 from framework.integrations.custom_api_models import (
     CUSTOM_API_CONFIG_KEY,

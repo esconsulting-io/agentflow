@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.slack import file_ingest
 
 

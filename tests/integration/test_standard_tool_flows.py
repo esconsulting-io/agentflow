@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import (
     get_auth_principal,
@@ -29,7 +28,7 @@ from framework.services.agent_tool_assignment_service import AgentToolAuthorityE
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.discovery import import_tool_modules
 from framework.tools.tenant_registry import TenantToolState
 from tests.fixtures.agent_assignments import replace_agent_tools

@@ -15,8 +15,8 @@ from framework.database.connection import (
     tenant_session_scope,
     tenant_write_scope,
 )
+from framework.outbox_service import get_outbox_retry_policy, get_registered_handlers
 from framework.security.redaction import redact_text
-from framework.services.outbox_service import get_outbox_retry_policy, get_registered_handlers
 from framework.utils.principal_ref import PrincipalKind
 
 if TYPE_CHECKING:

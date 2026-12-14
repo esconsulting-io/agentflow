@@ -6,10 +6,11 @@ import json
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework import conversation_part_store
 from framework.agents.history_rebuilder import rebuild
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_tool_approval_policy
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -18,8 +19,7 @@ from framework.execution.runtime_context import RuntimeContext, ToolRuntimeConte
 from framework.execution_contract import (
     build_execution_part_id,
 )
-from framework.services.conversation_part_store import ConversationPartStore
-from framework.services.conversation_service import ConversationService
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 
@@ -90,11 +90,11 @@ async def continue_sub_agent(
         "user_turn_started_at": started_at.isoformat(),
     }
     seq = await ConversationPartStore(db).reserve_conversation_part_seq_block(
-        conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=session
+        conversation_id, conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE, session=session
     )
     # The request and the delegated message take the block's first two seqs; the run owns the rest.
     resumed_config["initial_seq"] = seq + 2
-    resumed_config["seq_block_end"] = seq + ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+    resumed_config["seq_block_end"] = seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
     next_input = (
         input_part.model_copy(update={"parent_call_id": call_id, "root_call_id": runtime.execution.root_call_id})
         if input_part is not None

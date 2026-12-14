@@ -32,8 +32,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.attachments import ingestion as attachment_ingestion, resolve as attachment_resolve
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import tenant_session_scope
 from framework.document_parsing.native_parser import read_native_document

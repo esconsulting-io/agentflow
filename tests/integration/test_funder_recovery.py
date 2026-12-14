@@ -609,10 +609,10 @@ async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(mo
     from tests.integration.test_durable_attempt_evidence import defer_usage_projection
 
     defer_usage_projection(monkeypatch)
-    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
     from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
     from framework.budget.funder_rebuild import RebuildPending
     from framework.budget.funder_retirement import retire_funder_generation
+    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):

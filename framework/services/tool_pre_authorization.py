@@ -23,9 +23,9 @@ from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from framework.approval_config import ApprovalConfig
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

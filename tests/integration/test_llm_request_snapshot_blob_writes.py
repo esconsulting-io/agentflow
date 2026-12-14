@@ -31,6 +31,7 @@ from sqlalchemy.util import await_only
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.nested_leases import allow_nested_lease
 from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.services import llm_request_snapshot_service as snapshot_service
 from framework.services.llm_request_snapshot_service import (
     BLOB_REAP_SLACK,
@@ -39,7 +40,6 @@ from framework.services.llm_request_snapshot_service import (
     record_llm_request_snapshot,
     upsert_request_blobs,
 )
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
 from tests.integration import test_llm_request_snapshot_storage as storage

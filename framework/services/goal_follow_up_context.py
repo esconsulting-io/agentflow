@@ -13,7 +13,7 @@ from framework.goals.knowledge_base_context import goal_knowledge_base_scope_fro
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
 from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.services.goal_service import GoalService
 
 

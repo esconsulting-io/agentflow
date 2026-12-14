@@ -6,16 +6,16 @@ import importlib
 from pathlib import Path
 import re
 
-from framework.content_sources.registry import (
-    ExtensionLoadError,
-    ExtensionLoadResult,
-    LoadedExtension,
-)
-from framework.extensions.contracts import (
+from framework.content_sources.descriptors import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
     SUPPORTED_EXTENSION_CONTENT_SUBDIRS,
     AgentFlowExtension,
+)
+from framework.content_sources.registry import (
+    ExtensionLoadError,
+    ExtensionLoadResult,
+    LoadedExtension,
 )
 from framework.security.redaction import redact_text
 

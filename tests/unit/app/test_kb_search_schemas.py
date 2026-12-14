@@ -1,7 +1,11 @@
 import pytest
 
 from app.schemas.knowledge_bases import KBSearchRequest
-from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions, resolve_agent_retrieval_options
+from framework.knowledge.kb_retrieval_options import (
+    KBRetrievalOptions,
+    RetrievalOptions,
+    resolve_agent_retrieval_options,
+)
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 

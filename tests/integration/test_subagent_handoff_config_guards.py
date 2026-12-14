@@ -39,8 +39,8 @@ from framework.database.migration_models import Agent, ArtifactModel, SkillModel
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
+from framework.memory_policy import MemoryPolicy
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.agent_assignments import update_agent_configuration
 

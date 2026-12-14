@@ -28,6 +28,7 @@ from app.endpoints.principal_guards import (
     principal_has_scope,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework import conversation_part_store
 from framework.agent_chat_error_classifier import (
     classification_from_error_info,
     enrich_error_info,
@@ -50,11 +51,7 @@ from framework.agents.agent import Agent
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
-from framework.context.resolvers.agentflow_output import (
-    ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
-    parse_agentflow_artifact_ref,
-)
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import (
@@ -70,6 +67,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.llm.model_registry import (
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
@@ -88,14 +86,16 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
+from framework.memory_policy import MemoryPolicy
+from framework.mention_resolvers.agentflow_output import (
+    ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
+    parse_agentflow_artifact_ref,
+)
 from framework.models.agent_runtime_settings import AgentRuntimeSettings
-from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.services.tool_pre_authorization import ToolPreAuthorization
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
 from framework.tools.integration_dependencies import (
@@ -1866,7 +1866,7 @@ async def _persist_error_assistant_message(
         }
     )
     try:
-        error_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        error_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=root_call_id,

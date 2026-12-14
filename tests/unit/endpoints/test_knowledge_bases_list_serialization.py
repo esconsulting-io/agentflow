@@ -4,8 +4,8 @@ from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from framework.database.base import AgentRef
 from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 NOW = datetime(2026, 7, 18, tzinfo=timezone.utc)

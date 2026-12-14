@@ -20,6 +20,7 @@ from openpyxl import load_workbook
 import pytest
 
 from framework.artifacts.attachment_formats import artifact_default_export_format
+from framework.artifacts.reader import ArtifactReader
 from framework.attachments import artifact_export, ingestion as ingestion_module
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
@@ -237,7 +238,7 @@ async def test_spreadsheet_saved_file_round_trip(
         }
     )
     artifact = _make_artifact("spreadsheet", content)
-    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
+    monkeypatch.setattr(ArtifactReader, "get_artifact", AsyncMock(return_value=artifact))
     result = await save_as_file_module.save_as_file(
         ref=artifact.id,
         format=output_format,
@@ -273,7 +274,7 @@ async def test_report_docx_round_trip(
     _patch_tool_context(monkeypatch)
     artifact = _make_artifact("report", {"title": "Quarterly Update", "content": "# Hello\n\nWorld."})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref="art_report_test",
             format="docx",
@@ -319,7 +320,7 @@ async def test_report_pdf_round_trip(
         },
     )
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref="art_report_test",
             format="pdf",
@@ -345,7 +346,7 @@ async def test_magazine_html_round_trip(
     html = "<!DOCTYPE html><html><body>Hello</body></html>"
     artifact = _make_artifact("magazine", {"html": html, "title": "Spring Magazine"})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref="art_magazine_test",
             format="html",
@@ -372,7 +373,7 @@ async def test_magazine_pdf_round_trip(
             "title": "Meeting review",
         },
     )
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(ref="art_magazine_test", format="pdf")
 
     assert result["name"] == "Meeting-review.pdf"
@@ -406,7 +407,7 @@ async def test_html_canvas_artifacts_round_trip(
     html = "<!DOCTYPE html><html><body>Canvas</body></html>"
     artifact = _make_artifact(artifact_type, {"html": html, "title": title})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref=f"art_{artifact_type}_test",
             format="html",
@@ -436,7 +437,7 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
     )
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
             artifact_export,
             "get_attachment_metadata",
@@ -482,7 +483,7 @@ async def test_podcast_episode_mp3_rejects_stale_attachment(monkeypatch: pytest.
     )
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
             artifact_export,
             "get_attachment_metadata",
@@ -510,7 +511,7 @@ async def test_podcast_episode_mp3_rejects_non_mp3_attachment(monkeypatch: pytes
     )
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
             artifact_export,
             "get_attachment_metadata",
@@ -547,7 +548,7 @@ async def test_podcast_episode_mp3_rejects_mismatched_content_type(monkeypatch: 
     )
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(
             artifact_export,
             "get_attachment_metadata",
@@ -657,7 +658,7 @@ async def test_warehouse_artifact_csv_uses_warehouse_source_tag(
         },
     )
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref="art_warehouse_query_result_test",
             format="csv",
@@ -678,7 +679,7 @@ async def test_report_html_combo_rejected(
     artifact = _make_artifact("report", {"title": "X", "content": "y"})
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Format 'html' is not valid for artifact_type 'report'"),
     ):
         await _save(
@@ -699,7 +700,7 @@ async def test_magazine_docx_combo_rejected(
     artifact = _make_artifact("magazine", {"html": "<html></html>"})
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Format 'docx' is not valid for artifact_type 'magazine'"),
     ):
         await _save(
@@ -734,7 +735,7 @@ async def test_unknown_artifact_id_raises_no_upload(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=None)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=None)),
         pytest.raises(ToolError, match="Artifact 'art_missing' not found"),
     ):
         await _save(
@@ -758,7 +759,7 @@ async def test_artifact_from_another_conversation_rejected(
     artifact = _make_artifact(kind, {"title": "Private", "content": "secret"}, conversation_id="conv-other")
 
     with (
-        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Artifact 'art_report_test' not found"),
     ):
         await _save(
@@ -893,7 +894,7 @@ async def test_explicit_tenant_flows_through_ingest_bytes(
     monkeypatch.setattr(ingestion_module, "get_s3_service", _spy_get_s3)
 
     artifact = _make_artifact("report", {"title": "T", "content": "body"})
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await _save(
             ref="art_report_test",
             format="docx",
@@ -989,7 +990,7 @@ async def test_materialize_artifact_attachment_magazine_round_trip(
     html = "<!DOCTYPE html><html><body>Auto Magazine</body></html>"
     artifact = _make_artifact("magazine", {"html": html, "title": "Auto Magazine"})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_magazine_test",
             fmt="html",
@@ -1014,7 +1015,7 @@ async def test_materialize_artifact_attachment_report_docx(
     _patch_tool_context(monkeypatch)
     artifact = _make_artifact("report", {"title": "Auto Report", "content": "# Hi"})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         result = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_report_test",
             fmt="docx",
@@ -1091,7 +1092,7 @@ async def test_materialize_artifact_attachment_is_idempotent_via_content_hash(
     _patch_tool_context(monkeypatch)
     artifact = _make_artifact("magazine", {"html": "<html><body>Same bytes</body></html>", "title": "Spring"})
 
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
+    with patch.object(ArtifactReader, "get_artifact", new=AsyncMock(return_value=artifact)):
         first = await artifact_export.materialize_artifact_attachment(
             artifact_id="art_magazine_test",
             fmt="html",

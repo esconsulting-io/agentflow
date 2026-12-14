@@ -22,6 +22,7 @@ from sqlalchemy import text
 
 from app.endpoints import questions as questions_endpoint
 from app.middleware.auth0_middleware import get_current_user
+from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.question_answer_follow_up import (
@@ -35,10 +36,10 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
+from framework.outbox_service import drain_outbox
 from framework.services import nonblocking_questions
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import ResolvedTenantModel
 from framework.services.timeline_service import TimelineBuilder
 from framework.tenant_model_policy import TenantModelPolicy
@@ -155,7 +156,7 @@ def _agent(llm: MockLLMService) -> Agent:
 
 async def _run_root_turn(question_chat: SimpleNamespace, agent: Agent, *, prompt: str) -> list[Any]:
     """Run one root turn exactly as a chat request does: persisted user part, then ``Agent.run``."""
-    seq = await ConversationService.reserve_conversation_part_seq_block(question_chat.id, block_size=2)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(question_chat.id, block_size=2)
     message_id = f"msg_{uuid4().hex[:10]}"
     root_call_id = f"agent_{uuid4().hex[:10]}"
     await ConversationService.add_user_message_part(

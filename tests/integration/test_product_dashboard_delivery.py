@@ -14,11 +14,11 @@ import pytest
 from app.endpoints import evals
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
 from framework.database.connection import get_database, set_current_tenant
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.identity.principal import DelegatedActor
+from framework.job_control.job_metadata import parse_metadata_dict
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job

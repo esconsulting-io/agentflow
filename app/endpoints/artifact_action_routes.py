@@ -16,7 +16,7 @@ from app.endpoints import (
 from app.endpoints.artifact_action_helpers import require_artifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.defaults import ArtifactBackendActionMethod
-from framework.artifacts.podcast_audio import REGENERATE_AUDIO_ROUTE
+from framework.first_party.podcast_audio import REGENERATE_AUDIO_ROUTE
 
 
 @dataclass(frozen=True, slots=True)

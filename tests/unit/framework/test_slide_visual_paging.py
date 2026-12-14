@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from reportlab.pdfgen import canvas
 
+from framework import file_views
 from framework.agents.agent import Agent
 from framework.document_parsing.slide_archive import DeckManifest, SlideDeck, SlideEvidence
 from framework.exceptions import ToolError
@@ -18,7 +19,6 @@ from framework.models.enums import INJECTED_CONTINUATION_KEY
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.vision import file_views
 from tools.attachments.view_file import view_file
 
 

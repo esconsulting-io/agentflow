@@ -14,7 +14,7 @@ from framework.budget.funder_delivery import deliver_funder_events
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.llm.providers.errors import ProviderAcceptedStreamError
-from framework.services.outbox_service import drain_outbox
+from framework.outbox_service import drain_outbox
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_provider_cost_persistence import (

@@ -108,6 +108,7 @@ from app.schemas.conversation_stream import ConversationMetadataResponse
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -125,24 +126,23 @@ from framework.database.conversation_timeline_store import ConversationTimelineS
 from framework.dataset_store import DatasetUnavailableError, resolve_dataset
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
-from framework.execution import root_turn
 from framework.execution.request_lock import (
     CONVERSATION_TURN_LOCK_MESSAGE,
     RequestLockUnavailable,
     try_acquire_request_lock,
 )
 from framework.execution.root_turn import RootTurnBusy
-from framework.execution.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
+from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
+from framework.services import root_turn
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import is_visible_feedback_assistant_part
 from framework.streaming.artifact_draft_projection import (

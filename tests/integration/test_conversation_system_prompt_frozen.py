@@ -27,6 +27,7 @@ import sqlalchemy as sa
 from app import agent_chat_execution, agent_lab_promotion
 from app.endpoints import shared as shared_endpoints
 from app.endpoints.shared import BaseAgentRequest
+from framework import conversation_part_store
 from framework.agents import shared_registry
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -210,7 +211,7 @@ class _Conversation:
             async with tenant_context(tenant):
                 agent = await AgentFactory.create_from_db(self.agent_id)
                 assert agent is not None
-                seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+                seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=2)
                 message_id = f"msg_{uuid4().hex[:10]}"
                 root_call_id = f"agent_{uuid4().hex[:10]}"
                 await ConversationService.add_user_message_part(

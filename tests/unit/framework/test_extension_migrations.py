@@ -8,13 +8,13 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from framework.database import connection as connection_module
+from framework.database.migration_plan import _build_migration_plan
 from framework.extensions import AgentFlowExtension, ExtensionMigrationSet
 from framework.extensions.migrations import (
     ExtensionMigrationError,
     MigrationPlan,
     MigrationTarget,
     PendingRevision,
-    _build_migration_plan,
     alembic_config_for_target,
     build_migration_plan,
     extension_migration_schema,

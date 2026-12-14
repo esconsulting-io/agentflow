@@ -9,10 +9,6 @@ from typing import Any
 
 from framework.billing import usage_recording
 from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError, ProviderCostReceiptMissingError
-from framework.billing.execution_charges import (
-    BillableLineItem,
-    ExecutionCharge,
-)
 from framework.billing.pricing import (
     CostBreakdown,
     get_pricing_version,
@@ -53,6 +49,10 @@ from framework.llm.usage_helpers import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
+from framework.usage_contracts.execution_charges import (
+    BillableLineItem,
+    ExecutionCharge,
+)
 from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()

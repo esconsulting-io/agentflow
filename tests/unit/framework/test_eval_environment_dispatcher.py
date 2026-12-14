@@ -6,9 +6,9 @@ import json
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.evals import dispatcher
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context

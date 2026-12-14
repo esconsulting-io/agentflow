@@ -11,12 +11,12 @@ from app.endpoints import (
     conversation_streams,
     conversation_views,
 )
+from framework.conversation_part_store import ConversationPartStore
 from framework.database import conversation_run_store
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 from tests.fixtures.principals import canonical_test_user_id

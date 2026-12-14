@@ -12,6 +12,7 @@ from app.endpoints import internal_evals
 from app.endpoints.internal_evals import validate_eval_environment_header
 from app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
 from app.endpoints.shared import BaseAgentRequest
+from framework.content_sources.discovery import discover_extensions
 from framework.content_sources.registry import ExtensionRegistry
 from framework.evals import dispatcher
 from framework.evals.context import EvalChatContext
@@ -26,7 +27,6 @@ from framework.extensions import (
     EvalEnvironmentReferenceGuidance,
     register_eval_environment,
 )
-from framework.extensions.discovery import discover_extensions
 from framework.extensions.loader import load_extensions
 from framework.extensions.migrations import build_migration_plan
 from tests.fixtures.principals import authenticated_principal_fixture

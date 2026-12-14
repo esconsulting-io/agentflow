@@ -5,8 +5,6 @@ from framework.exceptions import ToolError
 # Stored results of these tools stay evictable from history although the tools are no longer in the catalog.
 RETIRED_EVICTABLE_TOOLS = frozenset({"read_file"})
 TOOL_RETIRED_ERROR_TYPE = "TOOL_RETIRED"
-# Implementations remain callable for already-saved direct executions, not new model calls or assignments.
-REPLAY_ONLY_TOOL_NAMES = frozenset({"message_parent", "message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"})
 
 _WEATHER_RETIRED_MESSAGE = (
     "{tool_name} was retired and no weather tool replaces it. Use a web search tool if you have one; "

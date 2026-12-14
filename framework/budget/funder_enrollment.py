@@ -7,7 +7,6 @@ from typing import Any
 import sqlalchemy as sa
 
 from config.settings import settings as config
-from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_rebuild
 from framework.budget.active_policy import get_active_budget_policy_in_session
 from framework.budget.contributed_context import (
@@ -33,6 +32,7 @@ from framework.database.scoped_config_lock import lock_scoped_config
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
+from framework.usage_contracts.canonical_json import canonical_json_digest
 
 
 async def enroll_funder(

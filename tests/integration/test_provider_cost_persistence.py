@@ -20,7 +20,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.billing import dispatch_admission, usage_recording
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.pricing import apply_provider_reported_total_cost
 from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import (
@@ -39,7 +38,7 @@ from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.xai_tts_service import (
     XAI_TTS_METER,
@@ -49,6 +48,7 @@ from framework.services.xai_tts_service import (
     XAITTSExecutionPlan,
     synthesize_xai_tts_segment,
 )
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

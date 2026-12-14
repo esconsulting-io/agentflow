@@ -18,9 +18,10 @@ from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.background_turn_priority import background_turn_priority
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
+from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.job_control.root_turn_authority import RootTurnLease, check_current_root_turn
 from framework.llm.message_seq import without_input_seq
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block

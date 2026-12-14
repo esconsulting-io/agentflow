@@ -24,9 +24,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings
+from framework import conversation_part_store
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import goal_continuation_runner, goal_start_follow_up, shared_registry
+from framework.agents import artifact_follow_up, goal_continuation_runner, goal_start_follow_up, shared_registry
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
@@ -35,12 +36,11 @@ from framework.agents.question_answer_follow_up import (
     QUESTION_ANSWER_FOLLOW_UP_OPERATION,
     trigger_question_answer_follow_up,
 )
-from framework.artifacts import follow_up
+from framework.approval_config import ApprovalConfig
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
-    KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
 )
 from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import async_job_payloads, internal_wake_jobs, webhooks
@@ -66,17 +66,9 @@ from framework.batch.background_job_steps import (
     _enqueue_unfinished_manager_subtree_stop,
     _log_background_finalize_failure,
 )
-from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
 from framework.batch.checkpoint_results import _format_checkpoint_results
 from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_claim import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    job_claim_scope,
-    lock_processing_claim_in_session,
-)
-from framework.batch.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
 from framework.batch.job_store import (
     PendingJobItem,
     ProviderPollOwnership,
@@ -153,6 +145,7 @@ from framework.context.tool_context import (
     set_tenant_context,
 )
 from framework.conversation_access import verify_conversation_access
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationData
 from framework.database.connection import (
     get_current_tenant,
@@ -196,17 +189,20 @@ from framework.execution_contract import (
 from framework.goals.wake_types import WakeReason
 from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
+from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
+from framework.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
+from framework.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
 from framework.knowledge import refresh
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-from framework.knowledge.source_files import (
-    SourceProcessingFailure,
-    fail_source_processing,
-)
+from framework.knowledge.source_files import SourceProcessingFailure, fail_source_processing
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig
 from framework.models.call_overrides import resolve_sub_agent_tool_overrides
 from framework.models.events import USER_INTERACTION_WAIT_START_EVENTS, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
@@ -220,7 +216,9 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
+from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
 from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
@@ -230,7 +228,6 @@ from framework.services.background_follow_up_jobs import (
     persist_background_completion_receipt_in_session,
     process_background_follow_up_job,
 )
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.services.executable_approval import (
@@ -242,7 +239,6 @@ from framework.services.goal_background_run_guard import GoalBackgroundRunInFlig
 from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_service import GoalService
-from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
@@ -2282,7 +2278,7 @@ async def process_artifact_goal_follow_up_job(
                     else None
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
-                    await follow_up.trigger_artifact_action_follow_up(
+                    await artifact_follow_up.trigger_artifact_action_follow_up(
                         conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
                         artifact_id=require_trimmed_str(request_payload.get("artifact_id"), "artifact_id"),
                         artifact_type=require_trimmed_str(request_payload.get("artifact_type"), "artifact_type"),
@@ -2305,7 +2301,7 @@ async def process_artifact_goal_follow_up_job(
                     else None
                 )
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
-                    await follow_up.trigger_goal_progress_after_artifact_action(
+                    await artifact_follow_up.trigger_goal_progress_after_artifact_action(
                         conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
                         artifact_action_part_id=require_trimmed_str(
                             request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
@@ -2366,7 +2362,7 @@ async def _persist_background_interaction_event(
 ) -> None:
     if event.type not in USER_INTERACTION_EVENT_TYPES or event.type == EventType.APPROVAL_PENDING:
         return
-    interaction_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    interaction_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     await ExecutionService.record_interaction_event(
         conversation_id=conversation_id,
         call_id=event.call_id,

@@ -7,9 +7,9 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.approval_config import validate_approval_timeout_seconds
 from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.tool_data import ToolData
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (

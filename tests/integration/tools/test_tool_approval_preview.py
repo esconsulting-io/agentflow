@@ -18,13 +18,13 @@ import uuid
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import ArtifactInstance
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
-    ApprovalConfig,
     ApprovalStatus,
     RequiredApproval,
     ToolApprovalEvidence,

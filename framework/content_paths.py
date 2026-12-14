@@ -41,8 +41,14 @@ from config.settings import (
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
     AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
-from framework import first_party
-from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS, ContentKind, ContentLayer, ContentSource, registry
+from framework.content_sources import (
+    SUPPORTED_CONTENT_SUBDIRS,
+    ContentKind,
+    ContentLayer,
+    ContentSource,
+    first_party,
+    registry,
+)
 
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 

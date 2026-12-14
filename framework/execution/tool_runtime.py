@@ -27,7 +27,7 @@ from framework.execution.runtime_context import (
     ToolResourceScopes,
     ToolRuntimeContext,
 )
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.observability.usage_context import get_agent_id
 from framework.utils.validation import is_exact_str
 

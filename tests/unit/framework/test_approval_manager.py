@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.approvals import approval_redis_coordination as approval_redis_module
 from framework.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
 from framework.models.approval_models import (
-    ApprovalConfig,
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
     ApprovalNotFoundError,

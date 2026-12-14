@@ -17,8 +17,8 @@ from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 from framework.catalog import agent_catalog_service
-from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
+from framework.plugins.contributed_resources import contributed_resources
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
@@ -131,9 +131,7 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
         tool_fingerprints=(("visible_tool", "visible"), ("hidden_tool", "hidden")),
     )
 
-    monkeypatch.setattr(
-        extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"})
-    )
+    monkeypatch.setattr(contributed_resources, "hidden_catalog_tool_names", lambda: frozenset({"hidden_tool"}))
 
     listed = await catalog.list_agent_catalog(DatabaseBackedRegistry())
 

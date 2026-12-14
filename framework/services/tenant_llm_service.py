@@ -80,7 +80,6 @@ from framework.llm.model_registry import (
     validate_image_generation_model_id,
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_model_access import (
     ProviderCredentialMode,
     ProviderModelAccess,
@@ -128,6 +127,7 @@ from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
 from framework.observability.metrics import safe_increment
+from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.secrets_manager import (
     SecretsManagerService,

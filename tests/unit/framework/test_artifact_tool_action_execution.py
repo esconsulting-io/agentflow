@@ -11,9 +11,9 @@ from framework.artifacts import tool_action_execution as action_execution
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.tool_data import ToolData
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def _artifact(*, content: dict | None = None, state: dict | None = None) -> ArtifactData:

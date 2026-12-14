@@ -7,12 +7,12 @@ import pytest
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def test_agent_config_owns_generation_and_memory_defaults() -> None:
@@ -146,7 +146,7 @@ async def test_delegated_agent_without_a_user_recalls_nothing(monkeypatch: pytes
         return _RecordingStore()
 
     monkeypatch.setattr("framework.memory.prompt_memory.get_memory_store", _database)
-    monkeypatch.setattr("framework.services.conversation_service.get_database", _database)
+    monkeypatch.setattr("framework.conversations.recall.get_database", _database)
     child_context = RuntimeContext(
         memory_enabled=True,
         chat_search_enabled=True,

@@ -15,9 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from config.settings import settings as config_settings
+from framework.batch._delegation_event_access import (
+    _authorized_target_scope,
+    _DelegationTargetAccess,
+    _lock_owned_target,
+    _locked_current_delegation,
+)
 from framework.batch.job_cancellation import _mark_cancelled_with_cascade_in_session
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, current_job_claim
-from framework.batch.job_identity import SUBTREE_CANCELLATION_OPERATION
 from framework.batch.subtree_cancellation import (
     BackgroundCancellationSource,
     enqueue_subtree_cancellation_job_in_session,
@@ -28,12 +32,6 @@ from framework.cancellation import OperationCancelled, deliver_call_cancellation
 from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import BatchJob, ConversationPart
-from framework.execution._delegation_event_access import (
-    _authorized_target_scope,
-    _DelegationTargetAccess,
-    _lock_owned_target,
-    _locked_current_delegation,
-)
 from framework.execution.delegation_event_contract import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
@@ -46,10 +44,12 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, current_job_claim
+from framework.job_control.job_identity import SUBTREE_CANCELLATION_OPERATION
 from framework.logging.enhanced_logger import get_logger
 from framework.models.turn_budget import parse_turn_budget_checkpoint
 from framework.observability.usage_context import get_agent_id
-from framework.services.response_write_fences import seal_job_writer_in_session
+from framework.response_write_fences import seal_job_writer_in_session
 from framework.utils.json_types import JsonObject
 from framework.utils.principal_ref import parse_canonical_principal_id
 

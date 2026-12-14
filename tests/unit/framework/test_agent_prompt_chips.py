@@ -7,8 +7,8 @@ import pytest
 
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.migration_models import Agent
+from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
     PROMPT_CHIP_LABEL_MAX_LENGTH,

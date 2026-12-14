@@ -32,10 +32,10 @@ from framework.llm.litellm_service import StreamIdleTimeout
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.providers.errors import ProviderRateLimitError
 from framework.llm.response_formats import strict_json_schema
+from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.trace_phases import TracePhase, is_trace_phase_event
 from framework.models.turn_budget import TurnBudget
 from framework.services.llm_request_snapshot_service import _sends_a_window_no_root_rebuild_reproduces
@@ -1839,8 +1839,8 @@ async def test_forced_final_steering_text_matches_invocation_mode(
 @pytest.mark.parametrize("answer", ["Reached 5 of 6; one round remains.", ""])
 async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, turn_steps, answer):
     """The relay's partial forced answer must never become a successful background result."""
-    from framework.batch.background_result import background_result_extra_metadata
     from framework.batch.processor import _consume_background_runner_events
+    from framework.job_control.background_result import background_result_extra_metadata
 
     child = SubAgent(
         name="RelayChild",

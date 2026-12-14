@@ -21,7 +21,7 @@ from agents.main_agent import MainAgent
 from agents.research_agent import ResearchAgent
 from framework.context.tool_context import clear_context, set_memory_policy, set_tools
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import prompt_block_registry
 from framework.utils.wiki_paths import validate_wiki_page_path
 from framework.wiki.wiki_service import validate_wiki_directory

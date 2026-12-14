@@ -30,6 +30,11 @@ from framework.database.migration_models import Agent
 from framework.exceptions import ToolError, ToolValidationError
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure, resolve_knowledge_base_records
+from framework.knowledge.kb_retrieval_options import (
+    KB_RETRIEVAL_LIMIT_MAX,
+    KBRetrievalOptions,
+    query_processing_values,
+)
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
 from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
@@ -38,11 +43,6 @@ from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
-from framework.models.kb_retrieval_options import (
-    KB_RETRIEVAL_LIMIT_MAX,
-    KBRetrievalOptions,
-    query_processing_values,
-)
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope

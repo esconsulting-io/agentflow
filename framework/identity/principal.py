@@ -165,6 +165,7 @@ class AuthenticatedPrincipal(BaseModel):
 
 
 current_auth_principal: ContextVar[AuthenticatedPrincipal | None] = ContextVar("current_auth_principal", default=None)
+current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 
 
 # Owns every evaluation candidate and judge conversation. It never executes or funds a turn: the run owner still

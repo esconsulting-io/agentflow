@@ -44,7 +44,7 @@ class ProviderImageBudget(NamedTuple):
 
 
 # The one table of provider image limits. Each budget leaves room inside the provider's request limits for
-# view_file's per-step images (``framework.vision.file_views.MAX_TURN_IMAGES``) and the rest of the request.
+# view_file's per-step images (``framework.file_views.MAX_TURN_IMAGES``) and the rest of the request.
 PROVIDER_IMAGE_BUDGETS: dict[str, ProviderImageBudget] = {
     "anthropic": ProviderImageBudget(60, 20_000_000),  # 100 images, 32 MB per request
     "bedrock": ProviderImageBudget(4, 10_000_000),  # 20 images per request

@@ -8,7 +8,7 @@ import pytest
 
 from app.endpoints import conversation_read_scope as reads, scope_selection
 from framework.database.connection import set_current_tenant
-from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeDirectoryError, ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 

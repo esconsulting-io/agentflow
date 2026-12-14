@@ -369,7 +369,7 @@ async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monke
 
 
 async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_changes(processing_tenant, monkeypatch):
-    from framework.extensions.contributions import extension_contribution_registry
+    from framework.plugins.contributed_resources import contributed_resources
 
     db = await get_database()
     main_id = str(uuid4())
@@ -408,9 +408,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
         await session.flush()
         session.add_all([AgentTools(agent_id=main_id, tool_id=ident) for ident in tool_ids])
         await session.commit()
-    monkeypatch.setattr(
-        extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"catalog_hidden_read"})
-    )
+    monkeypatch.setattr(contributed_resources, "hidden_catalog_tool_names", lambda: frozenset({"catalog_hidden_read"}))
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     registry = DatabaseBackedRegistry()
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)

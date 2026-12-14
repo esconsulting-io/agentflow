@@ -20,8 +20,8 @@ from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.conversation_store import ConversationStore
-from framework.services import tool_draft_preview_service as service
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
+from framework.tools import tool_draft_preview_service as service
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture

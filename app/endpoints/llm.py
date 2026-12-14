@@ -109,7 +109,6 @@ from framework.llm.model_registry import (
     supports_vision,
 )
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
@@ -143,6 +142,7 @@ from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.provider_catalog.integrations import is_external_api_key_provider
+from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.services import tenant_llm_service
 from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.image_generation_service import (

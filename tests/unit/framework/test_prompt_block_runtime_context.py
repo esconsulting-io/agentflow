@@ -5,7 +5,7 @@ import pytest
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

@@ -11,7 +11,6 @@ import uuid
 
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.pricing import CostBreakdown
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
@@ -41,6 +40,7 @@ from framework.llm.providers.litellm_transport import send_rerank
 from framework.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()

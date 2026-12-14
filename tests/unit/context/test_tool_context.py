@@ -41,7 +41,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.plugins.budget_context import BudgetSubject
 from framework.utils.principal_ref import PrincipalRef

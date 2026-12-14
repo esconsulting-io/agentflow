@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from framework.services.conversation_service import ConversationService
+from framework import conversation_part_store
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -197,7 +197,7 @@ async def test_progress_is_scoped_bounded_and_fails_closed(children) -> None:
     child_call_id = await harness.call_id_of(task_id)
     await harness.wait_for_status(task_id, {"processing"})
 
-    base = await ConversationService.reserve_conversation_part_seq_block(harness.conversation_id, block_size=2000)
+    base = await conversation_part_store.reserve_conversation_part_seq_block(harness.conversation_id, block_size=2000)
     await harness.execute(
         """
         INSERT INTO conversation_parts

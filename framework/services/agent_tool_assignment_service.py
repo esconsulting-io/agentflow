@@ -7,8 +7,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
-from framework.mcp.runtime_cache import mcp_runtime_cache_key
-from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import ToolRuntimeContext
@@ -99,7 +98,7 @@ async def get_active_agent_tool_assignments(
     rows = await _load_active_agent_tool_rows(db, agent_ids, session=session, mcp_runtime=mcp_runtime)
     if mcp_runtime is not None and rows:
         mcp_runtime.mcp_runtime_cache.observe_authorization(
-            mcp_runtime_cache_key(mcp_runtime, "")[:4],
+            mcp_runtime.mcp_cache_key("")[:4],
             rows[0].mcp_authorization_generation,
             authority_agent_id=rows[0].agent_id,
         )

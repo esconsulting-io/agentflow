@@ -9,7 +9,6 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 
-from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     JobMetadata,
@@ -24,6 +23,7 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.knowledge.system_kbs import SystemKBCatalogBusy, load_tenant_system_kb_specs, reindex_system_kb_sources
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text

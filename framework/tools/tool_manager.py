@@ -9,15 +9,15 @@ from typing import TYPE_CHECKING, Any
 
 from typing_extensions import TypeIs
 
+from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import Executable
 from framework.security.redaction import exception_log_data
 from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments
 
 if TYPE_CHECKING:
-    from framework.models.approval_models import ApprovalConfig
+    from framework.approval_config import ApprovalConfig
 
 logger = get_logger()
 

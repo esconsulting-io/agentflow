@@ -5,11 +5,12 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 from app.endpoints import shared
+from framework import conversation_part_store
 
 
 async def test_persist_error_assistant_message_emits_each_diagnostic_once(monkeypatch):
     record_segment = AsyncMock(return_value=None)
-    monkeypatch.setattr(shared.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=42))
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=42))
     monkeypatch.setattr(shared.ExecutionService, "record_agent_text_segment", record_segment)
 
     await shared._persist_error_assistant_message(
@@ -47,7 +48,7 @@ async def test_persist_error_assistant_message_emits_each_diagnostic_once(monkey
 
 async def test_persist_error_assistant_message_classifies_when_no_error_info_given(monkeypatch):
     record_segment = AsyncMock(return_value=None)
-    monkeypatch.setattr(shared.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=7))
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", AsyncMock(return_value=7))
     monkeypatch.setattr(shared.ExecutionService, "record_agent_text_segment", record_segment)
 
     await shared._persist_error_assistant_message(

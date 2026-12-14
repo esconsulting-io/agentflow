@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution
+from framework import conversation_part_store
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.database.connection import get_async_session, get_database
@@ -63,7 +64,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
         reads.append((file_id, tenant))
         return {"metadata": metadata, "content": {"text": "teal otter", "summary": "Evidence"}}
 
-    monkeypatch.setattr("framework.vision.user_content.get_attachment_content", content)
+    monkeypatch.setattr("framework.file_inputs.user_content.get_attachment_content", content)
     captured = []
     start = agent_chat_execution.start_agent_chat
 
@@ -243,7 +244,7 @@ async def test_regeneration_cannot_inherit_original_actor_authority_or_replace_u
     assert refused.status_code == 403, refused.text
     assert refused.json()["details"]["reason"] == "not_callers_turn"
     assert len(await ConversationService.list_runs(conversation)) == 1
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation)
     async with get_async_session() as session, session.begin():
         session.add(
             ConversationPart(

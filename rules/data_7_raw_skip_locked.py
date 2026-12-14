@@ -62,7 +62,7 @@ RULE = Rule(
         "Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a "
         "SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py."
     ),
-    example="framework/services/outbox_service.py",
+    example="framework/outbox_service.py",
     rationale=(
         "A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog "
         "in one transaction, and one over a join without OF locks rows it does not own (CQ-033)."

@@ -33,6 +33,7 @@ from framework.bootstrap import tenant_bootstrap
 from framework.database import connection
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.migration_plan import build_migration_plan
 from framework.database.schema_readiness import current_lineages
 from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
 from framework.database.tenant_provisioning_jobs import operation
@@ -45,7 +46,6 @@ from framework.database.tenant_provisioning_state import (
 )
 from framework.database_endpoint import DatabaseEndpoint
 from framework.extensions.loader import load_configured_extensions
-from framework.extensions.migrations import build_migration_plan
 from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text

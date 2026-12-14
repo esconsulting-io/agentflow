@@ -10,9 +10,9 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData

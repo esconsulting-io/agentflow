@@ -20,8 +20,8 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.context.tool_context import get_user_id
+from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
@@ -31,11 +31,10 @@ from framework.execution_contract import build_execution_part_id, build_executio
 from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
 from framework.observability.usage_context import get_agent_id
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+from framework.outbox_service import enqueue_outbox_and_apply
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import enqueue_outbox_and_apply
-from framework.services.response_write_fences import bind_response_root
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.outbox_handlers import register_default_outbox_handlers
 from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids

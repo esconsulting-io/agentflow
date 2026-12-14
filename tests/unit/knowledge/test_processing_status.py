@@ -6,7 +6,7 @@ import pytest
 from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.processing_status import get_processing_status
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

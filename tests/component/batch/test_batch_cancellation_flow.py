@@ -9,8 +9,6 @@ import pytest
 
 from framework.batch import processor
 from framework.batch.background_follow_up import is_cancelled_background_result
-from framework.batch.background_result import background_result_extra_metadata
-from framework.batch.job_recovery import _recovered_background_result
 from framework.batch.processor import (
     _consume_background_runner_events,
     _execute_background_job,
@@ -18,6 +16,8 @@ from framework.batch.processor import (
     process_tool_job,
 )
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.job_control.background_result import background_result_extra_metadata
+from framework.job_control.job_recovery import _recovered_background_result
 from framework.models.executable import Event, EventMetadata
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.batch_jobs import make_batch_job_ownership

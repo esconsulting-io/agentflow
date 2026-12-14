@@ -9,10 +9,11 @@ from uuid import uuid4
 import pytest
 
 from framework.agents.agent import Agent
+from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.tenant_llm_service import ResolvedTenantModel

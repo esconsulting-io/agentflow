@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 
 def _usage_event(charge_digest: str) -> LlmUsageOutboxPayload:

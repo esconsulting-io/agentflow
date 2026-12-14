@@ -58,8 +58,10 @@ from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agents.access import visible_agent_associations
+from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef
@@ -68,7 +70,6 @@ from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.icons.contracts import IconSelection
 from framework.identity.authorization import (
     principal_can_administer_agent_resources,
@@ -86,11 +87,7 @@ from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
-from framework.models.approval_models import (
-    ApprovalStats,
-    ApprovalTimeoutSeconds,
-    validate_approval_timeout_seconds,
-)
+from framework.models.approval_models import ApprovalStats
 from framework.models.tool_data import ToolData
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text

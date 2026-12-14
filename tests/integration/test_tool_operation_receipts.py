@@ -10,6 +10,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
 from framework.execution.recording import ExecutionService
@@ -56,7 +57,7 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
     )
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=parent.id) as lease:
         with bind_root_turn(lease):
-            seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=1)
+            seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id, block_size=1)
             await ExecutionService.start_execution_part(
                 call_id=call_id,
                 conversation_id=conversation.id,

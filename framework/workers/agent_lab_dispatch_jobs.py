@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch import job_store
-from framework.batch.job_claim import BatchJobOwnership
 from framework.batch.job_store import JobMetadata, claim_job_in_session, create_job_in_session, parse_job_metadata
 from framework.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
 from framework.database.base import ConversationData, ConversationGrantData
@@ -20,6 +19,7 @@ from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.job_control.job_claim import BatchJobOwnership
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

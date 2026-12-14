@@ -14,11 +14,11 @@ from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.wiki_summaries import list_wiki_directory_summaries, list_wiki_page_summaries
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.security.redaction import redact_text
+from framework.wiki_summaries import list_wiki_directory_summaries, list_wiki_page_summaries
 
 MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1

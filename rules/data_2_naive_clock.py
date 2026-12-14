@@ -38,7 +38,7 @@ RULE = Rule(
         "`as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still "
         "listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another."
     ),
-    example="framework/workers/outbox_handlers.py:215",
+    example="framework/workers/outbox_handlers.py:214",
     rationale=(
         "Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to "
         "timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host."

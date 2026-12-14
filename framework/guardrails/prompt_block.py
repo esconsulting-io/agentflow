@@ -25,6 +25,7 @@ from framework.execution.scoped_runtime import (
     apply_runtime_model_policy_overlay,
 )
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from framework.guardrails import evaluation_store
 from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GuardrailEvaluationStatus,
@@ -54,7 +55,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
@@ -483,7 +483,7 @@ async def _replace_or_insert_blocked_assistant_part(
         # The applied status commits with the replacement, and only while this
         # worker still holds its claim: stale recovery may have settled it.
         if job.run_id is not None:
-            applied = await ConversationService.update_guardrail_evaluation_if_status(
+            applied = await evaluation_store.update_guardrail_evaluation_if_status(
                 job.run_id,
                 evaluation_key=PROMPT_BACKGROUND_EVALUATION_KEY,
                 expected_status=GuardrailEvaluationStatus.BLOCK_APPLYING,

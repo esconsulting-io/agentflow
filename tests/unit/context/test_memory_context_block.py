@@ -10,7 +10,7 @@ from framework.context.tool_context import (
     set_memory_policy,
 )
 from framework.database.base import MemoryData
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - trigger content discovery
 from framework.prompts.block_registry import prompt_block_registry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

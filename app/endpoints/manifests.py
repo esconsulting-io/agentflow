@@ -33,14 +33,14 @@ from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import get_agent_by_id
 from framework.agents.agent import Agent
+from framework.approval_config import ApprovalConfig
 from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
+from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
-from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.models.approval_models import ApprovalConfig
 from framework.prompts.block_registry import Category, prompt_block_registry
 from framework.services.tool_pre_authorization import approval_contract
 from framework.skills import list_skills

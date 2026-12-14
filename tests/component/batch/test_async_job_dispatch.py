@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents import shared_registry
 from framework.agents.shared_registry import set_agent_registry
+from framework.approval_config import ApprovalConfig
 import framework.batch.processor as processor_module
 from framework.batch.processor import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -24,7 +25,6 @@ from framework.context.tool_context import clear_context as clear_tool_context, 
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import ExecutionType
-from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_name
 from framework.tools.runtime_context import ToolRuntimeSnapshot
@@ -234,7 +234,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
             "framework.batch.internal_wake_jobs.mark_completed", new=AsyncMock(return_value=True)
         ) as mark_completed_mock,
         patch("framework.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
-        patch("framework.artifacts.follow_up.trigger_artifact_action_follow_up", new=AsyncMock()) as trigger_mock,
+        patch("framework.agents.artifact_follow_up.trigger_artifact_action_follow_up", new=AsyncMock()) as trigger_mock,
     ):
         await process_artifact_goal_follow_up_job(
             job_id="artifact_goal_job_123",
@@ -274,7 +274,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
         ) as mark_completed_mock,
         patch("framework.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch(
-            "framework.artifacts.follow_up.trigger_goal_progress_after_artifact_action",
+            "framework.agents.artifact_follow_up.trigger_goal_progress_after_artifact_action",
             new=AsyncMock(),
         ) as trigger_mock,
     ):
@@ -891,9 +891,7 @@ async def test_process_async_job_rejects_tool_auth_drift_or_unlinked_workspace_a
 async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(role, should_persist, monkeypatch):
     reserve_seq = AsyncMock(return_value=17)
     record_interaction = AsyncMock()
-    monkeypatch.setattr(
-        "framework.batch.processor.ConversationService.reserve_conversation_part_seq_block", reserve_seq
-    )
+    monkeypatch.setattr("framework.conversation_part_store.reserve_conversation_part_seq_block", reserve_seq)
     monkeypatch.setattr("framework.batch.processor.ExecutionService.record_interaction_event", record_interaction)
 
     interaction = Event(
@@ -1400,7 +1398,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         current_runtime_creation_scope,
         current_runtime_scope_partition,
     )
-    from framework.execution.runtime_scope_keys import canonical_scope_partition
+    from framework.identity.scope_partition import canonical_scope_partition
 
     scope = ConversationCreationScope(
         path=[
@@ -1483,7 +1481,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
 @pytest.mark.parametrize("shape", ["object", "text", "array"])
 async def test_background_completion_retains_full_client_bounded_result(shape):
     from framework.artifacts.result_preview import bounded_tool_result_to_jsonable
-    from framework.batch.background_result import background_result_output_data
+    from framework.job_control.background_result import background_result_output_data
 
     document = "x" * 600_000 + "END_OF_DOCUMENT"
     if shape == "object":

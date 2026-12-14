@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.conversation_part_store import ConversationPartStore
 from framework.database import _conversation_parts_mixin as conversation_parts_mixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, TRACE_PHASE_REQUEST_PART_TYPE, ConversationPartData
@@ -19,7 +20,6 @@ from framework.observability.trace_payloads import (
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
-from framework.services.conversation_part_store import ConversationPartStore
 
 
 class _FakeMappings:

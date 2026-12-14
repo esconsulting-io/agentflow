@@ -15,6 +15,7 @@ from jsonschema import ValidationError
 from mcp.shared.dispatcher import ProgressFnT
 from referencing.exceptions import Unresolvable
 
+from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.integrations.directory import directory_entry_id_for_server
@@ -25,7 +26,6 @@ from framework.mcp.credentials import (
     McpCredentialRecord,
     headers_for_credential,
 )
-from framework.mcp.runtime_cache import mcp_runtime_cache_key
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope
 from framework.mcp.token_refresh import (
@@ -42,7 +42,6 @@ from framework.mcp_contract import (
     mcp_schema_validator,
     parse_mcp_tool_configuration,
 )
-from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tool_arguments import compact_tool_schema
@@ -200,7 +199,7 @@ def mcp_request_tool_error(
 async def mark_mcp_request_success(*, server: McpServerRecord, runtime: ToolRuntimeContext) -> None:
     """Clear old transport failures once per successful server/turn, after semantic validation."""
 
-    key = mcp_runtime_cache_key(runtime, server.id)
+    key = runtime.mcp_cache_key(server.id)
     cache = runtime.mcp_runtime_cache
     async with cache.locks.setdefault(key, asyncio.Lock()):
         if key not in cache.healthy:
@@ -247,7 +246,7 @@ async def resolve_mcp_server_credentials(
         raise McpCredentialError("User-scoped MCP credentials require a runtime user_id")
 
     cache = runtime.mcp_runtime_cache
-    key = mcp_runtime_cache_key(runtime, server.id)
+    key = runtime.mcp_cache_key(server.id)
     credential = await cache.resolve(
         cache.credentials,
         key,
@@ -413,9 +412,9 @@ async def request_mcp_server(
             try:
                 return await request(client, server, resolved.headers)
             except McpClientError as exc:
-                runtime.mcp_runtime_cache.healthy.discard(mcp_runtime_cache_key(runtime, server.id))
+                runtime.mcp_runtime_cache.healthy.discard(runtime.mcp_cache_key(server.id))
                 if exc.status_code in {401, 403}:
-                    runtime.mcp_runtime_cache.invalidate_credentials(mcp_runtime_cache_key(runtime, server.id))
+                    runtime.mcp_runtime_cache.invalidate_credentials(runtime.mcp_cache_key(server.id))
                 credential = resolved.credential
                 if exc.status_code != 401 or credential is None or not credential.refreshable:
                     await _handle_mcp_call_error(exc, server=server, resolved=resolved)
@@ -423,7 +422,7 @@ async def request_mcp_server(
                 # HTTP 401 rejects authorization before tool execution; replay
                 # exactly once after refreshing, including for write tools.
                 refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="runtime_401")
-                runtime.mcp_runtime_cache.credentials[mcp_runtime_cache_key(runtime, server.id)] = refreshed
+                runtime.mcp_runtime_cache.credentials[runtime.mcp_cache_key(server.id)] = refreshed
                 resolved = _ResolvedCredentialContext(
                     credential=refreshed,
                     credential_scope=resolved.credential_scope,
@@ -605,7 +604,7 @@ class McpTool(Tool):
                 raise McpCredentialError(f"MCP server '{self.mcp_config.server_id}' was not found")
             return server
 
-        server = await cache.resolve(cache.servers, mcp_runtime_cache_key(runtime, self.mcp_config.server_id), load)
+        server = await cache.resolve(cache.servers, runtime.mcp_cache_key(self.mcp_config.server_id), load)
         if not server.available:
             raise McpServerRequestError(
                 server=server, error=McpCredentialError(f"MCP server '{server.name}' is not available")

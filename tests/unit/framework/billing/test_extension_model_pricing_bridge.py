@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.billing import provider_usage_pricing
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import ModelPricingMissingError
 from framework.billing.provider_charge_plan import capture_provider_charge_plan
@@ -17,6 +16,7 @@ from framework.extensions import ExtensionModelPricingSource, register_platform_
 from framework.extensions.contributions import extension_contribution_registry
 from framework.llm.model_registry import ModelSpec, get_model_spec
 from framework.llm.providers import litellm_transport
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 
 _MODEL = "bedrock/us.anthropic.claude-sonnet-4-6"
 

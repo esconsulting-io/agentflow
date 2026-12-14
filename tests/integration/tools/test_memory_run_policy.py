@@ -30,7 +30,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
+from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.settings_patch import SettingsPatch
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory

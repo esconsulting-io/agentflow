@@ -14,6 +14,7 @@ from PIL import Image
 import pytest
 from reportlab.pdfgen import canvas
 
+from framework import file_views
 from framework.agents.agent import Agent
 from framework.attachments import slide_deck_queue
 from framework.context.tool_context import clear_context
@@ -24,7 +25,6 @@ from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
-from framework.vision import file_views
 from framework.vision.slide_context import AutomaticSlideContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.attachments.view_file import view_file as _view_file

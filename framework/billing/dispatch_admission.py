@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot, snapshot_provider_rate_card
+from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
 from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
 from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.provider_charge_plan import ProviderChargePlan
@@ -49,6 +49,7 @@ from framework.llm.provider_request import provider_request_digest
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, get_current_budget_context
+from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.utils.decimal_format import canonical_decimal
 
 logger = get_logger()

@@ -60,7 +60,7 @@ def _install_session(monkeypatch: pytest.MonkeyPatch, fake_session: _FakeSession
 async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
     """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
     from config import settings
-    from framework.memory import maintenance_progress
+    from framework import maintenance_progress
 
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
@@ -79,7 +79,8 @@ async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_ma
 @pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
 async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason):
     from config import settings
-    from framework.memory import maintenance_progress, sleep_time
+    from framework import maintenance_progress
+    from framework.memory import sleep_time
 
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")

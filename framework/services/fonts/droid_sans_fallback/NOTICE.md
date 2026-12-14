@@ -1,6 +1,6 @@
 # Droid Sans Fallback
 
-CJK fallback font that `framework/services/pdf_export.py` embeds (subset by ReportLab) for Chinese, Japanese,
+CJK fallback font that `framework/attachments/pdf_export.py` embeds (subset by ReportLab) for Chinese, Japanese,
 and Korean runs in exported report PDFs.
 
 - Font: Droid Sans Fallback Regular, Copyright (C) 2008 The Android Open Source Project

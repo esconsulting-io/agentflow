@@ -11,19 +11,17 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch import subtree_cancellation
+from framework import response_write_fences
 from framework.database._conversation_parts_mixin import _fence_root_turn
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
-    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     AttachmentLinkingError,
     ConversationPartData,
     ConversationTruncationBlocked,
-    compare_variant_group,
     is_user_visible_part,
 )
-from framework.database.connection import resolved_tenant_name
+from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
@@ -32,26 +30,36 @@ from framework.database.migration_models import (
     Attachment,
     ConversationPart,
 )
-from framework.execution.root_turn_authority import current_root_turn, fence_root_turn_transaction
-from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import (
     is_execution_request_part_type,
     is_terminal_status,
 )
+from framework.job_control.root_turn_authority import current_root_turn, fence_root_turn_transaction
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
 )
-from framework.services import response_write_fences
-from framework.services.access_control_service import require_conversation_access
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
-    from framework.services.response_write_fences import SelectedResponseWriter
 
 logger = get_logger()
+
+DEFAULT_SEQ_BLOCK_SIZE = 65536
+
+
+async def reserve_conversation_part_seq_block(
+    conversation_id: str,
+    block_size: int | None = None,
+    *,
+    session: AsyncSession | None = None,
+) -> int:
+    """Reserve a contiguous seq block; a supplied transaction remains caller-owned."""
+    db = await get_database()
+    size = DEFAULT_SEQ_BLOCK_SIZE if block_size is None else block_size
+    return await ConversationPartStore(db).reserve_conversation_part_seq_block(conversation_id, size, session=session)
 
 
 @dataclass(frozen=True, slots=True)
@@ -837,57 +845,3 @@ class ConversationPartStore:
                 {"now": now, "conversation_id": conversation_id},
             )
         return replaced_parts
-
-    async def select_conversation_compare_variant(
-        self, conversation_id: str, kept_root_call_id: str, *, selector_user_id: str
-    ) -> tuple[list[str], list[tuple[str, str | None]], SelectedResponseWriter | None]:
-
-        tenant_id = cast(str, resolved_tenant_name())
-        pending_stops: list[tuple[str, dict[str, Any]]] = []
-        async with write_scope(self.db, None) as scoped:
-            writer = await response_write_fences.select_response_writer_in_session(
-                scoped, conversation_id, kept_root_call_id
-            )
-            roots = (
-                list(writer.response_root_call_ids)
-                if writer is not None
-                else await self.list_conversation_root_call_ids_with_prefix(
-                    conversation_id=conversation_id,
-                    base_root_call_id=cast(str, compare_variant_group(kept_root_call_id)),
-                    variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
-                    session=scoped,
-                )
-            )
-            await scoped.execute(text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id})
-            await require_conversation_access(
-                conversation_id, selector_user_id, required_access_level="editor", session=scoped
-            )
-            if kept_root_call_id not in roots:
-                raise ValueError("Selected compare response does not exist in this conversation")
-            if writer is not None and writer.cancellation_handles:
-                pending_stops = await subtree_cancellation.enqueue_response_stops_in_session(
-                    scoped,
-                    selected=writer,
-                    conversation_id=conversation_id,
-                    selector_user_id=selector_user_id,
-                    tenant_id=tenant_id,
-                    scope_partition_key=current_runtime_scope_partition(),
-                )
-            discarded = [root for root in roots if root != kept_root_call_id]
-            replaced = await self._replace_response_roots_in_session(scoped, conversation_id, discarded)
-        for job_id, request_payload in pending_stops:
-            assert writer is not None
-            try:
-                subtree_cancellation.schedule_subtree_cancellation(
-                    job_id, request_payload, tenant_id=tenant_id, user_id=writer.actor_id
-                )
-            except Exception as exc:  # noqa: BLE001 — the committed queued job retains delivery ownership
-                logger.warning(
-                    "Response Stop wake was not confirmed; its durable job is retained",
-                    event="compare_selection.stop_wake_unavailable",
-                    data={"conversation_id": conversation_id, "job_id": job_id, "error_type": type(exc).__name__},
-                    exc_info=True,
-                )
-        if replaced:
-            await notify_conversation_stream_changed(conversation_id)
-        return roots, replaced, writer

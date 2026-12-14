@@ -30,6 +30,7 @@ from framework.citations.egress import expand_owned_citation_messages, expand_vi
 from framework.citations.source_slots import without_source_handles
 from framework.content_provenance import content_trust_label
 from framework.context.prompt_text import sanitize_assistant_artifacts
+from framework.conversations import recall
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -40,7 +41,6 @@ from framework.llm.message_seq import message_seq
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 
@@ -609,7 +609,7 @@ async def render_current_conversation_recall(
         return ""
 
     conversation = matches[0].conversation
-    parts = await ConversationService.get_conversation_parts_around_seqs(
+    parts = await recall.get_conversation_parts_around_seqs(
         conversation.id,
         [match.anchor_seq for match in matches],
         radius=CURRENT_PART_RADIUS + CURRENT_PAIR_MARGIN,

@@ -19,12 +19,6 @@ from framework.batch.background_follow_up import (
     build_background_completion_follow_up_payload,
     knowledge_base_scope_from_async_job_config,
 )
-from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
-from framework.batch.job_recovery import (
-    STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
-    _classify_stale_async_items,
-    _recovered_background_result,
-)
 from framework.batch.job_store import (
     _ASYNC_RECOVERY_OPERATIONS,
     _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
@@ -35,21 +29,27 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id, is_execution_request_part_type
+from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
+from framework.job_control.job_recovery import (
+    STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
+    _classify_stale_async_items,
+    _recovered_background_result,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.security.redaction import exception_log_data
-from framework.services.background_follow_up_jobs import (
-    BackgroundCompletion,
-    persist_background_completion_receipt_in_session,
-)
-from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.response_write_fences import (
+from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.response_write_fences import (
     _RECLAIMED_NESTED_REQUEST_ERROR,
     _RECLAIMED_NESTED_REQUEST_METADATA,
     load_reclaimed_sub_agent_nested_requests_in_session,
     load_recovered_job_settlements_in_session,
     reclaimed_sub_agent_nested_request_settlement_in_session,
     recovered_job_settlement_in_session,
+)
+from framework.security.redaction import exception_log_data
+from framework.services.background_follow_up_jobs import (
+    BackgroundCompletion,
+    persist_background_completion_receipt_in_session,
 )
 from framework.utils.db_session import write_scope
 

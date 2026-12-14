@@ -15,8 +15,6 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from framework.billing.canonical_json import canonical_json_digest
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
@@ -27,6 +25,8 @@ from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_principals import has_individual_budget
+from framework.usage_contracts.canonical_json import canonical_json_digest
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.usd import usd_units
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[Any]]

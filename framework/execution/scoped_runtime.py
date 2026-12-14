@@ -21,7 +21,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.memory_policy import MemoryPolicy
+from framework.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
 from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import is_builtin_provider

@@ -20,8 +20,6 @@ from framework.batch.background_follow_up import (
 )
 from framework.batch.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_claim import BatchJobOwnership, job_claim_scope, lock_processing_claim_in_session
-from framework.batch.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
 from framework.batch.job_store import JobMetadata, create_job_in_session, is_terminal_async_job_status
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
@@ -42,6 +40,8 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
+from framework.job_control.job_claim import BatchJobOwnership, job_claim_scope, lock_processing_claim_in_session
+from framework.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session

@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
 from framework.database.proposed_assignments import assignment_text
 from framework.identity.authorization import resource_is_owned_by
 from framework.mcp.notifications import McpServiceError
@@ -16,17 +17,6 @@ from framework.mcp_contract import McpServerRecord
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.utils.db_session import session_scope
-
-# An explicit assignment or an existing direct MCP tool assignment grants server reachability.
-# Credentials and scoped-runtime enablement remain independent checks on every resource operation.
-_EFFECTIVE_SERVER_ASSIGNMENT = """
-    EXISTS (SELECT 1 FROM agent_mcp_servers assignment
-        WHERE assignment.agent_id = a.id AND assignment.server_id = s.id AND assignment.archived_at IS NULL)
-    OR EXISTS (SELECT 1 FROM agent_tools assignment JOIN tools tool ON tool.id = assignment.tool_id
-        WHERE assignment.agent_id = a.id AND assignment.archived_at IS NULL AND tool.source = 'mcp_server'
-          AND tool.available AND tool.archived_at IS NULL
-          AND tool.configuration->'mcp'->>'server_id' = s.id::text)
-"""
 
 
 async def load_assigned_mcp_server(

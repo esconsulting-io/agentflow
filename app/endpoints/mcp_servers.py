@@ -52,11 +52,11 @@ from app.endpoints.mcp_server_provisioning import (
     invalidate_tool_registry_after_committed_mcp_mutation,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.directory import record_catalog_install
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (

@@ -8,16 +8,18 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
+from framework import conversation_part_store
+from framework.approval_config import ApprovalConfig
 from framework.batch import internal_wake_jobs, processor
 from framework.batch.job_store import RetryProcessingOutcome
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
 from framework.database.connection import tenant_context
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.plugins.contracts import ScopeRef
+from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import GoalContinuationRequestRecord
@@ -81,7 +83,7 @@ def _artifact_progress_payload() -> dict[str, str]:
 async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.artifacts import follow_up
+    from framework.agents import artifact_follow_up as follow_up
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -127,7 +129,7 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
 async def test_artifact_progress_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.artifacts import follow_up
+    from framework.agents import artifact_follow_up as follow_up
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -375,7 +377,7 @@ async def test_system_recheck_job_requeues_a_transient_failure(
 async def test_artifact_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.artifacts import follow_up
+    from framework.agents import artifact_follow_up as follow_up
 
     conflict = _background_run_conflict()
     busy_failure = AsyncMock()
@@ -518,7 +520,7 @@ def interaction_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         update_marker=AsyncMock(),
         resolve_marker=AsyncMock(),
     )
-    monkeypatch.setattr(processor.ConversationService, "reserve_conversation_part_seq_block", store.reserve_seq)
+    monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", store.reserve_seq)
     monkeypatch.setattr(processor.ExecutionService, "record_interaction_event", store.record_interaction_event)
     for name in ("get_marker", "create_marker", "update_marker", "resolve_marker"):
         monkeypatch.setattr(processor.ConversationService, name, getattr(store, name))

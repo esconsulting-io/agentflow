@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.batch.background_follow_up import owned_background_source
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.cancellation import OperationCancelled
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
@@ -17,8 +17,8 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.tool_runtime import build_tool_runtime_context
+from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.services.agent_message_service import send_task_message
-from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import (
     TASK_NOT_RUNNING,
     RuntimeScope,
@@ -121,7 +121,7 @@ async def deliver_to_delegated_manager(
         agent_id=manager_config["agent_id"],
         request_context=request_context,
     )
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     part = ConversationPartData(
         id=part_id,
         conversation_id=conversation_id,

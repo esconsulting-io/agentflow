@@ -8,7 +8,6 @@ import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.batch.job_identity import sub_agent_async_job_id
 from framework.database.connection import tenant_session_scope
 from framework.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
@@ -16,9 +15,10 @@ from framework.database.conversation_stream_notifications import (
 )
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.exceptions import ToolError
-from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.job_control.job_identity import sub_agent_async_job_id
+from framework.job_control.root_turn_authority import current_root_turn
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

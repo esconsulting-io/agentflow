@@ -13,6 +13,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import event
 
+from framework import conversation_part_store
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -80,7 +81,7 @@ async def directory_world(processing_tenant, monkeypatch):
     )
     await TenantToolState().sync_system_tools_to_db(db)
     conversation = await ConversationService.create_conversation(owner_user_id=principal.user_id, agent_id=agent_id)
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation.id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id, block_size=1)
     await ConversationService.add_user_message_part(
         conversation_id=conversation.id,
         content="Find our Q3 planning doc",

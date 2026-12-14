@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts import podcast_audio
 from framework.artifacts.authored_content import AuthoredArtifactContent
 from framework.artifacts.generation_errors import AuthoredArtifactValidationError
 from framework.database.connection import tenant_context
 from framework.exceptions import ToolError
+from framework.first_party import podcast_audio
 from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from tests.integration import test_html_canvas_persistence as canvas_persistence

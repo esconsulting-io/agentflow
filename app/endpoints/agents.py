@@ -96,6 +96,7 @@ from framework.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_change_owned_resource,
 )
+from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.llm.llm_config import (
     build_llm_config,
     validate_llm_config_update,
@@ -104,10 +105,9 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.llm.tenant_llm_types import ResolvedAgentLlmConfig
+from framework.memory_policy import MemoryPolicy
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
-from framework.models.kb_retrieval_options import KBRetrievalOptions
-from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import (
     DEFAULT_SUB_AGENT_VERBOSITY,

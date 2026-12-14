@@ -33,13 +33,13 @@ from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_de
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.connections.workspace_keys import converge_platform_api_keys
+from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.database.connection import get_current_tenant
 from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
-from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand.rendering import render_brand_skill
 from framework.guardrails.catalog import default_guardrail_model
 from framework.guardrails.catalog_store import GuardrailCatalogStore

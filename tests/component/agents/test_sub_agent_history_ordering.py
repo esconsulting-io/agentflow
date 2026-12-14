@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.sub_agent import SubAgent
@@ -32,7 +33,6 @@ from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
@@ -226,7 +226,7 @@ class TestInitialSeqPropagation:
             return start
 
         with patch(
-            "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             side_effect=_reserve,
         ):
             yield
@@ -405,7 +405,7 @@ class TestInitialSeqPropagation:
             ),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                "framework.conversation_part_store.reserve_conversation_part_seq_block",
                 _reserve_block,
             ),
         ):
@@ -428,7 +428,7 @@ class TestInitialSeqPropagation:
         # so its first part sorts after the delegated query and inside the block.
         assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
         # One reservation holds the child's block and then the parent's own.
-        block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+        block_size = conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE
         assert reserved_block_sizes == [2 * block_size]
         assert SeqCapturingSub.captured_seq_block_end == reserved_block_start + block_size
         assert context.seq_block_end == reserved_block_start + 2 * block_size
@@ -542,7 +542,7 @@ class TestInitialSeqPropagation:
                 create_job_mock,
             ),
             patch(
-                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                "framework.conversation_part_store.reserve_conversation_part_seq_block",
                 reserve_block,
             ),
         ):
@@ -648,7 +648,7 @@ class TestInitialSeqPropagation:
                 side_effect=RuntimeError("delegated query write failed"),
             ),
             patch(
-                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                "framework.conversation_part_store.reserve_conversation_part_seq_block",
                 new_callable=AsyncMock,
                 return_value=300_000,
             ),
@@ -871,7 +871,7 @@ class TestInitialSeqPropagation:
                 AsyncMock(side_effect=_create_job),
             ),
             patch(
-                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                "framework.conversation_part_store.reserve_conversation_part_seq_block",
                 side_effect=_reserve,
             ),
         ):
@@ -1015,7 +1015,7 @@ class TestScopedHistoryCaching:
             return start
 
         with patch(
-            "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+            "framework.conversation_part_store.reserve_conversation_part_seq_block",
             side_effect=_reserve,
         ):
             yield

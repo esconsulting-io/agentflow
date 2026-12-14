@@ -4,9 +4,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from config.settings import settings
-from framework.batch.job_metadata import parse_metadata_dict
-from framework.services import outbox_service
-from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER
+from framework import outbox_service
+from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER
+from framework.job_control.job_metadata import parse_metadata_dict
 
 
 def validate_callback_url(url: str) -> None:

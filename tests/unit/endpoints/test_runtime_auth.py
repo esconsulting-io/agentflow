@@ -20,7 +20,7 @@ from config import settings as config_settings
 from framework.budget.contributions import restore_budget_contributions, snapshot_budget_contributions
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant
-from framework.execution.runtime_scope_keys import canonical_scope_partition, policy_digest
+from framework.execution.runtime_scope_keys import policy_digest
 from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     RuntimeSessionSnapshot,
@@ -28,6 +28,7 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
 from framework.extensions import register_budget_primary_context_provider
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -1593,12 +1594,12 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
 
     from app.agent_tool_preflight import _bind_tool_approval_policies
     from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
+    from framework.approval_config import ApprovalConfig
     from framework.context.tool_context import (
         apply_tool_approval_policy,
         get_tool_approval_policy,
         set_tool_approval_policies,
     )
-    from framework.models.approval_models import ApprovalConfig
 
     original = configured_runtime.authenticate
 

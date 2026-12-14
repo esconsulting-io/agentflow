@@ -3,14 +3,10 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from framework.approval_config import ApprovalConfig
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import (
-    ApprovalConfig,
-    ApprovalOrphanedError,
-    ApprovalResponse,
-    ApprovalStatus,
-)
+from framework.models.approval_models import ApprovalOrphanedError, ApprovalResponse, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

@@ -36,7 +36,6 @@ from framework.billing import (
     usage_recording,
 )
 from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget import BudgetContext
 from framework.budget.funder_delivery import fence_from_row
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
@@ -47,8 +46,8 @@ from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
+from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox
 
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
@@ -62,6 +61,7 @@ from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tenant_registry import TenantToolState
 from framework.tools.tool import Tool
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 import tools.internal.load_skill  # noqa: F401

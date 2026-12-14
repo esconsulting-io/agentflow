@@ -17,15 +17,14 @@ from framework.artifacts.attachment_formats import (
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_chart_export import html_canvas_export_source
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
-from framework.attachments import get_attachment_metadata, ingest_bytes
+from framework.artifacts.reader import ArtifactReader
+from framework.attachments import docx_export, get_attachment_metadata, ingest_bytes
+from framework.attachments.html_pdf_export import html_to_pdf
+from framework.attachments.pdf_export import markdown_to_pdf
 from framework.attachments.saved_file import SavedFileResult
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
-from framework.services import docx_export
-from framework.services.artifact_service import ArtifactService
-from framework.services.html_pdf_export import html_to_pdf
-from framework.services.pdf_export import markdown_to_pdf
 from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
 from framework.utils.validation import trimmed_str_or_none
 
@@ -152,7 +151,7 @@ async def _build_existing_artifact_file(
     if fmt != "mp3":
         return None
 
-    artifact = await ArtifactService.get_artifact(artifact_id)
+    artifact = await ArtifactReader.get_artifact(artifact_id)
     if not artifact:
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
     if artifact.conversation_id != conversation_id:
@@ -197,7 +196,7 @@ async def _build_from_artifact(
 ) -> tuple[bytes, str, str, str]:
     """Resolve an art_xxx ref. Returns (bytes, filename, content_type, artifact_type)."""
 
-    artifact = await ArtifactService.get_artifact(artifact_id)
+    artifact = await ArtifactReader.get_artifact(artifact_id)
     if not artifact:
         raise ToolError(f"Artifact '{artifact_id}' not found.", tool_name=_TOOL_NAME)
     if artifact.conversation_id != conversation_id:

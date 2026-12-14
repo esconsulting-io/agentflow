@@ -40,7 +40,6 @@ from framework.agents.tool_executor import (
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
-from framework.batch.job_identity import async_job_id
 from framework.context.tool_context import (
     clear_context,
     get_personalization,
@@ -57,9 +56,11 @@ from framework.execution_contract import (
     ExecutionType,
     response_part_type_for_kind,
 )
+from framework.job_control.job_identity import async_job_id
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
+from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.enums import MessageRole
 from framework.models.events import (
@@ -72,7 +73,6 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
-from framework.models.memory_policy import MemoryPolicy
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.result_cache.sources import CachedResultSource
 from framework.stored_tool_results import sub_agent_result_for_parent
@@ -1906,7 +1906,7 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
     )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        "framework.conversation_part_store.reserve_conversation_part_seq_block",
         AsyncMock(return_value=50_000),
     )
     monkeypatch.setattr("framework.agents.tool_executor.get_status", AsyncMock(return_value=None))
@@ -2006,7 +2006,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        "framework.conversation_part_store.reserve_conversation_part_seq_block",
         AsyncMock(return_value=60_000),
     )
 

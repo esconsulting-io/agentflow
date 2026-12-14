@@ -36,8 +36,8 @@ from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import ExecutionType
+from framework.memory_policy import MemoryPolicy
 from framework.models.executable import ExecutionContext
-from framework.models.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_blocks import (

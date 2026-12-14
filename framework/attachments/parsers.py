@@ -11,7 +11,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import pypdfium2 as pdfium
 
-from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.document_parsing.image_reader import ImageMetadata
 from framework.document_parsing.native_parser import read_native_document, run_native_parser
 from framework.document_parsing.preview import (

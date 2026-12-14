@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
 from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
+
+EXTENSION_API_VERSION = 1
+EXTENSION_EXPORT_NAME = "extension"
+SUPPORTED_EXTENSION_CONTENT_SUBDIRS = (*SUPPORTED_CONTENT_SUBDIRS, "eval_question_sets")
 
 _KEBAB_NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
 _VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")

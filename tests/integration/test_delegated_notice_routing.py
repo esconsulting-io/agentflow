@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
+from framework import conversation_part_store
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
@@ -51,7 +52,7 @@ async def nested_completion(state: CompletionIntent, *, manager: str, child: str
     await _settle(child_job, child)
     if child == "completed":
         with bound_scope_partition(state.partition):
-            seq = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
+            seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=1)
             # The routing test starts from a completed pre-protocol business
             # transcript; it does not claim to execute or seal this child producer.
             request_id = build_execution_part_id(state.cid, child_call)

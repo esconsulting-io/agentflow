@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import and_, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
+from framework import conversation_part_store
 from framework.artifacts.json_contract import sorted_json_sha256
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
@@ -198,7 +199,7 @@ async def _save(
             )
         ).first()
         if part is None:
-            seq = await ConversationService.reserve_conversation_part_seq_block(
+            seq = await conversation_part_store.reserve_conversation_part_seq_block(
                 receipt.session_id, block_size=1, session=write_session
             )
             write_session.add(

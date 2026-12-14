@@ -4,10 +4,10 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
 
+from framework.database.migration_plan import _target_script_directory
 from framework.extensions.migrations import (
     ExtensionMigrationError,
     PendingRevision,
-    _target_script_directory,
     build_migration_plan,
     pending_revisions,
     revision_backward_compatible,

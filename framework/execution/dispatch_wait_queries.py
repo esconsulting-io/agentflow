@@ -4,13 +4,13 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.batch.job_claim import BatchJobOwnership
 from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
 from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
 )
+from framework.job_control.job_claim import BatchJobOwnership
 from framework.models.approval_models import ApprovalRequest
 
 if TYPE_CHECKING:

@@ -6,9 +6,9 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, authenticated_profile_observation
 from framework.identity.principal import DelegatedActor
+from framework.identity.scope_partition import canonical_scope_partition
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 

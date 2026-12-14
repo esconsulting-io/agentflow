@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from app.endpoints.batches import router as batch_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework import conversation_part_store, outbox_service
 from framework.agents.agent import Agent
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status
@@ -28,9 +29,7 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.services import outbox_service
-from framework.services.conversation_service import ConversationService
-from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.batch_worker import BatchJobWorker
@@ -99,7 +98,7 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
 
     # The completed child is pre-existing business history, not a current
     # producer/claim proof. Only the subsequent follow-up delivery executes live.
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=2)
     now = utc_now_aware()
     call_id, root_call_id = f"call_{suffix}", f"root_{suffix}"
     await insert_historical_conversation_parts(
@@ -677,7 +676,7 @@ async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(com
 
 @pytest.mark.parametrize("gone", ["conversation", "child", "malformed"])
 async def test_undeliverable_completion_is_parked_for_operators_instead_of_retrying_forever(completion, gone):
-    from framework.services.outbox_service import get_outbox_queue_depth
+    from framework.outbox_service import get_outbox_queue_depth
 
     if gone == "malformed":
         completion.payload["success"] = "true"

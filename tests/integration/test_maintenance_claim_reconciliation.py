@@ -17,15 +17,15 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework import maintenance_progress as progress
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.memory import maintenance_progress as progress
 from framework.memory.store import MemoryStore
+from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
