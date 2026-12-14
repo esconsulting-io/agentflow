@@ -30,6 +30,7 @@ from app.endpoints import (
     batches as batches_endpoint,
     cancellation as cancellation_endpoint,
     conversations as conversations_endpoint,
+    eval_question_set_routes,
     evals as evals_endpoint,
 )
 from app.eval_improvement import ApplicationEvalImprovement
@@ -227,7 +228,7 @@ async def test_individual_question_save_is_authorized_atomic_and_revision_checke
             append_path = f"{path}/questions/{append_id}"
             registry = EvalEnvironmentRegistry()
             with monkeypatch.context() as isolated_registry:
-                isolated_registry.setattr(evals_endpoint, "eval_environment_registry", registry)
+                isolated_registry.setattr(eval_question_set_routes, "eval_environment_registry", registry)
                 concurrent = await asyncio.gather(
                     client.put(append_path, json=append), client.put(append_path, json=append)
                 )

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from app.endpoints import chat_preparation
+from app.endpoints import chat_message_persistence, chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
@@ -459,7 +459,7 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
     )
     request_context = RuntimeContext(memory_enabled=True)
 
-    persisted = chat_preparation._build_persisted_turn_input(
+    persisted = chat_message_persistence._build_persisted_turn_input(
         "What should I do next?",
         request_context=request_context,
         runtime_prompt_groups=runtime_groups,
@@ -486,7 +486,7 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
     )
     runtime_groups = route_prompt_blocks([])
 
-    persisted = chat_preparation._build_persisted_turn_input(
+    persisted = chat_message_persistence._build_persisted_turn_input(
         "What should I do next?",
         request_context=request_context,
         runtime_prompt_groups=runtime_groups,

@@ -5,6 +5,8 @@ import pytest
 from app.asgi import app
 from app.endpoints import (
     conversation_compression as conversation_compression_endpoints,
+    conversation_inspection,
+    conversation_views,
     conversations as conversations_endpoints,
 )
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -54,7 +56,7 @@ def _assert_conversation_not_found(response_json: dict):
                     _unexpected_async_call,
                 ),
                 monkeypatch.setattr(
-                    conversations_endpoints.history_rebuilder,
+                    conversation_inspection.history_rebuilder,
                     "rebuild",
                     _unexpected_async_call,
                 ),
@@ -65,7 +67,7 @@ def _assert_conversation_not_found(response_json: dict):
             "/api/v1/conversations/conv-123/calls/call-123/request-snapshot",
             None,
             lambda monkeypatch: monkeypatch.setattr(
-                conversations_endpoints,
+                conversation_inspection,
                 "get_public_request_snapshot",
                 _unexpected_async_call,
             ),
@@ -75,7 +77,7 @@ def _assert_conversation_not_found(response_json: dict):
             "/api/v1/conversations/conv-123/trace",
             None,
             lambda monkeypatch: monkeypatch.setattr(
-                conversations_endpoints,
+                conversation_inspection,
                 "get_conversation_trace",
                 _unexpected_async_call,
             ),
@@ -136,7 +138,8 @@ async def test_conversations_endpoints_require_conversation_access(
         access_checks.append((conversation_id, user_id))
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    monkeypatch.setattr(conversations_endpoints, "require_conversation_access", _deny_access)
+    for module in (conversations_endpoints, conversation_inspection, conversation_views):
+        monkeypatch.setattr(module, "require_conversation_access", _deny_access)
     patch_blockers(monkeypatch)
 
     transport = ASGITransport(app=app)

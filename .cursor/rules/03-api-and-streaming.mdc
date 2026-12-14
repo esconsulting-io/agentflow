@@ -15,7 +15,7 @@ For a Core checkout, export the versioned routes with
 `uv run python -m scripts.export_openapi /tmp/agentflow-openapi.json --path-prefix /api/v1`.
 Use `app/asgi.py` to inspect intentionally hidden, internal or unversioned routes.
 The chat HTTP adapter lives in `app/endpoints/execution.py` and calls the shared
-entry point in `app/agent_start_service.py`.
+entry point in `app/agent_chat_execution.py`.
 
 ## Endpoint Standard (binding)
 

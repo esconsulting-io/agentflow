@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from app.endpoints.shared import _workflow_run_tool_calls
+from app.endpoints.chat_replay import _workflow_run_tool_calls
 
 
 def test_run_record_retains_calls_beyond_two_hundred() -> None:

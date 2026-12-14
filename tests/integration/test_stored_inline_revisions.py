@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.conversations import _build_timeline_from_parts
+from app.endpoints.conversation_views import _build_timeline_from_parts
 from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData

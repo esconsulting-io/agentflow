@@ -8,7 +8,7 @@ from app.api_errors import ApiError, legacy_detail_message
 from framework.error_codes import ErrorCode
 
 if TYPE_CHECKING:
-    from app.endpoints.evals import EvaluationBulkActionPreflightResponse
+    from app.endpoints.eval_run_responses import EvaluationBulkActionPreflightResponse
 
 
 def require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightResponse) -> None:

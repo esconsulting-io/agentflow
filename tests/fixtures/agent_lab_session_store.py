@@ -18,6 +18,6 @@ def serve_agent_lab_sessions(monkeypatch: pytest.MonkeyPatch, *conversations: Co
     async def get_conversation(conversation_id: str) -> ConversationData | None:
         return stored.get(conversation_id)
 
-    monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
+    monkeypatch.setattr("app.endpoints.agent_lab_session_state.require_conversation_access", require_access)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
     return require_access

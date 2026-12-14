@@ -11,7 +11,8 @@ from starlette.requests import Request as StarletteRequest
 from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError
 from app.authorization import authorize, machine_scope
-from app.endpoints.conversations import get_conversation_principal, start_authorized_conversation_goal
+from app.endpoints.conversation_goals import start_authorized_conversation_goal
+from app.endpoints.conversation_principal import get_conversation_principal
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution import internal_router
 from app.endpoints.execution_principal import bind_selected_scope_partition

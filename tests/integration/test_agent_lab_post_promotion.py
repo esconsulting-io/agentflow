@@ -8,7 +8,13 @@ from fastapi import HTTPException, Request
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import agent_lab, agent_lab_post_promotion as checks, evals
+from app.endpoints import (
+    agent_lab,
+    agent_lab_post_promotion as checks,
+    agent_lab_session_state,
+    eval_run_responses,
+    evals,
+)
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
@@ -85,7 +91,8 @@ async def test_saved_agent_check_is_explicit_idempotent_and_keeps_original_valid
         name=f"Source{uuid4().hex}", creation_metadata={"evaluation_origin": {"run_id": "source"}}, **options
     )
     lab = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[source.id], title="Saved agent comparison"), user
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[source.id], title="Saved agent comparison"),
+        user,
     )
     configuration = await capture_configuration(source.id, user.user_id)
     contract = capture_judge_contract(
@@ -180,7 +187,7 @@ async def test_saved_agent_check_is_explicit_idempotent_and_keeps_original_valid
     assert queued.questions[0].candidate_attempts[0].agent_id == target.id
     assert queued.source_evaluation is None
     assert queued.agent_configuration["purpose"] == "comparison"
-    public = await evals.evaluation_run_response(queued)
+    public = await eval_run_responses.evaluation_run_response(queued)
     assert public.agent_configuration.purpose == "comparison"
     assert not any(key.startswith("promotion_") for key in public.agent_configuration.model_dump())
     (tmp_path / "public-run.json").write_text(public.model_dump_json())

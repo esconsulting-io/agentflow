@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import conversations
+from app.endpoints import conversation_goals, conversation_views, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.budget import tenant_budget_context
@@ -35,8 +35,8 @@ def _request() -> Request:
 
 @pytest.fixture(autouse=True)
 def _knowledge_base_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conversations, "bind_knowledge_base_scope_authority", AsyncMock())
-    monkeypatch.setattr(conversations, "get_knowledge_base_scope", lambda: None)
+    monkeypatch.setattr(conversation_goals, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(conversation_goals, "get_knowledge_base_scope", lambda: None)
 
 
 def _now() -> datetime:
@@ -112,26 +112,26 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     async def _create_and_enqueue_goal_start_follow_up(*, snapshot: GoalSnapshot, **kwargs: object) -> None:
         follow_up_calls.append({"snapshot": snapshot, **kwargs})
 
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent", title="New Conversation")),
     )
     create_goal = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
+    monkeypatch.setattr(conversation_goals.GoalService, "create_goal", create_goal)
     monkeypatch.setattr(
-        conversations,
+        conversation_goals,
         "create_and_enqueue_goal_start_follow_up",
         _create_and_enqueue_goal_start_follow_up,
     )
-    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
-    monkeypatch.setattr(conversations, "generate_title_background", _generate_title_background)
-    monkeypatch.setattr(conversations, "fire_and_forget", _fire_and_forget)
-    monkeypatch.setattr(conversations, "get_knowledge_base_scope", _kb_scope)
+    monkeypatch.setattr(conversation_goals, "goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(conversation_goals, "generate_title_background", _generate_title_background)
+    monkeypatch.setattr(conversation_goals, "fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr(conversation_goals, "get_knowledge_base_scope", _kb_scope)
 
     try:
-        await conversations.start_conversation_goal(
+        await conversation_goals.start_conversation_goal(
             _request(),
             GoalStartRequest(
                 objective="Book a meeting with Contact A",
@@ -173,16 +173,16 @@ async def test_start_conversation_goal_fails_closed_without_budget_context(
 ) -> None:
     create_goal = AsyncMock()
     user = _user().model_copy(update={"runtime_budget_context": None})
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
     )
-    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
+    monkeypatch.setattr(conversation_goals.GoalService, "create_goal", create_goal)
 
     with pytest.raises(HTTPException) as exc_info:
-        await conversations.start_conversation_goal(
+        await conversation_goals.start_conversation_goal(
             _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
@@ -196,17 +196,17 @@ async def test_start_conversation_goal_fails_closed_without_budget_context(
 
 async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     create_goal = AsyncMock()
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
     )
-    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
+    monkeypatch.setattr(conversation_goals.GoalService, "create_goal", create_goal)
 
     with pytest.raises(HTTPException, match="Eval-backed goal seed requires a machine eval principal"):
-        await conversations.start_conversation_goal(
+        await conversation_goals.start_conversation_goal(
             _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
@@ -222,26 +222,26 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     driver_failure = RuntimeError("scripted goal turn failed")
     record_failure = AsyncMock(return_value=snapshot)
     overview = AsyncMock()
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
     monkeypatch.setattr("app.endpoints.internal_evals.require_goal_seed_environment", lambda *_args: None)
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
     )
-    monkeypatch.setattr(conversations.GoalService, "create_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(conversation_goals.GoalService, "create_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
-        conversations,
+        conversation_goals,
         "create_goal_start_follow_up_run",
         AsyncMock(return_value=SimpleNamespace(id="run_1", root_call_id="goal_start:goal_1")),
     )
-    monkeypatch.setattr(conversations, "run_goal_start_follow_up", AsyncMock(side_effect=driver_failure))
-    monkeypatch.setattr(conversations, "record_goal_start_follow_up_failure", record_failure)
-    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", overview)
+    monkeypatch.setattr(conversation_goals, "run_goal_start_follow_up", AsyncMock(side_effect=driver_failure))
+    monkeypatch.setattr(conversation_goals, "record_goal_start_follow_up_failure", record_failure)
+    monkeypatch.setattr(conversation_goals, "goal_overview_for_snapshot", overview)
 
     with pytest.raises(RuntimeError, match="scripted goal turn failed") as raised:
-        await conversations.start_conversation_goal(
+        await conversation_goals.start_conversation_goal(
             _request(),
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
@@ -263,14 +263,14 @@ def test_log_title_generation_error_includes_exception_context(monkeypatch: pyte
     def _warning(message: str, **kwargs: object) -> None:
         warnings.append((message, kwargs))
 
-    monkeypatch.setattr(conversations.logger, "warning", _warning)
+    monkeypatch.setattr(conversation_goals.logger, "warning", _warning)
 
     captured_exc: RuntimeError | None = None
     try:
         raise RuntimeError("title service failed")
     except RuntimeError as exc:
         captured_exc = exc
-        conversations.log_title_generation_error("conv_1")(exc)
+        conversation_goals.log_title_generation_error("conv_1")(exc)
 
     assert captured_exc is not None
     assert warnings == [
@@ -288,7 +288,7 @@ def test_log_title_generation_error_includes_exception_context(monkeypatch: pyte
 def test_goal_title_seed_omits_criteria_heading_when_empty() -> None:
     snapshot = _snapshot().model_copy(update={"criteria": []})
 
-    assert conversations._goal_title_seed(snapshot) == "Book a meeting with Contact A"
+    assert conversation_goals._goal_title_seed(snapshot) == "Book a meeting with Contact A"
 
 
 def test_goal_title_seed_sorts_nullable_ordinal_last() -> None:
@@ -309,7 +309,7 @@ def test_goal_title_seed_sorts_nullable_ordinal_last() -> None:
         }
     )
 
-    assert conversations._goal_title_seed(snapshot) == (
+    assert conversation_goals._goal_title_seed(snapshot) == (
         "Book a meeting with Contact A\n\nSuccess criteria:\n"
         "- Confirm availability\n"
         "- Send a calendar invite\n"

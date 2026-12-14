@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import llm
+from app.endpoints import llm, llm_chat_models
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.errors import UserBudgetLimitReached
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -21,8 +21,8 @@ def _model_resolver(model: str) -> SimpleNamespace:
     return SimpleNamespace(resolve_model=AsyncMock(return_value=SimpleNamespace(model=model)))
 
 
-def _request(*, stream: bool) -> llm.LLMChatRequest:
-    return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=stream)
+def _request(*, stream: bool) -> llm_chat_models.LLMChatRequest:
+    return llm_chat_models.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=stream)
 
 
 def _http_request() -> Request:

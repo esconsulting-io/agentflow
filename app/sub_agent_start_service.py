@@ -20,16 +20,12 @@ from app.agent_start_service import (
     _http_exception_message,
     _is_duplicate_user_message_error,
     _managed_access_grant_sources_for_request,
-    _prepare_tool_preflight,
     _register_owned_chat_root,
     _request_needs_conversation_turn_serialization,
-    _request_needs_tool_validation,
     _resolve_origin_conversation_before_sync,
     _serialized_chat_run,
     _settle_regenerated_turn,
     _stage_existing_origin_sync,
-    _tool_preflight_before_conversation_create,
-    _ToolPreflightState,
     apply_agent_defaults,
     build_runtime_kwargs,
     complete_tool_preflight_and_origin_sync,
@@ -39,12 +35,19 @@ from app.agent_start_service import (
     reload_chat_conversation_for_turn,
     resolve_or_create_conversation,
 )
+from app.agent_tool_preflight import (
+    _prepare_tool_preflight,
+    _request_needs_tool_validation,
+    _tool_preflight_before_conversation_create,
+    _ToolPreflightState,
+)
 from app.api_errors import ApiError
 from app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
 from app.endpoints.chat_preparation import (
     admit_agent_chat_input,
     prepare_agent_chat_run,
 )
+from app.endpoints.chat_replay import existing_chat_response_payload
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
@@ -57,7 +60,6 @@ from app.endpoints.shared import (
     SubAgentCallRequest,
     _resolve_agent_db_id,
     conflict_error,
-    existing_chat_response_payload,
     logger,
     require_sub_agent,
 )

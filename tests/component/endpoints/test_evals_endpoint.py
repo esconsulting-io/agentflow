@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import eval_question_set_listing, evals
+from app.endpoints import eval_question_set_listing, eval_run_responses, evals
 from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
@@ -166,7 +166,7 @@ def _candidate_attempt(
 
 @pytest.fixture(autouse=True)
 def _unstarted_attempt_metrics(monkeypatch) -> None:
-    monkeypatch.setattr(evals, "get_system_prompt_uses", AsyncMock(return_value={}))
+    monkeypatch.setattr(eval_run_responses, "get_system_prompt_uses", AsyncMock(return_value={}))
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
     monkeypatch.setattr(
         evals.EvaluationRunService, "get_dispatch_configuration", AsyncMock(return_value=(None, None, "owner"))
@@ -247,8 +247,8 @@ async def test_eval_result_links_candidate_and_judge_to_their_exact_root_prompt_
     read = AsyncMock(
         return_value={"candidate-conversation": [candidate, wrong_agent], "judge-conversation": [candidate, judge]}
     )
-    monkeypatch.setattr(evals, "get_system_prompt_uses", read)
-    result = await evals.evaluation_run_response(_run(attempts=[attempt]))
+    monkeypatch.setattr(eval_run_responses, "get_system_prompt_uses", read)
+    result = await eval_run_responses.evaluation_run_response(_run(attempts=[attempt]))
     projected = result.questions[0].candidate_attempts[0]
     assert projected.system_prompt_provenance == [candidate]
     assert projected.judge_attempts[0].system_prompt_provenance == [judge]

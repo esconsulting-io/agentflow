@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.conversation_stream_projection import snapshot_or_update_event
-from app.endpoints.conversations import _build_conversation_stream_snapshot
+from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
 from framework.artifacts.child_drafts import (
     ArtifactAuthoringScope,
     artifact_authoring_scope,

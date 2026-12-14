@@ -15,7 +15,7 @@ import pytest
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.candidate_setup import resolve_candidate_setup
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
@@ -111,7 +111,7 @@ async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, A
     """``user`` approves, in their own seeded Lab session of ``agent_id``, a recommendation making
     ``resource_changes``; the approved draft's lane is queued."""
     session = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Draft setup"), user
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Draft setup"), user
     )
     summary_id = f"seed_{uuid4().hex}"
     observed = {
@@ -126,7 +126,7 @@ async def _approve_draft(agent_id: str, user: Any, resource_changes: dict[str, A
         content="What is two plus two?",
         extra_metadata={"agent_lab_event": "message", "message_id": summary_id, "responses": [observed]},
     )
-    proposal = agent_lab.AgentLabProposal.model_validate(
+    proposal = agent_lab_session_state.AgentLabProposal.model_validate(
         {
             "id": "proposal",
             "title": "Calculate",
@@ -292,7 +292,7 @@ async def test_a_members_own_ui_created_agent_is_a_lab_candidate_for_every_membe
             assert listed.status_code == 200, listed.text
             assert created.id in {c["id"] for c in listed.json()["candidates"]}
     session = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[created.id], title="Own agent"), creator
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[created.id], title="Own agent"), creator
     )
     assert [candidate.agent_id for candidate in session.candidates] == [created.id]
 
@@ -350,7 +350,8 @@ async def test_anyone_forks_a_setup_with_what_they_may_assign_but_only_its_owner
 async def _completed_setup_response(principal: Any, agent_id: str, setup: Any) -> str:
     """The promotion path of a completed lane in ``principal``'s Lab session that ran ``setup``."""
     session = await agent_lab.start_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Setup promotion"), principal
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Setup promotion"),
+        principal,
     )
     candidate = session.candidates[0]
     conversation = await ConversationService.get_conversation(session.id)
@@ -362,7 +363,7 @@ async def _completed_setup_response(principal: Any, agent_id: str, setup: Any) -
         setup=setup,
     )
     message_id = "msg_" + uuid4().hex
-    await agent_lab._persist_agent_lab_message(
+    await agent_lab_session_state._persist_agent_lab_message(
         session_id=session.id,
         message_id=message_id,
         prompt="Question",

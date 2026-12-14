@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, update
 
+from app.endpoints import conversation_streams
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
 
@@ -82,7 +83,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
         await session.commit()
     # Drive one real persisted completion after the first public frame. Keep the
     # actual source/projection/delta and HTTP/SSE encoder in this test's path.
-    open_stream = conversations.open_conversation_stream
+    open_stream = conversation_streams.open_conversation_stream
 
     async def finish_after_snapshot(stream_events):
         async for event in stream_events:
@@ -104,7 +105,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
     async def open_finishing_stream(*args, **kwargs):
         return finish_after_snapshot(await open_stream(*args, **kwargs))
 
-    monkeypatch.setattr(conversations, "open_conversation_stream", open_finishing_stream)
+    monkeypatch.setattr(conversation_streams, "open_conversation_stream", open_finishing_stream)
     app = FastAPI()
     app.include_router(conversations.router)
     app.dependency_overrides[conversations.get_current_principal] = lambda: principal

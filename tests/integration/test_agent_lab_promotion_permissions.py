@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_lab as lab
+from app.endpoints import agent_lab as lab, agent_lab_evidence, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
@@ -59,7 +59,7 @@ async def _member_agent(owner) -> str:
 async def _completed_response(principal, agent_id: str, effective_config: CandidateConfigOverrides | None = None):
     """A Lab session whose one lane completed under the agent configuration it was dispatched with."""
     session = await lab.start_agent_lab_session(
-        lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Promotion"), principal
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Promotion"), principal
     )
     candidate = session.candidates[0]
     conversation = await lab.ConversationService.get_conversation(session.id)
@@ -71,7 +71,7 @@ async def _completed_response(principal, agent_id: str, effective_config: Candid
         source_config_fingerprint=fingerprints[agent_id],
     )
     message_id = "msg_" + uuid4().hex
-    await lab._persist_agent_lab_message(
+    await agent_lab_session_state._persist_agent_lab_message(
         session_id=session.id,
         message_id=message_id,
         prompt="Question",
@@ -179,7 +179,7 @@ async def test_fork_saves_a_replaced_prompt_block_without_changing_the_source(la
 
     async def body(agent_id: str) -> str:
         agent = await db.get_agent(agent_id)
-        prompt = await (await lab.get_prompt_config_service()).get_effective_prompt_config(
+        prompt = await (await agent_lab_evidence.get_prompt_config_service()).get_effective_prompt_config(
             agent_id=agent_id, user_id=owner.user_id
         )
         assert block in prompt["block_ids"]

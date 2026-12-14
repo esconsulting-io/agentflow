@@ -16,8 +16,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_start_service as execution
-from app.agent_start_service import prewarm_agent_cache
+from app import agent_prewarm, agent_start_service as execution
+from app.agent_prewarm import prewarm_agent_cache
 from app.endpoints import request_context
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.agent import Agent
@@ -107,10 +107,10 @@ async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeyp
     async def load_configs(_user_id):
         return {host._db_agent_id: {"block_ids": ["prewarm_role"]}}
 
-    monkeypatch.setattr(execution, "load_db_prompt_blocks", load_rows)
-    monkeypatch.setattr(execution, "load_prompt_configs", load_configs)
+    monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", load_rows)
+    monkeypatch.setattr(agent_prewarm, "load_prompt_configs", load_configs)
     static_block("prewarm_role", "Framework role.", agents=[host.name])
-    context = await execution._build_prewarm_request_context(
+    context = await agent_prewarm._build_prewarm_request_context(
         user_id="user-1",
         agent_name=host.name,
         owner_agent_id=host._db_agent_id,
@@ -185,9 +185,9 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
-    monkeypatch.setattr(execution, "load_prompt_configs", _load_prompt_configs)
-    monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
-    monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
+    monkeypatch.setattr(agent_prewarm, "load_prompt_configs", _load_prompt_configs)
+    monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(agent_prewarm, "resolve_tenant_model", _resolve)
     monkeypatch.setattr(
         "framework.execution.request_preparation.load_user_settings",
         AsyncMock(return_value=user_settings_fixture()),
@@ -196,7 +196,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     def _allow(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(execution, "require_user_or_scoped_machine_principal_any", _allow)
+    monkeypatch.setattr(agent_prewarm, "require_user_or_scoped_machine_principal_any", _allow)
     return resolved_principals
 
 
@@ -403,7 +403,7 @@ async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
         }
         return [prompt_block_row("communication", body="Target agent rules.", owner_agent_id=agent._db_agent_id)]
 
-    monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _load_db_prompt_blocks)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()

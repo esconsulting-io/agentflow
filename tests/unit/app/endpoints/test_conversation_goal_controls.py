@@ -8,7 +8,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.api_errors import ApiError
-from app.endpoints import cancellation, conversations
+from app.endpoints import cancellation, conversation_goals, conversation_views, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalActionRequest
 from framework.budget.providers import tenant_budget_context
@@ -85,8 +85,8 @@ def _snapshot(status: str = "waiting", *, version: int = 3) -> GoalSnapshot:
 
 
 def _allow_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
@@ -99,12 +99,12 @@ async def test_cancel_conversation_goal_uses_user_checkpoint_action(monkeypatch:
     cancelled = _snapshot("cancelled", version=4)
     cancel = AsyncMock(return_value=cancelled)
     overview = SimpleNamespace(goal=SimpleNamespace(status="cancelled"))
-    monkeypatch.setattr(conversations.GoalService, "cancel_conversation_goal", cancel)
-    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
+    monkeypatch.setattr(conversation_goals.GoalService, "cancel_conversation_goal", cancel)
+    monkeypatch.setattr(conversation_goals, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
     cancel_runs = AsyncMock(return_value=[])
-    monkeypatch.setattr(conversations, "cancel_active_runs_for_conversation", cancel_runs)
+    monkeypatch.setattr(conversation_goals, "cancel_active_runs_for_conversation", cancel_runs)
 
-    result = await conversations.cancel_conversation_goal(
+    result = await conversation_goals.cancel_conversation_goal(
         GoalActionRequest(status_message="No longer needed."),
         conversation_id=CONVERSATION_ID,
         current_user=_user(),
@@ -164,11 +164,13 @@ async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.
     snapshot = _snapshot()
     enqueue = AsyncMock(return_value=f"goal_check_now_{GOAL_ID}_3")
     overview = SimpleNamespace(goal=SimpleNamespace(status="waiting"))
-    monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot))
-    monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
-    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
+    monkeypatch.setattr(
+        conversation_goals.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot)
+    )
+    monkeypatch.setattr(conversation_goals, "enqueue_goal_check_now", enqueue)
+    monkeypatch.setattr(conversation_goals, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
 
-    result = await conversations.check_conversation_goal_now(
+    result = await conversation_goals.check_conversation_goal_now(
         _http_request(),
         conversation_id=CONVERSATION_ID,
         current_user=_user(),
@@ -185,12 +187,14 @@ async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.
 
 async def test_check_now_fails_closed_without_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_endpoint(monkeypatch)
-    monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(
+        conversation_goals.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=_snapshot())
+    )
     enqueue = AsyncMock()
-    monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
+    monkeypatch.setattr(conversation_goals, "enqueue_goal_check_now", enqueue)
 
     with pytest.raises(HTTPException) as error:
-        await conversations.check_conversation_goal_now(
+        await conversation_goals.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user().model_copy(update={"runtime_budget_context": None}),
@@ -204,15 +208,15 @@ async def test_check_now_fails_closed_without_budget_context(monkeypatch: pytest
 async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_endpoint(monkeypatch)
     monkeypatch.setattr(
-        conversations.GoalService,
+        conversation_goals.GoalService,
         "get_latest_conversation_goal",
         AsyncMock(return_value=_snapshot("paused")),
     )
     enqueue = AsyncMock()
-    monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
+    monkeypatch.setattr(conversation_goals, "enqueue_goal_check_now", enqueue)
 
     with pytest.raises(ApiError) as exc_info:
-        await conversations.check_conversation_goal_now(
+        await conversation_goals.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
@@ -227,15 +231,15 @@ async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) ->
 async def test_check_now_rejects_blocked_goal(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_endpoint(monkeypatch)
     monkeypatch.setattr(
-        conversations.GoalService,
+        conversation_goals.GoalService,
         "get_latest_conversation_goal",
         AsyncMock(return_value=_snapshot("blocked")),
     )
     enqueue = AsyncMock()
-    monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
+    monkeypatch.setattr(conversation_goals, "enqueue_goal_check_now", enqueue)
 
     with pytest.raises(ApiError) as exc_info:
-        await conversations.check_conversation_goal_now(
+        await conversation_goals.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
@@ -254,9 +258,11 @@ async def test_check_now_rejects_hidden_run_in_flight(monkeypatch: pytest.Monkey
         id=RealTestDataFactory.create_unique_id("run"),
         root_call_id=RealTestDataFactory.create_unique_id("root-call"),
     )
-    monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
-        conversations,
+        conversation_goals.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot)
+    )
+    monkeypatch.setattr(
+        conversation_goals,
         "enqueue_goal_check_now",
         AsyncMock(
             side_effect=GoalBackgroundRunInFlightError(
@@ -267,7 +273,7 @@ async def test_check_now_rejects_hidden_run_in_flight(monkeypatch: pytest.Monkey
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await conversations.check_conversation_goal_now(
+        await conversation_goals.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
@@ -280,19 +286,21 @@ async def test_check_now_rejects_hidden_run_in_flight(monkeypatch: pytest.Monkey
 async def test_check_now_rejects_duplicate_job(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_endpoint(monkeypatch)
     snapshot = _snapshot()
-    monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
-        conversations,
+        conversation_goals.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot)
+    )
+    monkeypatch.setattr(
+        conversation_goals,
         "enqueue_goal_check_now",
         AsyncMock(
-            side_effect=conversations.GoalCheckNowAlreadyQueuedError(
+            side_effect=conversation_goals.GoalCheckNowAlreadyQueuedError(
                 "A re-check is already queued or running for this goal."
             )
         ),
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await conversations.check_conversation_goal_now(
+        await conversation_goals.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
             current_user=_user(),
@@ -304,22 +312,22 @@ async def test_check_now_rejects_duplicate_job(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("action", ["cancel", "check-now"])
 async def test_goal_control_requires_editor_access(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
     monkeypatch.setattr(
-        conversations,
+        conversation_views,
         "require_conversation_access",
         AsyncMock(side_effect=HTTPException(status_code=403, detail="Editor access required.")),
     )
 
     with pytest.raises(HTTPException) as exc_info:
         if action == "cancel":
-            await conversations.cancel_conversation_goal(
+            await conversation_goals.cancel_conversation_goal(
                 None,
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),
             )
         else:
-            await conversations.check_conversation_goal_now(
+            await conversation_goals.check_conversation_goal_now(
                 _http_request(),
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),
@@ -333,19 +341,19 @@ async def test_goal_control_requires_enabled_feature(monkeypatch: pytest.MonkeyP
     def _disabled(_tenant: str | None) -> None:
         raise GoalFeatureDisabledError("Goals are not enabled for this tenant.")
 
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", _disabled)
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", _disabled)
     access = AsyncMock()
-    monkeypatch.setattr(conversations, "require_conversation_access", access)
+    monkeypatch.setattr(conversation_views, "require_conversation_access", access)
 
     with pytest.raises(HTTPException) as exc_info:
         if action == "cancel":
-            await conversations.cancel_conversation_goal(
+            await conversation_goals.cancel_conversation_goal(
                 None,
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),
             )
         else:
-            await conversations.check_conversation_goal_now(
+            await conversation_goals.check_conversation_goal_now(
                 _http_request(),
                 conversation_id=CONVERSATION_ID,
                 current_user=_user(),

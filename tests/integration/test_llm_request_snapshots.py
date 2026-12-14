@@ -916,7 +916,7 @@ async def _drain_until_clear() -> None:
 async def test_prompt_composition_backfills_snapshots_and_reports_only_authorized_text_coverage(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    from app.endpoints.usage import PromptCompositionDay
+    from app.endpoints.usage_models import PromptCompositionDay
     from framework.services import prompt_composition_service as composition
 
     messages = [

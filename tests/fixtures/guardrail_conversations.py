@@ -17,7 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
+from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import close_database, get_database, set_current_tenant

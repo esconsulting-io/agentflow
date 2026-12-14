@@ -30,7 +30,7 @@ from app.endpoints import evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
 from app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
 from app.endpoints.agents import tenant_model_policy
-from app.endpoints.evals import EvaluationRunCandidateResponse
+from app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
 from app.endpoints.evaluation_configurations import (
     adopt_run_candidate,
     apply_run_candidate_to_source,

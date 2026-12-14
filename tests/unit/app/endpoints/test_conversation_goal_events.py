@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import conversations
+from app.endpoints import conversation_goals, conversation_views, conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.goals.feature_policy import GoalFeatureDisabledError
@@ -95,12 +95,12 @@ def _enable_goal_events(monkeypatch: pytest.MonkeyPatch, events: list[GoalEventD
             None,
         )
 
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant_name: None)
-    monkeypatch.setattr(conversations.database_clock, "now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant_name: None)
+    monkeypatch.setattr(conversation_views.database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(
-        conversations.database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc))
+        conversation_views.database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc))
     )
-    monkeypatch.setattr(conversations, "require_conversation_access", require_access)
+    monkeypatch.setattr(conversation_goals, "require_conversation_access", require_access)
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
@@ -112,14 +112,14 @@ def _enable_goal_events(monkeypatch: pytest.MonkeyPatch, events: list[GoalEventD
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        conversations.GoalService,
+        conversation_goals.GoalService,
         "get_latest_conversation_goal",
         AsyncMock(return_value=_snapshot()),
     )
-    monkeypatch.setattr(conversations.GoalService, "list_recent_events", _list_recent_events)
-    monkeypatch.setattr(conversations.GoalService, "get_next_status_event", _get_next_status_event)
+    monkeypatch.setattr(conversation_goals.GoalService, "list_recent_events", _list_recent_events)
+    monkeypatch.setattr(conversation_goals.GoalService, "get_next_status_event", _get_next_status_event)
     monkeypatch.setattr(
-        conversations.GoalService,
+        conversation_goals.GoalService,
         "list_continuations",
         AsyncMock(return_value=[]),
     )
@@ -191,7 +191,7 @@ def test_goal_events_returns_404_when_conversation_has_no_goal(
 ) -> None:
     _enable_goal_events(monkeypatch, [])
     monkeypatch.setattr(
-        conversations.GoalService,
+        conversation_goals.GoalService,
         "get_latest_conversation_goal",
         AsyncMock(return_value=None),
     )
@@ -211,7 +211,7 @@ def test_goal_events_returns_403_when_feature_is_disabled(
     def _disabled(_tenant_name: str | None) -> None:
         raise GoalFeatureDisabledError("Goals are not enabled for this tenant.")
 
-    monkeypatch.setattr(conversations, "require_goal_feature_enabled", _disabled)
+    monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", _disabled)
 
     response = goal_events_client.get("/api/v1/conversations/conv_1/goal/events")
 

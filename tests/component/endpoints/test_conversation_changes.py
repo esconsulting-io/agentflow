@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import conversation_changes as changes, conversations
+from app.endpoints import conversation_changes as changes, conversation_streams
 from framework.streaming import conversation_stream_notifications as notifications
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -107,11 +107,11 @@ async def test_route_authorizes_before_reading_revision_or_acquiring_capacity(mo
     denied = AsyncMock(side_effect=HTTPException(status_code=404, detail="Conversation not found"))
     revision = AsyncMock()
     capacity = AsyncMock()
-    monkeypatch.setattr(conversations, "require_conversation_access", denied)
-    monkeypatch.setattr(conversations, "conversation_revision", revision)
-    monkeypatch.setattr(conversations, "acquire_sse_slot_or_503", capacity)
+    monkeypatch.setattr(conversation_streams, "require_conversation_access", denied)
+    monkeypatch.setattr(conversation_streams, "conversation_revision", revision)
+    monkeypatch.setattr(conversation_streams, "acquire_sse_slot_or_503", capacity)
     with pytest.raises(HTTPException) as error:
-        await conversations.stream_conversation_changes(
+        await conversation_streams.stream_conversation_changes(
             "conv_private", authenticated_principal_fixture(user_id="auth0|owner", tenant_name="tenant-a")
         )
     assert error.value.status_code == 404
@@ -121,14 +121,14 @@ async def test_route_authorizes_before_reading_revision_or_acquiring_capacity(mo
 
 async def test_initial_revision_failure_releases_the_observer_capacity(monkeypatch):
     lease = SimpleNamespace(release=Mock())
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock())
-    monkeypatch.setattr(conversations, "acquire_sse_slot_or_503", AsyncMock(return_value=lease))
-    monkeypatch.setattr(conversations, "capture_conversation_stream_wake_cursor", AsyncMock())
+    monkeypatch.setattr(conversation_streams, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(conversation_streams, "acquire_sse_slot_or_503", AsyncMock(return_value=lease))
+    monkeypatch.setattr(conversation_streams, "capture_conversation_stream_wake_cursor", AsyncMock())
     monkeypatch.setattr(
-        conversations, "conversation_revision", AsyncMock(side_effect=RuntimeError("Storage unavailable"))
+        conversation_streams, "conversation_revision", AsyncMock(side_effect=RuntimeError("Storage unavailable"))
     )
     with pytest.raises(RuntimeError, match="Storage unavailable"):
-        await conversations.stream_conversation_changes(
+        await conversation_streams.stream_conversation_changes(
             "conv_external", authenticated_principal_fixture(user_id="auth0|owner", tenant_name="tenant-a")
         )
     lease.release.assert_called_once_with()

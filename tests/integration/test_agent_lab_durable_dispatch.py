@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, text
 
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.batch.job_store import get_status
 from framework.database.connection import get_current_tenant, get_database
@@ -96,7 +96,8 @@ async def test_prompt_retry_and_cold_worker_recovery_use_recorded_configuration_
             session.add(AgentSubagents(parent_id=parent_id, child_id=agent_id))
     calls = fake_lab_provider
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Durable comparison"), principal
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Durable comparison"),
+        principal,
     )
     await agent_lab.update_agent_lab_candidate_overrides(
         agent_lab.AgentLabUpdateCandidateOverridesRequest(
@@ -110,7 +111,9 @@ async def test_prompt_retry_and_cold_worker_recovery_use_recorded_configuration_
         saved.candidates[0].id,
         principal,
     )
-    request = agent_lab.AgentLabCreateMessageRequest(message="Answer the saved comparison.", request_id=str(uuid4()))
+    request = agent_lab_session_state.AgentLabCreateMessageRequest(
+        message="Answer the saved comparison.", request_id=str(uuid4())
+    )
     first = await agent_lab.create_agent_lab_message(request, saved.id, principal)
     duplicate = await agent_lab.create_agent_lab_message(request, saved.id, principal)
     assert first.message.id == duplicate.message.id
@@ -193,7 +196,8 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     editor = authenticated_principal_fixture(user_id="lab-editor", tenant_name=tenant)
     _, agent_id, _ = chat
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Accepted authority"), owner
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Accepted authority"),
+        owner,
     )
     parent_grant = (
         await ConversationService.upsert_grant(
@@ -211,7 +215,9 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
         await real_enqueue(*args, **kwargs)
         raise RuntimeError("Queue publication fixture failure")
 
-    request = agent_lab.AgentLabCreateMessageRequest(message="Only the accepted prompt.", request_id=str(uuid4()))
+    request = agent_lab_session_state.AgentLabCreateMessageRequest(
+        message="Only the accepted prompt.", request_id=str(uuid4())
+    )
     with monkeypatch.context() as patch:
         patch.setattr(agent_lab, "enqueue_lane_in_session", fail_after_queue)
         with pytest.raises(RuntimeError, match="Queue publication fixture failure"):
@@ -266,14 +272,19 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
         AgentConfig(id=f"capacity_{uuid4().hex}", name=f"Capacity{uuid4().hex}", is_system_agent=False)
     )
     comparison = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id, other.id], title="Atomic capacity"), owner
+        agent_lab_session_state.AgentLabCreateSessionRequest(
+            candidate_ids=[agent_id, other.id], title="Atomic capacity"
+        ),
+        owner,
     )
     capacity = BatchJobBackgroundCapacity(1)
     with monkeypatch.context() as patch:
         patch.setattr(agent_lab_dispatch_jobs, "get_batch_job_background_capacity", lambda: capacity)
         with pytest.raises(HTTPException) as full:
             await agent_lab.create_agent_lab_message(
-                agent_lab.AgentLabCreateMessageRequest(message="Both lanes or neither", request_id=str(uuid4())),
+                agent_lab_session_state.AgentLabCreateMessageRequest(
+                    message="Both lanes or neither", request_id=str(uuid4())
+                ),
                 comparison.id,
                 owner,
                 background_tasks=BackgroundTasks(),
@@ -308,7 +319,7 @@ async def test_session_editor_prompt_runs_owner_lane_with_overrides_fixed_at_acc
     editor = authenticated_principal_fixture(user_id="lab-prompt-editor", tenant_name=tenant)
     _, agent_id, _ = chat
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Shared prompt"), owner
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Shared prompt"), owner
     )
     candidate = saved.candidates[0]
     # The editor is granted the session only; its candidate conversation stays the owner's.
@@ -321,7 +332,9 @@ async def test_session_editor_prompt_runs_owner_lane_with_overrides_fixed_at_acc
         granted_by_user_id=owner.user_id,
     )
     accepted = await agent_lab.create_agent_lab_message(
-        agent_lab.AgentLabCreateMessageRequest(message="Answer for the shared session.", request_id=str(uuid4())),
+        agent_lab_session_state.AgentLabCreateMessageRequest(
+            message="Answer for the shared session.", request_id=str(uuid4())
+        ),
         saved.id,
         editor,
     )
@@ -370,7 +383,8 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
     )
     _, agent_id, _ = chat
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Shared recommendation"), owner
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Shared recommendation"),
+        owner,
     )
     await ConversationService.upsert_grant(
         conversation_id=saved.id,
@@ -394,7 +408,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
         extra_metadata={"agent_lab_event": "message", "message_id": summary_id, "responses": [observed]},
     )
     parent = await ConversationService.get_conversation(saved.id)
-    proposal = agent_lab.AgentLabProposal.model_validate(
+    proposal = agent_lab_session_state.AgentLabProposal.model_validate(
         {
             "id": "proposal",
             "title": "Bounded answer",
@@ -586,7 +600,10 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
 
     monkeypatch.setattr(litellm_transport.litellm, "aresponses", provider)
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Active request authority"), principal
+        agent_lab_session_state.AgentLabCreateSessionRequest(
+            candidate_ids=[agent_id], title="Active request authority"
+        ),
+        principal,
     )
     application = FastAPI()
     application.include_router(agent_lab.router, prefix="/api/v1")
@@ -757,10 +774,13 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
     assert await db.assign_tool_to_agent(agent_id, str(council.id))
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Queued selected Council"), owner
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Queued selected Council"),
+        owner,
     )
     accepted = await agent_lab.create_agent_lab_message(
-        agent_lab.AgentLabCreateMessageRequest(message="Reply using this accepted catalog.", request_id=str(uuid4())),
+        agent_lab_session_state.AgentLabCreateMessageRequest(
+            message="Reply using this accepted catalog.", request_id=str(uuid4())
+        ),
         saved.id,
         owner,
     )

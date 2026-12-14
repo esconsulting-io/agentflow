@@ -206,7 +206,7 @@ class ConversationStreamEvent(
     model_config = ConfigDict(hide_input_in_errors=True)
 
 
-CONVERSATION_STREAM_RESPONSES = {
+CONVERSATION_STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "content": {
             "text/event-stream": {

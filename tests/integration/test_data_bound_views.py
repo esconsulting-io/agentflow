@@ -35,6 +35,7 @@ import sqlalchemy as sa
 import tiktoken
 
 from app.endpoints import (
+    conversation_streams,
     conversations,
     execution as execution_routes,
     shared as shared_endpoint,
@@ -553,7 +554,7 @@ async def test_full_order_table_is_served_in_full_by_the_dataset_endpoint(data_v
 
     # The stream snapshot and the trace never load the full rows behind the cached summary.
     await durable_tool_response(conversation_id, cache_id)
-    snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
+    snapshot = await conversation_streams._build_conversation_stream_snapshot(conversation_id, "data-view-evals")
     (response_part,) = [part for part in snapshot["_parts"] if part["part_type"] == "tool_response"]
     assert "output_data" not in response_part
     assert "SO-020101" not in json.dumps(snapshot["messages"], default=str)

@@ -690,7 +690,7 @@ async def test_worker_background_tools_agent_lab_and_prompt_preview_use_the_agen
 ):
     """Fails when a worker's own background-only tool drops its fixed or system-value arguments, or when Agent Lab
     or the prompt preview offers a fixed argument the agent's runs never see."""
-    from app.endpoints.agent_lab import _agent_lab_tool_definition
+    from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
     from app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
 
     calculator = await ToolService.get_tool_by_name("calculator")

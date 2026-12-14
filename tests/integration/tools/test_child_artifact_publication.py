@@ -32,7 +32,7 @@ _ARTIFACT_ID = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]+")
 
 async def _snapshot(harness: BackgroundChildren) -> str:
     from app.endpoints.conversation_stream_projection import snapshot_or_update_event
-    from app.endpoints.conversations import _build_conversation_stream_snapshot
+    from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
 
     return json.dumps(
         snapshot_or_update_event(

@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app import agent_chat_execution
-from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
+from app.endpoints import (
+    chat_preparation as prep_mod,
+    detached_stream as det_mod,
+    direct_runs as direct_run_mod,
+)
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.context.tool_context import set_auth_principal

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
-from app import agent_chat_execution, agent_start_service
+from app import agent_chat_execution, agent_prewarm
 from app.authorization import authorize, user_or_machine_scope
 from app.conversation_access import require_conversation_access
 from app.endpoints.detached_stream import agent_turn_http_response
@@ -104,7 +104,7 @@ async def prewarm_agent_cache(
     id: str = Path(..., alias="agent_id", description="The agent id"),
     current_user: AuthenticatedPrincipal = _AGENT_CHAT_ACTOR,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> agent_start_service.PrewarmResponse:
+) -> agent_prewarm.PrewarmResponse:
     """Pre-warm the provider prompt cache for an agent's stable prefix.
 
     Fired fire-and-forget by the SPA on chat-input focus. Assembles the *same*
@@ -130,7 +130,7 @@ async def prewarm_agent_cache(
     ``{"status": "warm"}`` without a provider call. Without Redis every warm is
     sent.
     """
-    return await agent_start_service.prewarm_agent_cache(
+    return await agent_prewarm.prewarm_agent_cache(
         id=id, current_user=current_user, credentials=credentials, http_request=http_request
     )
 

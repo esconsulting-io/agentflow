@@ -5,7 +5,7 @@ import asyncio
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import usage
+from app.endpoints import usage, usage_models
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -24,7 +24,9 @@ async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(mon
     monkeypatch.setattr(usage, "require_tenant_admin_principal", stalled_read)
     principal = authenticated_principal_fixture(user_id="reporting-admin", tenant_name="tenant")
     read = (
-        usage.query_usage_enforcement_reconciliation(usage.UsageEnforcementQuery(user_ids=[]), current_user=principal)
+        usage.query_usage_enforcement_reconciliation(
+            usage_models.UsageEnforcementQuery(user_ids=[]), current_user=principal
+        )
         if requested_users
         else usage.get_usage_enforcement_reconciliation(current_user=principal)
     )

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import llm
+from app.endpoints import llm, llm_config_models
 from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -55,7 +55,7 @@ async def test_unsaved_bedrock_discovery_preserves_provider_timeout_status(monke
 
     with pytest.raises(HTTPException) as raised:
         await llm.discover_llm_model_options(
-            llm.SaveLLMConfigRequest(
+            llm_config_models.SaveLLMConfigRequest(
                 provider="bedrock",
                 auth_mode="api_key",
                 aws_region="us-west-2",
@@ -82,7 +82,7 @@ async def test_bedrock_key_test_does_not_report_upstream_timeout_as_bad_credenti
 
     with pytest.raises(HTTPException) as raised:
         await llm.test_api_key(
-            llm.TestAPIKeyRequest(
+            llm_config_models.TestAPIKeyRequest(
                 provider="bedrock",
                 auth_mode="api_key",
                 aws_region="us-west-2",

@@ -17,6 +17,7 @@ from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.evals.judge_contract import capture_judge_contract
 from framework.llm.reasoning import ReasoningConfig
+from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
@@ -649,16 +650,14 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     monkeypatch.setattr(improvements.ConversationService, "get_conversation_parts", AsyncMock(return_value=[object()]))
     monkeypatch.setattr(agent_lab_sessions, "stored_message_responses", lambda _: proposals)
     database = SimpleNamespace(
-        get_agent=AsyncMock(
-            return_value=improvements.lab.AgentConfig(name="Source", llm_config=snapshot.runtime_overrides)
-        ),
+        get_agent=AsyncMock(return_value=AgentConfig(name="Source", llm_config=snapshot.runtime_overrides)),
         list_db_skills=AsyncMock(return_value=[]),
         list_db_artifacts=AsyncMock(return_value=[]),
         get_skills=AsyncMock(return_value=[]),
         get_artifacts=AsyncMock(return_value=[]),
     )
     assignments = AsyncMock(return_value={})
-    monkeypatch.setattr(improvements.lab, "get_active_agent_tool_assignments", assignments)
+    monkeypatch.setattr("app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", assignments)
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", assignments)
     resource_ids = AsyncMock(return_value=(set(), set()))
     monkeypatch.setattr("app.candidate_config.get_agent_lab_available_resource_ids", resource_ids)
@@ -716,7 +715,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     monkeypatch.setattr(improvements.EvaluationRunService, "get_run", AsyncMock(return_value=queued_run))
     monkeypatch.setattr(improvements.EvaluationRunService, "get_attempt_metrics", AsyncMock(return_value={}))
     monkeypatch.setattr(improvements.EvaluationRunService, "get_bulk_activity", AsyncMock(return_value=None))
-    monkeypatch.setattr(improvements.evals, "get_system_prompt_uses", AsyncMock(return_value={}))
+    monkeypatch.setattr(improvements.eval_run_responses, "get_system_prompt_uses", AsyncMock(return_value={}))
     result = await improvements.evaluate_lab_configurations(
         "lab-session",
         improvements.LabEvaluationRequest(

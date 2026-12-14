@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app import agent_chat_execution
 from app.conversation_access import require_conversation_access
-from app.endpoints import shared
+from app.endpoints import chat_replay, shared
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
@@ -261,7 +261,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
         await drain_background_tasks(timeout=10)
         runs = await ConversationService.list_runs(conversation_id, message_id=response["message_id"])
         assert len(runs) == 1 and runs[0].status == "completed", runs
-        completed = await shared.existing_chat_response_payload(
+        completed = await chat_replay.existing_chat_response_payload(
             conversation_id, response["message_id"], user_id=state.owner
         )
         assert completed["assistant_message"] == "Preview answered."

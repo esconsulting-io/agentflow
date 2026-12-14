@@ -340,7 +340,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from starlette.requests import Request
 
     from app.asgi import app as asgi_app
-    from app.endpoints import conversations as conversations_endpoint
+    from app.endpoints import conversation_inspection
     from app.endpoints.principal_guards import principal_has_scope
     from app.middleware import auth0_middleware as auth
     from config import settings as config_settings
@@ -585,9 +585,9 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
         }
         metric = SimpleNamespace(conversation_id=conversation_id, custom_metrics=custom_metrics)
         metric_db = SimpleNamespace(get_execution_metrics=AsyncMock(return_value=[metric]))
-        monkeypatch.setattr(conversations_endpoint, "get_database", AsyncMock(return_value=metric_db))
+        monkeypatch.setattr(conversation_inspection, "get_database", AsyncMock(return_value=metric_db))
         monkeypatch.setattr(
-            conversations_endpoint,
+            conversation_inspection,
             "load_artifact_privacy_context",
             AsyncMock(
                 return_value=ArtifactPrivacyContext(

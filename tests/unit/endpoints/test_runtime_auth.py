@@ -1591,7 +1591,7 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
     from fastapi import HTTPException
     from starlette.requests import Request
 
-    from app.agent_start_service import _bind_tool_approval_policies
+    from app.agent_tool_preflight import _bind_tool_approval_policies
     from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
     from framework.context.tool_context import (
         apply_tool_approval_policy,

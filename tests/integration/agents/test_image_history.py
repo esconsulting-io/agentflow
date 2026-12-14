@@ -29,7 +29,7 @@ from sqlalchemy import text
 
 from app.asgi import app
 from app.endpoints import chat_preparation, shared as shared_endpoint
-from app.endpoints.agent_lab import AgentLabCandidate, _create_agent_lab_candidate_conversation
+from app.endpoints.agent_lab_session_state import AgentLabCandidate, _create_agent_lab_candidate_conversation
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user

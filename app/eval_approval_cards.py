@@ -17,7 +17,7 @@ from app.endpoints.eval_report_responses import (
     EvaluationReportMetricResponse,
     EvaluationRunReportResponse,
 )
-from app.endpoints.evals import EvaluationRunCandidateResponse
+from app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
 from framework.database.connection import get_database, tenant_session_scope
 from framework.database.migration_models import (
     ArtifactModel,

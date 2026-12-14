@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints.conversations import _build_timeline_from_parts, _timeline_approval_states
+from app.endpoints.conversation_views import _build_timeline_from_parts, _timeline_approval_states
 from framework.database.base import ConversationPartData, ConversationRunData
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.artifact_service import ArtifactService

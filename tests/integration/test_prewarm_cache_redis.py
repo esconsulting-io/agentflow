@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 
-from app.agent_start_service import prewarm_agent_cache
+from app.agent_prewarm import prewarm_agent_cache
 from config import settings as config_settings
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context

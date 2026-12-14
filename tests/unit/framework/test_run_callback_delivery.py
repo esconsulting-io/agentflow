@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 
+from app import agent_run_callbacks
 from framework.database.base import ConversationRunData
 from framework.execution import run_callback_registry as registry_mod
 from framework.security.url_safety import (
@@ -697,26 +698,24 @@ def _callback_request(**overrides: Any):
 
 
 async def test_a_chat_turn_registers_its_callback_against_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app import agent_start_service as execution_mod
 
     register = AsyncMock(return_value=True)
-    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+    monkeypatch.setattr(agent_run_callbacks, "register_run_callback", register)
 
-    registered = await execution_mod._register_completion_callback(_callback_request(), "run-1")
+    registered = await agent_run_callbacks._register_completion_callback(_callback_request(), "run-1")
 
     assert registered is True
     register.assert_awaited_once_with("run-1", url="https://example.com/hook", secret=_SECRET)
 
 
 async def test_a_turn_without_a_callback_registers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app import agent_start_service as execution_mod
     from app.endpoints.shared import BaseAgentRequest
 
     register = AsyncMock()
-    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+    monkeypatch.setattr(agent_run_callbacks, "register_run_callback", register)
 
     plain = BaseAgentRequest(message="hello", message_id="msg-1", stream=False)
-    registered = await execution_mod._register_completion_callback(plain, "run-1")
+    registered = await agent_run_callbacks._register_completion_callback(plain, "run-1")
 
     assert registered is False
     register.assert_not_awaited()
@@ -726,13 +725,11 @@ async def test_a_turn_with_no_run_row_refuses_the_callback(monkeypatch: pytest.M
     """Nothing to register against, so the caller must hear it now, not at its deadline."""
     from fastapi import HTTPException
 
-    from app import agent_start_service as execution_mod
-
     register = AsyncMock()
-    monkeypatch.setattr(execution_mod, "register_run_callback", register)
+    monkeypatch.setattr(agent_run_callbacks, "register_run_callback", register)
 
     with pytest.raises(HTTPException) as raised:
-        await execution_mod._register_completion_callback(_callback_request(), None)
+        await agent_run_callbacks._register_completion_callback(_callback_request(), None)
 
     assert raised.value.status_code == 503
     assert "run could not be recorded" in raised.value.detail
@@ -743,12 +740,10 @@ async def test_a_failed_registration_refuses_the_callback(monkeypatch: pytest.Mo
     """A requested callback never degrades to a blocking answer."""
     from fastapi import HTTPException
 
-    from app import agent_start_service as execution_mod
-
-    monkeypatch.setattr(execution_mod, "register_run_callback", AsyncMock(return_value=False))
+    monkeypatch.setattr(agent_run_callbacks, "register_run_callback", AsyncMock(return_value=False))
 
     with pytest.raises(HTTPException) as raised:
-        await execution_mod._register_completion_callback(_callback_request(), "run-1")
+        await agent_run_callbacks._register_completion_callback(_callback_request(), "run-1")
 
     assert raised.value.status_code == 503
     assert "could not be registered" in raised.value.detail
@@ -777,18 +772,18 @@ def test_sub_agent_calls_reject_the_callback_fields() -> None:
 
 def test_no_accepted_builder_when_nothing_was_registered() -> None:
     """No callback means the caller is still reading this response for the answer."""
-    from app import agent_start_service as execution_mod
 
     assert (
-        execution_mod._accepted_chat_response_builder(registered=False, conversation_id="conv-1", run_id="run-1")
+        agent_run_callbacks._accepted_chat_response_builder(registered=False, conversation_id="conv-1", run_id="run-1")
         is None
     )
 
 
 async def test_accepted_response_carries_the_ids_the_caller_needs() -> None:
-    from app import agent_start_service as execution_mod
 
-    builder = execution_mod._accepted_chat_response_builder(registered=True, conversation_id="conv-1", run_id="run-1")
+    builder = agent_run_callbacks._accepted_chat_response_builder(
+        registered=True, conversation_id="conv-1", run_id="run-1"
+    )
     assert builder is not None
 
     response = await builder()
@@ -845,7 +840,7 @@ async def test_a_registered_callback_returns_accepted_run_without_waiting_for_th
         persist_error_on_failure=True,
         build_non_stream_response=AsyncMock(),
         detached_description="test detached chat",
-        build_accepted_response=execution_mod._accepted_chat_response_builder(
+        build_accepted_response=agent_run_callbacks._accepted_chat_response_builder(
             registered=True, conversation_id="conv-1", run_id="run-1"
         ),
     )
@@ -893,7 +888,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
         build_non_stream_response=AsyncMock(),
         detached_description="test detached chat",
         build_in_progress_response=in_progress,
-        build_accepted_response=execution_mod._accepted_chat_response_builder(
+        build_accepted_response=agent_run_callbacks._accepted_chat_response_builder(
             registered=True, conversation_id="conv-1", run_id="run-1"
         ),
     )

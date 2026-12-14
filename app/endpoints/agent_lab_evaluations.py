@@ -13,7 +13,7 @@ from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
 from app.candidate_config import candidate_execution, load_candidate_resolution_context, resolve_candidate_overrides
 from app.candidate_setup import require_saved_setup
-from app.endpoints import agent_lab as lab, evals
+from app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import AgentRuntimeOverrides
@@ -174,7 +174,11 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     return model_id, reasoning, overrides
 
 
-@router.post("/evals/runs/{run_id}/attempts/{attempt_id}/lab", response_model=lab.AgentLabSession, status_code=201)
+@router.post(
+    "/evals/runs/{run_id}/attempts/{attempt_id}/lab",
+    response_model=agent_lab_session_state.AgentLabSession,
+    status_code=201,
+)
 async def improve_evaluation_in_lab(
     run_id: str,
     attempt_id: str,
@@ -186,7 +190,7 @@ async def improve_evaluation_in_lab(
             principal=Depends(get_current_principal),
         ),
     ],
-) -> lab.AgentLabSession:
+) -> agent_lab_session_state.AgentLabSession:
     run = await evals.require_tenant_evaluation_run(run_id, current_user)
     if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
         raise ApiError(
@@ -320,7 +324,7 @@ async def improve_evaluation_in_lab(
         baseline_configuration_verified=saved_configuration is not None,
     )
     return await lab.start_agent_lab_session(
-        request=lab.AgentLabCreateSessionRequest(
+        request=agent_lab_session_state.AgentLabCreateSessionRequest(
             title="Improve evaluation",
             candidate_ids=[attempt.agent_id],
             seed=lab.AgentLabSeedRequest(
@@ -336,7 +340,9 @@ async def improve_evaluation_in_lab(
 
 
 @router.post(
-    "/agent-lab/sessions/{session_id}/evaluations", response_model=evals.EvaluationRunResponse, status_code=202
+    "/agent-lab/sessions/{session_id}/evaluations",
+    response_model=eval_run_responses.EvaluationRunResponse,
+    status_code=202,
 )
 async def evaluate_lab_configurations(
     session_id: str,
@@ -352,9 +358,11 @@ async def evaluate_lab_configurations(
             principal=Depends(get_current_principal),
         ),
     ],
-) -> evals.EvaluationRunResponse:
+) -> eval_run_responses.EvaluationRunResponse:
     principal = await get_execution_principal(http_request, current_user)
-    conversation = await lab.require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await agent_lab_session_state.require_agent_lab_session(
+        session_id, current_user.user_id, access_level="editor"
+    )
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     if "evaluation_source" not in payload:
@@ -369,7 +377,7 @@ async def evaluate_lab_configurations(
     )
     original = await evals.require_tenant_evaluation_run(source.run_id, current_user)
     candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
-    message_parts = await lab._session_message_parts_for_mutation(session_id)
+    message_parts = await agent_lab_session_state._session_message_parts_for_mutation(session_id)
     if not message_parts:
         raise ApiError(
             409, ErrorCode.AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE, "The preserved original response is unavailable"
@@ -552,7 +560,7 @@ async def evaluate_lab_configurations(
     result = await EvaluationRunService.get_run(run_id=run_id)
     if result is None:
         raise RuntimeError("Queued evaluation run is unavailable")
-    return await evals.evaluation_run_response(result)
+    return await eval_run_responses.evaluation_run_response(result)
 
 
 async def _selected_configuration(

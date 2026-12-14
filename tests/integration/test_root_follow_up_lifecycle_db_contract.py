@@ -10,7 +10,10 @@ import asyncio
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.conversations import _build_conversation_stream_change_state, _build_conversation_stream_snapshot
+from app.endpoints.conversation_streams import (
+    _build_conversation_stream_change_state,
+    _build_conversation_stream_snapshot,
+)
 from framework.batch import background_follow_up
 from framework.database._conversation_parts_mixin import PENDING_ROOT_WAKE_SQL
 from framework.database.connection import get_async_session, get_database

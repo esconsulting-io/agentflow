@@ -34,7 +34,7 @@ Security(get_current_principal)        (app/middleware/auth0_middleware.py)
   v
 chat_with_agent()                      (app/endpoints/execution.py; HTTP adapter)
   v
-start_agent_chat() / execute_agent_chat() (app/agent_start_service.py; also Slack/Teams/MCP/evals)
+start_agent_chat() / execute_agent_chat() (app/agent_chat_execution.py; also Slack/Teams/MCP/evals)
   |-- try_acquire_request_lock()       (dedup on (conversation_id, message_id))
   |-- _set_request_tool_context()      (bearer/tenant/user ContextVars)
   |-- get_agent_by_id()                (DatabaseBackedRegistry; lazy per tenant)

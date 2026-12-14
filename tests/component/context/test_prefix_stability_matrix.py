@@ -66,7 +66,7 @@ from typing import Any
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 
-from app.endpoints.chat_preparation import _build_persisted_turn_input
+from app.endpoints.chat_message_persistence import _build_persisted_turn_input
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._models import TurnBudget

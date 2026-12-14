@@ -13,15 +13,14 @@ from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
 from app import agent_start_service
+from app.agent_run_callbacks import _accepted_chat_response_builder
 from app.agent_start_service import (
     _ROOT_TURN_WAIT_STATUS,
     _ROOT_TURN_WAIT_STATUS_PHASE,
     NON_STREAM_REQUEST_LOCK_TTL_SEC,
-    _accepted_chat_response_builder,
     _acquire_request_lock_and_slot,
     _admit_and_prepare_chat_turn,
     _apply_chat_request_context,
-    _bind_tool_pre_authorizations,
     _chat_request_lock_conversation_id,
     _chat_response_payload,
     _ChatTurnState,
@@ -35,11 +34,9 @@ from app.agent_start_service import (
     _http_exception_message,
     _is_duplicate_user_message_error,
     _managed_access_grant_sources_for_request,
-    _prepare_tool_preflight,
     _record_agent_run_dispatch_latency,
     _reject_response_variants_without_stream,
     _request_needs_conversation_turn_serialization,
-    _request_needs_tool_validation,
     _request_start_stamp,
     _require_experiment_conversation_origin,
     _schedule_auto_title_if_needed,
@@ -47,12 +44,17 @@ from app.agent_start_service import (
     _settle_regenerated_turn,
     _stamp_preflight_step,
     _switch_conversation_agent_for_turn,
-    _ToolPreflightState,
     build_runtime_kwargs,
     complete_tool_preflight_and_origin_sync,
     execute_prepared_run,
     guard_conversation_turn_serialization,
     init_authenticated_request,
+)
+from app.agent_tool_preflight import (
+    _bind_tool_pre_authorizations,
+    _prepare_tool_preflight,
+    _request_needs_tool_validation,
+    _ToolPreflightState,
 )
 from app.api_errors import ApiError
 from app.compare_variant_turns import (
@@ -74,6 +76,7 @@ from app.endpoints.chat_preparation import (
     _cancel_and_drain_tasks,
     prepare_agent_chat_run,
 )
+from app.endpoints.chat_replay import existing_chat_response_payload
 from app.endpoints.detached_stream import (
     _cancel_preflight_detached_stream,
     _DetachedSseRelay,
@@ -96,12 +99,7 @@ from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
 )
-from app.endpoints.shared import (
-    ERROR_CODE_DUPLICATE_IN_FLIGHT,
-    BaseAgentRequest,
-    existing_chat_response_payload,
-    logger,
-)
+from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, BaseAgentRequest, logger
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,

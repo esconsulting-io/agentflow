@@ -2,7 +2,7 @@
 """
 Agent start use case and execution lifecycle support.
 
-The app service owns shared chat orchestration; HTTP, Slack, Teams, MCP and eval adapters call it.
+Chat and direct runs share these admission, conversation and execution helpers.
 """
 
 import asyncio
@@ -10,42 +10,47 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
-import json
 import time
-from typing import Any, Literal, NamedTuple, Protocol
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from starlette.requests import Request as StarletteRequest
-from typing_extensions import TypedDict
 
 from app import agent_lab_sessions
+from app.agent_run_callbacks import _register_completion_callback
+from app.agent_tool_preflight import (
+    _prepare_tool_preflight,
+    _request_needs_tool_validation,
+    _tool_preflight_before_conversation_create,
+    _ToolCatalogResolver,
+    _ToolPreflightState,
+)
 from app.api_errors import ApiError, legacy_detail_message
 from app.conversation_access import require_conversation_access
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_preparation import (
     AdmittedChatInput,
     ChatRunPreparation,
-    PreparedActiveGoal,
     admit_agent_chat_input,
     admit_failed_chat_turn_retry,
-    prepare_active_goal,
     refresh_goal_mode_for_turn,
     validate_regenerate_target,
+)
+from app.endpoints.chat_replay import (
+    _agent_text_response_payload,
+    _existing_chat_stream_event,
+    _presented_artifacts_payload,
+    _public_agent_text_response_payload,
+    _workflow_run_record_payload,
+    _workflow_updated_context_from_events,
 )
 from app.endpoints.detached_stream import (
     consume_detached_chat_stream,
     start_detached_agent_events,
 )
-from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.failed_turn_retry import (
     failed_turn_retry_http_error,
-)
-from app.endpoints.principal_guards import (
-    MACHINE_AGENT_CHAT_SCOPE,
-    require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
     resolve_request_tool_context_admin,
@@ -64,14 +69,8 @@ from app.endpoints.shared import (
     ConversationAccessPolicy,
     ConversationAccessShare,
     ToolCallRequest,
-    _agent_text_response_payload,
-    _existing_chat_stream_event,
     _persist_error_assistant_message,
-    _presented_artifacts_payload,
-    _public_agent_text_response_payload,
     _resolve_agent_db_id,
-    _workflow_run_record_payload,
-    _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
     get_agent_by_id,
@@ -87,7 +86,6 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
-from framework.budget import BudgetContext
 from framework.cancellation import (
     OperationCancelled,
     await_with_cancellation,
@@ -99,7 +97,6 @@ from framework.context.tool_context import (
     EVALUATION_SERVICE_IDENTITY,
     ensure_request_cache,
     get_auth_principal,
-    get_tenant_id,
     set_agent_id,
     set_agent_name,
     set_artifacts,
@@ -107,8 +104,6 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_personalization,
     set_skills,
-    set_tool_approval_policies,
-    set_tools,
 )
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
@@ -128,8 +123,6 @@ from framework.execution.request_lock import (
 )
 from framework.execution.request_preparation import (
     _extract_personalization,
-    load_prompt_configs,
-    load_run_memory_capabilities,
     load_user_settings,
 )
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
@@ -140,8 +133,7 @@ from framework.execution.root_turn_authority import (
     current_root_turn,
     detached_root_turn,
 )
-from framework.execution.run_callback_registry import register_run_callback
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
@@ -149,20 +141,9 @@ from framework.execution.scoped_runtime import (
 )
 from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
-    agent_turn_reasoning,
-    cheapest_supported_reasoning,
-)
-from framework.llm.utils import extract_provider
 from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import effective_memory_policy
-from framework.prompts.db_blocks import (
-    load_db_prompt_blocks,
-    registered_prompt_block_overrides,
-)
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import (
@@ -187,13 +168,9 @@ from framework.services.conversation_title_generation import (
 )
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
-from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_collection import collect_events_to_json
-from framework.streaming.run_contract import CallbackChatAccepted
-from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware
 
@@ -201,8 +178,6 @@ from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.kwargs_utils import (
     build_execution_kwargs,
 )
-from framework.utils.loop_local import LoopLocal
-from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 # Create router with authentication required for all routes
 
@@ -449,49 +424,6 @@ def _managed_access_grant_sources_for_request(
     return CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES
 
 
-class _ToolCatalogResolver(Protocol):
-    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]: ...
-
-    def resolve_selected_tool_names(
-        self,
-        selected_tools: list[str] | None,
-        *,
-        request_context: RuntimeContext | None = None,
-    ) -> set[str]: ...
-
-
-def _resolve_selected_tools_for_request(
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    *,
-    request_context: RuntimeContext | None = None,
-) -> set[str]:
-    """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
-
-    ``None`` resolves to the full assigned catalog, an empty list resolves to
-    no tools, and a non-empty list resolves to the requested assigned subset.
-    Tool selections also include their assigned catalog companions. ``tool_choice`` and
-    ``tool_approval_policies`` validate against that same resolved set.
-    """
-    try:
-        return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)
-    except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
-
-
-def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
-    """Whether any tool-selection field requires catalog-aware validation.
-
-    Every request still resolves and binds its exact callable tool names before
-    prompt blocks render; this only skips the additional choice/policy checks.
-    """
-    return bool(
-        request.selected_tools is not None
-        or (request.tool_choice is not None and request.tool_choice != "auto")
-        or request.tool_approval_policies is not None
-    )
-
-
 def _request_needs_conversation_turn_serialization(
     request: BaseAgentRequest,
     *,
@@ -502,183 +434,6 @@ def _request_needs_conversation_turn_serialization(
     if request.regenerate_after_user_part_id:
         return False
     return not is_new_conversation or origin_id is not None
-
-
-def _resolve_and_validate_tools(
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    current_user: AuthenticatedPrincipal,
-    *,
-    request_context: RuntimeContext,
-) -> str | dict[str, list[str]] | None:
-    """Resolve and bind the turn's tool catalog, then run every tool-gate check.
-
-    Validates ``selected_tools``, ``tool_choice``, and binds
-    ``tool_approval_policies`` against a single catalog resolution, returning
-    the resolved approval-policy context (or ``None``). The exact callable set
-    is always bound before prompt blocks render.
-    Prompt snapshots are built before ``Agent._prepare_run``, so the resolved
-    catalog is bound even when the request does not configure a tool filter.
-    Validation and approval-policy work still short-circuit when none of those
-    fields are present.
-    """
-    request_context.retrieval_mode = request.retrieval_mode
-    selected_tool_names = _resolve_selected_tools_for_request(
-        tool_catalog,
-        request,
-        request_context=request_context,
-    )
-    set_tools(selected_tool_names)
-    if not _request_needs_tool_validation(request):
-        return None
-    _validate_tool_choice_for_request(
-        tool_catalog,
-        request,
-        selected_tool_names,
-        request_context=request_context,
-    )
-    return _bind_tool_approval_policies(
-        tool_catalog,
-        request,
-        current_user,
-        selected_tool_names,
-        request_context=request_context,
-    )
-
-
-def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
-    if not isinstance(tool_choice, dict):
-        return None
-    function = tool_choice.get("function")
-    if not isinstance(function, dict):
-        return None
-    name = function.get("name")
-    return name if isinstance(name, str) else None
-
-
-def _validate_tool_choice_for_request(
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    available_tool_names: set[str],
-    *,
-    request_context: RuntimeContext | None = None,
-) -> None:
-    if request.tool_choice is None or request.tool_choice == "auto":
-        return
-    if not available_tool_names:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice requires at least one enabled tool")
-    if request.tool_choice == "required":
-        return
-
-    function_name = _tool_choice_function_name(request.tool_choice)
-    if function_name is None:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice function choice is malformed")
-    try:
-        resolved_tool_names = tool_catalog.resolve_selected_tool_names(
-            [function_name],
-            request_context=request_context,
-        )
-    except ValueError:
-        resolved_tool_names = set()
-    if not resolved_tool_names:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"tool_choice references unknown tool: {function_name}")
-    if not resolved_tool_names <= available_tool_names:
-        raise ApiError(
-            422, ErrorCode.REQUEST_INVALID, f"tool_choice references a tool excluded by selected_tools: {function_name}"
-        )
-
-
-def _resolve_policy_tool_names(
-    tool_catalog: _ToolCatalogResolver,
-    tool_names: list[str],
-    *,
-    field_name: str,
-    request_context: RuntimeContext | None = None,
-) -> set[str]:
-    resolved: set[str] = set()
-    unresolved: list[str] = []
-    for tool_name in tool_names:
-        try:
-            names = tool_catalog.resolve_selected_tool_names([tool_name], request_context=request_context)
-        except ValueError:
-            names = set()
-        if not names:
-            unresolved.append(tool_name)
-        resolved.update(names)
-    if unresolved:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} contains unknown tools: {sorted(unresolved)}")
-    return resolved
-
-
-def _bind_tool_approval_policies(
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    current_user: AuthenticatedPrincipal,
-    selected_tool_names: set[str],
-    *,
-    request_context: RuntimeContext | None = None,
-) -> str | dict[str, list[str]] | None:
-    policy = request.tool_approval_policies
-    if policy is None:
-        return None
-    # Trusted workflow execution is a service credential: a plain machine principal, or one that signs a run on
-    # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
-    if not current_user.is_machine and current_user.delegated_actor is None:
-        raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "tool_approval_policies can only be set by trusted workflow execution."
-        )
-    if isinstance(policy, str):
-        set_tool_approval_policies(policy)
-        return policy
-
-    always_require_approval = _resolve_policy_tool_names(
-        tool_catalog,
-        policy.always.tool_names if policy.always else [],
-        field_name="tool_approval_policies.always.tool_names",
-        request_context=request_context,
-    )
-    never_require_approval = _resolve_policy_tool_names(
-        tool_catalog,
-        policy.never.tool_names if policy.never else [],
-        field_name="tool_approval_policies.never.tool_names",
-        request_context=request_context,
-    )
-    conflict = always_require_approval & never_require_approval
-    if conflict:
-        raise ApiError(
-            400, ErrorCode.BAD_REQUEST, f"tool_approval_policies contains conflicting tools: {sorted(conflict)}"
-        )
-    unavailable_tools = (always_require_approval | never_require_approval) - selected_tool_names
-    if unavailable_tools:
-        raise ApiError(
-            400,
-            ErrorCode.BAD_REQUEST,
-            f"tool_approval_policies can only reference enabled tools: {sorted(unavailable_tools)}",
-        )
-
-    resolved_policy: dict[str, list[str]] = {}
-    if always_require_approval:
-        resolved_policy["always"] = sorted(always_require_approval)
-    if never_require_approval:
-        resolved_policy["never"] = sorted(never_require_approval)
-    set_tool_approval_policies(resolved_policy)
-    return resolved_policy
-
-
-def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: AuthenticatedPrincipal) -> list[str] | None:
-    """Resolve the automation owner's tool grants that hold for this run (see tool_pre_authorization)."""
-    grants = request.tool_pre_authorizations
-    if grants is None:
-        return None
-    if not current_user.is_machine and current_user.delegated_actor is None:
-        raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "tool_pre_authorizations can only be set by trusted workflow execution."
-        )
-    declared: dict[str, ApprovalConfig | None] = {}
-    for grant in grants:
-        tool = tool_registry.get_tool(grant.tool_name)
-        declared[grant.tool_name] = None if tool is None else tool.approval_config
-    return effective_pre_authorized_tools(grants, principal=current_user, declared_approvals=declared)
 
 
 def _conversation_needs_auto_title(conversation: ConversationData) -> bool:
@@ -1320,72 +1075,6 @@ async def _fail_unhanded_chat_turn(
             await lifecycle.fail(status=status, error_info=error_info)
     finally:
         await lifecycle.release_lock_if_unhanded()
-
-
-@dataclass(slots=True)
-class _ToolPreflightState:
-    # Whether memory is on for the turn; the preflight catalog omits the memory tools when it is off.
-    memory_enabled: bool
-    chat_search_enabled: bool = False
-    approval_policy_context: str | dict[str, list[str]] | None = None
-    prepared_active_goal: PreparedActiveGoal | None = None
-
-
-async def _prepare_tool_preflight(
-    conversation: ConversationData | None,
-    *,
-    state: _ToolPreflightState,
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    current_user: AuthenticatedPrincipal,
-    surface: str,
-) -> None:
-    """Resolve tool controls against the runtime visibility for this turn."""
-    if conversation is None:
-        state.prepared_active_goal = PreparedActiveGoal(snapshot=None, duration_ms=None)
-    else:
-        state.prepared_active_goal = await prepare_active_goal(
-            conversation,
-            conversation_id=conversation.id,
-            surface=surface,
-        )
-    request_context = RuntimeContext(
-        goal_mode_active=state.prepared_active_goal.snapshot is not None,
-        artifacts=request.artifacts,
-        memory_enabled=state.memory_enabled,
-        chat_search_enabled=state.chat_search_enabled,
-    )
-    await tool_catalog.bind_runtime_artifact_types(request_context)
-    state.approval_policy_context = _resolve_and_validate_tools(
-        tool_catalog,
-        request,
-        current_user,
-        request_context=request_context,
-    )
-
-
-def _tool_preflight_before_conversation_create(
-    *,
-    state: _ToolPreflightState,
-    tool_catalog: _ToolCatalogResolver,
-    request: BaseAgentRequest,
-    current_user: AuthenticatedPrincipal,
-    surface: str,
-) -> Callable[[], Awaitable[None]] | None:
-    if not _request_needs_tool_validation(request):
-        return None
-
-    async def prepare() -> None:
-        await _prepare_tool_preflight(
-            None,
-            state=state,
-            tool_catalog=tool_catalog,
-            request=request,
-            current_user=current_user,
-            surface=surface,
-        )
-
-    return prepare
 
 
 def _stage_existing_origin_sync(
@@ -2223,314 +1912,3 @@ async def execute_prepared_run(
             # cancellation delivery itself fails.
             _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
-
-
-# Smallest output budget the OpenAI Responses API accepts (``max_output_tokens``
-# floor). max_tokens=0 — the Anthropic prefill knob — is rejected by OpenAI, but
-# the automatic prefix cache is written regardless of output size, so the warm
-# request only needs the minimum valid budget. The request returns ``incomplete``
-# (no useful output); we never read it.
-_OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
-# A warm's prefix stays cached for at least the shortest lifetime either
-# supported provider offers (Anthropic's 5m TTL, OpenAI's 5-10 min in-memory
-# retention), so a repeat warm inside 90% of that window only bills the prefix
-# again. Every provider hit also refreshes that lifetime.
-_PREWARM_CLAIM_SECONDS = 270
-# Limit speculative backend preparation independently of real chat admission.
-_PREWARM_PREPARATION_LIMIT = 2
-_prewarm_preparation_gates: LoopLocal[asyncio.Semaphore] = LoopLocal(
-    lambda: asyncio.Semaphore(_PREWARM_PREPARATION_LIMIT)
-)
-
-
-async def _build_prewarm_request_context(
-    *,
-    user_id: str,
-    agent_name: str,
-    owner_agent_id: str | None,
-    budget_context: BudgetContext | None,
-    memory_enabled: bool,
-    chat_search_enabled: bool = False,
-) -> RuntimeContext:
-    """Build the request context that produces the agent-static cacheable prefix.
-
-    Only the stable system/tool prefix inputs are populated: the user's effective
-    memory capability, prompt configuration and the tenant's registered prompt-block overrides. Per-user
-    session context (identity, personalization) and per-turn request-scoped blocks
-    (datetime, page, selection) are deliberately left unset — they land *after*
-    the cache breakpoint, so excluding them keeps the warmed prefix byte-identical
-    to the real turn's cacheable region without fragmenting the cache per user or
-    per navigation.
-    """
-    # The warm issues a real provider attempt, so it needs the same trusted
-    # budget context the turn it is warming for would carry. Without it the
-    # attempt is refused for lack of one and the cache is never warmed.
-    request_context = RuntimeContext(
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        budget_context=budget_context,
-        memory_enabled=memory_enabled,
-        chat_search_enabled=chat_search_enabled,
-    )
-    prompt_configs = await load_prompt_configs(user_id)
-    if prompt_configs:
-        request_context.prompt_configs = prompt_configs
-    db_prompt_blocks = await load_db_prompt_blocks(
-        agent_name,
-        owner_agent_id=owner_agent_id,
-        include_unavailable=True,
-        include_all_dynamic_overrides=False,
-    )
-    request_context.set_db_prompt_block_rows(db_prompt_blocks)
-    prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
-    if prompt_block_overrides:
-        request_context.set_prompt_block_overrides(prompt_block_overrides)
-    return request_context
-
-
-class PrewarmResponse(TypedDict):
-    status: Literal["scheduled", "warm"]
-    model: str
-
-
-async def prewarm_agent_cache(
-    *,
-    id: str,
-    current_user: AuthenticatedPrincipal,
-    http_request: StarletteRequest | None = None,
-    credentials: HTTPAuthorizationCredentials | None = None,
-) -> PrewarmResponse:
-    """Pre-warm the provider prompt cache for an agent's stable prefix.
-
-    Fired fire-and-forget by the SPA on chat-input focus. Assembles the *same*
-    system message + tool definitions a real chat turn produces for this
-    agent/tenant (via the agent's own prompt + tool builders) and schedules one
-    near-empty completion that writes the cacheable prefix to the provider cache.
-    When the user's first real message arrives moments later it reads the warm
-    cache instead of cold-processing the prefix, cutting first-token latency.
-
-    The provider prefill is the multi-second cold cost this feature moves off the
-    critical path, so the warm call is scheduled as a background task and the
-    request returns ``202 Accepted`` immediately — it never holds the connection
-    open for the prefill. Authentication, agent load, model resolution, prefix
-    assembly, and the provider-support check all run synchronously so a
-    misconfigured request still fails loud to the caller; only the LLM call is
-    backgrounded. Warm failures are logged by ``fire_and_forget`` and never
-    surfaced to the client (the SPA does not consume the warm result).
-
-    The SPA warms once per agent and conversation, so a new chat warms twice and
-    every opened conversation warms again. With Redis configured, a warm first
-    claims its exact prefix (tenant, agent, model, messages, tools) for
-    ``_PREWARM_CLAIM_SECONDS``; a warm that finds the claim held returns
-    ``{"status": "warm"}`` without a provider call. Without Redis every warm is
-    sent.
-    """
-    require_user_or_scoped_machine_principal_any(
-        current_user,
-        required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
-        detail="Machine token is missing required scope for agent chat execution.",
-    )
-    async with _prewarm_preparation_gates.get():
-        return await _prewarm_agent_cache_impl(
-            http_request=http_request, id=id, current_user=current_user, credentials=credentials
-        )
-
-
-async def _prewarm_agent_cache_impl(
-    *,
-    http_request: StarletteRequest | None,
-    id: str,
-    current_user: AuthenticatedPrincipal,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> PrewarmResponse:
-    current_user = await get_execution_principal(http_request, current_user)
-    _bind_authenticated_request_context(current_user, credentials)
-    agent, is_tenant_admin = await _load_authenticated_agent(current_user, id)
-    set_is_tenant_admin(is_tenant_admin)
-    agent._ensure_initialized()
-    if agent._db_agent_id:
-        set_agent_id(agent._db_agent_id)
-    set_agent_name(agent.name)
-
-    # Warm the configured agent model used by the first turn.
-    tenant_id = get_tenant_id()
-    resolved = await resolve_tenant_model(
-        tenant_id,
-        agent.config.llm_config.get("model"),
-        task=f"agent '{agent.name}'",
-        principal=current_user,
-        allow_fallback=True,
-    )
-    target_model = resolved.model
-    provider = extract_provider(target_model, default=None)
-    if provider not in {"anthropic", "openai"}:
-        # Fail loud — no silent fallback. A provider we haven't validated a warm
-        # parameterization for would either error opaquely or warm nothing.
-        raise ApiError(
-            400,
-            ErrorCode.BAD_REQUEST,
-            f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
-        )
-
-    request_context = await _build_prewarm_request_context(
-        user_id=current_user.user_id,
-        agent_name=agent.name,
-        owner_agent_id=agent._db_agent_id,
-        budget_context=current_user.runtime_budget_context,
-        **await load_run_memory_capabilities(current_user.user_id, current_user),
-    )
-    await agent.bind_runtime_artifact_types(request_context)
-    system_messages = agent._build_system_messages(request_context=request_context)
-    tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
-    # The single user message sits after the cache breakpoint; its content is
-    # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
-    warm_messages = [*system_messages, {"role": "user", "content": "."}]
-    temperature = agent.config.llm_config.get("temperature")
-    target_spec = get_model_spec(target_model)
-    if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
-        # Adaptive-thinking models key the tools+system cache on the thinking
-        # effort, so a warm at any other effort writes a cache the real turn
-        # never reads. Warm with the reasoning the agent's turn will send: its
-        # configured intent, else the effective model's catalog default. A
-        # per-message composer override still misses this warm.
-        warm_reasoning = agent_turn_reasoning(agent.config.llm_config, target_model)
-    else:
-        # Anthropic budget-thinking models keep the tools+system cache across
-        # thinking changes but reject thinking with ``max_tokens=0``, so they
-        # warm without it. OpenAI warms with the cheapest intent too.
-        warm_reasoning = cheapest_supported_reasoning(target_spec)
-
-    redis_client = await get_shared_redis()
-    if redis_client is not None:
-        prefix = json.dumps(
-            [
-                agent.name,
-                target_model,
-                warm_reasoning.model_dump(mode="json") if warm_reasoning is not None else None,
-                warm_messages,
-                tools,
-            ],
-            separators=(",", ":"),
-        )
-        digest = hashlib.blake2b(prefix.encode("utf-8"), digest_size=16).hexdigest()
-        claimed = await redis_client.set(
-            f"agentflow_prompt_cache_prewarm:{redis_key_segment(tenant_id)}:{digest}",
-            "1",
-            nx=True,
-            ex=_PREWARM_CLAIM_SECONDS,
-        )
-        if not claimed:
-            logger.info(
-                f"Prompt-cache pre-warm skipped for {agent.name}: prefix already warm",
-                event="prompt_cache_prewarm.skipped_warm",
-                data={"agent": agent.name, "model": target_model},
-            )
-            return {"status": "warm", "model": target_model}
-
-    if provider == "anthropic":
-        # max_tokens=0 prefills and writes the system+tools cache, returning
-        # empty content. Anthropic's cache is content-addressed; the reasoning
-        # intent was chosen above to match the cache the real turn reads.
-        warm_coro = agent.llm_service.create_chat_completion(
-            messages=warm_messages,
-            model=target_model,
-            temperature=temperature,
-            stream=False,
-            tools=tools,
-            tool_choice="auto",
-            max_tokens=0,
-            reasoning=warm_reasoning,
-            tenant_id=tenant_id,
-            context=request_context,
-            _resolved_model=resolved,
-        )
-    else:
-        # OpenAI goes through the Responses API on the real chat path, so the
-        # warm must too — the Responses-API prefix differs from the
-        # chat-completions one and writes a separate cache. The prompt cache key
-        # is scoped by tenant/model/agent, matching the real turn's prefix.
-        warm_coro = agent.llm_service.create_response(
-            messages=warm_messages,
-            model=target_model,
-            temperature=temperature,
-            stream=False,
-            tools=tools,
-            tool_choice="auto",
-            max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
-            # The cheapest intent the model accepts, never a provider default.
-            # A 16-token output cap has no room for hidden reasoning.
-            reasoning=warm_reasoning,
-            tenant_id=tenant_id,
-            context=request_context,
-        )
-
-    # Background the prefill (bounded by the LLM service's request timeout) and
-    # return immediately — the warm must never hold the HTTP request open for
-    # the cold prefill it exists to hide. ``fire_and_forget`` keeps a strong task
-    # reference and logs any failure.
-    fire_and_forget(warm_coro, description=f"prompt_cache_prewarm:{agent.name}:{target_model}")
-    return {"status": "scheduled", "model": target_model}
-
-
-async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> bool:
-    """Record where this turn's terminal outcome should be delivered.
-
-    Registered against the run id, and only once the run row exists, so the
-    record cannot outlive a turn that never started. Registration precedes
-    execution because a run can finish — and try to deliver — before the caller
-    regains control.
-
-    Returns whether a callback was requested, which is what decides between
-    the 202 and the blocking response. A requested callback that cannot be
-    registered fails the turn with 503 instead of degrading to a blocking
-    response: a missing run id (run tracking is down, so there is nothing to
-    register against) or a registry write that failed means the delivery the
-    caller relies on does not exist, and it must hear that now rather than
-    wait out its own deadline.
-    """
-    if request.callback_url is None or request.callback_secret is None:
-        return False
-    if not run_id:
-        raise ApiError(
-            503,
-            ErrorCode.SERVICE_UNAVAILABLE,
-            "Completion callback unavailable: the run could not be recorded; retry the request",
-        )
-    if not await register_run_callback(run_id, url=request.callback_url, secret=request.callback_secret):
-        raise ApiError(
-            503,
-            ErrorCode.SERVICE_UNAVAILABLE,
-            "Completion callback unavailable: the callback could not be registered; retry the request",
-        )
-    return True
-
-
-def _accepted_chat_response_builder(
-    *,
-    registered: bool,
-    conversation_id: str,
-    run_id: str | None,
-) -> Callable[[], Awaitable[CallbackChatAccepted]] | None:
-    """Build the typed accepted receipt for a turn whose callback is registered.
-
-    Returns ``None`` when no callback will be delivered, which is how the
-    caller stays on the blocking path — the two are the same decision, so they
-    live in one place rather than as a conditional at the call site.
-    """
-    if not registered:
-        return None
-
-    if run_id is None:
-        raise ValueError("An accepted callback requires its registered run")
-    accepted_run_id = run_id
-
-    async def _build() -> CallbackChatAccepted:
-        # Supplying a callback IS the caller stating it will not wait, so
-        # holding the request open anyway forces it to abandon a live one — and
-        # an abandoned request is indistinguishable from a failure at the
-        # client, which is what produces timeout → retry → 409
-        # duplicate_in_flight → orphaned run. It also stops pinning a
-        # connection open for the length of an agent run, which matters at
-        # tenant scale.
-        return CallbackChatAccepted(conversation_id=conversation_id, run_id=accepted_run_id, run_status="running")
-
-    return _build

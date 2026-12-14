@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
+from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail

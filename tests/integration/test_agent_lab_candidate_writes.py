@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_session_state
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
@@ -28,7 +28,8 @@ async def experiment(tenant):
     async with db.async_session_factory() as session, session.begin():
         session.add_all([Agent(id=id, name=id, description="Candidate fixture", is_system_agent=False) for id in ids])
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[ids[0]], title="Candidate transaction"), principal
+        agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[ids[0]], title="Candidate transaction"),
+        principal,
     )
     return principal, saved, ids
 
@@ -47,7 +48,7 @@ async def child_ids(parent_id):
 
 async def test_concurrent_candidate_adds_conflict_without_lost_slots_or_orphan_children(processing_tenant, monkeypatch):
     owner, saved, ids = await experiment(processing_tenant)
-    original = agent_lab.commit_candidate_change
+    original = agent_lab_session_state.commit_candidate_change
     both_read = asyncio.Event()
     readers = 0
 
@@ -60,17 +61,17 @@ async def test_concurrent_candidate_adds_conflict_without_lost_slots_or_orphan_c
         await asyncio.wait_for(both_read.wait(), 5)
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(agent_lab, "commit_candidate_change", same_snapshot)
+    monkeypatch.setattr(agent_lab_session_state, "commit_candidate_change", same_snapshot)
     results = await asyncio.gather(
         *[
             agent_lab.add_agent_lab_candidate(
-                agent_lab.AgentLabCandidateMutationRequest(candidate_id=id), saved.id, owner
+                agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=id), saved.id, owner
             )
             for id in ids
         ],
         return_exceptions=True,
     )
-    successes = [result for result in results if isinstance(result, agent_lab.AgentLabSession)]
+    successes = [result for result in results if isinstance(result, agent_lab_session_state.AgentLabSession)]
     conflicts = [result for result in results if isinstance(result, HTTPException)]
     assert len(successes) == len(conflicts) == 1
     assert conflicts[0].status_code == 409
@@ -131,7 +132,7 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
     try:
         with pytest.raises(DBAPIError, match="candidate seed fixture failure"):
             await agent_lab.add_agent_lab_candidate(
-                agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[0]), saved.id, owner
+                agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[0]), saved.id, owner
             )
         assert await child_ids(saved.id) == {saved.candidates[0].conversation_id}
         async with db.async_session_factory() as session:
@@ -144,7 +145,7 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
             await session.execute(text("DROP TRIGGER reject_candidate_seed ON conversation_parts"))
             await session.execute(text("DROP FUNCTION reject_candidate_seed()"))
     added = await agent_lab.add_agent_lab_candidate(
-        agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[0]), saved.id, owner
+        agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[0]), saved.id, owner
     )
     slot = added.candidates[1]
     assert slot.id == f"{ids[0]}__agent_lab_slot_2"
@@ -157,7 +158,7 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
         owner,
     )
     replaced = await agent_lab.replace_agent_lab_candidate(
-        agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, slot.id, owner
+        agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, slot.id, owner
     )
     assert replaced.candidates[1].id == slot.id
     assert replaced.candidates[1].conversation_id == slot.conversation_id
@@ -174,7 +175,7 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
 
 async def test_prompt_committed_after_candidate_read_prevents_structural_edit(processing_tenant, monkeypatch):
     owner, saved, ids = await experiment(processing_tenant)
-    original = agent_lab.commit_candidate_change
+    original = agent_lab_session_state.commit_candidate_change
 
     async def prompt_wins(*args, **kwargs):
         # A comparison prompt commits after the candidate edit read the session, before the edit commits.
@@ -186,10 +187,10 @@ async def test_prompt_committed_after_candidate_read_prevents_structural_edit(pr
         )
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(agent_lab, "commit_candidate_change", prompt_wins)
+    monkeypatch.setattr(agent_lab_session_state, "commit_candidate_change", prompt_wins)
     with pytest.raises(HTTPException) as error:
         await agent_lab.add_agent_lab_candidate(
-            agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
+            agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
         )
     assert error.value.status_code == 409
     assert await child_ids(saved.id) == {saved.candidates[0].conversation_id}
@@ -215,7 +216,9 @@ async def test_initial_session_child_failure_rolls_back_parent_grants_then_prese
             )
         )
     requested_agents = [ids[1], ids[1], ids[0]]
-    request = agent_lab.AgentLabCreateSessionRequest(candidate_ids=requested_agents, title="Ordered comparison")
+    request = agent_lab_session_state.AgentLabCreateSessionRequest(
+        candidate_ids=requested_agents, title="Ordered comparison"
+    )
     try:
         with pytest.raises(DBAPIError, match="initial lane fixture failure"):
             await agent_lab.create_agent_lab_session(request, owner)
@@ -304,7 +307,7 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
         verdict={"verdict": "fail"},
         tool_mocks=[source_mock.model_dump(mode="json")],
     )
-    request = agent_lab.AgentLabCreateSessionRequest(
+    request = agent_lab_session_state.AgentLabCreateSessionRequest(
         candidate_ids=[ids[0]],
         title="Evaluation fixture",
         seed=agent_lab.AgentLabSeedRequest(
@@ -365,14 +368,14 @@ async def test_candidate_edit_committed_after_prompt_read_refuses_stale_response
     async def edit_wins(attachment_ids, principal):
         metadata = await original(attachment_ids, principal)
         await agent_lab.add_agent_lab_candidate(
-            agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
+            agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
         )
         return metadata
 
     monkeypatch.setattr(agent_lab, "gather_authorized_attachment_metadata_by_file_id", edit_wins)
     with pytest.raises(HTTPException) as error:
         await agent_lab.create_agent_lab_message(
-            agent_lab.AgentLabCreateMessageRequest(message="Compare after the edit"), saved.id, owner
+            agent_lab_session_state.AgentLabCreateMessageRequest(message="Compare after the edit"), saved.id, owner
         )
     assert error.value.status_code == 409
     stored = await agent_lab.get_agent_lab_session(saved.id, owner)
@@ -382,7 +385,9 @@ async def test_candidate_edit_committed_after_prompt_read_refuses_stale_response
 
     monkeypatch.setattr(agent_lab, "gather_authorized_attachment_metadata_by_file_id", original)
     accepted = await agent_lab.create_agent_lab_message(
-        agent_lab.AgentLabCreateMessageRequest(message="Compare the current configuration"), saved.id, owner
+        agent_lab_session_state.AgentLabCreateMessageRequest(message="Compare the current configuration"),
+        saved.id,
+        owner,
     )
     reloaded = await agent_lab.get_agent_lab_session(saved.id, owner)
     assert [message.id for message in reloaded.messages] == [accepted.message.id]
@@ -400,7 +405,7 @@ async def test_response_retries_use_server_ids_are_idempotent_and_keep_unadmitte
 
     owner, saved, ids = await experiment(processing_tenant)
     saved = await agent_lab.add_agent_lab_candidate(
-        agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
+        agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
     )
     candidate = saved.candidates[0]
     summary_id = f"summary_{uuid4().hex}"
@@ -621,7 +626,7 @@ async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(proc
         source.id, root_call_id, present(await db.get_agent(ids[0]), "the fixture agent exists"), model="openai/gpt-5.4"
     )
     created = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(
+        agent_lab_session_state.AgentLabCreateSessionRequest(
             candidate_ids=[ids[0], ids[1]],
             title="Seeded slot",
             seed=agent_lab.AgentLabSeedRequest(
@@ -658,7 +663,7 @@ async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(proc
     # The queued lane owns the slot: neither a replacement agent nor removal may reuse or delete its conversation.
     for change in (
         agent_lab.replace_agent_lab_candidate(
-            agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[0]), created.id, slot.id, owner
+            agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=ids[0]), created.id, slot.id, owner
         ),
         agent_lab.remove_agent_lab_candidate(created.id, slot.id, owner),
     ):

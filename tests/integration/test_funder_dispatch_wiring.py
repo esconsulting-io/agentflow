@@ -227,7 +227,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
 
 async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(monkeypatch):
     """The endpoint's ``max_tokens=0`` cache warm passes real admission instead of being refused."""
-    from app.agent_start_service import prewarm_agent_cache
+    from app.agent_prewarm import prewarm_agent_cache
     from framework.budget import funder_runtime
     from framework.context.tool_context import set_tenant_context
     from framework.utils.async_tasks import drain_background_tasks

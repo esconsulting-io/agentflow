@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import shared
+from app.endpoints import chat_replay
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -18,18 +18,18 @@ def _marker(artifact_id: str) -> str:
 
 async def test_no_assistant_message_short_circuits(monkeypatch):
     presented = AsyncMock()
-    monkeypatch.setattr(shared.ArtifactService, "presented_artifact_descriptors", presented)
+    monkeypatch.setattr(chat_replay.ArtifactService, "presented_artifact_descriptors", presented)
 
-    assert await shared._presented_artifacts_payload(_CONV_ID, None) == {}
+    assert await chat_replay._presented_artifacts_payload(_CONV_ID, None) == {}
     presented.assert_not_awaited()
 
 
 async def test_returns_only_artifacts_presented_by_the_root_agent(monkeypatch):
     descriptors = [{"artifact_id": "art_draft", "artifact_type": "draft_email", "title": "Draft"}]
     presented = AsyncMock(return_value=descriptors)
-    monkeypatch.setattr(shared.ArtifactService, "presented_artifact_descriptors", presented)
+    monkeypatch.setattr(chat_replay.ArtifactService, "presented_artifact_descriptors", presented)
 
-    result = await shared._presented_artifacts_payload(_CONV_ID, _marker("art_draft"))
+    result = await chat_replay._presented_artifacts_payload(_CONV_ID, _marker("art_draft"))
 
     assert result == {"artifacts": descriptors}
     presented.assert_awaited_once_with(_CONV_ID, ["art_draft"])
@@ -37,18 +37,18 @@ async def test_returns_only_artifacts_presented_by_the_root_agent(monkeypatch):
 
 async def test_no_presented_artifacts_omits_the_key(monkeypatch):
     presented = AsyncMock(return_value=[])
-    monkeypatch.setattr(shared.ArtifactService, "presented_artifact_descriptors", presented)
+    monkeypatch.setattr(chat_replay.ArtifactService, "presented_artifact_descriptors", presented)
 
-    assert await shared._presented_artifacts_payload(_CONV_ID, "Done") == {}
+    assert await chat_replay._presented_artifacts_payload(_CONV_ID, "Done") == {}
     presented.assert_awaited_once_with(_CONV_ID, [])
 
 
 async def test_service_failure_surfaces(monkeypatch):
     monkeypatch.setattr(
-        shared.ArtifactService,
+        chat_replay.ArtifactService,
         "presented_artifact_descriptors",
         AsyncMock(side_effect=RuntimeError("artifact store unavailable")),
     )
 
     with pytest.raises(RuntimeError, match="artifact store unavailable"):
-        await shared._presented_artifacts_payload(_CONV_ID, _marker("art_1"))
+        await chat_replay._presented_artifacts_payload(_CONV_ID, _marker("art_1"))

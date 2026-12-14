@@ -14,7 +14,7 @@ from app import agent_lab_promotion as promotion
 from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
 from app.candidate_setup import SavedOn, require_promotable_setup
-from app.endpoints import agent_lab as lab, evals
+from app.endpoints import agent_lab as lab, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -488,7 +488,7 @@ async def apply_evaluation_configuration(
 
 @router.post(
     "/runs/{run_id}/configurations/{candidate_position}/validate",
-    response_model=evals.EvaluationRunResponse,
+    response_model=eval_run_responses.EvaluationRunResponse,
     status_code=202,
 )
 async def validate_evaluation_configuration(
@@ -505,7 +505,7 @@ async def validate_evaluation_configuration(
             principal=Depends(get_current_principal),
         ),
     ],
-) -> evals.EvaluationRunResponse:
+) -> eval_run_responses.EvaluationRunResponse:
     if idempotency_key != idempotency_key.strip():
         raise ApiError(
             400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
@@ -573,4 +573,4 @@ async def validate_evaluation_configuration(
     result = await EvaluationRunService.get_run(run_id=result_id)
     if result is None:
         raise RuntimeError("The queued validation run is unavailable")
-    return await evals.evaluation_run_response(result)
+    return await eval_run_responses.evaluation_run_response(result)

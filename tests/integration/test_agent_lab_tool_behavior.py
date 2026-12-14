@@ -8,7 +8,7 @@ from fastapi import Request
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_current_tenant, get_database
@@ -125,7 +125,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     )
     policy = ToolBehavior(mode="live" if behavior == "live" else "isolated", tool_mocks=mocks)
     saved = await agent_lab.create_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(
+        agent_lab_session_state.AgentLabCreateSessionRequest(
             candidate_ids=[agent_id],
             title="Recorded tool policy",
             tool_behavior=policy,
@@ -162,7 +162,9 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
         return chunks()
 
     monkeypatch.setattr(litellm_transport.litellm, "aresponses", provider)
-    request = agent_lab.AgentLabCreateMessageRequest(message="Run the effect probe.", request_id=str(uuid4()))
+    request = agent_lab_session_state.AgentLabCreateMessageRequest(
+        message="Run the effect probe.", request_id=str(uuid4())
+    )
     message = (await agent_lab.create_agent_lab_message(request, saved.id, owner)).message
     assert message.tool_behavior == policy
     assert (await agent_lab.create_agent_lab_message(request, saved.id, owner)).message.id == message.id

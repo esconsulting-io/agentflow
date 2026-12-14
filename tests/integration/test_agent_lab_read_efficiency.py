@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy import delete, select, update
 
 from app import agent_lab_sessions
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_session_state
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent,
@@ -117,7 +117,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
         with measure_queries(db.engine.sync_engine) as catalog:
             response = await client.get("/agent-lab/candidates")
     assert response.status_code == 200, response.text
-    candidates = agent_lab.AgentLabCandidateListResponse.model_validate(response.json()).candidates
+    candidates = agent_lab_session_state.AgentLabCandidateListResponse.model_validate(response.json()).candidates
     with measure_queries(db.engine.sync_engine) as availability:
         available = await list_available_agent_lab_agent_ids({internal})
     assert (len(catalog.statements), catalog.checkouts) == (3, 1)
@@ -228,14 +228,14 @@ async def test_lab_powerpoint_prompt_snapshots_survive_database_reload(lab_rows)
         file_size=1200,
         content_type=None,
     )
-    created = await agent_lab._persist_agent_lab_message(
+    created = await agent_lab_session_state._persist_agent_lab_message(
         session_id=session_id,
         message_id=f"labmsg_{uuid4().hex}",
         prompt="Inspect both slides",
         stored_responses=[],
         attachments=[attachment],
     )
-    reloaded, cursor = await agent_lab._session_messages(session_id, [])
+    reloaded, cursor = await agent_lab_session_state._session_messages(session_id, [])
     assert cursor is None
     assert len(reloaded) == 1
     assert reloaded[0].id == created.id

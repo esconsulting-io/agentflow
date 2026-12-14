@@ -16,7 +16,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.api_errors import ApiError
-from app.endpoints import llm
+from app.endpoints import llm, llm_chat_models
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_LLM_KEY_RESOLVE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -29,8 +29,8 @@ def _model_resolver(model: str) -> SimpleNamespace:
     return SimpleNamespace(resolve_model=AsyncMock(return_value=SimpleNamespace(model=model)))
 
 
-def _request(*, top_p: float | None = None) -> llm.LLMChatRequest:
-    return llm.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False, top_p=top_p)
+def _request(*, top_p: float | None = None) -> llm_chat_models.LLMChatRequest:
+    return llm_chat_models.LLMChatRequest(messages=[{"role": "user", "content": "hello"}], stream=False, top_p=top_p)
 
 
 def _http_request() -> Request:

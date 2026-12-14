@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app import agent_start_service as execution
-from app.endpoints import conversations
+from app.endpoints import conversation_streams, conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import (
@@ -387,7 +387,7 @@ async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published
     refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
     await asyncio.wait_for(started.wait(), timeout=5)
     snapshot_ready = asyncio.Event()
-    open_stream = conversations.open_conversation_stream
+    open_stream = conversation_streams.open_conversation_stream
 
     async def observe_snapshot(*args, **kwargs):
         # The stream builds its first snapshot before it returns.
@@ -395,7 +395,7 @@ async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published
         snapshot_ready.set()
         return stream
 
-    monkeypatch.setattr(conversations, "open_conversation_stream", observe_snapshot)
+    monkeypatch.setattr(conversation_streams, "open_conversation_stream", observe_snapshot)
     stream_request = asyncio.create_task(client.get(f"/conversations/{identity}/stream?poll_interval=0.2"))
     await asyncio.wait_for(snapshot_ready.wait(), timeout=5)
     release.set()
@@ -525,7 +525,7 @@ async def test_idle_stream_closes_after_an_abandoned_title_claim_expires(title_c
     async with asyncio.timeout(5):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 identity, conversation.owner_user_id, poll_interval=0.01
             )
         ]

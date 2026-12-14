@@ -26,7 +26,11 @@ import pytest
 
 from app import agent_start_service as execution_module
 from app.asgi import app
-from app.endpoints import cancellation, chat_configuration_events, chat_preparation as prep_mod
+from app.endpoints import (
+    cancellation,
+    chat_configuration_events,
+    chat_preparation as prep_mod,
+)
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint

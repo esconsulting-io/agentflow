@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab_session_state
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.budget.contributed_context import resolve_budget_context
@@ -33,7 +33,9 @@ router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
 
 
 async def comparison_input(session_id: str, message_id: str, current_user: AuthenticatedPrincipal) -> ComparisonInput:
-    conversation = await agent_lab.require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await agent_lab_session_state.require_agent_lab_session(
+        session_id, current_user.user_id, access_level="editor"
+    )
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
     if (
@@ -138,7 +140,7 @@ async def list_comparisons(
 
     Pass the returned ``next_before_seq`` as ``before_seq`` to read the next older page.
     """
-    await agent_lab.require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
+    await agent_lab_session_state.require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
     receipts, next_before_seq = await list_receipts(session_id, before_seq=before_seq)
     return AgentLabComparisonList(
         receipts=receipts, next_before_seq=next_before_seq, has_more=next_before_seq is not None

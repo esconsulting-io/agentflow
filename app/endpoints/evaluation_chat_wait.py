@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 from typing import Any
 
-from app.endpoints.shared import existing_chat_response_payload
+from app.endpoints.chat_replay import existing_chat_response_payload
 from framework.database.base import CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.streaming.conversation_stream_notifications import (

@@ -9,12 +9,8 @@ from typing import Any
 from redis.exceptions import RedisError
 from starlette.responses import JSONResponse, StreamingResponse
 
-from app.endpoints.shared import (
-    _existing_chat_stream_event,
-    _persist_error_assistant_message,
-    existing_chat_response_payload,
-    logger,
-)
+from app.endpoints.chat_replay import _existing_chat_stream_event, existing_chat_response_payload
+from app.endpoints.shared import _persist_error_assistant_message, logger
 from app.endpoints.sse_event_shapes import (
     stream_detached_event,
     utc_event_timestamp,

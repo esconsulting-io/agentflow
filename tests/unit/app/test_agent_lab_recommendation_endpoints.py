@@ -12,7 +12,7 @@ from fastapi import HTTPException
 import pytest
 
 from app import agent_lab_sessions, candidate_config
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabFeedback
@@ -85,11 +85,13 @@ def resource_read_boundary(monkeypatch):
         return {row["id"] for row in catalog.skills}, {row["id"] for row in catalog.artifacts}
 
     async def tools(tool_ids):
-        return [tool for tool in await agent_lab.ToolService.list_tools(include_system=True) if tool.id in tool_ids]
+        return [
+            tool for tool in await agent_lab_evidence.ToolService.list_tools(include_system=True) if tool.id in tool_ids
+        ]
 
-    monkeypatch.setattr(agent_lab, "get_agent_lab_resource_options", options)
+    monkeypatch.setattr(agent_lab_evidence, "get_agent_lab_resource_options", options)
     monkeypatch.setattr(candidate_config, "get_agent_lab_available_resource_ids", ids)
-    monkeypatch.setattr(agent_lab.ToolService, "list_tools_by_ids", tools)
+    monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools_by_ids", tools)
 
 
 def _source_user(*, seq: int) -> ConversationPartData:
@@ -261,14 +263,15 @@ def _install_evidence_sources(
         async def get_effective_prompt_config(self, **_kwargs):
             return {"block_ids": [], "custom_instructions": None}
 
-    monkeypatch.setattr(agent_lab, "get_database", get_database)
+    monkeypatch.setattr(agent_lab_evidence, "get_database", get_database)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", get_part)
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_parts", get_parts)
-    monkeypatch.setattr(agent_lab, "require_conversation_access", require_access)
-    monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", get_assignments)
+    monkeypatch.setattr(agent_lab_evidence, "require_conversation_access", require_access)
+    monkeypatch.setattr(agent_lab_session_state, "require_conversation_access", require_access)
+    monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", get_assignments)
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", get_assignments)
-    monkeypatch.setattr(agent_lab, "get_conversation_trace", get_trace)
+    monkeypatch.setattr(agent_lab_evidence, "get_conversation_trace", get_trace)
     read_keys: list[str] = []
 
     async def read_stored_requests(usage_event_keys):
@@ -282,11 +285,13 @@ def _install_evidence_sources(
 
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", read_stored_requests)
     monkeypatch.setattr(conversation_trace_service, "load_artifact_privacy_context", no_private_artifacts)
-    monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
-    monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
-    monkeypatch.setattr(agent_lab, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(agent_lab_evidence.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(
-        agent_lab,
+        agent_lab_evidence, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService())
+    )
+    monkeypatch.setattr(agent_lab_evidence, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        agent_lab_evidence,
         "tenant_model_payloads",
         AsyncMock(
             return_value=[
@@ -295,10 +300,10 @@ def _install_evidence_sources(
             ]
         ),
     )
-    monkeypatch.setattr(agent_lab, "get_model_spec", get_code_model_spec)
-    monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=catalog))
+    monkeypatch.setattr(agent_lab_evidence, "get_model_spec", get_code_model_spec)
+    monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools", AsyncMock(return_value=catalog))
     monkeypatch.setattr(
-        agent_lab,
+        agent_lab_session_state,
         "tool_runtime_from_data",
         lambda tool: SimpleNamespace(get_tool_definition=lambda: definitions[tool.name]),
     )
@@ -306,7 +311,7 @@ def _install_evidence_sources(
 
 
 async def _build_evidence():
-    return await agent_lab._build_agent_lab_recommendation_evidence(
+    return await agent_lab_evidence._build_agent_lab_recommendation_evidence(
         conversation=_session_with_seed(),
         feedback=AgentLabFeedback(text="The answer was too vague."),
         current_user=authenticated_principal_fixture(user_id="user-1", tenant_name="tenant-1"),
@@ -844,8 +849,8 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         return SimpleNamespace(model=target_model, policy=SimpleNamespace(mode="platform"))
 
     monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
-    monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools", AsyncMock(return_value=[]))
+    monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
     resolved = await agent_lab.resolve_candidate_overrides(
@@ -911,7 +916,7 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
 
     monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(
-        agent_lab.ToolService,
+        agent_lab_evidence.ToolService,
         "list_tools",
         AsyncMock(
             return_value=[ToolData(is_public=True, id="tool-1", name="Search", description=None, function_code=None)]
@@ -971,8 +976,8 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(candidate_config, "build_llm_config", lambda config, **_kwargs: config)
-    monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools", AsyncMock(return_value=[]))
+    monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
     resolved = await agent_lab.resolve_candidate_overrides(
@@ -1037,7 +1042,7 @@ async def test_response_snapshot_reads_final_root_provider_request_and_omits_mis
         AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
     )
 
-    observed = await agent_lab._source_response_request_snapshot(
+    observed = await agent_lab_evidence._source_response_request_snapshot(
         {"calls": [final, earlier]}, "source-conversation", "root"
     )
 

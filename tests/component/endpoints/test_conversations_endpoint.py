@@ -23,7 +23,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import conversation_stream_projection as stream_projection, conversations
+from app.endpoints import (
+    conversation_goals,
+    conversation_inspection,
+    conversation_markers,
+    conversation_stream_projection as stream_projection,
+    conversation_streams,
+    conversation_views,
+    conversations,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
 from framework.context_usage import (
@@ -100,19 +108,21 @@ def _mock_read_session_owner(monkeypatch):
         session.execute.return_value.mappings = Mock(return_value=[])
         yield session
 
-    monkeypatch.setattr(
-        conversations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
-    )
+    for module in (conversations, conversation_streams, conversation_inspection):
+        monkeypatch.setattr(
+            module, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+        )
 
 
 @pytest.fixture(autouse=True)
 def _mock_artifact_privacy_lookup(monkeypatch):
     # Privacy SQL is covered by the real child-artifact draft integration cases.
-    monkeypatch.setattr(
-        conversations,
-        "load_artifact_privacy_context",
-        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
-    )
+    for module in (conversations, conversation_streams, conversation_inspection):
+        monkeypatch.setattr(
+            module,
+            "load_artifact_privacy_context",
+            AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -467,7 +477,7 @@ def test_pending_execution_signature_uses_stable_json_order_and_hash():
     )
 
     assert (
-        conversations.pending_execution_signature([part_without_seq, part_with_seq])
+        conversation_streams.pending_execution_signature([part_without_seq, part_with_seq])
         == hashlib.md5(
             expected_payload.encode("utf-8"),
             usedforsecurity=False,
@@ -513,7 +523,7 @@ def test_conversation_summary_payload_exposes_open_goal_summary(attention_since)
         active_goal_attention_since=attention_since,
     )
 
-    payload = conversations._conversation_summary_payload(conversation)
+    payload = conversation_views._conversation_summary_payload(conversation)
 
     assert payload["has_active_goal"] is True
     assert payload["active_goal_id"] == "goal_1"
@@ -522,7 +532,9 @@ def test_conversation_summary_payload_exposes_open_goal_summary(attention_since)
     assert payload["active_goal_attention_since"] == "2026-07-01T12:00:00+00:00"
     marker = _make_marker(source_type="goal", source_id="goal_1")
     marker.created_at = attention_since
-    assert conversations._conversation_marker_to_response(marker).created_at == payload["active_goal_attention_since"]
+    assert (
+        conversation_views._conversation_marker_to_response(marker).created_at == payload["active_goal_attention_since"]
+    )
 
 
 def test_conversation_summary_payload_treats_paused_goal_as_open():
@@ -534,7 +546,7 @@ def test_conversation_summary_payload_treats_paused_goal_as_open():
         }
     )
 
-    payload = conversations._conversation_summary_payload(conversation)
+    payload = conversation_views._conversation_summary_payload(conversation)
 
     assert payload["has_active_goal"] is True
     assert payload["active_goal_id"] == "goal_1"
@@ -1908,13 +1920,13 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
     get_part_mock = AsyncMock(return_value=part)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_1")),
         ),
-        patch("app.endpoints.chat_preparation.reserve_seq_and_persist_user_message", new=persist_mock),
+        patch("app.endpoints.chat_message_persistence.reserve_seq_and_persist_user_message", new=persist_mock),
         patch("app.endpoints.conversations.reserve_seq_and_persist_user_message", new=persist_mock),
         patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
@@ -2157,7 +2169,7 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
         return [run] if status is None or run.status == status else []
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(
             conversations.ConversationService,
@@ -2166,11 +2178,11 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
         ),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_done",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -2291,17 +2303,17 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_guardrail_pending",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -2382,7 +2394,7 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
         patch.object(
             conversations.ConversationService,
@@ -2391,12 +2403,12 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
         ),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_goal_watch",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -2458,7 +2470,7 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
 
     sleep_mock = AsyncMock()
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(
             conversations.ConversationService,
@@ -2467,12 +2479,12 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
         ),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=sleep_mock),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=sleep_mock),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_inactive_goal_watch",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -2535,9 +2547,9 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
             "get_attention_status",
             new=AsyncMock(side_effect=AssertionError("stream status must derive from returned markers")),
         ),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
-        snapshot = await conversations._build_conversation_stream_snapshot(
+        snapshot = await conversation_streams._build_conversation_stream_snapshot(
             "conv_stream_many_runs",
             canonical_test_user_id("auth0|user_test"),
         )
@@ -2556,9 +2568,11 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
         state="active",
         limit=None,
     )
-    active_run_limit = conversations.CONVERSATION_STREAM_RUN_LIMIT * len(conversations.CONVERSATION_RUN_OPEN_STATUSES)
+    active_run_limit = conversation_streams.CONVERSATION_STREAM_RUN_LIMIT * len(
+        conversation_streams.CONVERSATION_RUN_OPEN_STATUSES
+    )
     assert any(
-        call.get("statuses") == tuple(conversations.CONVERSATION_RUN_OPEN_STATUSES)
+        call.get("statuses") == tuple(conversation_streams.CONVERSATION_RUN_OPEN_STATUSES)
         and call.get("limit") == active_run_limit
         for call in list_run_calls
     )
@@ -2612,9 +2626,9 @@ async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
         ),
         patch.object(conversations.ConversationService, "list_runs", new=list_runs_mock),
         patch.object(conversations.ConversationService, "list_markers", new=list_markers_mock),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
-        snapshot = await conversations._build_conversation_stream_snapshot(
+        snapshot = await conversation_streams._build_conversation_stream_snapshot(
             "conv_stream_probe_reuse",
             canonical_test_user_id("auth0|user_test"),
             run_result=([completed_run, active_run], [active_run]),
@@ -2719,17 +2733,17 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_active",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -2792,7 +2806,7 @@ def test_conversation_stream_cursor_seq_accepts_exact_sse_ids():
 
 def test_conversation_stream_resume_cursor_validation_rejects_malformed_ids():
     with pytest.raises(HTTPException) as exc_info:
-        conversations._validate_conversation_stream_resume_cursor(
+        conversation_streams._validate_conversation_stream_resume_cursor(
             "conversation:other_conv:seq:14:replay:3:state:abc",
             conversation_id="conv_stream",
         )
@@ -2808,7 +2822,7 @@ async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match
     }
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(
             conversations.ConversationService,
             "list_runs",
@@ -2816,7 +2830,7 @@ async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match
         ),
         pytest.raises(HTTPException) as exc_info,
     ):
-        async for _ in conversations._conversation_stream_events(
+        async for _ in conversation_streams._conversation_stream_events(
             "conv_resume",
             canonical_test_user_id("auth0|user_test"),
             poll_interval=0,
@@ -2845,7 +2859,7 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -2885,13 +2899,13 @@ async def test_conversation_stream_recovery_reports_shared_watchdog_attachment()
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -2927,13 +2941,13 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -2975,13 +2989,13 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -3019,13 +3033,13 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -3056,13 +3070,13 @@ async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
         patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.conversations.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
         patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversations.detached_run_subscriber_detached", new=detach),
+        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_resume",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0,
@@ -3194,7 +3208,7 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
             "streaming_text_signature": stream_projection.streaming_text_signature(parts),
             "pending_collaboration": False,
             "pending_execution_count": pending_count,
-            "pending_execution_signature": conversations.pending_execution_signature(
+            "pending_execution_signature": conversation_streams.pending_execution_signature(
                 [part for part in parts if stream_projection.is_pending_execution_part(part)]
             ),
         }
@@ -3210,17 +3224,17 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_tool_progress",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -3361,7 +3375,7 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
     mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
 
     with (
-        patch.object(conversations, "verify_conversation_access", new=AsyncMock(return_value=True)),
+        patch.object(conversation_streams, "verify_conversation_access", new=AsyncMock(return_value=True)),
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
@@ -3369,12 +3383,12 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
         patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversation_streams, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_streams, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
-            async for event in conversations._conversation_stream_events(
+            async for event in conversation_streams._conversation_stream_events(
                 "conv_stream_feedback",
                 canonical_test_user_id("auth0|user_test"),
                 poll_interval=0.01,
@@ -3426,12 +3440,12 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     open_stream_mock = AsyncMock(return_value=fake_stream_events())
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
-        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
-        patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
+        patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
+        patch.object(conversation_streams, "create_sse_response", new=create_sse_response_mock),
     ):
-        actual = await conversations.stream_conversation_updates(
+        actual = await conversation_streams.stream_conversation_updates(
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
@@ -3459,12 +3473,12 @@ async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_s
     acquire_slot_mock = AsyncMock(return_value=True)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
+        patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot_mock),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await conversations.stream_conversation_updates(
+        await conversation_streams.stream_conversation_updates(
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
@@ -3494,12 +3508,14 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
             yield {}
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
-        patch.object(conversations, "open_conversation_stream", new=AsyncMock(return_value=fake_stream_events())),
-        patch.object(conversations, "create_sse_response", new=Mock(return_value=object())),
+        patch.object(
+            conversation_streams, "open_conversation_stream", new=AsyncMock(return_value=fake_stream_events())
+        ),
+        patch.object(conversation_streams, "create_sse_response", new=Mock(return_value=object())),
     ):
-        await conversations.stream_conversation_updates(
+        await conversation_streams.stream_conversation_updates(
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
@@ -3512,12 +3528,12 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
     open_stream_mock = AsyncMock()
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
+        patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await conversations.stream_conversation_updates(
+        await conversation_streams.stream_conversation_updates(
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
@@ -3532,7 +3548,7 @@ async def test_open_conversation_stream_fails_before_streaming_when_conversation
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await conversations.open_conversation_stream(
+        await conversation_streams.open_conversation_stream(
             "conv_missing",
             canonical_test_user_id("auth0|user_test"),
             tenant_id="tenant-a",
@@ -3580,7 +3596,7 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3629,7 +3645,7 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
         patch.object(conversations, "is_tenant_admin_principal", new=tenant_guard),
-        patch.object(conversations, "require_conversation_access", new=visible_guard),
+        patch.object(conversation_views, "require_conversation_access", new=visible_guard),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3674,7 +3690,7 @@ def test_update_conversation_part_feedback_rejects_user_part():
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3708,7 +3724,7 @@ def test_update_conversation_part_feedback_rejects_non_visible_agent_part():
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=False)
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3741,7 +3757,7 @@ def test_update_conversation_part_feedback_returns_404_for_missing_part():
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3776,7 +3792,7 @@ def test_update_conversation_part_feedback_requires_conversation_access():
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
         patch.object(
-            conversations,
+            conversation_views,
             "require_conversation_access",
             new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Forbidden")),
         ),
@@ -3830,7 +3846,7 @@ def test_delete_conversation_messages_from_part_cascades_from_user_message():
             conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
         ),
         patch.object(
-            conversations,
+            conversation_views,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ) as require_access_mock,
@@ -3889,7 +3905,7 @@ def test_delete_conversation_messages_preserves_parts_when_cancellation_is_uncon
         patch.object(
             conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3925,7 +3941,7 @@ def test_delete_conversation_messages_from_part_rejects_non_user_part():
         patch.object(
             conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -3963,7 +3979,7 @@ def test_delete_conversation_messages_from_part_reports_concurrent_replacement()
         patch.object(
             conversations, "try_acquire_request_lock", new=AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
         ),
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -4056,7 +4072,7 @@ def test_update_conversation_changes_title():
 
     with (
         patch.object(
-            conversations,
+            conversation_views,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -4094,7 +4110,7 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
 
     with (
         patch.object(
-            conversations,
+            conversation_inspection,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -4104,7 +4120,7 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
             new=AsyncMock(return_value=[user_part, agent_part]),
         ),
         patch.object(
-            conversations.history_rebuilder,
+            conversation_inspection.history_rebuilder,
             "rebuild",
             new=AsyncMock(return_value=llm_history),
         ),
@@ -4199,9 +4215,11 @@ def test_get_conversation_llm_format_accepts_debug_scoped_machine_without_base_s
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])),
-        patch.object(conversations.history_rebuilder, "rebuild", new=AsyncMock(return_value=[])),
+        patch.object(conversation_inspection.history_rebuilder, "rebuild", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_llm/llm-format")
 
@@ -4252,7 +4270,9 @@ def test_get_conversation_context_usage_detail_returns_metric_snapshot():
     mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -4268,7 +4288,7 @@ def test_get_conversation_context_usage_detail_returns_metric_snapshot():
                 )
             ),
         ) as get_conversation_mock,
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_context")
 
@@ -4331,13 +4351,13 @@ def test_get_conversation_context_usage_detail_returns_debug_captured_regular_ch
     mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(origin_type="user_chat")),
         ),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_debug_context")
 
@@ -4353,9 +4373,9 @@ def test_get_conversation_context_usage_detail_requires_conversation_scope_befor
     mock_db.get_execution_metrics = AsyncMock()
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock,
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock()) as access_mock,
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock()) as get_conversation_mock,
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_context")
 
@@ -4375,10 +4395,10 @@ def test_get_conversation_context_usage_detail_requires_conversation_access_befo
 
     with (
         patch.object(
-            conversations, "require_conversation_access", new=AsyncMock(side_effect=access_denied)
+            conversation_inspection, "require_conversation_access", new=AsyncMock(side_effect=access_denied)
         ) as access_mock,
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock()) as get_conversation_mock,
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_context")
 
@@ -4396,13 +4416,15 @@ def test_get_conversation_context_usage_detail_requires_debug_capture_for_regula
     mock_db.get_execution_metrics = AsyncMock(return_value=[_make_metric(call_id="call_context")])
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(origin_type="user_chat")),
         ) as get_conversation_mock,
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_context")
 
@@ -4420,7 +4442,9 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
     mock_db.get_execution_metrics = AsyncMock()
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -4431,7 +4455,7 @@ def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_
                 )
             ),
         ) as get_conversation_mock,
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
         response = client.get("/conversations/conv_session/context-usage/call_context")
 
@@ -4486,7 +4510,7 @@ def test_update_conversation_rejects_empty_updates():
     client = TestClient(app)
 
     with patch.object(
-        conversations,
+        conversation_views,
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
@@ -4504,7 +4528,7 @@ def test_update_conversation_rejects_all_none_updates():
     client = TestClient(app)
 
     with patch.object(
-        conversations,
+        conversation_views,
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
@@ -4525,7 +4549,7 @@ def test_update_conversation_rejects_extra_fields():
     client = TestClient(app)
 
     with patch.object(
-        conversations,
+        conversation_views,
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
@@ -4579,7 +4603,7 @@ def test_update_conversation_rejects_blank_title():
     client = TestClient(app)
 
     with patch.object(
-        conversations,
+        conversation_views,
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
@@ -4596,7 +4620,7 @@ def test_update_conversation_strips_title_whitespace():
 
     with (
         patch.object(
-            conversations,
+            conversation_views,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -4630,8 +4654,10 @@ def test_start_conversation_goal_rejects_tenant_outside_goal_allowlist(monkeypat
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
-        patch.object(conversations.GoalService, "create_goal", new=AsyncMock()) as create_mock,
+        patch.object(
+            conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
+        patch.object(conversation_goals.GoalService, "create_goal", new=AsyncMock()) as create_mock,
     ):
         response = client.post(
             "/conversations/conv_goal/goal",
@@ -4650,8 +4676,10 @@ def test_get_conversation_goal_overview_rejects_tenant_outside_goal_allowlist(mo
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
-        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as goal_mock,
+        patch.object(
+            conversation_goals, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
+        patch.object(conversation_goals.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as goal_mock,
     ):
         response = client.get("/conversations/conv_goal/goal")
 
@@ -4672,26 +4700,32 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
             coroutine.close()
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ) as get_conversation_mock,
-        patch.object(conversations.GoalService, "create_goal", new=AsyncMock(return_value=snapshot)) as create_mock,
         patch.object(
-            conversations,
+            conversation_goals.GoalService, "create_goal", new=AsyncMock(return_value=snapshot)
+        ) as create_mock,
+        patch.object(
+            conversation_goals,
             "create_and_enqueue_goal_start_follow_up",
             new=AsyncMock(return_value=None),
         ) as create_follow_up_mock,
-        patch.object(conversations, "fire_and_forget", side_effect=_capture_fire_and_forget) as fire_and_forget_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals, "fire_and_forget", side_effect=_capture_fire_and_forget
+        ) as fire_and_forget_mock,
+        patch.object(
+            conversation_goals.GoalService,
             "list_recent_events",
             new=AsyncMock(return_value=[event]),
         ) as events_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_continuations",
             new=AsyncMock(return_value=[]),
         ) as continuations_mock,
@@ -4750,18 +4784,20 @@ def test_start_conversation_goal_returns_conflict_for_existing_active_goal():
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "create_goal",
-            new=AsyncMock(side_effect=conversations.ActiveGoalConflictError("already active")),
+            new=AsyncMock(side_effect=conversation_goals.ActiveGoalConflictError("already active")),
         ) as create_mock,
-        patch.object(conversations.GoalService, "list_recent_events", new=AsyncMock(return_value=[])) as events_mock,
+        patch.object(
+            conversation_goals.GoalService, "list_recent_events", new=AsyncMock(return_value=[])
+        ) as events_mock,
     ):
         response = client.post(
             "/conversations/conv_goal/goal",
@@ -4781,24 +4817,26 @@ def test_pause_conversation_goal_returns_panel_ready_response():
     event = _make_goal_event(conversation_id="conv_goal")
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ) as get_conversation_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "pause_conversation_goal",
             new=AsyncMock(return_value=snapshot),
         ) as pause_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_recent_events",
             new=AsyncMock(return_value=[event]),
         ) as events_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_continuations",
             new=AsyncMock(return_value=[]),
         ),
@@ -4841,11 +4879,11 @@ def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue
     conversation = _make_conversation(conversation_id="conv_goal")
 
     with (
-        patch.object(conversations, "require_conversation_access", new=access_mock),
+        patch.object(conversation_views, "require_conversation_access", new=access_mock),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conversation)),
         patch.object(conversations.agent_lab_sessions, "require_writable_agent_lab_conversation", new=lab_guard),
-        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as get_goal_mock,
-        patch.object(conversations, "enqueue_goal_check_now", new=AsyncMock()) as enqueue_mock,
+        patch.object(conversation_goals.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as get_goal_mock,
+        patch.object(conversation_goals, "enqueue_goal_check_now", new=AsyncMock()) as enqueue_mock,
     ):
         response = client.post("/conversations/conv_goal/goal/check-now")
 
@@ -4880,29 +4918,31 @@ def test_update_conversation_goal_returns_panel_ready_response():
     )
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "get_latest_conversation_goal",
             new=AsyncMock(return_value=snapshot),
         ) as get_goal_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "update_goal_details",
             new=AsyncMock(return_value=updated_snapshot),
         ) as update_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_recent_events",
             new=AsyncMock(return_value=[event]),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_continuations",
             new=AsyncMock(return_value=[]),
         ),
@@ -4942,9 +4982,9 @@ def test_update_conversation_goal_stops_if_authorized_conversation_disappears():
     get_goal_mock = AsyncMock()
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=None)),
-        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=get_goal_mock),
+        patch.object(conversation_goals.GoalService, "get_latest_conversation_goal", new=get_goal_mock),
     ):
         response = client.patch(
             "/conversations/conv_goal/goal",
@@ -4977,19 +5017,19 @@ def test_update_conversation_goal_maps_service_errors(error, expected_status, ex
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "get_latest_conversation_goal",
             new=AsyncMock(return_value=snapshot),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "update_goal_details",
             new=AsyncMock(side_effect=error),
         ),
@@ -5022,24 +5062,26 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
     )
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversation_goals, "require_conversation_access", new=AsyncMock(return_value=None)
+        ) as access_mock,
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ) as get_conversation_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "get_latest_conversation_goal",
             new=AsyncMock(return_value=snapshot),
         ) as goal_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_recent_events",
             new=AsyncMock(return_value=[event]),
         ) as events_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_continuations",
             new=AsyncMock(return_value=[]),
         ) as continuations_mock,
@@ -5106,24 +5148,24 @@ def test_get_conversation_goal_overview_keeps_completed_goal_visible():
     event = _make_goal_event(conversation_id="conv_goal")
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_goals, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "get_latest_conversation_goal",
             new=AsyncMock(return_value=snapshot),
         ) as goal_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_recent_events",
             new=AsyncMock(return_value=[event]),
         ) as events_mock,
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "list_continuations",
             new=AsyncMock(return_value=[]),
         ) as continuations_mock,
@@ -5152,18 +5194,20 @@ def test_get_conversation_goal_overview_returns_empty_shape_without_goal():
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_goals, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
         ),
         patch.object(
-            conversations.GoalService,
+            conversation_goals.GoalService,
             "get_latest_conversation_goal",
             new=AsyncMock(return_value=None),
         ) as goal_mock,
-        patch.object(conversations.GoalService, "list_recent_events", new=AsyncMock(return_value=[])) as events_mock,
+        patch.object(
+            conversation_goals.GoalService, "list_recent_events", new=AsyncMock(return_value=[])
+        ) as events_mock,
         patch.object(conversations.ConversationService, "get_marker", new=AsyncMock(return_value=None)) as marker_mock,
     ):
         response = client.get("/conversations/conv_goal/goal")
@@ -5201,7 +5245,7 @@ def test_resolve_conversation_marker_resolves_visible_marker():
 
     with (
         patch.object(
-            conversations,
+            conversation_markers,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ) as access_mock,
@@ -5242,7 +5286,7 @@ def test_resolve_conversation_marker_rejects_marker_for_another_conversation():
     )
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_markers, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_marker",
@@ -5270,7 +5314,7 @@ def test_resolve_conversation_marker_rejects_marker_for_another_user():
     )
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_markers, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "get_marker",
@@ -5300,7 +5344,7 @@ def test_dismiss_conversation_attention_resolves_markers():
     )
     with (
         patch.object(
-            conversations,
+            conversation_markers,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ) as access_mock,
@@ -5348,7 +5392,7 @@ def test_dismiss_conversation_attention_resolves_complete_marker_set():
 
     with (
         patch.object(
-            conversations,
+            conversation_markers,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
@@ -5375,7 +5419,7 @@ def test_dismiss_conversation_attention_maps_invalid_batch_to_not_found():
     client = TestClient(app)
 
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_markers, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations.ConversationService,
             "resolve_attention_markers",
@@ -5393,7 +5437,7 @@ def test_dismiss_conversation_attention_maps_invalid_batch_to_not_found():
 def test_dismiss_conversation_attention_rejects_markerless_dismissal_keys():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock:
+    with patch.object(conversation_markers, "require_conversation_access", new=AsyncMock()) as access_mock:
         response = client.post(
             "/conversations/conv_review/attention/dismiss",
             json={"dismissed_attention_item_keys": ["conv_review:fallback"]},
@@ -5406,7 +5450,7 @@ def test_dismiss_conversation_attention_rejects_markerless_dismissal_keys():
 def test_dismiss_conversation_attention_rejects_duplicate_marker_ids():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock:
+    with patch.object(conversation_markers, "require_conversation_access", new=AsyncMock()) as access_mock:
         response = client.post(
             "/conversations/conv_review/attention/dismiss",
             json={"marker_ids": ["cm_review_1", "cm_review_1"]},
@@ -5420,7 +5464,7 @@ def test_dismiss_conversation_attention_rejects_empty_payload():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    with patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock:
+    with patch.object(conversation_markers, "require_conversation_access", new=AsyncMock()) as access_mock:
         response = client.post("/conversations/conv_review/attention/dismiss", json={})
 
     assert response.status_code == 422
@@ -5847,10 +5891,10 @@ def test_get_conversation_context_usage_detail_redacts_private_and_preserves_lon
     )
     load_privacy = AsyncMock(return_value=privacy)
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=candidate)),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "load_artifact_privacy_context", new=load_privacy),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "load_artifact_privacy_context", new=load_privacy),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_private_context")
 
@@ -5974,10 +6018,10 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     app = _build_test_app(_test_user)
     client = TestClient(app)
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=candidate)),
-        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "load_artifact_privacy_context", new=load_privacy),
+        patch.object(conversation_inspection, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversation_inspection, "load_artifact_privacy_context", new=load_privacy),
     ):
         response = client.get("/conversations/conv_1/context-usage/call_private_context")
 
@@ -6003,7 +6047,7 @@ def test_truncation_cannot_cancel_or_replace_a_turn_while_new_input_is_being_adm
     cancel = AsyncMock()
     truncate = AsyncMock()
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock()),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock()),
         patch.object(
             conversations.ConversationService,
             "get_conversation",
@@ -6037,7 +6081,7 @@ def test_truncation_reports_lost_or_unavailable_authority_and_releases_admission
     part = _make_part(part_id="user", conversation_id="conversation", part_type="user", seq=1, content="Question")
     admission = SimpleNamespace(release=AsyncMock())
     with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock()),
+        patch.object(conversation_views, "require_conversation_access", new=AsyncMock()),
         patch.object(
             conversations.ConversationService,
             "get_conversation",

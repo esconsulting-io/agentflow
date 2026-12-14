@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.endpoints import chat_message_persistence
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
 from framework.agents.message_seq import SEQ_KEY
@@ -315,7 +316,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
         AsyncMock(return_value=7),
     )
 
-    _seq, started_at = await prep_mod.reserve_seq_and_persist_user_message(
+    _seq, started_at = await chat_message_persistence.reserve_seq_and_persist_user_message(
         conversation_id="conv_1",
         message_id="msg_1",
         content="what is the status?",

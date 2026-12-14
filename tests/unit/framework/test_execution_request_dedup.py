@@ -13,10 +13,17 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app import agent_chat_execution, agent_start_service as exec_mod, sub_agent_start_service as sub_start_mod
+from app import (
+    agent_chat_execution,
+    agent_start_service as exec_mod,
+    agent_tool_preflight,
+    sub_agent_start_service as sub_start_mod,
+)
 from app.api_errors import ApiError
 from app.endpoints import (
+    chat_message_persistence,
     chat_preparation as prep_mod,
+    chat_replay,
     detached_stream as det_mod,
     direct_runs as direct_run_mod,
     shared as shared_mod,
@@ -333,7 +340,7 @@ def _fake_replay_reads(
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
     )
-    monkeypatch.setattr(shared_mod, "get_for_turn", reads.budget_warning)
+    monkeypatch.setattr(chat_replay, "get_for_turn", reads.budget_warning)
     return reads
 
 
@@ -783,7 +790,7 @@ async def test_persist_user_message_links_attachments_before_return(monkeypatch)
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
     monkeypatch.setattr(exec_mod, "fire_and_forget", fire_and_forget_mock)
 
-    await prep_mod._persist_user_message(
+    await chat_message_persistence._persist_user_message(
         conversation_id="conv-attach",
         message_id="msg-attach",
         content="see attached",
@@ -808,7 +815,7 @@ async def test_persist_user_message_preserves_references_when_retry_finds_anothe
     )
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
 
-    await prep_mod._persist_user_message(
+    await chat_message_persistence._persist_user_message(
         conversation_id="conv-attach",
         message_id="msg-attach",
         content="compare the uploaded notes",
@@ -843,7 +850,7 @@ async def test_persist_user_message_rejects_missing_attachment_found_during_retr
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod._persist_user_message(
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-attach",
             message_id="msg-attach",
             content="compare the uploaded notes",
@@ -873,7 +880,7 @@ async def test_persist_user_message_rejects_malformed_accumulated_reference_meta
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod._persist_user_message(
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-attach",
             message_id="msg-attach",
             content="review the uploaded notes",
@@ -927,7 +934,7 @@ async def test_persist_user_message_rejects_unverified_attachment_references(
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod._persist_user_message(
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-attach",
             message_id="msg-attach",
             content="review the uploaded notes",
@@ -958,7 +965,7 @@ async def test_persist_user_message_rejects_failed_attachment_link(monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod._persist_user_message(
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-attach",
             message_id="msg-attach",
             content="see attached",
@@ -983,7 +990,7 @@ async def test_persist_user_message_duplicate_part_returns_already_processed_409
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod._persist_user_message(
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-dup",
             message_id="msg-dup",
             content="hello",
@@ -1010,8 +1017,8 @@ async def test_persist_user_message_seq_collision_uses_recovery_path(monkeypatch
         AsyncMock(side_effect=_unique_violation_error("idx_cp_conversation_seq")),
     )
 
-    with pytest.raises(prep_mod._UserMessageSeqCollision):
-        await prep_mod._persist_user_message(
+    with pytest.raises(chat_message_persistence._UserMessageSeqCollision):
+        await chat_message_persistence._persist_user_message(
             conversation_id="conv-seq",
             message_id="msg-new",
             content="hello",
@@ -1042,7 +1049,7 @@ async def test_reserve_seq_and_persist_user_message_recovers_seq_collision(monke
     monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", _add_user_message_part)
 
-    next_seq, started_at = await prep_mod.reserve_seq_and_persist_user_message(
+    next_seq, started_at = await chat_message_persistence.reserve_seq_and_persist_user_message(
         conversation_id="conv-seq",
         message_id="msg-new",
         content="hello",
@@ -1071,10 +1078,10 @@ async def test_reserve_seq_and_persist_user_message_exhausts_seq_collision_retri
 
     monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
     monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", _add_user_message_part)
-    monkeypatch.setattr(prep_mod, "safe_increment", safe_increment_mock)
+    monkeypatch.setattr(chat_message_persistence, "safe_increment", safe_increment_mock)
 
     with pytest.raises(HTTPException) as exc_info:
-        await prep_mod.reserve_seq_and_persist_user_message(
+        await chat_message_persistence.reserve_seq_and_persist_user_message(
             conversation_id="conv-seq",
             message_id="msg-new",
             content="hello",
@@ -1387,8 +1394,14 @@ def test_selected_tools_distinguishes_omitted_from_empty():
 
     agent = _FakeAgent()
 
-    assert exec_mod._resolve_selected_tools_for_request(agent, _build_request(exec_mod)) == agent.available_tool_names
-    assert exec_mod._resolve_selected_tools_for_request(agent, _build_request(exec_mod, selected_tools=[])) == set()
+    assert (
+        agent_tool_preflight._resolve_selected_tools_for_request(agent, _build_request(exec_mod))
+        == agent.available_tool_names
+    )
+    assert (
+        agent_tool_preflight._resolve_selected_tools_for_request(agent, _build_request(exec_mod, selected_tools=[]))
+        == set()
+    )
 
 
 @pytest.mark.asyncio
@@ -2558,7 +2571,7 @@ async def test_existing_chat_response_payload_stale_partless_message_reports_unk
 
     stale_part = SimpleNamespace(
         conversation_id="conv-1",
-        started_at=datetime.now(timezone.utc) - timedelta(seconds=shared_mod.NO_RUN_ROW_RUNNING_GRACE_SEC + 30),
+        started_at=datetime.now(timezone.utc) - timedelta(seconds=chat_replay.NO_RUN_ROW_RUNNING_GRACE_SEC + 30),
     )
     monkeypatch.setattr(
         exec_mod.ConversationService,

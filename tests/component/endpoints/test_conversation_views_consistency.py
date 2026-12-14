@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import conversations
+from app.endpoints import conversation_inspection, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
@@ -27,11 +27,12 @@ def _isolate_views_history_cache(monkeypatch):
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
     from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 
-    monkeypatch.setattr(
-        conversations,
-        "load_artifact_privacy_context",
-        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
-    )
+    for module in (conversations, conversation_inspection):
+        monkeypatch.setattr(
+            module,
+            "load_artifact_privacy_context",
+            AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
+        )
     history_rebuilder.clear_history_cache_for_testing()
     yield
     history_rebuilder.clear_history_cache_for_testing()
@@ -229,6 +230,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             "get_attention_status",
             new=AsyncMock(return_value=None),
         ),
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations,
             "require_conversation_access",
@@ -370,6 +372,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             "get_attention_status",
             new=AsyncMock(return_value=None),
         ),
+        patch.object(conversation_inspection, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(
             conversations,
             "require_conversation_access",

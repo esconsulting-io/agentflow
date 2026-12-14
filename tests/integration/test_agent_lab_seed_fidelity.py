@@ -14,7 +14,7 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab
+from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.agents import history_rebuilder
 from framework.batch.job_store import BatchJobOwnership, job_claim_scope
 from framework.database.base import AGENT_TEXT_PART_TYPE
@@ -192,7 +192,7 @@ async def test_seeded_candidates_answer_in_the_observed_context_with_its_setting
     assert await _seed_audit_rows(request.source_conversation_id) == []
 
     session = await agent_lab.start_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(
+        agent_lab_session_state.AgentLabCreateSessionRequest(
             candidate_ids=[agent.id, agent.id], title="Risk follow-up", seed=request
         ),
         owner,
@@ -213,7 +213,7 @@ async def test_seeded_candidates_answer_in_the_observed_context_with_its_setting
         assert history[1]["content"] == "Acme and Globex."
 
     added = await agent_lab.add_agent_lab_candidate(
-        agent_lab.AgentLabCandidateMutationRequest(candidate_id=agent.id), session.id, owner
+        agent_lab_session_state.AgentLabCandidateMutationRequest(candidate_id=agent.id), session.id, owner
     )
     new_lane = next(item for item in added.candidates if item.id not in {c.id for c in session.candidates})
     assert [message["role"] for message in await history_rebuilder.rebuild(new_lane.conversation_id)] == [
@@ -262,7 +262,7 @@ async def test_seed_refuses_settings_it_cannot_attribute_to_the_observed_respons
         )
     with pytest.raises(HTTPException) as missing:
         await agent_lab.start_agent_lab_session(
-            agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent.id], seed=request), owner
+            agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent.id], seed=request), owner
         )
     assert missing.value.status_code == 409
     assert missing.value.code == "agent_lab_baseline_snapshot_incomplete"
@@ -278,12 +278,12 @@ async def test_seeding_and_its_evidence_require_read_access_to_the_source_chat(p
         await _preview(request, other_admin)
     with pytest.raises(HTTPException) as create_denied:
         await agent_lab.start_agent_lab_session(
-            agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent.id], seed=request), other_admin
+            agent_lab_session_state.AgentLabCreateSessionRequest(candidate_ids=[agent.id], seed=request), other_admin
         )
     assert preview_denied.value.status_code == create_denied.value.status_code == 404
 
     session = await agent_lab.start_agent_lab_session(
-        agent_lab.AgentLabCreateSessionRequest(
+        agent_lab_session_state.AgentLabCreateSessionRequest(
             candidate_ids=[agent.id], seed=request, tool_behavior={"mode": "live", "tool_mocks": []}
         ),
         owner,
@@ -292,9 +292,9 @@ async def test_seeding_and_its_evidence_require_read_access_to_the_source_chat(p
     assert session.tool_behavior is not None and session.tool_behavior.mode == "live"
     assert session.messages[0].tool_behavior is not None and session.messages[0].tool_behavior.mode == "recorded"
     with pytest.raises(HTTPException) as evidence_denied:
-        await agent_lab._build_agent_lab_recommendation_evidence(
+        await agent_lab_evidence._build_agent_lab_recommendation_evidence(
             conversation=await ConversationService.get_conversation(session.id),
-            feedback=agent_lab.AgentLabFeedback(),
+            feedback=agent_lab_evidence.AgentLabFeedback(),
             current_user=other_admin,
         )
     assert evidence_denied.value.status_code == 404

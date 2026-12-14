@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 from botocore.exceptions import ClientError
 import pytest
 
-from app import agent_chat_execution
+from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -220,7 +220,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
-    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
+    monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
         "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,

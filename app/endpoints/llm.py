@@ -2,10 +2,9 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from datetime import datetime
 import json
 import time
-from typing import Annotated, Any, Literal, TypeAlias, cast
+from typing import Annotated, Any, Literal, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
@@ -15,12 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
-    StrictInt,
     ValidationError,
-    field_validator,
-    model_serializer,
-    model_validator,
 )
 
 from app.api_errors import ApiError, api_error_responses, default_error_code, legacy_detail_message
@@ -32,6 +26,38 @@ from app.authorization import (
     user_or_machine_scope,
 )
 from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.llm_chat_models import (
+    AutocompleteRequest,
+    AutocompleteResponse,
+    LLMChatOutcome,
+    LLMChatRequest,
+    LLMChatResponse,
+    LLMChatTokenUsage,
+    LLMRecommendationResponse,
+    LLMRecommendRequest,
+    RecommendationChoice,
+)
+from app.endpoints.llm_config_models import (
+    APIKeyProviderOption,
+    CredentialTestResponse,
+    DecisionDefaultRequest,
+    LLMConfigListResponse,
+    LLMConfigResponse,
+    LLMCouncilDefaultRequest,
+    LLMDefaultModelRequest,
+    LLMEmbeddingModelAvailabilityRequest,
+    LLMHelperModelsRequest,
+    LLMImageGenerationDefaultRequest,
+    LLMKeyModeRequest,
+    LLMKeyModeResponse,
+    LLMModelAccessSettingsResponse,
+    LLMModelAvailabilityRequest,
+    LLMModelOption,
+    LLMModelOptionsResponse,
+    ResolvedLLMKeyResponse,
+    SaveLLMConfigRequest,
+    TestAPIKeyRequest,
+)
 from app.endpoints.llm_errors import _classified_llm_http_detail, bedrock_discovery_copy, sanitize_provider_error
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -59,16 +85,12 @@ from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
 from framework.integrations.manifests import is_external_api_key_provider
 from framework.llm import provider_model_access
-from framework.llm.council_models import CouncilModels
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.llm_config import (
     LLMGenerationConfig,
     validate_top_p_value,
 )
 from framework.llm.model_registry import (
-    MODEL_CAPABILITIES_CONTRACT_VERSION,
-    ImageGenerationCapabilities,
-    ImageGenerationModelId,
     ModelOutputLimitUnavailableError,
     ResponsesAPIRequiredError,
     get_decision_model_ids,
@@ -107,7 +129,6 @@ from framework.llm.providers.bedrock_access import (
     validate_bedrock_secret_value,
 )
 from framework.llm.reasoning import (
-    ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
     reasoning_capability_payload,
@@ -121,7 +142,6 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
 from framework.services.agent_chat_error_classifier import ERROR_CLASSIFICATION_KEYS, classify_agent_chat_error
 from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
@@ -192,11 +212,6 @@ API_KEY_TEST_MAX_MODELS = 2
 RECOMMEND_MAX_TOKENS = 512
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
 _LLM_MODEL_CAPABILITY_ERRORS = (ReasoningNotSupportedError, ResponsesAPIRequiredError)
-LLMChatHelper: TypeAlias = Literal[
-    AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
-    AgentFlowLLMHelper.WELCOME_INTRO,
-]
-LLMChatOutcome: TypeAlias = Literal["success", "failure"]
 _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
 _LLM_CHAT_DURATION_METRIC = "llm.chat.duration_ms"
@@ -241,74 +256,6 @@ async def validate_generation_configs(
                     )
                 )
     return GenerationConfigValidationResponse(valid=not errors, errors=errors)
-
-
-class ChatContentPart(BaseModel):
-    """OpenAI-compatible message content part."""
-
-    model_config = ConfigDict(extra="allow")
-
-    type: str
-    text: str | None = None
-    image_url: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def _validate_content_part_shape(self) -> "ChatContentPart":
-        if self.type in {"text", "input_text"} and self.text is None:
-            raise ValueError("text content parts must include text")
-        if self.type == "image_url" and self.image_url is None:
-            raise ValueError("image_url content parts must include image_url")
-        return self
-
-
-class ChatToolFunction(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    name: str = Field(..., min_length=1)
-    arguments: str
-
-
-class ChatToolCall(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    id: str = Field(..., min_length=1)
-    type: Literal["function"]
-    function: ChatToolFunction
-
-
-class ChatMessage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    role: Literal["system", "user", "assistant", "tool", "developer", "function"]
-    content: str | list[ChatContentPart] | None = None
-    # Assistant turns with tool calls carry content=None and a tool_calls list.
-    tool_calls: list[ChatToolCall] | None = None
-    # Tool/function-result turns reference the originating call.
-    tool_call_id: str | None = None
-    # Function/tool turns may carry a name.
-    name: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_provider_message_shape(self) -> "ChatMessage":
-        if self.role != "assistant" and self.tool_calls is not None:
-            raise ValueError("tool_calls are only valid on assistant messages")
-        if self.role != "tool" and self.tool_call_id is not None:
-            raise ValueError("tool_call_id is only valid on tool messages")
-
-        if self.role == "assistant":
-            if self.tool_calls is not None and not self.tool_calls:
-                raise ValueError("assistant tool_calls must not be empty")
-            if self.content is None and not self.tool_calls:
-                raise ValueError("assistant messages must have content or tool_calls")
-            return self
-
-        if self.content is None:
-            raise ValueError(f"{self.role} messages must have content")
-        if self.role == "tool" and not self.tool_call_id:
-            raise ValueError("tool messages must include tool_call_id")
-        if self.role == "function" and not self.name:
-            raise ValueError("function messages must include name")
-        return self
 
 
 def _validate_agent_id(value: object) -> str | None:
@@ -414,64 +361,6 @@ def _emit_llm_chat_completion_observability(
             )
 
 
-class LLMChatRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    messages: list[ChatMessage] = Field(..., min_length=1)
-
-    # Agent whose chat surface issued this request; recorded on the usage row.
-    agent_id: str | None = None
-    # AgentFlow-owned helper whose tenant-admin model assignment should be used.
-    helper: LLMChatHelper | None = None
-
-    # Core generation params
-    model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
-    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    max_tokens: int | None = Field(default=None, ge=1)
-    stream: bool = True
-
-    # Advanced params
-    tools: list[dict[str, Any]] | None = None
-    tool_choice: Literal["auto", "required", "none"] | None = "auto"
-    response_format: dict[str, Any] | None = None
-    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
-    frequency_penalty: float | None = None
-    presence_penalty: float | None = None
-    verbosity: str | None = None
-    stop: list[str] | None = None
-    seed: int | None = None
-
-    # Reasoning controls
-    reasoning: ReasoningConfig | None = None
-    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
-    # flag. Supplying it for any other provider's model is rejected at dispatch.
-    include_reasoning: StrictBool | None = None
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_verbosity_setting(cls, value: str | None) -> str | None:
-        return validate_verbosity(value) if value is not None else None
-
-    @model_validator(mode="after")
-    def validate_helper_model_contract(self) -> "LLMChatRequest":
-        if self.helper is not None and self.model is not None:
-            raise ValueError("model must be omitted when helper is set")
-        return self
-
-
-class AutocompleteRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    partial_prompt: str = Field(..., description="Current input text to complete")
-    max_tokens: int = Field(default=20, ge=1, le=100, description="Max tokens for completion")
-    agent_id: str | None = None
-
-
-class AutocompleteResponse(BaseModel):
-    completion: str = Field(..., description="The suggested completion text")
-    model: str | None = Field(..., description="Model used for completion, or null when autocomplete is unavailable")
-
-
 def _extract_chunk_content(chunk: Any) -> str | None:
     if not chunk.choices:
         return None
@@ -482,18 +371,6 @@ def _extract_finish_reason(chunk: Any) -> str | None:
     if not chunk.choices:
         return None
     return chunk.choices[0].finish_reason
-
-
-class LLMChatTokenUsage(BaseModel):
-    prompt_tokens: int | None
-    completion_tokens: int | None
-    total_tokens: int | None
-
-
-class LLMChatResponse(BaseModel):
-    content: str | None
-    model: str | None
-    usage: LLMChatTokenUsage | None
 
 
 @router.post("/chat", responses={200: {"model": LLMChatResponse, "content": {"text/event-stream": RUN_SSE_MEDIA}}})
@@ -797,33 +674,6 @@ async def llm_chat(
         raise
 
 
-# =========================
-# Recommendation endpoint
-# =========================
-
-
-class LLMRecommendRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    user_input: str
-    candidates: list[str]
-    system_prompt: str | None = None
-    temperature: float | None = None
-    max_tokens: int | None = None
-    agent_id: str | None = None
-
-
-class RecommendationChoice(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    index: StrictInt
-    reason: str
-
-
-class LLMRecommendationResponse(RecommendationChoice):
-    model: str
-
-
 @router.post("/recommend", response_model=LLMRecommendationResponse, dependencies=[authorize(CALLER_OWNED)])
 async def llm_recommend(
     request: LLMRecommendRequest,
@@ -1004,230 +854,6 @@ Rules:
     )
 
     return AutocompleteResponse(completion=completion, model=model)
-
-
-# =========================
-# LLM Configuration Management
-# =========================
-
-
-class SaveLLMConfigRequest(BaseModel):
-    """Request to save a tenant LLM or external API key configuration."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    provider: str = Field(..., description="LLM provider or external API key provider")
-    api_key: str | None = Field(None, description="Optional custom API key to encrypt and store")
-    auth_mode: str | None = Field(None, description="Optional Bedrock auth mode: api_key or aws_credentials")
-    aws_region: str | None = Field(None, description="AWS region for Bedrock requests")
-    aws_access_key_id: str | None = Field(None, description="AWS access key ID for Bedrock aws_credentials mode")
-    aws_secret_access_key: str | None = Field(
-        None,
-        description="AWS secret access key for Bedrock aws_credentials mode",
-    )
-    aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
-    model_preferences: dict | None = Field(None, description="Model preferences for LLM providers")
-    allowed_models: list[str] | None = Field(None, description="Provider models allowed for this BYO key")
-    pricing_authorization: Literal["standard_list"] | None = None
-
-
-class LLMConfigResponse(BaseModel):
-    """LLM configuration response"""
-
-    uuid: str
-    provider: str
-    provider_type: str
-    has_custom_key: bool
-    model_preferences: dict | None
-    allowed_models: list[str]
-    key_last_four: str | None = None
-    billing_scope_id: str
-    pricing_authorization: Literal["standard_list"] = "standard_list"
-    auth_mode: str | None = None
-    aws_region: str | None = None
-    is_active: bool
-
-    @model_serializer(mode="wrap")
-    def _serialize_config_response(self, handler: Callable[["LLMConfigResponse"], dict[str, Any]]) -> dict[str, Any]:
-        data = handler(self)
-        if self.auth_mode is None:
-            data.pop("auth_mode", None)
-        if self.aws_region is None:
-            data.pop("aws_region", None)
-        return data
-
-
-class APIKeyProviderOption(BaseModel):
-    provider: str
-    provider_type: str
-    display_name: str
-    category: str
-    env_vars: list[str]
-    description: str
-    platform_configured: bool
-
-
-class LLMConfigListResponse(BaseModel):
-    mode: str
-    configurations: list[LLMConfigResponse]
-    allowed_models: list[str]
-    enabled_models: list[str]
-    available_chat_models: list[str]
-    enabled_embedding_models: list[str]
-    helper_models: dict[str, str | None] = Field(
-        description=(
-            "Explicit helper assignments: a model id, or null when the helper is off. A helper with no entry "
-            "runs on the model waterfall."
-        )
-    )
-    resolved_helper_models: dict[str, str | None] = Field(
-        description="Per helper, the model it runs on now; null when the helper is off or nothing can run it."
-    )
-    default_model: str | None = Field(description="Tenant Default model; null when unset or no longer invocable.")
-    resolved_default_model: str | None = Field(
-        description=(
-            "The model a call with no explicit model and no capability needs runs on now: "
-            "the Default model, else the cheapest enabled chat model. Null when none is invocable."
-        )
-    )
-    default_image_generation_model: str | None = Field(
-        description="Workspace default image model, which an image call without a model runs on; null when unset."
-    )
-    resolved_image_generation_model: str | None = Field(
-        description="The workspace default image model when it is available now; null when unset or unavailable."
-    )
-    default_decision_model: str | None
-    available_decision_models: list[str]
-    available_image_generation_models: list[str]
-    default_council_models: list[str] = Field(
-        description=(
-            "Workspace default council models, in seat order: a model_council call without "
-            "models seats: all of them, or the first council_size when the call sets one."
-        )
-    )
-    disabled_providers: list[str]
-    provider_options: list[APIKeyProviderOption]
-
-
-class LLMKeyModeRequest(BaseModel):
-    mode: Literal["platform", "byo"] = Field(..., description="Tenant LLM key mode: platform or byo")
-
-
-class LLMKeyModeResponse(BaseModel):
-    mode: str
-
-
-class LLMModelAvailabilityRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    disabled_providers: list[str]
-    enabled_models: list[str]
-
-
-class LLMEmbeddingModelAvailabilityRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    enabled_embedding_models: list[str]
-
-
-class LLMHelperModelsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    helper_models: dict[str, str | None] = Field(
-        description=(
-            "The complete explicit assignment: a model id per helper, or null to turn it off. A helper left out "
-            "runs on the model waterfall (tenant Default model, then the cheapest enabled capable model)."
-        )
-    )
-
-
-class LLMDefaultModelRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    default_model: str | None = Field(
-        min_length=1,
-        description="Tenant Default model (an enabled chat model); null clears it.",
-    )
-
-
-class LLMImageGenerationDefaultRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    default_image_generation_model: ImageGenerationModelId | None = None
-
-
-class LLMCouncilDefaultRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    default_council_models: CouncilModels = Field(
-        description=(
-            "The complete list, in seat order: 2-5 distinct enabled chat models that produce strict JSON Schema."
-        )
-    )
-
-
-class LLMModelOption(BaseModel):
-    capability_contract_version: int = MODEL_CAPABILITIES_CONTRACT_VERSION
-    id: str
-    provider: str
-    name: str
-    category: Literal["chat", "embedding", "rerank", "image_generation", "decision"]
-    catalog_source: str | None = None
-    supports_vision: bool
-    image_generation: ImageGenerationCapabilities | None = None
-    decision_question_types: list[str] = Field(default_factory=list)
-    supports_tools: bool
-    supports_json_schema_response_format: bool
-    supported_sampling_parameters: list[str]
-    sampling_constraints: dict[str, dict[str, str | bool | None]]
-    supported_text_verbosity: list[str] | None = None
-    pricing_mode: Literal["rate_card", "provider_receipt", "unavailable"]
-    rate_card_id: str | None = None
-    rate_card_source: str | None = None
-    rate_card_source_version: str | None = None
-    rate_card_effective_from: datetime | None = None
-    rate_card_entries: list[dict[str, object]] | None = None
-    # ``None`` for a bucket means the provider or route publishes no rate for
-    # that operation. Both projections keep the key so a client can tell that
-    # apart from a payload that simply omitted it.
-    cost_per_1k_tokens: dict[str, float | None] | None = None
-    cost_per_1k_tokens_exact: dict[str, str | None] | None = None
-    long_context_token_threshold: int | None = None
-    long_context_cost_per_1k_tokens: dict[str, float | None] | None = None
-    long_context_cost_per_1k_tokens_exact: dict[str, str | None] | None = None
-    context_window: int | None = None
-    max_tokens: int | None = None
-    supported_reasoning_efforts: list[str] | None = None
-    reasoning: dict[str, Any] | None = None
-    available: bool
-    availability_reason: str | None = None
-    provider_accessible: bool | None = None
-    provider_access_reason: str | None = None
-
-
-class LLMModelOptionsResponse(BaseModel):
-    agentflow_catalog_models: list[LLMModelOption]
-    byo_credential_models: list[LLMModelOption]
-    workspace_model: str | None = Field(
-        default=None, description="Workspace model for the requested operation category."
-    )
-
-
-class TestAPIKeyRequest(BaseModel):
-    """Request to test API key validity"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    provider: str = Field(..., description="LLM provider")
-    api_key: str | None = Field(None, description="API key to test")
-    auth_mode: str | None = Field(None, description="Optional Bedrock auth mode: api_key or aws_credentials")
-    aws_region: str | None = Field(None, description="AWS region for Bedrock requests")
-    aws_access_key_id: str | None = Field(None, description="AWS access key ID for Bedrock aws_credentials mode")
-    aws_secret_access_key: str | None = Field(
-        None,
-        description="AWS secret access key for Bedrock aws_credentials mode",
-    )
-    aws_session_token: str | None = Field(None, description="Optional AWS session token for Bedrock")
-    models: list[str] | None = Field(None, description="Optional provider model ids to test")
 
 
 def _provider_type(provider: str) -> str:
@@ -1851,17 +1477,6 @@ async def save_llm_configuration(
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
 
-class LLMModelAccessSettingsResponse(BaseModel):
-    """Saved tenant policy, without credential metadata or availability probes."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    mode: Literal["platform", "byo"]
-    enabled_models: list[str]
-    enabled_embedding_models: list[str]
-    disabled_providers: list[str]
-
-
 @router.get("/model-access", response_model=LLMModelAccessSettingsResponse)
 async def get_model_access_settings(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
@@ -2081,15 +1696,6 @@ async def discover_llm_model_options(
     )
 
 
-class CredentialTestResponse(BaseModel):
-    valid: bool
-    error: str | None
-    tested_models: list[str] | None = None
-    error_code: str | None = None
-    provider: str | None = None
-    model: str | None = None
-
-
 @router.post(
     "/config/test-key",
     response_model=CredentialTestResponse,
@@ -2184,10 +1790,6 @@ def _model_access_conflict(error: ModelAccessReferenced) -> ApiError:
     return ApiError(409, ErrorCode.CONFLICT, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
-class ResolvedLLMKeyResponse(BaseModel):
-    api_key: str | None
-
-
 @internal_router.get("/config/resolve-key/{provider}", response_model=ResolvedLLMKeyResponse)
 async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Resolve the effective API key for a provider inside the current tenant scope."""
@@ -2214,11 +1816,6 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
         # access is restricted.
         runtime_events.log_llm_api_key_resolve_failed(logger, current_user.tenant_name, provider, exc_info=True)
         raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to resolve API key") from e
-
-
-class DecisionDefaultRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    default_decision_model: str | None
 
 
 @router.put("/config/decision-default", response_model=LLMConfigListResponse)

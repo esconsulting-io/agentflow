@@ -6,7 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete
 
-from app.endpoints import conversation_stream_projection as stream_projection, conversations
+from app.endpoints import (
+    conversation_stream_projection as stream_projection,
+    conversation_streams,
+    conversation_views,
+)
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
@@ -63,7 +67,7 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         return parts
 
     monkeypatch.setattr(db, "get_conversation_parts", counted_parts)
-    snapshot = await conversations._build_conversation_stream_snapshot(row.id, owner)
+    snapshot = await conversation_streams._build_conversation_stream_snapshot(row.id, owner)
     read_rows.clear()
     read_bytes.clear()
     polls = 0
@@ -76,8 +80,8 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         elif polls > 2:
             pytest.fail("Committed old-turn edit was not emitted")
 
-    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", change_old_turn)
-    stream = conversations._conversation_stream_events(
+    monkeypatch.setattr(conversation_streams, "wait_for_conversation_stream_change", change_old_turn)
+    stream = conversation_streams._conversation_stream_events(
         row.id, owner, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
     try:
@@ -392,7 +396,7 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
                 ),
             ]
         )
-    snapshot = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+    snapshot = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
     assert next(m for m in snapshot["messages"] if m["role"] == "assistant")["metadata"]["duration"] == 10
     sources = []
     original = db.get_conversation_recovery_source
@@ -419,8 +423,8 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
         elif polls > 2:
             pytest.fail("The durable receipt never reached the recovery client")
 
-    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", receipt_arrives)
-    stream = conversations._conversation_stream_events(
+    monkeypatch.setattr(conversation_streams, "wait_for_conversation_stream_change", receipt_arrives)
+    stream = conversation_streams._conversation_stream_events(
         conversation.id, owner, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
     try:
@@ -560,7 +564,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         return await read_stats(*args, **kwargs)
 
     monkeypatch.setattr(db, "get_conversation_parts_stats", counted_stats)
-    privacy_read = conversations.load_artifact_privacy_context
+    privacy_read = conversation_streams.load_artifact_privacy_context
     approval_check = TimelineBuilder.has_approval_requests
 
     async def counted_privacy(*args, **kwargs):
@@ -571,7 +575,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         control_reads.append("approvals")
         return approval_check(parts)
 
-    monkeypatch.setattr(conversations, "load_artifact_privacy_context", counted_privacy)
+    monkeypatch.setattr(conversation_streams, "load_artifact_privacy_context", counted_privacy)
     monkeypatch.setattr(TimelineBuilder, "has_approval_requests", staticmethod(counted_approvals))
     run_reads = []
     convert_run = db._conversation_run_to_data
@@ -623,12 +627,12 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         signatures.append(len(value.get("messages", [])))
         return signature(value)
 
-    monkeypatch.setattr(conversations, "TimelineBuilder", CountedTimelineBuilder)
+    monkeypatch.setattr(conversation_views, "TimelineBuilder", CountedTimelineBuilder)
     monkeypatch.setattr(db, "_get_trace_phase_payload_rows", counted_sidecars)
     monkeypatch.setattr(stream_projection, "snapshot_signature", counted_signature)
     waiting = asyncio.Event()
     waiting_count = 0
-    wait = conversations.wait_for_conversation_stream_change
+    wait = conversation_streams.wait_for_conversation_stream_change
 
     async def observed_wait(*args, **kwargs):
         nonlocal waiting_count
@@ -637,9 +641,11 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
             waiting.set()
         return await wait(*args, **kwargs)
 
-    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", observed_wait)
+    monkeypatch.setattr(conversation_streams, "wait_for_conversation_stream_change", observed_wait)
     streams = [
-        conversations._conversation_stream_events(conversation.id, owner, tenant_id=processing_tenant, poll_interval=20)
+        conversation_streams._conversation_stream_events(
+            conversation.id, owner, tenant_id=processing_tenant, poll_interval=20
+        )
         for _ in range(2)
     ]
     pending = []
@@ -680,7 +686,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         assert sum(reference_reads) == 0, reference_reads
         assert reference_scan_rows == [0, 0], reference_scan_rows
         changed_run_rows = len(run_reads)
-        assert changed_run_rows == 2 * min(history, conversations.CONVERSATION_STREAM_RUN_LIMIT), run_reads
+        assert changed_run_rows == 2 * min(history, conversation_streams.CONVERSATION_STREAM_RUN_LIMIT), run_reads
         assert sum(count for count, _bytes in sidecar_reads) == 0, sidecar_reads
         assert not any(signatures), signatures
         for event in updated:
@@ -688,7 +694,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
             assert len(event["content"]["delta"]["messages"]) == 1
             assert event["content"]["delta"]["messages"][0]["content"] == "Current complete answer"
             assert not any(key.startswith("_") for key in event["content"]["delta"])
-        full = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+        full = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
         assert updated[0]["content"]["delta"]["messages"][0] == full["messages"][-1]
         print(
             {
@@ -825,7 +831,7 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     async with db.engine.begin() as connection:
         await connection.run_sync(lambda sync: migrate(sync, "downgrade"))
         await connection.run_sync(lambda sync: migrate(sync, "upgrade"))
-    initial = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+    initial = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
     assert "original trace value" in json.dumps(initial["messages"])
     source = initial["_recovery_source"]
     before = await capture_conversation_stream_wake_cursor(conversation.id, tenant_id=processing_tenant)
@@ -837,14 +843,14 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         "recovery_changed"
     ] is False
     waiting = asyncio.Event()
-    wait = conversations.wait_for_conversation_stream_change
+    wait = conversation_streams.wait_for_conversation_stream_change
 
     async def observe_wait(*args, **kwargs):
         waiting.set()
         return await wait(*args, **kwargs)
 
-    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", observe_wait)
-    stream = conversations._conversation_stream_events(
+    monkeypatch.setattr(conversation_streams, "wait_for_conversation_stream_change", observe_wait)
+    stream = conversation_streams._conversation_stream_events(
         conversation.id, owner, tenant_id=processing_tenant, poll_interval=20, initial_snapshot=initial
     )
     pending = None
@@ -961,22 +967,22 @@ async def test_tail_projection_refreshes_independent_historical_artifact_visibil
                 ),
             ]
         )
-    original = conversations.TimelineBuilder.build
+    original = conversation_views.TimelineBuilder.build
     projected = []
 
     def measure(self, *args, **kwargs):
         projected.append(len(self._parts))
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(conversations.TimelineBuilder, "build", measure)
+    monkeypatch.setattr(conversation_views.TimelineBuilder, "build", measure)
     try:
-        initial = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+        initial = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
         assert "visibility-secret" in json.dumps(initial["messages"])
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 update(ConversationPart).where(ConversationPart.id == tail).values(content="Continuing")
             )
-        current = await conversations._build_conversation_stream_snapshot(
+        current = await conversation_streams._build_conversation_stream_snapshot(
             conversation.id, owner, recovery_source=initial["_recovery_source"], previous_snapshot=initial
         )
         assert projected == [5, 3]
@@ -986,7 +992,7 @@ async def test_tail_projection_refreshes_independent_historical_artifact_visibil
                 .where(ConversationPart.conversation_id == conversation.id, ConversationPart.seq == 1)
                 .values(content="Corrected old question")
             )
-        current = await conversations._build_conversation_stream_snapshot(
+        current = await conversation_streams._build_conversation_stream_snapshot(
             conversation.id, owner, recovery_source=current["_recovery_source"], previous_snapshot=current
         )
         assert projected == [5, 3, 5]
@@ -996,12 +1002,12 @@ async def test_tail_projection_refreshes_independent_historical_artifact_visibil
             await session.execute(
                 update(ArtifactInstance).where(ArtifactInstance.id == artifact).values(draft_owner_call_id=uuid4().hex)
             )
-        refreshed = await conversations._build_conversation_stream_snapshot(
+        refreshed = await conversation_streams._build_conversation_stream_snapshot(
             conversation.id, owner, recovery_source=current["_recovery_source"], previous_snapshot=current
         )
         assert projected == [5, 3, 5, 5]
         assert "visibility-secret" not in json.dumps(refreshed["messages"])
-        authoritative = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+        authoritative = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
         assert refreshed["messages"] == authoritative["messages"]
     finally:
         async with db.async_session_factory() as session, session.begin():
@@ -1094,7 +1100,7 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
                     )
                 ).all()
             ) == {first, second}
-        original_snapshot = await conversations._build_conversation_stream_snapshot(conversation.id, owner)
+        original_snapshot = await conversation_streams._build_conversation_stream_snapshot(conversation.id, owner)
         initial = original_snapshot["_recovery_source"]
         assert initial.runs[first].metadata["agent_id"] == "original-agent"
         async with db.async_session_factory() as slow, db.async_session_factory() as fast:
@@ -1114,7 +1120,7 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
         final = await db.get_conversation_recovery_source(conversation.id, interim)
         assert final.runs[first].metadata["agent_id"] == "corrected-agent"
         assert initial.runs[first].metadata["agent_id"] == "original-agent"
-        changed = await conversations._build_conversation_stream_snapshot(
+        changed = await conversation_streams._build_conversation_stream_snapshot(
             conversation.id, owner, recovery_source=initial, previous_snapshot=original_snapshot
         )
         assert (
@@ -1184,7 +1190,7 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
             await connection.run_sync(run)
 
     async def snapshot(previous=None):
-        return await conversations._build_conversation_stream_snapshot(
+        return await conversation_streams._build_conversation_stream_snapshot(
             conversation.id,
             owner,
             recovery_source=previous["_recovery_source"] if previous is not None else None,
@@ -1200,7 +1206,7 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
         ).one()
 
     reads = []
-    privacy = conversations.load_artifact_privacy_context
+    privacy = conversation_streams.load_artifact_privacy_context
     approvals = TimelineBuilder.has_approval_requests
 
     async def observed_privacy(*args, **kwargs):
@@ -1211,7 +1217,7 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
         reads.append("approvals")
         return approvals(parts)
 
-    monkeypatch.setattr(conversations, "load_artifact_privacy_context", observed_privacy)
+    monkeypatch.setattr(conversation_streams, "load_artifact_privacy_context", observed_privacy)
     monkeypatch.setattr(TimelineBuilder, "has_approval_requests", staticmethod(observed_approvals))
     try:
         await migrate("downgrade")
@@ -1362,7 +1368,7 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
                 )
             )[0]
             # Compile the production list statement, including its full row projection.
-            statement = db._conversation_runs_query(target.id, limit=conversations.CONVERSATION_STREAM_RUN_LIMIT)
+            statement = db._conversation_runs_query(target.id, limit=conversation_streams.CONVERSATION_STREAM_RUN_LIMIT)
             recent = (
                 await session.scalar(
                     text(
@@ -1385,7 +1391,7 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
             return own + sum(examined(child) for child in node.get("Plans", []))
 
         assert examined(clock["Plan"]) == 1
-        assert examined(recent["Plan"]) == conversations.CONVERSATION_STREAM_RUN_LIMIT
+        assert examined(recent["Plan"]) == conversation_streams.CONVERSATION_STREAM_RUN_LIMIT
     finally:
         async with db.async_session_factory() as session, session.begin():
             await session.execute(delete(Conversation).where(Conversation.id.in_([target.id, other.id])))

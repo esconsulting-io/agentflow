@@ -11,52 +11,32 @@ import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, Depends, Header, Path, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
-    computed_field,
 )
 from starlette.requests import Request as StarletteRequest
 
 from app import candidate_config
 from app.agent_chat_execution import execute_agent_chat
-from app.api_errors import ApiError, api_error_responses, legacy_detail_message
-from app.authorization import HUMAN_USER, authorize
+from app.api_errors import ApiError, legacy_detail_message
 from app.candidate_setup import attempt_setup, require_unchanged_setup
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.chat_replay import existing_chat_response_payload
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
-from app.endpoints.eval_environment_responses import EvaluationEnvironmentListResponse, EvaluationEnvironmentResponse
-from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
-from app.endpoints.eval_question_sets import (
-    EvaluationQuestionSetItemRequest,
-    EvaluationQuestionSetListResponse,
-    EvaluationQuestionSetPageResponse,
-    EvaluationQuestionSetReplaceRequest,
-    EvaluationQuestionSetRequest,
-    EvaluationQuestionSetResponse,
-    EvaluationSavedQuestionTurn,
-    evaluation_question_set_response,
-    question_set_input,
-)
+from app.endpoints.eval_question_set_listing import evaluation_page_context
+from app.endpoints.eval_question_set_routes import _user_only, router as question_sets_router
 from app.endpoints.eval_report_responses import (
-    EvaluationQuestionTrialResponse,
-    EvaluationReportMetricResponse,
     EvaluationRunReportResponse,
     budget_limit_response,
     evaluation_judge_response,
-    evaluation_report_metric_response,
     evaluation_run_report_response,
-    question_trial,
 )
 from app.endpoints.eval_request_models import (
-    EvaluationBudgetLimitResponse,
     EvaluationBulkActionResponse,
-    EvaluationBulkActivityResponse,
-    EvaluationJudgeResponse,
     EvaluationRejudgeRequest,
     EvaluationRerunFailedRequest,
     EvaluationRerunRequest,
@@ -64,17 +44,20 @@ from app.endpoints.eval_request_models import (
     EvaluationRunPreflightResponse,
 )
 from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
-from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
-from app.endpoints.evals_question_set_access import require_question_set_editor
+from app.endpoints.eval_run_responses import (
+    EvaluationBulkActionPreflightResponse,
+    EvaluationRunListResponse,
+    EvaluationRunPageResponse,
+    EvaluationRunResponse,
+    _evaluation_run_list_item_response,
+    evaluation_run_response,
+)
 from app.endpoints.evaluation_chat_wait import await_evaluation_chat_response
 from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import (
-    require_tenant_admin_principal,
-    require_user_principal,
-)
+from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.shared import BaseAgentRequest, existing_chat_response_payload, get_agent_registry
+from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import (
@@ -113,15 +96,11 @@ from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
-from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from framework.evals.fair_turns import FairTurns
 from framework.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
-    EvaluationJudgeContract,
-    EvaluationJudgeTurnVerdict,
-    EvaluationScoredVerdict,
     capture_judge_contract,
     parse_judge_reply,
 )
@@ -144,23 +123,11 @@ from framework.evals.judge_reviews import (
     get_run_judge_reviews,
     record_judge_review,
 )
-from framework.evals.question_set_persistence import (
-    EvaluationQuestionSetCreateConflictError,
-    EvaluationQuestionSetCreateGoneError,
-)
-from framework.evals.question_sets import (
-    find_packaged_question_set,
-)
-from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
-from framework.evals.regression import ProductRunReceipt, request_overrides_digest
-from framework.evals.repetitions import RepetitionSummary, repetition_summary
 from framework.evals.run_records import EvaluationRunRecord
 from framework.evals.run_requests import (
     EvaluationJudgeCreateRequest,
     EvaluationRunCreateRequest,
 )
-from framework.evals.tool_behavior import EvaluationToolMock
-from framework.evals.trials import EvaluationTrialSummary, trial_summary
 from framework.evals.work import (
     EvaluationRunSetup,
     EvaluationWorkContexts,
@@ -174,7 +141,6 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
@@ -190,29 +156,21 @@ from framework.llm.reasoning import (
     reasoning_config_label,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request, request_settings
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
-from framework.models.evaluation_lab import EvaluationLabRunLink
-from framework.models.system_prompt_provenance import SystemPromptUse
+from framework.models.candidate_config_overrides import request_settings
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
 from framework.services.artifact_service import ArtifactService
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
-from framework.services.evaluation_dataset_sources import DatasetSourceChanged
 from framework.services.evaluation_run_service import (
-    EvaluationAttemptMetrics,
     EvaluationBulkKind,
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
     EvaluationModelConfig,
-    EvaluationQuestionSetConflictError,
     EvaluationQuestionSetNotFoundError,
-    EvaluationRunListItem,
     EvaluationRunService,
     failed_candidate_attempts,
     rejudge_candidate_attempts,
@@ -230,11 +188,8 @@ from framework.utils.loop_local import LoopKeyed
 from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
-# User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.
-_user_only = partial(authorize, HUMAN_USER, principal=Depends(get_current_principal))
 _REQUEST_RECOVERY_USER = _user_only(detail="Evaluation request recovery requires a user principal.")
 _JUDGE_REVIEW_USER = _user_only(detail="Judge reviews require a user principal.")
-_QUESTION_SET_USER = _user_only(detail="Evaluation question sets require a user principal.")
 _RUN_USER = _user_only(detail="Evaluation runs require a user principal.")
 _CHAT_USER = _user_only(detail="Evaluation chat requires a user principal.")
 logger = get_logger()
@@ -244,12 +199,6 @@ _EVALUATION_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
 # Per tenant: the candidate and judge executions that all of its runs in this process share.
 _candidate_turns: LoopKeyed[str, FairTurns] = LoopKeyed(lambda: FairTurns(EVALUATION_CANDIDATE_CONCURRENCY_LIMIT))
 _judge_turns: LoopKeyed[str, FairTurns] = LoopKeyed(lambda: FairTurns(EVALUATION_JUDGE_CONCURRENCY_LIMIT))
-_IDEMPOTENCY_KEY_PADDED = "Idempotency-Key must not include surrounding whitespace."
-_QUESTION_SET_CREATE_DELETED = "The question set created with this key was deleted."
-
-EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
-EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
-EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 
 
 async def _submit_evaluation_chat(
@@ -331,408 +280,6 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     )
     message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
     raise _EvaluationChatFailure(message, error_category)
-
-
-class EvaluationJudgeAttemptResponse(BaseModel):
-    system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
-    judge_contract: EvaluationJudgeContract | None = None
-    id: str
-    candidate_attempt_id: str
-    judge_agent_id: str
-    model_id: str = Field(description="The judge model this attempt dispatched with: the run's, or a re-judge's.")
-    reasoning: ReasoningConfig = Field(description="The judge reasoning this attempt dispatched with.")
-    attempt_number: int
-    conversation_id: str | None
-    status: EvaluationJudgeAttemptStatus
-    verdict: EvaluationScoredVerdict | None
-    turn_verdicts: list[EvaluationJudgeTurnVerdict] | None = Field(
-        description="Model scores include every turn. Tool-requirement scores include only failing turns; "
-        "others are unscored."
-    )
-    error: str | None
-    error_category: str | None
-    metrics: EvaluationAttemptMetricsResponse
-
-    @computed_field
-    @property
-    def human_review_available(self) -> bool:
-        return self.status == "completed" and self.verdict is not None and self.judge_contract is not None
-
-
-class EvaluationCandidateAttemptResponse(BaseModel):
-    system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
-    label: str | None = None
-    overrides: RunOverrides | None = Field(
-        default=None, description="The per-call settings and resource/prompt selections this attempt ran with."
-    )
-    request_overrides_sha256: str | None = Field(
-        default=None,
-        pattern=r"^[a-f0-9]{64}$",
-        description="Digest of the persisted per-call settings, including explicit null; absent on older exports.",
-    )
-    id: str
-    question_id: str
-    agent_id: str
-    model_id: str | None
-    reasoning: ReasoningConfig
-    candidate_position: int
-    attempt_number: int
-    conversation_id: str | None
-    candidate_answer: str | None = Field(description="The candidate's final answer to the question's last turn.")
-    status: EvaluationCandidateAttemptStatus
-    error: str | None
-    error_category: str | None
-    failed_turn: int | None = Field(
-        description="The 1-based turn whose chat failed, timed out or was cancelled; null unless the worker failed it."
-    )
-    metrics: EvaluationAttemptMetricsResponse
-    judge_attempts: list[EvaluationJudgeAttemptResponse]
-
-
-class EvaluationQuestionResponse(EvaluationQuestionTrialResponse):
-    id: str
-    turns: list[EvaluationSavedQuestionTurn]
-    eval_environment: str | None
-    tool_mocks: list[EvaluationToolMock] = Field(default_factory=list)
-    tool_effects_mode: Literal["live", "isolated"] | None = Field(default=None, exclude_if=lambda value: value is None)
-    candidate_attempts: list[EvaluationCandidateAttemptResponse]
-
-
-class EvaluationRunCandidateResponse(BaseModel):
-    """One candidate position's configuration, so readers can tell variants of one agent and model apart."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    candidate_position: int
-    label: str | None
-    agent_id: str
-    model_id: str | None
-    reasoning: ReasoningConfig
-    overrides: RunOverrides | None = Field(
-        description="The per-call settings and resource/prompt selections the candidate ran with; null for none."
-    )
-
-
-class EvaluationRunResponse(BaseModel):
-    name: str | None = None
-    is_skill_preview: bool = False
-    source_evaluation: EvaluationLabRunLink | None = None
-    trial_summary: EvaluationTrialSummary | None = None
-    trials_per_question: int = 1
-    repetition_summary: RepetitionSummary | None = None
-    agent_configuration: EvaluationConfigurationSummary | None = None
-    id: str
-    owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
-    status: EvaluationRunStatus
-    created_at: datetime
-    updated_at: datetime
-    question_set_ids: list[str]
-    max_cost_usd: Decimal | None
-    judge: EvaluationJudgeResponse
-    activity: EvaluationBulkActivityResponse | None = Field(
-        description="The bulk rerun or re-judge the run is processing; null when it is processing none."
-    )
-    candidates: list[EvaluationRunCandidateResponse] = Field(
-        description="Each candidate position's configuration, ordered by position."
-    )
-    questions: list[EvaluationQuestionResponse]
-
-
-class EvaluationBulkActionPreflightResponse(BaseModel):
-    """How many attempts a bulk request would queue now, the judge they use, and the headroom they are admitted in.
-
-    The bulk request is refused when a limit cannot be read, has nothing left, or has less left than
-    ``projected_cost_usd``. Every provider call it queues is still admitted against these limits when dispatched.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: EvaluationBulkKind
-    count: int
-    judge: EvaluationJudgeResponse
-    projected_cost_usd: Decimal | None = Field(
-        description=(
-            "count times this run's mean exact cost per item so far (a candidate attempt with its judge for "
-            "rerun_failed, a judge attempt for rejudge). A projection, never spend; null until such an item of the "
-            "run has an exact cost."
-        )
-    )
-    max_cost_usd: Decimal | None
-    run_budget: EvaluationRunBudgetResponse | None
-    budget_status: Literal["available", "unavailable"]
-    budget_unavailable_reason: str | None
-    shared_budget: EvaluationBudgetLimitResponse | None
-    user_budget: EvaluationBudgetLimitResponse | None
-
-
-class EvaluationAttemptTokensResponse(BaseModel):
-    """Tokens from the attempt's usage-ledger rows; every count is null while any of its provider calls is unsettled.
-
-    ``cached`` and ``reasoning`` are parts of ``input`` and ``output``; ``total`` is ``input + output``.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["available", "incomplete"]
-    reason: str | None
-    input: int | None
-    output: int | None
-    cached: int | None
-    reasoning: int | None
-    total: int | None
-
-
-class EvaluationAttemptMetricsResponse(BaseModel):
-    """Measures of one candidate or judge attempt, each read from that attempt's own conversation."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    cost: EvaluationReportMetricResponse = Field(
-        description=(
-            "Exact settled USD from the usage ledger. Incomplete, with a null value, while the attempt is unfinished "
-            "or any provider call it made has no settled charge; available at 0 only when nothing was charged."
-        )
-    )
-    held_usd: Decimal | None = Field(
-        description=(
-            "Admission holds still retained on this attempt's unsettled provider calls: money may have moved, up to "
-            "this amount. It is never a cost. Null when nothing is held."
-        )
-    )
-    execution_time: EvaluationReportMetricResponse = Field(
-        description="Root agent execution time excluding approval waits, in seconds."
-    )
-    approval_wait: EvaluationReportMetricResponse
-    waiting_for_user: bool = Field(description="A conversation run is waiting for user input or approval.")
-    tokens: EvaluationAttemptTokensResponse
-    llm_calls: int = Field(description="Provider calls armed for the attempt, whatever their outcome.")
-    tool_calls: int = Field(description="Tool requests recorded in the attempt's conversation.")
-    started_at: datetime | None = Field(description="When the attempt's conversation run started.")
-    completed_at: datetime | None = Field(description="When its conversation run finished; null until then.")
-
-
-class EvaluationRunListItemResponse(BaseModel):
-    name: str | None = None
-    agent_ids: list[str] = Field(default_factory=list)
-    model_ids: list[str] = Field(default_factory=list)
-    id: str
-    owner_user_id: str = Field(description="Canonical principal ID of the tenant member who launched the run.")
-    status: EvaluationRunStatus
-    created_at: datetime
-    updated_at: datetime
-    question_set_ids: list[str]
-    max_cost_usd: Decimal | None
-    judge: EvaluationJudgeResponse
-    source_evaluation: EvaluationLabRunLink | None = None
-    first_question: str | None
-    question_count: int
-    candidate_attempt_count: int
-    completed_candidate_attempt_count: int = Field(
-        ge=0,
-        description="Agent attempts whose execution completed; excludes queued, running and unsuccessful attempts.",
-    )
-    total_cost: EvaluationReportMetricResponse
-    total_execution_time: EvaluationReportMetricResponse
-
-
-class EvaluationRunListResponse(BaseModel):
-    runs: list[EvaluationRunListItemResponse]
-    total: int
-    limit: int
-    offset: int
-    has_more: bool
-    next_cursor: str | None = Field(default=None, description="Continue the listing; null on the last page.")
-
-
-class EvaluationRunPageResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    items: list[EvaluationRunListItemResponse]
-    next_cursor: str | None
-
-
-def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> EvaluationAttemptMetricsResponse:
-    tokens = metrics.tokens
-    return EvaluationAttemptMetricsResponse(
-        cost=evaluation_report_metric_response(metrics.cost),
-        held_usd=metrics.held_usd,
-        execution_time=evaluation_report_metric_response(metrics.execution_time),
-        approval_wait=evaluation_report_metric_response(metrics.approval_wait),
-        waiting_for_user=metrics.waiting_for_user,
-        tokens=EvaluationAttemptTokensResponse(
-            status=tokens.status,
-            reason=tokens.reason,
-            input=tokens.input,
-            output=tokens.output,
-            cached=tokens.cached,
-            reasoning=tokens.reasoning,
-            total=tokens.total,
-        ),
-        llm_calls=metrics.llm_calls,
-        tool_calls=metrics.tool_calls,
-        started_at=metrics.started_at,
-        completed_at=metrics.completed_at,
-    )
-
-
-async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
-    metrics = await EvaluationRunService.get_attempt_metrics(run.id)
-    activity = await EvaluationRunService.get_bulk_activity(run)
-    prompt_uses = await get_system_prompt_uses(
-        [
-            item.conversation_id
-            for question in run.questions
-            for attempt in question.candidate_attempts
-            for item in (attempt, *attempt.judge_attempts)
-            if item.conversation_id is not None
-        ]
-    )
-    return EvaluationRunResponse(
-        id=run.id,
-        name=run.name,
-        is_skill_preview=(
-            getattr(run, "agent_configuration", None) is not None
-            and run.agent_configuration.get("skill_preview") is not None
-        ),
-        owner_user_id=run.owner_user_id,
-        trials_per_question=run.trials_per_question,
-        repetition_summary=repetition_summary(run, metrics) if run.trials_per_question > 1 else None,
-        source_evaluation=getattr(run, "source_evaluation", None),
-        trial_summary=(
-            trial_summary(
-                ProductRunReceipt.model_validate(run, from_attributes=True),
-                EvaluationLabRunLink.model_validate(run.source_evaluation),
-            )
-            if getattr(run, "source_evaluation", None) and run.source_evaluation.get("trials_per_question", 1) > 1
-            else None
-        ),
-        agent_configuration=(
-            EvaluationAgentConfiguration.model_validate(run.agent_configuration).summary()
-            if getattr(run, "agent_configuration", None) is not None
-            else None
-        ),
-        status=run.status,
-        created_at=run.created_at,
-        updated_at=run.updated_at,
-        question_set_ids=run.question_set_ids,
-        max_cost_usd=run.max_cost_usd,
-        judge=evaluation_judge_response(run_judge(run)),
-        activity=(
-            EvaluationBulkActivityResponse(kind=activity.kind, enqueued=activity.enqueued, done=activity.done)
-            if activity is not None
-            else None
-        ),
-        candidates=[
-            EvaluationRunCandidateResponse(
-                candidate_position=attempt.candidate_position,
-                label=getattr(attempt, "label", None),
-                agent_id=attempt.agent_id,
-                model_id=attempt.model_id,
-                reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-                overrides=candidate_overrides_from_request(attempt.request_overrides),
-            )
-            for attempt in sorted(
-                {
-                    attempt.candidate_position: attempt
-                    for question in run.questions
-                    for attempt in question.candidate_attempts
-                }.values(),
-                key=lambda attempt: attempt.candidate_position,
-            )
-        ],
-        questions=[
-            EvaluationQuestionResponse(
-                id=question.id,
-                **question_trial(question, run.trials_per_question).model_dump(),
-                tool_mocks=question.tool_mocks,
-                tool_effects_mode=question.tool_effects_mode,
-                turns=question.turns,
-                eval_environment=question.eval_environment,
-                candidate_attempts=[
-                    EvaluationCandidateAttemptResponse(
-                        system_prompt_provenance=[
-                            use
-                            for use in prompt_uses.get(attempt.conversation_id, [])
-                            if use.agent_id == attempt.agent_id
-                        ],
-                        id=attempt.id,
-                        label=getattr(attempt, "label", None),
-                        overrides=candidate_overrides_from_request(attempt.request_overrides),
-                        request_overrides_sha256=request_overrides_digest(attempt.request_overrides),
-                        question_id=attempt.question_id,
-                        agent_id=attempt.agent_id,
-                        model_id=attempt.model_id,
-                        reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-                        candidate_position=attempt.candidate_position,
-                        attempt_number=attempt.attempt_number,
-                        conversation_id=attempt.conversation_id,
-                        candidate_answer=attempt.candidate_answer,
-                        status=attempt.status,
-                        error=attempt.error,
-                        error_category=attempt.error_category,
-                        failed_turn=attempt.failed_turn,
-                        metrics=_evaluation_attempt_metrics_response(metrics[attempt.id]),
-                        judge_attempts=[
-                            EvaluationJudgeAttemptResponse(
-                                system_prompt_provenance=[
-                                    use
-                                    for use in prompt_uses.get(judge_attempt.conversation_id, [])
-                                    if use.agent_id == judge_attempt.judge_agent_id
-                                ],
-                                id=judge_attempt.id,
-                                candidate_attempt_id=judge_attempt.candidate_attempt_id,
-                                judge_agent_id=judge_attempt.judge_agent_id,
-                                model_id=judge_attempt.model_id,
-                                reasoning=ReasoningConfig.model_validate(judge_attempt.reasoning),
-                                attempt_number=judge_attempt.attempt_number,
-                                conversation_id=judge_attempt.conversation_id,
-                                status=judge_attempt.status,
-                                verdict=(
-                                    EvaluationScoredVerdict.model_validate(judge_attempt.verdict)
-                                    if judge_attempt.verdict is not None
-                                    else None
-                                ),
-                                turn_verdicts=judge_attempt.turn_verdicts,
-                                judge_contract=judge_attempt.judge_contract,
-                                error=judge_attempt.error,
-                                error_category=judge_attempt.error_category,
-                                metrics=_evaluation_attempt_metrics_response(metrics[judge_attempt.id]),
-                            )
-                            for judge_attempt in attempt.judge_attempts
-                        ],
-                    )
-                    for attempt in question.candidate_attempts
-                ],
-            )
-            for question in run.questions
-        ],
-    )
-
-
-def _evaluation_run_list_item_response(
-    run: EvaluationRunListItem,
-) -> EvaluationRunListItemResponse:
-    return EvaluationRunListItemResponse(
-        id=run.id,
-        name=run.name,
-        owner_user_id=run.owner_user_id,
-        status=run.status,
-        created_at=run.created_at,
-        updated_at=run.updated_at,
-        question_set_ids=run.question_set_ids,
-        max_cost_usd=run.max_cost_usd,
-        judge=evaluation_judge_response(run.judge),
-        first_question=run.first_question,
-        source_evaluation=(
-            EvaluationLabRunLink.model_validate(run.source_evaluation) if run.source_evaluation is not None else None
-        ),
-        agent_ids=run.agent_ids,
-        model_ids=run.model_ids,
-        question_count=run.question_count,
-        candidate_attempt_count=run.candidate_attempt_count,
-        completed_candidate_attempt_count=run.completed_candidate_attempt_count,
-        total_cost=evaluation_report_metric_response(run.total_cost),
-        total_execution_time=evaluation_report_metric_response(run.total_execution_time),
-    )
 
 
 async def require_tenant_evaluation_run(
@@ -1805,226 +1352,7 @@ async def process_evaluation_run_job(
         clear_context()
 
 
-@router.post(
-    "/question-sets",
-    response_model=EvaluationQuestionSetResponse,
-    status_code=201,
-    responses=api_error_responses(400, 409, 410),
-)
-async def create_evaluation_question_set(
-    request: EvaluationQuestionSetRequest,
-    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
-    idempotency_key: Annotated[
-        str | None,
-        Header(
-            alias="Idempotency-Key",
-            min_length=1,
-            max_length=128,
-            description="An optional create key scoped to the caller. Reuse it to recover the same saved set.",
-        ),
-    ] = None,
-) -> EvaluationQuestionSetResponse:
-    if idempotency_key is not None and idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.INVALID_IDEMPOTENCY_KEY, _IDEMPOTENCY_KEY_PADDED)
-    input_data = question_set_input(request)
-    try:
-        question_set_id = None
-        if idempotency_key is not None:
-            question_set_id = await EvaluationRunService.replay_question_set_create(
-                owner_user_id=current_user.user_id, question_set=input_data, idempotency_key=idempotency_key
-            )
-        if question_set_id is None:
-            environment_names = {
-                request.eval_environment,
-                *(question.eval_environment for question in request.questions),
-            }
-            for environment in sorted(name for name in environment_names if name is not None):
-                if eval_environment_registry.get(environment) is None:
-                    raise ApiError(422, ErrorCode.INVALID_EVAL_ENVIRONMENT, f"Unknown eval environment: {environment}")
-            await validate_question_tool_mocks(request.questions)
-            question_set_id = await EvaluationRunService.create_question_set(
-                owner_user_id=current_user.user_id, question_set=input_data, idempotency_key=idempotency_key
-            )
-    except EvaluationQuestionSetCreateConflictError as exc:
-        conflict = {"question_set_id": exc.question_set_id}
-        raise ApiError(409, ErrorCode.QUESTION_SET_IDEMPOTENCY_CONFLICT, str(exc), conflict) from exc
-    except EvaluationQuestionSetCreateGoneError as exc:
-        raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED) from exc
-    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
-    if question_set is None:
-        if idempotency_key is not None:
-            raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED)
-        raise RuntimeError(f"Evaluation question set '{question_set_id}' disappeared after creation")
-    return evaluation_question_set_response(question_set)
-
-
-router.add_api_route(
-    "/question-sets", list_evaluation_question_sets, methods=["GET"], response_model=EvaluationQuestionSetListResponse
-)
-
-
-@router.get("/environments", response_model=EvaluationEnvironmentListResponse)
-async def list_evaluation_environments(
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> EvaluationEnvironmentListResponse:
-    require_user_principal(current_user, detail="Evaluation environments require a user principal.")
-    names = list(eval_environment_registry.names())
-    return EvaluationEnvironmentListResponse(
-        eval_environments=names,
-        environments=[
-            EvaluationEnvironmentResponse(
-                name=name,
-                reference_datetime=eval_environment_reference_datetime(name),
-                reference_timezone=eval_environment_timezone(name),
-                mocked_tools=eval_environment_mocked_tools(name),
-                live_tools=eval_environment_live_tools(name),
-            )
-            for name in names
-        ],
-    )
-
-
-@router.get("/question-sets/page", response_model=EvaluationQuestionSetPageResponse)
-async def page_saved_evaluation_question_sets(
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> EvaluationQuestionSetPageResponse:
-    """Page saved sets in immutable creation order, independently of packaged read-only content."""
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    context = evaluation_page_context(current_user, "saved-evaluation-question-sets")
-    try:
-        after = decode_timestamptz_cursor(cursor, context=context, field="created_at") if cursor is not None else None
-    except ValueError as exc:
-        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
-    items = await EvaluationRunService.page_question_sets(limit=limit + 1, after=after)
-    next_cursor = None
-    if len(items) > limit:
-        anchor = items[limit - 1]
-        next_cursor = encode_timestamp_cursor(
-            cast(datetime, anchor.created_at), cast(str, anchor.id), context=context, field="created_at"
-        )
-    return EvaluationQuestionSetPageResponse(
-        items=[evaluation_question_set_response(item) for item in items[:limit]], next_cursor=next_cursor
-    )
-
-
-@router.get("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
-async def get_evaluation_question_set(
-    question_set_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> EvaluationQuestionSetResponse:
-    require_user_principal(current_user, detail="Evaluation question sets require a user principal.")
-    packaged_question_set = find_packaged_question_set(question_set_id)
-    if packaged_question_set is not None:
-        return evaluation_question_set_response(packaged_question_set)
-    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
-    if question_set is None:
-        raise ApiError(
-            404,
-            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
-            f"Evaluation question set '{question_set_id}' was not found",
-        )
-    return evaluation_question_set_response(question_set)
-
-
-@router.put("/question-sets/{question_set_id}", response_model=EvaluationQuestionSetResponse)
-async def replace_evaluation_question_set(
-    request: EvaluationQuestionSetReplaceRequest,
-    question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
-    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
-) -> EvaluationQuestionSetResponse:
-    await require_question_set_editor(question_set_id, current_user)
-    await validate_question_tool_mocks(request.questions)
-    try:
-        replaced = await EvaluationRunService.replace_question_set(
-            question_set_id=question_set_id,
-            question_set=question_set_input(request),
-            expected_updated_at=request.expected_updated_at,
-        )
-    except EvaluationQuestionSetConflictError as exc:
-        raise ApiError(409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, str(exc)) from exc
-    if replaced is None:
-        raise ApiError(
-            404,
-            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
-            f"Evaluation question set '{question_set_id}' was not found",
-        )
-    return evaluation_question_set_response(replaced)
-
-
-@router.put("/question-sets/{question_set_id}/questions/{item_id}", response_model=EvaluationQuestionSetResponse)
-async def save_evaluation_question_set_item(
-    request: EvaluationQuestionSetItemRequest,
-    question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
-    item_id: Annotated[str, Path(pattern=r"^question_set_item_(?:[0-9a-f]{24}|[0-9a-f]{32})$")],
-    current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
-) -> EvaluationQuestionSetResponse:
-    current = await require_question_set_editor(question_set_id, current_user)
-    if request.source is not None:
-        await require_tenant_admin_principal(
-            current_user, detail="Tenant admin permission required to copy evaluation questions"
-        )
-    if cast(datetime, current.updated_at) != request.expected_updated_at:
-        raise ApiError(
-            409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, "The question set changed. Reload it before saving."
-        )
-    saved = next((item for item in current.questions if item.id == item_id), None)
-    if (saved is None) != request.create:
-        raise ApiError(
-            409,
-            ErrorCode.EVALUATION_QUESTION_VERSION_CONFLICT,
-            "The question is no longer at the expected saved version.",
-        )
-    environment = request.question.eval_environment
-    if (
-        environment is not None
-        and (saved is None or environment != saved.eval_environment)
-        and eval_environment_registry.get(environment) is None
-    ):
-        raise ApiError(422, ErrorCode.EVALUATION_ENVIRONMENT_INVALID, "Choose a registered evaluation environment.")
-    if saved is None or saved.tool_mocks != [mock.model_dump(mode="json") for mock in request.question.tool_mocks]:
-        await validate_question_tool_mocks([request.question])
-    try:
-        result = await EvaluationRunService.save_question_set_item(
-            question_set_id=question_set_id,
-            item_id=item_id,
-            question=request.question,
-            expected_updated_at=request.expected_updated_at,
-            create=request.create,
-            **(
-                {"source": request.source, "source_user_id": current_user.user_id} if request.source is not None else {}
-            ),
-        )
-    except ConversationAccessDenied as exc:
-        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Source conversation not found") from exc
-    except DatasetSourceChanged as exc:
-        raise ApiError(409, ErrorCode.EVALUATION_SOURCE_CHANGED, str(exc)) from exc
-    except EvaluationQuestionSetConflictError as exc:
-        raise ApiError(409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, str(exc)) from exc
-    if result is None:
-        raise ApiError(
-            404,
-            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
-            f"Evaluation question set '{question_set_id}' was not found",
-        )
-    return evaluation_question_set_response(result)
-
-
-@router.delete("/question-sets/{question_set_id}", status_code=204)
-async def delete_evaluation_question_set(
-    question_set_id: str = Path(..., min_length=1),
-    current_user: AuthenticatedPrincipal = _QUESTION_SET_USER,
-) -> Response:
-    await require_question_set_editor(question_set_id, current_user)
-    deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
-    if not deleted:
-        raise ApiError(
-            404,
-            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
-            f"Evaluation question set '{question_set_id}' was not found",
-        )
-    return Response(status_code=204)
+router.include_router(question_sets_router)
 
 
 async def queue_evaluation_run(

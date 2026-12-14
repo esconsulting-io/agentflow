@@ -14,8 +14,9 @@ from app.agent_start_service import (
     _conversation_creation_payload_from_request,
     _managed_access_grant_sources_for_request,
 )
+from app.endpoints import conversation_views
+from app.endpoints.conversation_views import ConversationCreateRequest
 import app.endpoints.conversations as conversations_endpoint
-from app.endpoints.conversations import ConversationCreateRequest
 from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_ALL_SCOPE
 from app.endpoints.shared import (
     BaseAgentRequest,
@@ -493,7 +494,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
 
 def test_conversation_counts_response_rejects_extra_fields() -> None:
     with pytest.raises(ValidationError):
-        conversations_endpoint.ConversationCountsResponse(
+        conversation_views.ConversationCountsResponse(
             all=1,
             read=1,
             unread=0,

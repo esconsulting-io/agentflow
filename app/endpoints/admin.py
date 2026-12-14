@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictStr
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.conversation_cursor import keyset_page, scoped_keyset_cursor
-from app.endpoints.conversations import ConversationRunListResponse, conversation_run_to_response
+from app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user

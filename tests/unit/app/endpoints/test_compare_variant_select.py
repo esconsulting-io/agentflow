@@ -19,7 +19,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.compare_variant_turns import compare_variant_root_call_id
-from app.endpoints import conversations
+from app.endpoints import conversation_views, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -95,7 +95,7 @@ def _install_compare_variant_world(
     group: Sequence[str],
     runs: _FakeCompareVariantRuns,
 ) -> None:
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
@@ -124,7 +124,7 @@ async def test_selection_stops_if_authorized_conversation_disappears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Do not select variants after the access check loses the conversation row."""
-    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     get_conversation = AsyncMock(return_value=None)
     monkeypatch.setattr(conversations.ConversationService, "get_conversation", get_conversation)
     list_variants = AsyncMock()

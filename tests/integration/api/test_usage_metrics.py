@@ -19,6 +19,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from app.endpoints import usage_metric_queries
 import app.endpoints.usage as usage_endpoints
 from framework.billing.usage_summary import refresh_usage_summary_day
 from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
@@ -2045,7 +2046,7 @@ async def test_execution_classification_uses_sparse_index_instead_of_response_pa
             )
             await session.execute(sa.text("ANALYZE conversation_parts"))
             query = sa.text(
-                f"WITH {usage_endpoints._tool_call_rows_cte()} SELECT sum(is_successful) FROM tool_call_rows"
+                f"WITH {usage_metric_queries._tool_call_rows_cte()} SELECT sum(is_successful) FROM tool_call_rows"
             )
             params = {"history_since": _naive_utc(now - timedelta(days=1))}
             assert (await session.execute(query, params)).scalar_one() == size - size // 10

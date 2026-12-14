@@ -216,7 +216,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
 
 
 async def test_created_agent_handoff_is_read_back_by_origin_without_crossing_experiments(requires_database):
-    from app.endpoints.agent_lab import _created_agents_for_session
+    from app.endpoints.agent_lab_session_state import _created_agents_for_session
     from framework.database.migration_models import Agent
 
     agent_id, experiment_id = str(uuid4()), f"lab-{uuid4().hex}"

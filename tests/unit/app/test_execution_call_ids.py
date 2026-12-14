@@ -2,7 +2,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import _error_info, _http_exception_message, _resolve_and_validate_tools
+from app.agent_start_service import _error_info, _http_exception_message
+from app.agent_tool_preflight import _resolve_and_validate_tools
 from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope

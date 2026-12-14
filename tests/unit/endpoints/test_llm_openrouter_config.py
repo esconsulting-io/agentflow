@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app.endpoints import llm as llm_endpoint, meta
+from app.endpoints import llm as llm_endpoint, llm_config_models, meta
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
@@ -149,7 +149,7 @@ def test_models_without_an_effort_selector_still_publish_null(register_model_spe
 
 
 def test_llm_model_option_openapi_contract_includes_tool_capability() -> None:
-    schema = llm_endpoint.LLMModelOption.model_json_schema()
+    schema = llm_config_models.LLMModelOption.model_json_schema()
 
     assert schema["properties"]["supports_tools"]["type"] == "boolean"
     assert "supports_tools" in schema["required"]
@@ -203,7 +203,7 @@ async def test_api_key_probe_does_not_expose_provider_validation_exception() -> 
     )
 
     result = await llm_endpoint.test_api_key(
-        llm_endpoint.TestAPIKeyRequest(provider=secret, api_key="not-used"),
+        llm_config_models.TestAPIKeyRequest(provider=secret, api_key="not-used"),
         current_user=principal,
     )
 

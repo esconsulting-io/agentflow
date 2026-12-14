@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import delete, text
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_lab, evaluation_configurations
+from app.endpoints import agent_lab, agent_lab_session_state, evaluation_configurations
 from app.middleware.auth0_middleware import get_current_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, Conversation
@@ -57,7 +57,7 @@ async def test_lab_session_whose_history_names_a_retired_model_lists_and_opens(p
             session_id = created.json()["id"]
             candidate_id = created.json()["candidates"][0]["id"]
             # A response recorded while the model was still in the catalog.
-            await agent_lab._persist_agent_lab_message(
+            await agent_lab_session_state._persist_agent_lab_message(
                 session_id=session_id,
                 message_id=f"labmsg_{uuid4().hex}",
                 prompt="Summarize the account",

@@ -11,7 +11,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from app.agent_start_service import _register_completion_callback
+from app.agent_run_callbacks import _register_completion_callback
 from app.endpoints.shared import BaseAgentRequest
 from framework.database import postgresql
 from framework.database.connection import get_async_session, get_database

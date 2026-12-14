@@ -17,7 +17,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.conversations import _build_timeline_from_parts
+from app.endpoints.conversation_views import _build_timeline_from_parts
 from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database

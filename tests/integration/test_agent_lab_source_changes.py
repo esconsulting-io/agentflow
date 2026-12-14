@@ -17,7 +17,9 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     agent_lab as lab,
     agent_lab_evaluations as improvement,
+    agent_lab_evidence,
     agent_lab_post_promotion as checks,
+    agent_lab_session_state,
     agent_lab_source_changes as changes,
     catalog_origins,
     evals,
@@ -162,7 +164,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             {"conversation": source_conversation.id, "answer": source_answer.content, "id": initial_attempt.id},
         )
     session = await lab.start_agent_lab_session(
-        lab.AgentLabCreateSessionRequest(
+        agent_lab_session_state.AgentLabCreateSessionRequest(
             candidate_ids=[source.id, source.id],
             title="Review source improvement",
             seed=lab.AgentLabSeedRequest(
@@ -198,7 +200,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
     summary_id = session.messages[0].id
     seeded_part = await lab.ConversationService.get_conversation_part(summary_id, conversation_id=session.id)
     stored = agent_lab_sessions.stored_message_responses(seeded_part)
-    await lab._persist_agent_lab_message(
+    await agent_lab_session_state._persist_agent_lab_message(
         session_id=session.id,
         message_id=summary_id,
         prompt="Working question",
@@ -314,7 +316,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             clone_source_definition=copy_source.definition,
             clone_source_user_id=user.user_id,
             block_ids=(
-                await (await lab.get_prompt_config_service()).get_effective_prompt_config(
+                await (await agent_lab_evidence.get_prompt_config_service()).get_effective_prompt_config(
                     agent_id=source.id, user_id=user.user_id
                 )
             )["block_ids"],
@@ -340,7 +342,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         # Both requests miss the receipt first; the second preflight then observes
         # the first request's committed prompt. Recovery must return that receipt.
         actual_promote = lab._promote_selected_response
-        prompt_service = await lab.get_prompt_config_service()
+        prompt_service = await agent_lab_evidence.get_prompt_config_service()
         actual_prompt_read = prompt_service.get_effective_prompt_config
         both_validating = asyncio.Event()
         first_committed = asyncio.Event()

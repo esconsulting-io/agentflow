@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from app.endpoints.shared import _workflow_run_record_payload
+from app.endpoints.chat_replay import _workflow_run_record_payload
 from framework.context.tool_context import clear_context, get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context

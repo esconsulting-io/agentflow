@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.llm import AutocompleteRequest, ChatMessage, LLMChatRequest, LLMRecommendRequest
+from app.endpoints.llm_chat_models import AutocompleteRequest, ChatMessage, LLMChatRequest, LLMRecommendRequest
 
 
 @pytest.mark.parametrize(

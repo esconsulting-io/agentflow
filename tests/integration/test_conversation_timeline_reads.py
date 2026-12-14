@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.endpoints import conversation_streams
 from framework.database._conversation_timeline_mixin import TimelineAttachment, TimelineMetric
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -711,7 +712,9 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
                 original_input = next(m for m in response.json()["messages"] if m["id"] == input_id)
                 assert original_input["role"] == input_role
                 assert original_input["content"] == ("Hello" if input_role == "user" else "Automation triggered")
-                snapshot = await conversations._build_conversation_stream_snapshot(conversation_id, principal.user_id)
+                snapshot = await conversation_streams._build_conversation_stream_snapshot(
+                    conversation_id, principal.user_id
+                )
                 snapshot_input = next(m for m in snapshot["messages"] if m["id"] == input_id)
                 assert snapshot_input == original_input
                 reply = next(m for m in response.json()["messages"] if m["role"] == "assistant")
@@ -741,7 +744,6 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
 
 
 async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocation(processing_tenant, monkeypatch):
-    from app.endpoints import conversations
     from framework.services.conversation_service import ConversationService
     from tests.fixtures.principals import canonical_test_user_id
 
@@ -768,7 +770,7 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
     # Every stream snapshot reads its recovery source once; nothing else on the stream path does.
     source_reads = AsyncMock(wraps=db.get_conversation_recovery_source)
     monkeypatch.setattr(db, "get_conversation_recovery_source", source_reads)
-    snapshot = await conversations._build_conversation_stream_snapshot(row.id, viewer)
+    snapshot = await conversation_streams._build_conversation_stream_snapshot(row.id, viewer)
     polls = 0
 
     async def wait_for_update(*_args, **_kwargs):
@@ -780,8 +782,8 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
         elif polls > 2:
             pytest.fail("The stream kept polling after revocation")
 
-    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", wait_for_update)
-    stream = conversations._conversation_stream_events(
+    monkeypatch.setattr(conversation_streams, "wait_for_conversation_stream_change", wait_for_update)
+    stream = conversation_streams._conversation_stream_events(
         row.id, viewer, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
     try:

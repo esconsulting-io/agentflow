@@ -20,7 +20,11 @@ import sqlalchemy as sa
 
 from app import agent_chat_execution, agent_start_service as execution_endpoint
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import chat_preparation, execution as execution_routes, shared as shared_endpoint
+from app.endpoints import (
+    chat_message_persistence,
+    execution as execution_routes,
+    shared as shared_endpoint,
+)
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
 from framework.execution import root_turn
@@ -647,14 +651,14 @@ async def test_retry_recovers_accepted_input_persistence_failures(children, agen
 
                 injection.setattr(execution_endpoint, "accept_chat_turn", lose_commit_ack)
             else:
-                real_persist = chat_preparation._persist_user_message
+                real_persist = chat_message_persistence._persist_user_message
 
                 async def fail_input(**kwargs):
                     if failure_stage == "input_commit":
                         await real_persist(**kwargs)
                     raise RuntimeError("user input persistence failed")
 
-                injection.setattr(chat_preparation, "_persist_user_message", fail_input)
+                injection.setattr(chat_message_persistence, "_persist_user_message", fail_input)
             initial = await client.post(path, json=body)
         assert initial.status_code == 500, initial.text
         if failure_stage == "run_write":

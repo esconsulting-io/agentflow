@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import agent_lab, agent_lab_evaluations
+from app.endpoints import agent_lab_evaluations, agent_lab_evidence
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     EvaluationCandidateAttempt,
@@ -39,7 +39,9 @@ async def test_improve_saved_evaluation_after_snapshot_reaper_preserves_actual_c
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(
-        agent_lab, "tenant_model_payloads", AsyncMock(return_value=[{"id": "openai/gpt-5.4", "available": True}])
+        agent_lab_evidence,
+        "tenant_model_payloads",
+        AsyncMock(return_value=[{"id": "openai/gpt-5.4", "available": True}]),
     )
     from litellm.exceptions import RateLimitError
 
@@ -204,8 +206,8 @@ async def test_improve_saved_evaluation_after_snapshot_reaper_preserves_actual_c
     assert saved.evaluation_source.judge_max_tokens == 4321
     assert saved.evaluation_source.baseline_configuration_verified is True
     parent = await ConversationService.get_conversation(saved.id)
-    evidence = await agent_lab._build_agent_lab_recommendation_evidence(
-        conversation=parent, feedback=agent_lab.AgentLabFeedback(), current_user=principal
+    evidence = await agent_lab_evidence._build_agent_lab_recommendation_evidence(
+        conversation=parent, feedback=agent_lab_evidence.AgentLabFeedback(), current_user=principal
     )
     assert evidence.observed_request_snapshot is None
     assert evidence.observed_request_snapshot_status == "unavailable_or_ambiguous"

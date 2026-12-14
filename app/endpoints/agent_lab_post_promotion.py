@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
-from app.endpoints import agent_lab as lab, evals
+from app.endpoints import agent_lab_session_state, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
 from app.endpoints.execution_principal import get_execution_principal
@@ -76,7 +76,9 @@ class SavedAgentEvaluationResult(BaseModel):
 async def _target(
     session_id: str, agent_id: str, user: AuthenticatedPrincipal, *, write: bool, source_change_id: str | None = None
 ) -> tuple[AgentConfig, str, dict[str, Any], AgentLabPromotionEvidence, ConversationData]:
-    parent = await lab.require_agent_lab_session(session_id, user.user_id, access_level="editor" if write else "viewer")
+    parent = await agent_lab_session_state.require_agent_lab_session(
+        session_id, user.user_id, access_level="editor" if write else "viewer"
+    )
     if write and source_change_id is None:
         await agent_lab_sessions.require_writable_agent_lab_session(parent)
     db = await get_database()

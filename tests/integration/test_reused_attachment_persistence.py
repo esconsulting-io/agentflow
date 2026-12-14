@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from app.endpoints.chat_preparation import _persist_user_message
+from app.endpoints.chat_message_persistence import _persist_user_message
 from framework.database.base import AttachmentData
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService

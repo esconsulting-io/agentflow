@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import agent_lab_sessions, agent_start_service as execution_endpoints, sub_agent_start_service
+from app import agent_lab_sessions, agent_prewarm, agent_start_service as execution_endpoints, sub_agent_start_service
 from app.asgi import app
 from app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
@@ -246,7 +246,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
     monkeypatch.setattr(
         chat_preparation_endpoints, "core_memory_withdrawal_revision", AsyncMock(return_value="fixture-withdrawal")
     )
-    monkeypatch.setattr(execution_endpoints, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     monkeypatch.setattr("framework.prompts.db_blocks.load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     # Direct sub-agent runs bind the run's resource composition while preparing
     # prompt blocks; the in-memory sub-agents here carry fake DB ids and no

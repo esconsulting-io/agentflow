@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_start_service as execution_module
-from app.agent_start_service import _resolve_and_validate_tools, _resolve_selected_tools_for_request
+from app import agent_start_service as execution_module, agent_tool_preflight
+from app.agent_tool_preflight import _resolve_and_validate_tools, _resolve_selected_tools_for_request
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.execution.runtime_context import RuntimeContext
@@ -207,10 +207,10 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
 
     catalog = _GoalAwareToolCatalog()
     request = _request_for("selected_tools")
-    state = execution_module._ToolPreflightState(memory_enabled=True)
+    state = agent_tool_preflight._ToolPreflightState(memory_enabled=True)
 
     async def fresh_origin_preflight() -> None:
-        await execution_module._prepare_tool_preflight(
+        await agent_tool_preflight._prepare_tool_preflight(
             None,
             state=state,
             tool_catalog=catalog,
@@ -241,12 +241,12 @@ async def test_origin_create_race_reloads_goal_visibility_before_staged_sync(
 
     async def prepare_active_goal(*_args: Any, **_kwargs: Any):
         sync_order.append("goal_preflight")
-        return execution_module.PreparedActiveGoal(
+        return agent_tool_preflight.PreparedActiveGoal(
             snapshot=SimpleNamespace(goal=SimpleNamespace(id="goal-1", version=1)),
             duration_ms=1.0,
         )
 
-    monkeypatch.setattr(execution_module, "prepare_active_goal", prepare_active_goal)
+    monkeypatch.setattr(agent_tool_preflight, "prepare_active_goal", prepare_active_goal)
     await execution_module.complete_tool_preflight_and_origin_sync(
         existing,
         state=state,

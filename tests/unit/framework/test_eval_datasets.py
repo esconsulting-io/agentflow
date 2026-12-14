@@ -51,7 +51,7 @@ def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_
 
 
 def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:
-    from app.endpoints.evals import EvaluationSavedQuestionTurn
+    from app.endpoints.eval_run_responses import EvaluationSavedQuestionTurn
     from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 
     dataset = tmp_path / "scenarios.json"

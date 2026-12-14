@@ -146,7 +146,7 @@ def test_legacy_configuration_is_standard_for_future_execution(legacy):
 def test_configuration_api_cannot_select_custom_prices():
     from pydantic import ValidationError
 
-    from app.endpoints.llm import SaveLLMConfigRequest
+    from app.endpoints.llm_config_models import SaveLLMConfigRequest
 
     with pytest.raises(ValidationError):
         SaveLLMConfigRequest(provider="openai", pricing_authorization="scope_bound")

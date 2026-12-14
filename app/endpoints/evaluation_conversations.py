@@ -12,7 +12,7 @@ from app.endpoints.conversation_cursor import (
     decode_conversation_cursor,
     encode_conversation_cursor,
 )
-from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
+from app.endpoints.conversation_views import ConversationSummary, _conversation_summary_payload
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal

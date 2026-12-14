@@ -30,7 +30,13 @@ import pytest
 import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_lab, agent_lab_evaluations, conversations as conversation_endpoints
+from app.endpoints import (
+    agent_lab,
+    agent_lab_evaluations,
+    agent_lab_evidence,
+    agent_lab_session_state,
+    conversations as conversation_endpoints,
+)
 from config.settings import settings
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_current_tenant, get_database
@@ -321,7 +327,9 @@ async def test_each_usage_event_of_a_call_is_readable_and_lab_evidence_reads_the
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(
-        agent_lab, "tenant_model_payloads", AsyncMock(return_value=[{"id": "openai/gpt-5.4", "available": True}])
+        agent_lab_evidence,
+        "tenant_model_payloads",
+        AsyncMock(return_value=[{"id": "openai/gpt-5.4", "available": True}]),
     )
     client, agent_id, conversation_id = chat
     other_conversation = await ConversationService.create_conversation(
@@ -397,7 +405,7 @@ async def test_each_usage_event_of_a_call_is_readable_and_lab_evidence_reads_the
             assert refused.json()["code"] == "conversation_request_snapshot_not_found"
 
     session = await agent_lab.start_agent_lab_session(
-        request=agent_lab.AgentLabCreateSessionRequest(
+        request=agent_lab_session_state.AgentLabCreateSessionRequest(
             title="Improve",
             candidate_ids=[agent_id],
             seed=agent_lab.AgentLabSeedRequest(
@@ -413,9 +421,9 @@ async def test_each_usage_event_of_a_call_is_readable_and_lab_evidence_reads_the
         ),
         current_user=principal,
     )
-    evidence = await agent_lab._build_agent_lab_recommendation_evidence(
+    evidence = await agent_lab_evidence._build_agent_lab_recommendation_evidence(
         conversation=await ConversationService.get_conversation(session.id),
-        feedback=agent_lab.AgentLabFeedback(),
+        feedback=agent_lab_evidence.AgentLabFeedback(),
         current_user=principal,
     )
     answered = (await get_request_snapshots_by_usage_event_keys([answered_key]))[answered_key]
