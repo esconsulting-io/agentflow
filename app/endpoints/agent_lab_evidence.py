@@ -15,6 +15,7 @@ from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
 from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -35,7 +36,6 @@ from framework.services.agent_lab_recommendations import (
     AgentLabEvidenceTooLarge,
     build_evidence_snapshot,
 )
-from framework.services.agent_lab_resource_reads import get_agent_lab_resource_options
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import (

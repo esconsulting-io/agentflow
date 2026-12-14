@@ -16,6 +16,9 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
+from framework.agent_lab.agent_lab_resource_reads import (
+    get_agent_lab_resource_options,
+)
 from framework.agents.configuration_service import (
     CREATED_AGENT_PROMPT_ROLE,
     AgentConfigurationService,
@@ -45,9 +48,6 @@ from framework.models.evaluation_lab import (
 )
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.services.agent_lab_promotions import retain_promotion_evidence
-from framework.services.agent_lab_resource_reads import (
-    get_agent_lab_resource_options,
-)
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
     apply_source_change,

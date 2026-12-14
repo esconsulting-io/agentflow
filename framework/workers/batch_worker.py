@@ -50,7 +50,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services import agent_lab_recommendation_jobs, approval_manager
+from framework.services import approval_manager
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.foreground_approvals import (
     foreground_approval_processor,
@@ -61,7 +61,7 @@ from framework.services.goal_wait_setup import process_goal_wait_setup_job
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
-from framework.workers import outbox_handlers  # noqa: F401 - jobs enqueue default outbox handlers; register them
+from framework.workers import agent_lab_recommendation_jobs, outbox_handlers  # noqa: F401 - register outbox handlers
 from framework.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,

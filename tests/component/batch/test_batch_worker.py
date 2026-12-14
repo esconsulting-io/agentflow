@@ -272,7 +272,7 @@ async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
     }
 
     with (
-        patch("framework.services.agent_lab_recommendation_jobs.process_agent_lab_recommendation_job") as process,
+        patch("framework.workers.agent_lab_recommendation_jobs.process_agent_lab_recommendation_job") as process,
         patch.object(worker, "_dispatch_background_job", return_value=True) as dispatch,
     ):
         await worker._process_job(job)

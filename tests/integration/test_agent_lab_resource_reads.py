@@ -10,6 +10,10 @@ from sqlalchemy import delete, event
 
 from app import agent_lab_promotion, candidate_config
 from app.endpoints import agent_lab
+from framework.agent_lab.agent_lab_resource_reads import (
+    get_agent_lab_available_resource_ids,
+    get_agent_lab_resource_options,
+)
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -20,10 +24,6 @@ from framework.database.migration_models import (
     ArtifactModel,
     SkillModel,
     ToolModel,
-)
-from framework.services.agent_lab_resource_reads import (
-    get_agent_lab_available_resource_ids,
-    get_agent_lab_resource_options,
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.tools.tool_service import ToolService

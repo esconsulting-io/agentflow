@@ -18,9 +18,10 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
 )
-from framework.services import agent_lab_recommendation_jobs as jobs, agent_lab_recommendations as recommendations
+from framework.services import agent_lab_recommendations as recommendations
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
+from framework.workers import agent_lab_recommendation_jobs as jobs
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

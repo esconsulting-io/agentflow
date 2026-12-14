@@ -237,7 +237,7 @@ async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_rest
     """Fails when a skill or artifact link archived through ``archived_at`` still reaches a reader, when assigning
     the resource again does not restore the same row, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
-    from framework.services.agent_lab_resource_reads import get_agent_lab_resource_options
+    from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
 
     db, [agent_id], [resource_id] = settings_rows
     user = authenticated_principal_fixture(

@@ -171,12 +171,6 @@ from framework.services.agent_lab_candidate_writes import (
     write_seed_history,
 )
 from framework.services.agent_lab_reads import source_turn_tool_errors
-from framework.services.agent_lab_recommendation_jobs import (
-    enqueue_agent_lab_recommendation,
-    expire_agent_lab_recommendation_if_stale,
-    recommendation_job_id,
-    remove_agent_lab_recommendation_evidence,
-)
 from framework.services.agent_lab_recommendations import (
     agent_lab_auto_state,
     recommendation_history,
@@ -195,6 +189,12 @@ from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope
 from framework.utils.invariants import present
 from framework.workers import agent_lab_dispatch_jobs
+from framework.workers.agent_lab_recommendation_jobs import (
+    enqueue_agent_lab_recommendation,
+    expire_agent_lab_recommendation_if_stale,
+    recommendation_job_id,
+    remove_agent_lab_recommendation_evidence,
+)
 
 logger = get_logger()
 

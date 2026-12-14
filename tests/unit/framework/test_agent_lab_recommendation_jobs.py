@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.models.agent_lab_recommendations import AgentLabAutoState, AgentLabRecommendationAttempt
-from framework.services import agent_lab_recommendation_jobs as jobs
+from framework.workers import agent_lab_recommendation_jobs as jobs
 
 
 def _queued_lab_attempt(monkeypatch, *, first_load_error: Exception | None = None) -> AsyncMock:
