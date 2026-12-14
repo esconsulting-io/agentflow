@@ -24,7 +24,7 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app import agent_lab_promotion, agent_start_service as execution
+from app import agent_chat_execution, agent_lab_promotion
 from app.endpoints import shared as shared_endpoints
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
@@ -258,7 +258,7 @@ class _Conversation:
         evaluation: EvalChatContext = EvalChatContext(),
         **overrides: Any,
     ) -> str:
-        response = await execution.execute_agent_chat(
+        response = await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message=text,
                 message_id=f"message_{uuid4().hex}",

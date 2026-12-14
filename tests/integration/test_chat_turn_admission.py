@@ -104,7 +104,7 @@ def _fail_last_pre_handoff_step(monkeypatch, failure: BaseException) -> None:
     async def fail(**_kwargs):
         raise failure
 
-    monkeypatch.setattr(execution_endpoint, "prepare_prompt_guardrails", fail)
+    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail)
 
 
 async def _post(client, agent_id: str, conversation_id: str, message_id: str, *, stream: bool) -> httpx.Response:
@@ -284,7 +284,7 @@ async def test_postgres_admission_rejects_concurrent_input_without_the_redis_pre
         pass
 
     monkeypatch.setattr(execution_endpoint, "accept_chat_turn", accept_together)
-    monkeypatch.setattr(execution_endpoint, "guard_conversation_turn_serialization", skip_preflight)
+    monkeypatch.setattr("app.agent_chat_execution.guard_conversation_turn_serialization", skip_preflight)
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
     message_ids = [f"up_{uuid.uuid4().hex[:12]}" for _ in range(2)]

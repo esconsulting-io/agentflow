@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
-from app import agent_start_service
+from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_context, agents as agents_endpoint, skills as skills_endpoint
 from app.endpoints.shared import BaseAgentRequest
@@ -63,7 +63,7 @@ async def test_context_is_the_system_prompt_and_tools_a_turn_sends(improver):  #
 
     llm = TurnCapture()
     ServiceRegistry.register("llm_service", llm)
-    await agent_start_service.execute_agent_chat(
+    await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message="Hi", message_id=f"message_{uuid4().hex}", stream=False, origin_type="user_chat"
         ),

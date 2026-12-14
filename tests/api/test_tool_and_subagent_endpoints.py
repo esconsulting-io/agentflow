@@ -257,8 +257,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
     )
     monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
-        execution_endpoints,
-        "prime_tenant_artifact_types_best_effort",
+        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
@@ -306,8 +305,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(
-        execution_endpoints,
-        "prepare_prompt_guardrails",
+        "app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)

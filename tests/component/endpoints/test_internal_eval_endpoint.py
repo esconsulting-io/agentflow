@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app import agent_start_service as execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution as execution_routes, internal_evals
 from app.endpoints.principal_guards import (
@@ -174,7 +173,7 @@ def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch, 
     app.dependency_overrides[execution_routes.get_current_principal] = principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(execution, "execute_agent_chat", chat_mock)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", chat_mock)
 
     response = client.post(
         "/agents/agent-123/chat",

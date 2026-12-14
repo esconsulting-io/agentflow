@@ -301,8 +301,8 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
     monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
-    monkeypatch.setattr(execution_module, "init_authenticated_request", _stub_init_authenticated_request)
-    monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _stub_init_authenticated_request)
+    monkeypatch.setattr("app.agent_chat_execution.prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
     monkeypatch.setattr(execution_module, "resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
@@ -342,10 +342,9 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         "auto_skip_pending_question_requests",
         _stub_auto_skip_pending_question_requests,
     )
-    monkeypatch.setattr(execution_module, "build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _stub_build_runtime_kwargs)
     monkeypatch.setattr(
-        execution_module,
-        "prepare_prompt_guardrails",
+        "app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", _stub_build_request_context)

@@ -71,7 +71,7 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
         captured.update(kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr("app.agent_start_service.execute_agent_chat", capture_impl)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", capture_impl)
     request = BaseAgentRequest(message="hello", message_id="message_1")
     principal = SimpleNamespace(tenant_name="tenant", user_id="user")
     scope = {

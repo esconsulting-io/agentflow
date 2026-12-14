@@ -44,11 +44,10 @@ async def test_slack_and_http_adapters_share_start_service(monkeypatch, workspac
 
     from uuid import UUID
 
-    from app import agent_start_service
     from app.endpoints.execution import chat_with_agent
     from framework.slack.identity import slack_bot_identity
 
-    monkeypatch.setattr(agent_start_service, "execute_agent_chat", fake_chat)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", fake_chat)
 
     bot_id = slack_bot_identity("tenant-a", UUID("6dc1ee48-3877-4ab7-a9e6-1a62ff72820b")).user_id
     service = AgentFlowChannelRuntimeService(

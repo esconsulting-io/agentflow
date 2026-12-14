@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
-from app.agent_start_service import execute_agent_chat
+from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError
 from app.authorization import authorize, machine_scope
 from app.endpoints.conversations import get_conversation_principal, start_authorized_conversation_goal

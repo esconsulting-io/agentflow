@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_start_service as execution
+from app import agent_chat_execution
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
@@ -150,7 +150,7 @@ async def _chat(
         runtime_model_policy_overlay=model_policy_overlay,
     )
     streamed = live_events is not None
-    response = await execution.execute_agent_chat(
+    response = await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message=_QUESTION,
             message_id=f"message_{uuid4().hex}",

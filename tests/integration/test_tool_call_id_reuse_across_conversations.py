@@ -18,7 +18,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service as execution
+from app import agent_chat_execution
 from app.endpoints import conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.shared import BaseAgentRequest
@@ -98,7 +98,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
 
     conversation_ids: list[str] = []
     for index in range(2):
-        response = await execution.execute_agent_chat(
+        response = await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{index}_{uuid4().hex}", stream=False),
             id=agent.id,
             current_user=principal,
@@ -200,14 +200,14 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     )
 
     message_ids = [f"message_{index}_{uuid4().hex}" for index in range(2)]
-    first = await execution.execute_agent_chat(
+    first = await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(message=_QUESTION, message_id=message_ids[0], stream=False),
         id=agent.id,
         current_user=principal,
         credentials=None,
     )
     conversation_id = first["conversation_id"]
-    await execution.execute_agent_chat(
+    await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message=_QUESTION, message_id=message_ids[1], conversation_id=conversation_id, stream=False
         ),

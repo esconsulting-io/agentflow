@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import agent_start_service as execution
 from app.asgi import app
 from app.endpoints.knowledge_bases import search
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -25,7 +24,7 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(app_de
     work = AsyncMock(side_effect=AssertionError("Malformed filters reached resource work"))
     monkeypatch.setattr(search, "get_authorized_kb_from_database", work)
     monkeypatch.setattr(search, "knowledge_base_catalog_access", work)
-    monkeypatch.setattr(execution, "init_authenticated_request", work)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", work)
     filters = {"value": {"$in": "wrong-type"}}
     payload = {"query": "support", "metadata_filters": filters}
     path = f"/api/v1/knowledge-bases/{KB_ID}/search"

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any
 
-from app.agent_start_service import start_agent_chat
+from app.agent_chat_execution import start_agent_chat
 from app.endpoints.shared import BaseAgentRequest
 from framework.budget.context import BudgetGuardrailIdentity
 from framework.budget.contributed_context import attach_budget_actor, resolve_budget_context

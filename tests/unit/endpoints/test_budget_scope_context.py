@@ -449,7 +449,6 @@ async def test_runtime_personal_scope_cannot_replace_sealed_scope(monkeypatch) -
 
 @pytest.mark.parametrize("scope_type,subject_type", [("account", "account"), ("hq", "hq_pool")])
 async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, scope_type, subject_type):
-    from app import agent_start_service as execution
 
     scope_id = "1124771e-bf16-4bad-b00e-a08c21c3ec65"
     resolver = _Resolver()
@@ -461,7 +460,7 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
     )
     monkeypatch.setattr(scope_selection, "resolve_budget_context", AsyncMock(return_value=context))
     execute = AsyncMock(return_value={"accepted": True})
-    monkeypatch.setattr(execution, "execute_agent_chat", execute)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", execute)
     app = FastAPI()
     app.include_router(execution_routes.router, prefix="/api/v1")
     app.dependency_overrides[execution_routes.get_current_principal] = _principal

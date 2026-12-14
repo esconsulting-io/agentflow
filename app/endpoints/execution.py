@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
-from app import agent_start_service
+from app import agent_chat_execution, agent_start_service
 from app.authorization import authorize, user_or_machine_scope
 from app.conversation_access import require_conversation_access
 from app.endpoints.detached_stream import agent_turn_http_response
@@ -66,7 +66,7 @@ async def retry_failed_conversation_turn(
         )
     except FailedTurnRetryRefused as exc:
         raise failed_turn_retry_http_error(exc, conversation_id=conversation_id, message_id=message_id) from exc
-    return await agent_start_service.start_agent_chat(
+    return await agent_chat_execution.start_agent_chat(
         delivery=agent_turn_http_response,
         request=restored,
         id=target.agent_id,
@@ -88,7 +88,7 @@ async def chat_with_agent(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
-    return await agent_start_service.start_agent_chat(
+    return await agent_chat_execution.start_agent_chat(
         delivery=agent_turn_http_response,
         request=request,
         id=id,

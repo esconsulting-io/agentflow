@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from app import agent_start_service as execution
+from app import agent_chat_execution
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.connection import get_database
@@ -48,7 +48,7 @@ async def test_concurrent_children_keep_nested_event_positions_in_stream_and_rel
     async with background_children(monkeypatch) as start:
         harness = await start(script)
         principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
-        response = await execution.execute_agent_chat(
+        response = await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Run concurrent sequence QA.",
                 message_id=f"seq_qa_{uuid.uuid4().hex}",

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_start_service
+from app import agent_chat_execution
 from app.endpoints.shared import BaseAgentRequest
 from app.resource_authoring import register_resource_authoring_runtime
 from framework.agents import shared_registry
@@ -138,7 +138,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     monkeypatch.setattr(manager, "register_pending_request", user_response)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
     main = await db.get_agent_by_name("MainAgent" if entry == "chat" else "ResourceAuthorAgent")
-    await agent_start_service.execute_agent_chat(
+    await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message="Create a vendor contract review skill with an insurance checklist.",
             message_id=f"message_{uuid4().hex}",

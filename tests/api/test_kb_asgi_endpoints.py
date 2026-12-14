@@ -848,7 +848,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_prime_tenant_artifact_types_best_effort(_tenant_name: str):
         return None
 
-    monkeypatch.setattr(execution_endpoints, "init_authenticated_request", init_authenticated_request)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
     monkeypatch.setattr(execution_endpoints, "resolve_or_create_conversation", resolve_or_create_conversation)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
@@ -863,8 +863,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     )
     monkeypatch.setattr(knowledge_base_scope_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
-        execution_endpoints,
-        "prime_tenant_artifact_types_best_effort",
+        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
     monkeypatch.setattr(
@@ -1076,7 +1075,7 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
     init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
 
     _set_dependency_override(app_dependency_overrides, get_current_principal, auth_user)
-    monkeypatch.setattr(execution_endpoints, "init_authenticated_request", init_authenticated_request)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

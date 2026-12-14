@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text, update
 
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_AGENT_NAME
 from agents.resource_author_agent import ResourceAuthorAgent
-from app import agent_start_service
+from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.asgi import app
 from app.endpoints import (
@@ -331,7 +331,7 @@ async def chat(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(manager, "register_pending_request", user_response)
         patch.setattr(executable_approval._ApprovalGate, "required_event", card)
-        await agent_start_service.execute_agent_chat(
+        await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Improve this evaluation run.",
                 message_id=f"message_{uuid4().hex}",
@@ -1021,7 +1021,7 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
     await execute(queued["run_id"], improver)
     chats = ScriptedLLM([])
     ServiceRegistry.register("llm_service", chats)
-    await agent_start_service.execute_agent_chat(
+    await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message="0 + 4?", message_id=f"message_{uuid4().hex}", stream=False, origin_type="user_chat"
         ),

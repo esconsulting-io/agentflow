@@ -21,9 +21,10 @@
     },
     "ERR-1/generic-code": {
       "app/agent_catalog.py": 1,
+      "app/agent_chat_execution.py": 1,
       "app/agent_lab_response_writes.py": 8,
       "app/agent_lab_sessions.py": 5,
-      "app/agent_start_service.py": 30,
+      "app/agent_start_service.py": 29,
       "app/auth_failures.py": 2,
       "app/domain_errors.py": 1,
       "app/endpoints/_artifact_podcast_episode.py": 10,
@@ -591,7 +592,7 @@
       "tests/release/test_evidence.py": 1
     },
     "ORG-1/C901": {
-      "app/agent_start_service.py": 1,
+      "app/agent_chat_execution.py": 1,
       "app/endpoints/chat_preparation.py": 1,
       "app/endpoints/conversations.py": 2,
       "app/endpoints/direct_runs.py": 1,
@@ -611,7 +612,7 @@
     },
     "ORG-1/C901-waived": {},
     "ORG-1/function-length": {
-      "app/agent_start_service.py": 2,
+      "app/agent_chat_execution.py": 2,
       "app/endpoints/agent_lab.py": 2,
       "app/endpoints/agent_lab_evaluations.py": 1,
       "app/endpoints/artifacts.py": 1,
@@ -643,7 +644,7 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "app/agent_start_service.py": 3625,
+      "app/agent_start_service.py": 2536,
       "app/endpoints/agent_lab.py": 3301,
       "app/endpoints/chat_preparation.py": 2192,
       "app/endpoints/conversations.py": 4075,

@@ -18,7 +18,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service as execution_endpoint
+from app import agent_chat_execution, agent_start_service as execution_endpoint
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import chat_preparation, execution as execution_routes, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -94,7 +94,7 @@ def _fail_after_admission(monkeypatch) -> None:
     async def fail(**_kwargs):
         raise RuntimeError("guardrail store unavailable")
 
-    monkeypatch.setattr(execution_endpoint, "prepare_prompt_guardrails", fail)
+    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail)
 
 
 def _body(conversation_id: str, message_id: str, **overrides: Any) -> dict[str, Any]:
@@ -243,7 +243,7 @@ async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatc
         targets.append(kwargs)
         raise RuntimeError("guardrail store unavailable")
 
-    monkeypatch.setattr(execution_endpoint, "prepare_prompt_guardrails", fail_again)
+    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail_again)
     path = f"/api/v1/agents/{agent_id}/chat"
 
     retried = await client.post(path, json=_body(conversation_id, message_id, retry_failed_turn=True))
@@ -347,14 +347,14 @@ def _user_texts(call: ProviderCall) -> list[str]:
 async def test_retry_answers_the_original_question_after_its_completed_tool(children, agent_registry, monkeypatch):
     attempt = {"retry": False}
     prepared_ranges = []
-    prepare_run = execution_endpoint.prepare_agent_chat_run
+    prepare_run = agent_chat_execution.prepare_agent_chat_run
 
     async def capture_preparation(**kwargs):
         prepared = await prepare_run(**kwargs)
         prepared_ranges.append((prepared.initial_seq, prepared.seq_block_end, prepared.user_seq))
         return prepared
 
-    monkeypatch.setattr(execution_endpoint, "prepare_agent_chat_run", capture_preparation)
+    monkeypatch.setattr("app.agent_chat_execution.prepare_agent_chat_run", capture_preparation)
 
     def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
         if call.agent != "MainAgent" or "calculator" not in call.tool_names:

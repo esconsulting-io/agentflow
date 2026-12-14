@@ -15,7 +15,6 @@ import uuid
 import pytest
 from starlette.requests import Request
 
-from app.agent_start_service import _isolate_evaluation_settings
 from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
 from app.endpoints.prompts import preview_agent_prompt
 from app.endpoints.shared import SystemPromptPreviewRequest
@@ -28,7 +27,7 @@ from framework.artifacts.tool_action_execution import ArtifactToolUnavailableErr
 from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
-from framework.execution.request_preparation import build_request_context
+from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.prompts.block_registry import prompt_block_registry

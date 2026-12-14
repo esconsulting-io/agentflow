@@ -62,7 +62,7 @@ async def test_teams_enters_shared_start_with_exact_actor_budget_and_text_contra
         assert agent_ref == "agent-teams"
         return agent_ref
 
-    monkeypatch.setattr("app.agent_start_service.execute_agent_chat", execute)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", execute)
     monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve)
     monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
     charged = teams_bot_identity("tenant-a", BOT_ID).user_id

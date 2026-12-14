@@ -8,7 +8,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service
+from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution
 from framework.database.base import AttachmentData
@@ -64,13 +64,13 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
 
     monkeypatch.setattr("framework.execution.attachments.get_attachment_content", content)
     captured = []
-    start = agent_start_service.start_agent_chat
+    start = agent_chat_execution.start_agent_chat
 
     async def capture(**kwargs):
         captured.append((kwargs["id"], kwargs["request"].model_dump(exclude_unset=True)))
         return await start(**kwargs)
 
-    monkeypatch.setattr(agent_start_service, "start_agent_chat", capture)
+    monkeypatch.setattr("app.agent_chat_execution.start_agent_chat", capture)
     path = f"/api/v1/conversations/{harness.conversation_id}/turns"
     selected = harness.agent_ids["ResearchAgent"]
     original = "user_" + uuid4().hex

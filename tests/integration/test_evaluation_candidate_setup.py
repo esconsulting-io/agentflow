@@ -21,7 +21,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service
+from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.candidate_setup import resolve_candidate_setup
 from app.endpoints import (
@@ -127,7 +127,7 @@ class _Lab:
         return chunks()
 
     async def chat(self) -> dict[str, Any]:
-        response = await agent_start_service.execute_agent_chat(
+        response = await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(message="Live question", stream=False, message_id="m" + uuid4().hex),
             id=self.agent_id,
             current_user=self.user,

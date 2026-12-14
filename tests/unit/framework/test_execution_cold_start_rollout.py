@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app import agent_chat_execution
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -678,7 +679,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 7
 
-    monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(prep_mod, "rebuild_root_history", _fake_rebuild_history)
     monkeypatch.setattr(
@@ -702,8 +703,12 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
 
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
-    monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     record_request_lock_releases(monkeypatch, _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
@@ -712,10 +717,9 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(exec_mod, "build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(
-        exec_mod,
-        "prepare_prompt_guardrails",
+        "app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", lambda **_kwargs: prompt_context)
@@ -744,7 +748,9 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         stream=False,
     )
     with nonpersistent_agent_admission():
-        response = await exec_mod.start_agent_chat(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+        response = await agent_chat_execution.start_agent_chat(
+            request, id="AnyAgent", current_user=TEST_USER, credentials=None
+        )
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
     # The conversation has no stored system prompt, so this request builds every block.
@@ -867,9 +873,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         sse_kwargs.update(kwargs)
         return event_generator
 
-    monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request)
     bind_kb_scope = AsyncMock()
-    monkeypatch.setattr(exec_mod, "bind_knowledge_base_scope_authority", bind_kb_scope)
+    monkeypatch.setattr("app.agent_chat_execution.bind_knowledge_base_scope_authority", bind_kb_scope)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     # No persisted message to replay and no in-flight run on the conversation.
     monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
@@ -889,10 +895,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(exec_mod, "build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(
-        exec_mod,
-        "prepare_prompt_guardrails",
+        "app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", _empty_request_context)
@@ -919,14 +924,16 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         message_id="msg-stream-dedup",
         stream=True,
     )
-    event_generator = await exec_mod.start_agent_chat(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+    event_generator = await agent_chat_execution.start_agent_chat(
+        request, id="AnyAgent", current_user=TEST_USER, credentials=None
+    )
 
     # Scope enforcement completes before the SSE generator can emit stream_accepted.
     bind_kb_scope.assert_awaited_once()
     # Lock should be held while the stream is still in flight.
     assert release_calls == []
     assert acquire_kwargs is not None
-    assert acquire_kwargs["ttl_sec"] == exec_mod.DEFAULT_SSE_CONNECTION_TIMEOUT
+    assert acquire_kwargs["ttl_sec"] == agent_chat_execution.DEFAULT_SSE_CONNECTION_TIMEOUT
 
     chunks = []
     async for chunk in event_generator:

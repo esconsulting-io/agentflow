@@ -22,7 +22,7 @@ from pydantic import (
 from starlette.requests import Request as StarletteRequest
 
 from app import candidate_config
-from app.agent_start_service import execute_agent_chat
+from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError, api_error_responses, legacy_detail_message
 from app.authorization import HUMAN_USER, authorize
 from app.candidate_setup import attempt_setup, require_unchanged_setup

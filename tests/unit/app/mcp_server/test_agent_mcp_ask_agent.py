@@ -15,7 +15,6 @@ from typing import Any
 import httpx
 import pytest
 
-from app import agent_start_service as execution
 from app.endpoints.shared import BaseAgentRequest
 from app.mcp_server import delegation, tools
 from app.mcp_server.context import AgentMcpRequestContext
@@ -101,7 +100,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         monkeypatch.setattr(tools, name, getattr(state.runs, name))
     monkeypatch.setattr(delegation, "delegated_user", delegated_user)
     monkeypatch.setattr("app.mcp_server.tools.delegated_user", delegated_user)
-    monkeypatch.setattr(execution, "execute_agent_chat", chat)
+    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", chat)
     monkeypatch.setattr("app.mcp_server.tools.execute_agent_chat", chat)
     return state
 

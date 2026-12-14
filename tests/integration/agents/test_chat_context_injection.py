@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from botocore.exceptions import ClientError
 import pytest
 
+from app import agent_chat_execution
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -208,12 +209,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     async def _fake_load_db_prompt_blocks(*_args, **_kwargs):
         return []
 
-    monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_auth)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_auth)
     if not persisted_conversation:
         monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(
-        exec_mod,
-        "prepare_prompt_guardrails",
+        "app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(exec_mod, "generate_title_background", _noop_title_background)
@@ -222,8 +222,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
-        exec_mod,
-        "resolve_requested_agent_knowledge_base_scope",
+        "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
     monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
@@ -349,7 +348,7 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
         knowledge_bases=["33333333-3333-4333-8333-333333333333"],
         retrieval_mode=mode,
     )
-    await exec_mod.start_agent_chat(request, id="AnyAgent", current_user=TEST_USER)
+    await agent_chat_execution.start_agent_chat(request, id="AnyAgent", current_user=TEST_USER)
     assert search.await_count == search_count
     assert request.knowledge_bases == ["33333333-3333-4333-8333-333333333333"]
     # The timeline response is the source for retry after reloading the page.
@@ -405,7 +404,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
 
-    response = await exec_mod.start_agent_chat(
+    response = await agent_chat_execution.start_agent_chat(
         exec_mod.BaseAgentRequest(
             message="Start a new chat.",
             conversation_id="conv-prompt-owner",
@@ -454,9 +453,9 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     agent = FakeAgent()
     agent.config.memory_policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
-    monkeypatch.setattr(exec_mod, "has_runtime_scope_context", lambda _principal: scoped_admission)
+    monkeypatch.setattr("app.agent_chat_execution.has_runtime_scope_context", lambda _principal: scoped_admission)
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
-    init_auth = exec_mod.init_authenticated_request
+    init_auth = agent_chat_execution.init_authenticated_request
 
     async def init_with_private_settings(**kwargs):
         # Hydration includes extension metadata egress; catalog-only scope loses its protected eval routing headers.
@@ -467,7 +466,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         settings["capabilities"]["memoryEnabled"] = True
         return settings, loaded_agent
 
-    monkeypatch.setattr(exec_mod, "init_authenticated_request", init_with_private_settings)
+    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_with_private_settings)
     monkeypatch.setattr(prep_mod, "build_request_context", build_request_context)
     profile = AsyncMock()
     archival = AsyncMock()
@@ -517,12 +516,12 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         client_timezone="Asia/Tokyo",
         session_context={"browser": {"location": "PRIVATE_BROWSER_CANARY"}},
     )
-    await exec_mod.execute_agent_chat(
+    await agent_chat_execution.execute_agent_chat(
         request=request,
         id=agent._db_agent_id,
         current_user=TEST_USER,
         credentials=None,
-        evaluation=exec_mod.EvalChatContext(environment=eval_environment, experiment_id=str(uuid4())),
+        evaluation=agent_chat_execution.EvalChatContext(environment=eval_environment, experiment_id=str(uuid4())),
     )
 
     context = agent.last_runtime_kwargs["request_context"]
@@ -700,7 +699,7 @@ async def test_text_only_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["11111111-1111-4111-8111-111111111111"],
     )
-    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
@@ -766,7 +765,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
         stream=False,
         attachment_ids=["22222222-2222-4222-8222-222222222222"],
     )
-    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
@@ -826,7 +825,7 @@ async def test_processing_placeholder_injection(monkeypatch):
         stream=False,
         attachment_ids=["33333333-3333-4333-8333-333333333333"],
     )
-    resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+    resp = await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
     # A still-processing attachment renders a status marker and a recovery
@@ -899,7 +898,7 @@ and more widgets.
                 stream=False,
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+            resp = await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
@@ -996,7 +995,7 @@ This ensures combined context formatting includes a knowledge_base_context block
                 attachment_ids=["44444444-4444-4444-8444-444444444444"],
                 knowledge_bases=[kb.id],
             )
-            resp = await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+            resp = await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
@@ -1068,7 +1067,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
         attachment_ids=["55555555-5555-4555-8555-555555555555"],
         image_detail="high",
     )
-    await exec_mod.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
+    await agent_chat_execution.start_agent_chat(req, id="AnyAgent", current_user=TEST_USER)
 
     assert len(content_fetch_calls) == 1
     assert content_fetch_calls[0][0] == "55555555-5555-4555-8555-555555555555"
@@ -1228,7 +1227,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 attachment_ids=[attachment_id],
                 knowledge_bases=[kb.id],
             )
-            await exec_mod.start_agent_chat(req, id=agent_id, current_user=TEST_USER)
+            await agent_chat_execution.start_agent_chat(req, id=agent_id, current_user=TEST_USER)
             assert authorities, "The owned turn must reach the LLM boundary"
             messages = mock_llm.calls_made[-1]["messages"]
             assert messages[0]["role"] == "system"
@@ -1325,7 +1324,7 @@ async def test_partial_kb_search_failure_reaches_chat_and_delegated_prompts(monk
     persist = AsyncMock()
     monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})
-    await exec_mod.start_agent_chat(
+    await agent_chat_execution.start_agent_chat(
         exec_mod.BaseAgentRequest(
             message="Find cancellation terms",
             message_id=str(uuid4()),

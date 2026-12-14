@@ -9,7 +9,7 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import select
 
-from app import agent_start_service
+from app import agent_chat_execution
 from app.conversation_access import require_conversation_access
 from app.endpoints import shared
 from app.endpoints.shared import BaseAgentRequest
@@ -240,7 +240,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
             content_sha256=skill_definition_sha256(definition),
             definition=definition,
         )
-        response = await agent_start_service.execute_agent_chat(
+        response = await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Use the available preview skill.",
                 stream=False,
@@ -273,7 +273,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
         await require_conversation_access(conversation_id, canonical_test_user_id("preview-outsider"))
     assert outsider.value.status_code == 404
     with pytest.raises(HTTPException) as mismatch:
-        await agent_start_service.execute_agent_chat(
+        await agent_chat_execution.execute_agent_chat(
             request=BaseAgentRequest(
                 message="This source belongs to another draft.",
                 stream=False,

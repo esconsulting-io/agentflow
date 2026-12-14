@@ -6,7 +6,7 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service
+from app import agent_chat_execution
 from framework.database.connection import get_async_session
 from framework.services.conversation_service import ConversationService
 from tests.integration.test_failed_turn_retry import (  # noqa: F401
@@ -30,13 +30,13 @@ async def test_canonical_retry_preserves_unset_input_and_rejects_execution_overr
     assert failed.extra_metadata["accepted_request"]["request_fields_set"] == ["message"]
     user = await ConversationService.get_conversation_part(message, conversation_id=conversation)
     captured = []
-    start = agent_start_service.start_agent_chat
+    start = agent_chat_execution.start_agent_chat
 
     async def capture(**kwargs):
         captured.append((kwargs["id"], set(kwargs["request"].model_fields_set)))
         return await start(**kwargs)
 
-    monkeypatch.setattr(agent_start_service, "start_agent_chat", capture)
+    monkeypatch.setattr("app.agent_chat_execution.start_agent_chat", capture)
     refused = await client.post(_path(conversation, message), json={"stream": False, "message": "Changed"})
     assert refused.status_code == 422
     assert captured == []
@@ -93,7 +93,7 @@ async def test_concurrent_canonical_retries_admit_one_successor(chat, monkeypatc
         await release.wait()
         raise RuntimeError("controlled guardrail store failure")
 
-    monkeypatch.setattr(agent_start_service, "prepare_prompt_guardrails", pause)
+    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", pause)
     first = asyncio.create_task(client.post(_path(conversation, message), json={"stream": False}))
     try:
         async with asyncio.timeout(5):

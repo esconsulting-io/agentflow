@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_start_service as execution
+from app import agent_chat_execution
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -91,7 +91,7 @@ async def test_delegated_agents_share_the_conversation_clock(
     )
 
     before = datetime.now(timezone.utc).replace(microsecond=0)
-    response = await execution.execute_agent_chat(
+    response = await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(message=_QUESTION, message_id=f"message_{uuid4().hex}", stream=False),
         id=agent.id,
         current_user=principal,

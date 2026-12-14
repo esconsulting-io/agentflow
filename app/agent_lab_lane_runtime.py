@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app import agent_lab_sessions
-from app.agent_start_service import execute_agent_chat
+from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError
 from app.candidate_setup import require_unchanged_setup
 from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint

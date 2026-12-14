@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import mcp_types as types
 
-from app.agent_start_service import execute_agent_chat
+from app.agent_chat_execution import execute_agent_chat
 from app.api_errors import ApiError
 from app.endpoints.prompts import preview_system_prompt_for_agent
 from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id

@@ -9,10 +9,13 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import event
 
-from app.agent_start_service import _isolate_evaluation_settings
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.execution.request_preparation import build_request_context, load_follow_up_memory_capabilities
+from framework.execution.request_preparation import (
+    _isolate_evaluation_settings,
+    build_request_context,
+    load_follow_up_memory_capabilities,
+)
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.sleep_time import _memory_learning_enabled
 from framework.models.memory_policy import MemoryPolicy, effective_memory_policy

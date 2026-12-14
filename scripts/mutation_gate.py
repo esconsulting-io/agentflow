@@ -791,7 +791,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M7-drop-request-stamp",
-        "app/agent_start_service.py",
+        "app/agent_chat_execution.py",
         "request_started_at=(\n"
         "            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None\n"
         "        ),",

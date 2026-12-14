@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 from starlette.requests import Request
 
-from app import agent_start_service
+from app import agent_chat_execution
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
 from app.endpoints.chat_preparation import validate_regenerate_target
@@ -137,7 +137,7 @@ async def start_conversation_turn(
     agent_id = request.agent_id if request.agent_id is not None else conversation.agent_id
     if agent_id is None:
         raise ApiError(409, ErrorCode.CONFLICT, "The existing conversation has no root agent")
-    return await agent_start_service.start_agent_chat(
+    return await agent_chat_execution.start_agent_chat(
         request=request.to_chat_request(conversation_id),
         id=agent_id,
         current_user=current_user,
@@ -190,7 +190,7 @@ async def regenerate_conversation_turn(
             "This accepted turn cannot be regenerated.",
             details={"conversation_id": conversation_id, "message_id": message_id, "reason": exc.reason},
         ) from exc
-    return await agent_start_service.start_agent_chat(
+    return await agent_chat_execution.start_agent_chat(
         request=restored,
         id=target.agent_id,
         current_user=current_user,
