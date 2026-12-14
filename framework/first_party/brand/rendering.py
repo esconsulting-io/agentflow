@@ -26,7 +26,7 @@ from jinja2 import Environment
 from jinja2.runtime import Undefined
 from jinja2.sandbox import SandboxedEnvironment
 
-from framework.services.brand_value_utils import has_brand_value
+from framework.brand_values import has_brand_value
 from framework.skills.defaults import SkillDefault
 
 # Company name, website, and overview reach the agent through the
@@ -151,7 +151,7 @@ def render_brand_skill(
     resolves ``profile.field`` against dict keys, so no coercion is needed.
 
     Returns ``(rendered_body, {path: rendered_content, ...})`` ready for
-    ``db.upsert_db_skill``.
+    ``ContentCatalogStore(db).upsert_db_skill``.
     """
     rendered_body = _get_env().from_string(default.body).render(profile=profile, assets=assets or {})
     rendered_files = {}

@@ -34,6 +34,7 @@ from framework.first_party.brand import BrandUnavailableError, require_brand_cap
 from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.tenant_config_store import (
     apply_runtime_brand_assets,
     get_brand_assets,
@@ -425,7 +426,7 @@ async def render_and_persist_brand_skill() -> None:
             body, files = render_brand_skill(profile, assets, brand_default)
 
             db = await get_database()
-            await db.upsert_db_skill(
+            await ContentCatalogStore(db).upsert_db_skill(
                 id=brand_default.id,
                 name=brand_default.name,
                 description=brand_default.description,

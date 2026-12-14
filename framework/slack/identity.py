@@ -3,10 +3,8 @@
 import re
 import uuid
 
-from framework.identity.principal import PrincipalRef
+from framework.identity.principal import SLACK_BOT_PROVIDER, PrincipalRef
 from framework.utils.validation import is_exact_str
-
-SLACK_BOT_PROVIDER = "slack-bot"
 
 
 def slack_member_identity(team_id: str, user_id: str) -> PrincipalRef:

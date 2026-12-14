@@ -49,6 +49,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> _RecordingDatabase:
     async def _get_database() -> _RecordingDatabase:
         return database
 
+    monkeypatch.setattr(context_writer, "ArtifactStore", lambda db: db)
     monkeypatch.setattr(context_writer, "get_database", _get_database)
     return database
 

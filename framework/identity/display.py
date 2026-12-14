@@ -9,9 +9,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_current_tenant
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
+from framework.tenant_scope import CURRENT_TENANT
 from framework.utils.validation import is_unpadded_str
 
 
@@ -69,7 +69,7 @@ def extract_standard_profile_name(claims: Mapping[str, Any]) -> str | None:
 
 
 def _require_tenant(tenant_name: str) -> None:
-    if get_current_tenant() != tenant_name:
+    if CURRENT_TENANT.get() != tenant_name:
         raise PermissionError("Principal profiles must use the authenticated tenant database")
 
 

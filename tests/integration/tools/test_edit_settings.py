@@ -26,6 +26,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
@@ -407,7 +408,7 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
             )
             await session.commit()
         await db.assign_skill(edit_settings_tenant.main_agent_id, skill_a)
-        initial = await db.get_skills(edit_settings_tenant.main_agent_id)
+        initial = await AgentAssignmentStore(db).get_skills(edit_settings_tenant.main_agent_id)
 
     async def concurrent_change():
         db = await get_database()
@@ -438,7 +439,7 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
     async with tenant_context(edit_settings_tenant.name):
         approval = await ArtifactService.get_approval_request(required.content["id"])
         assert approval.server_evidence.value["resources"] == {"resources.skillIds": sorted(initial)}
-        actual = set(await (await get_database()).get_skills(edit_settings_tenant.main_agent_id))
+        actual = set(await AgentAssignmentStore(await get_database()).get_skills(edit_settings_tenant.main_agent_id))
     if change_while_waiting:
         assert _error(events)["error_type"] == "APPROVAL_SCOPE_CHANGED"
         assert actual == set(initial) | {skill_c}
@@ -472,7 +473,10 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
             )
             await session.commit()
         await db.assign_skill(tenant.main_agent_id, saved_skill)
-        skills, tools = await db.get_skills(tenant.main_agent_id), await _saved_tool_rows(tenant.main_agent_id)
+        skills, tools = (
+            await AgentAssignmentStore(db).get_skills(tenant.main_agent_id),
+            await _saved_tool_rows(tenant.main_agent_id),
+        )
         (calculator,) = [str(tool.id) for tool in await ToolService.list_tools_by_names(["calculator"])]
         assert calculator not in str(tools)
         admin = authenticated_principal_fixture(
@@ -490,7 +494,7 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
         )
         assert setup is not None and setup.proposed is not None
         with proposed_setup_scope(setup.proposed):
-            assert {proposed_skill, saved_skill} <= set(await db.get_skills(tenant.main_agent_id))
+            assert {proposed_skill, saved_skill} <= set(await AgentAssignmentStore(db).get_skills(tenant.main_agent_id))
 
     conversation_id = await tenant.create_conversation()
     requested = [*skills, edited_skill]
@@ -514,7 +518,7 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
     ]
     async with tenant_context(tenant.name):
         db = await get_database()
-        assert set(await db.get_skills(tenant.main_agent_id)) == set(requested)
+        assert set(await AgentAssignmentStore(db).get_skills(tenant.main_agent_id)) == set(requested)
         assert await _saved_tool_rows(tenant.main_agent_id) == tools
 
 

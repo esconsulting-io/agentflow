@@ -131,6 +131,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
             return kwargs
 
     fake_db = _FakeDb()
+    monkeypatch.setattr(brand_profile_service, "ContentCatalogStore", lambda owner: owner)
     brand_default = SimpleNamespace(
         id="3440bd8f-2ea9-5d71-91cb-25d82dce1e00",
         name="brand",

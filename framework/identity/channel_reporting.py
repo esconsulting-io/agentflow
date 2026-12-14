@@ -8,9 +8,9 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from framework.database.connection import get_current_tenant
 from framework.identity.display import PrincipalDisplay
 from framework.identity.principal import PrincipalRef, parse_canonical_principal_id
+from framework.tenant_scope import CURRENT_TENANT
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ async def load_channel_principal_displays(
     The caller authorizes roster expansion. Explicit IDs can resolve inactive
     bots but must match this tenant's canonical channel identity exactly.
     """
-    if get_current_tenant() != tenant:
+    if CURRENT_TENANT.get() != tenant:
         raise PermissionError("Channel reporting requires the authenticated tenant database")
     if not sources:
         return {}

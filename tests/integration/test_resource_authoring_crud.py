@@ -6,6 +6,7 @@ import pytest
 
 from app.resource_authoring import register_resource_authoring_runtime
 from framework.context.tool_context import set_auth_principal
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.exceptions import ToolError
 from framework.services.resource_authoring import execute_resource_operation
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -245,7 +246,7 @@ async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_sel
     assert [event.content for event in events if event.type == EventType.ERROR] == []
     assert [event.type for event in events].count(EventType.APPROVAL_REQUIRED) == 1
     assert [event.type for event in events].count(EventType.END) == 1
-    assert await (await get_database()).get_knowledge_bases(agent_id) == [kb.id]
+    assert await AgentAssignmentStore(await get_database()).get_knowledge_bases(agent_id) == [kb.id]
     read = await read_settings.func(
         scope="agent", agent_id=agent_id, paths=["resources.knowledgeBaseIds"], runtime=runtime
     )

@@ -38,6 +38,8 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     selection = AsyncMock(return_value=("external", path))
     monkeypatch.setattr(catalog_scope, "resolve_verified_scope_selection", selection)
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
+    monkeypatch.setattr(skills, "AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr(skills, "ContentCatalogStore", lambda db: db)
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     # The committed skill is read back for the response.
     read_back = AsyncMock(return_value=created)
@@ -70,6 +72,8 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
 
 async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     db = AsyncMock()
+    monkeypatch.setattr(skills, "AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr(skills, "ContentCatalogStore", lambda db: db)
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
         skills,

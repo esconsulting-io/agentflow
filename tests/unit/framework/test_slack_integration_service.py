@@ -573,9 +573,12 @@ async def test_slack_thread_origin_type_is_valid_for_conversations() -> None:
     assert SLACK_THREAD_ORIGIN_TYPE in CONVERSATION_ORIGIN_TYPES
 
     db = AsyncMock()
-    db.create_conversation.side_effect = lambda conversation: conversation
+    db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with (
+        patch("framework.services.conversation_service.ConversationStore", return_value=db),
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+    ):
         conversation = await ConversationService.create_conversation(
             owner_user_id="auth0|alice",
             agent_id="67029aec-da5c-4895-8855-0bb6a725c503",

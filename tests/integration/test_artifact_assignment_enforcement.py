@@ -30,6 +30,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.defaults import skill_id_for
 from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
 from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -104,7 +105,7 @@ async def _rendered_skill_catalog() -> str:
 
 async def test_skill_includes_the_artifact_it_teaches_without_persisting_it(tenant_db) -> None:
     db = tenant_db
-    skill = await db.create_db_skill(
+    skill = await ContentCatalogStore(db).create_db_skill(
         name=f"report-teacher-{uuid.uuid4().hex[:12]}",
         description="Teaches the report artifact.",
         body="Emit a <report> with a title and sections.",

@@ -5,7 +5,8 @@ from sqlalchemy.dialects.postgresql import ARRAY, UUID
 
 from framework.database.migration_models import SlackBot
 from framework.identity.channel_reporting import ChannelReportingSource
-from framework.slack.identity import SLACK_BOT_PROVIDER, slack_bot_identity
+from framework.identity.principal import SLACK_BOT_PROVIDER
+from framework.slack.identity import slack_bot_identity
 
 SLACK_REPORTING_SOURCE = ChannelReportingSource(
     provider=SLACK_BOT_PROVIDER,

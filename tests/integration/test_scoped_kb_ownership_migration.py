@@ -20,7 +20,6 @@ from starlette.responses import Response
 
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.database import connection as database_connection
-from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.bounded_transaction import lock_wait
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -88,7 +87,7 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
         async_engine = create_async_engine(database_url.replace("+psycopg", "+asyncpg"), poolclass=sa.pool.NullPool)
         session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
 
-        class AsyncDatabase(_ContentCatalogMixin):
+        class AsyncDatabase:
             async_session_factory = session_factory
 
         database = AsyncDatabase()

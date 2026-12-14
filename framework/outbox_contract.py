@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from framework.execution_contract import build_execution_response_part_id
 from framework.utils.json_types import JsonObject
 
 # Handler names are stored in the DB as strings; changing them is a
@@ -41,6 +42,15 @@ class WriterIntentTarget(BaseModel):
     root_call_id: str | None = None
     part_id: str | None = None
     parent_call_id: str | None = None
+
+    def expected_part_ids(self) -> frozenset[str]:
+        if self.part_id is None:
+            return frozenset()
+        if self.kind == "execution_part":
+            return frozenset({self.part_id, build_execution_response_part_id(self.part_id)})
+        if self.kind in {"text", "reasoning"}:
+            return frozenset({self.part_id})
+        return frozenset()
 
 
 def protected_outbox_target(handler_name: str, payload: JsonObject) -> WriterIntentTarget | None:

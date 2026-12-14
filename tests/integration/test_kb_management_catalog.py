@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from framework.database.connection import get_async_session, get_database
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.s3_service import S3Service
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -328,7 +329,7 @@ async def test_provisional_kb_is_absent_from_management_reads_and_mutations(sour
     assert update.status_code == 404, update.text
     assert update.json()["code"] == "knowledge_base_not_found"
     db = await get_database()
-    assert await db.set_db_knowledge_base_available(kb.id, True) is None
+    assert await ContentCatalogStore(db).set_db_knowledge_base_available(kb.id, True) is None
 
 
 @pytest.mark.parametrize("literal", ["%", "_", "\\"])

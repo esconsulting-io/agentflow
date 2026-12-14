@@ -36,6 +36,11 @@ def _admin():
     )
 
 
+@pytest.fixture(autouse=True)
+def _catalog_store(monkeypatch):
+    monkeypatch.setattr(update, "ContentCatalogStore", lambda db: db)
+
+
 async def _patch_available(available: bool):
     return await update.update_knowledge_base(
         SimpleNamespace(),

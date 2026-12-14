@@ -21,6 +21,7 @@ from framework.database.migration_models import (
     PersistenceOutbox,
 )
 from framework.services import outbox_service
+from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -76,7 +77,7 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
         )
 
     async def submit(event_id, revision=reviewed_revision):
-        return await db.upsert_artifact_action_and_project_review_marker(
+        return await ArtifactStore(db).upsert_artifact_action_and_project_review_marker(
             conversation_id=conversation_id,
             system_event=event(event_id),
             artifact_id=artifact_id,
@@ -119,7 +120,7 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
     assert archived_receipt.content == event("accepted")["content"]
 
     # A newly attempted response cannot use a superseded artifact view.
-    await db.update_artifact_content_with_system_events(
+    await ArtifactStore(db).update_artifact_content_with_system_events(
         artifact_id,
         {"initial_summary": "Changed by the agent"},
         "owned_test_revision",
@@ -209,7 +210,7 @@ async def test_content_snapshot_guard_serializes_competing_board_edits():
     changes = [{"cards": [{"id": "visible", "column": lane}, original["cards"][1]]} for lane in ("done", "review")]
 
     async def save(content, snapshot=revision):
-        return await db.update_artifact_content_with_system_events(
+        return await ArtifactStore(db).update_artifact_content_with_system_events(
             artifact_id,
             content,
             "owned_board_editor",

@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
@@ -53,7 +54,7 @@ async def _no_probe(**_kwargs: object) -> None:
 
 
 async def _instance(db: Any, agent_id: str, slug: str) -> dict[str, Any]:
-    row = await db.get_agent_guardrail_instance(agent_id, slug)
+    row = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent_id, slug)
     assert row is not None
     setting = next(setting for setting in await get_guardrail_settings() if setting["id"] == slug)
     return dict(agent_guardrail_instance_payload(row, setting))
@@ -128,7 +129,7 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
         with pytest.raises(GuardrailDeleteForbiddenError):
             await delete_guardrail(own, deleted_by="someone-else", is_tenant_admin=False)
         assert await GuardrailCatalogStore(db).get_db_guardrail(own) is not None
-        assert await db.get_agent_guardrail_instance(agent.id, own) is not None
+        assert await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, own) is not None
 
         await delete_guardrail(own, deleted_by="creator", is_tenant_admin=False)
         assert await GuardrailCatalogStore(db).get_db_guardrail(own) is None
@@ -177,10 +178,14 @@ async def test_archived_catalog_guardrail_is_hidden_from_readers_until_the_catal
                 PII_GUARDRAIL_ID
                 in {row["slug"] for row in await GuardrailCatalogStore(db).list_active_db_guardrails()},
                 setting["model"] is not None,  # an archived built-in reads as awaiting initialization
-                await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is not None,
-                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_agent_guardrail_instances(agent.id)},
-                PII_GUARDRAIL_ID in {row["slug"] for row in await db.list_active_agent_guardrails(agent.id)},
-                bool((await db.get_agent_refs_by_guardrail([PII_GUARDRAIL_ID]))[PII_GUARDRAIL_ID]),
+                await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is not None,
+                PII_GUARDRAIL_ID
+                in {row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent.id)},
+                PII_GUARDRAIL_ID
+                in {row["slug"] for row in await AgentAssignmentStore(db).list_active_agent_guardrails(agent.id)},
+                bool(
+                    (await AgentAssignmentStore(db).get_agent_refs_by_guardrail([PII_GUARDRAIL_ID]))[PII_GUARDRAIL_ID]
+                ),
                 PII_GUARDRAIL_ID
                 in {
                     item.slug
@@ -277,7 +282,7 @@ async def test_assignment_and_its_settings_commit_together(monkeypatch: pytest.M
         monkeypatch.setattr(db, "update_agent_guardrail_instance_in_session", fail)
         with pytest.raises(RuntimeError, match="instance settings write failed"):
             await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=settings, updated_by="t")
-        assert await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is None
+        assert await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is None
 
         monkeypatch.undo()
         with pytest.raises(ValueError, match="model must be one of"):

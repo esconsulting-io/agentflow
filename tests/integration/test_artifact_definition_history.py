@@ -15,6 +15,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, ArtifactDefinitionVersion
 from framework.models.agent_models import AgentConfig
+from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -255,9 +256,9 @@ async def test_programmatic_authored_upsert_retains_history_without_inventing_id
         )
     }
     fields["body"] = "Emit <history>programmatic replacement</history>."
-    first = await db.upsert_db_artifact(id=created["id"], **fields)
+    first = await ContentCatalogStore(db).upsert_db_artifact(id=created["id"], **fields)
     assert first["revision"] == 2
-    second = await db.upsert_db_artifact(id=created["id"], **fields)
+    second = await ContentCatalogStore(db).upsert_db_artifact(id=created["id"], **fields)
     assert second["revision"] == 2
     old = await client.get(f"/api/v1/artifact-types/{created['id']}/versions/1")
     assert old.status_code == 200, old.text

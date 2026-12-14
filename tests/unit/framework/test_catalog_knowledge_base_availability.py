@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database import _catalog_mixin as catalog_mixin_module
-from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
+from framework.services import content_catalog_store as catalog_mixin_module
+from framework.services.content_catalog_store import ContentCatalogStore
 
 
 class _Result:
@@ -65,7 +65,7 @@ class _SessionContext:
         return None
 
 
-class _Database(_ContentCatalogMixin):
+class _Database:
     def __init__(self, session: _Session) -> None:
         self.async_session_factory = lambda: _SessionContext(session)
 
@@ -112,7 +112,7 @@ async def test_set_knowledge_base_availability_commits_and_reports_change_state(
     monkeypatch.setattr(catalog_mixin_module, "revoke_runtime_snapshots_for_scope_in_session", revoke)
     session = _Session(row)
 
-    result = await _Database(session).set_db_knowledge_base_available("kb-1", False)
+    result = await ContentCatalogStore(_Database(session)).set_db_knowledge_base_available("kb-1", False)
 
     expected = dict(row) if row else None
     if expected:
@@ -142,6 +142,6 @@ async def test_partial_owner_tuple_fails_closed_before_commit() -> None:
     )
 
     with pytest.raises(KnowledgeBaseOwnerError, match="incomplete"):
-        await _Database(session).set_db_knowledge_base_available("kb-corrupt", False)
+        await ContentCatalogStore(_Database(session)).set_db_knowledge_base_available("kb-corrupt", False)
 
     assert session.committed is False

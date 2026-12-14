@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework import ToolRuntimeContext, tool
 from framework.agents.access import agent_is_accessible
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -376,11 +377,11 @@ async def _load_agent_resource_values(
     if "resources.toolIds" in paths:
         loaders["resources.toolIds"] = tool_ids()
     if "resources.knowledgeBaseIds" in paths:
-        loaders["resources.knowledgeBaseIds"] = db.get_knowledge_bases(agent_id)
+        loaders["resources.knowledgeBaseIds"] = AgentAssignmentStore(db).get_knowledge_bases(agent_id)
     if "resources.skillIds" in paths:
-        loaders["resources.skillIds"] = db.get_skills(agent_id)
+        loaders["resources.skillIds"] = AgentAssignmentStore(db).get_skills(agent_id)
     if "resources.artifactIds" in paths:
-        loaders["resources.artifactIds"] = db.get_artifacts(agent_id)
+        loaders["resources.artifactIds"] = AgentAssignmentStore(db).get_artifacts(agent_id)
     if not loaders:
         return {}
 

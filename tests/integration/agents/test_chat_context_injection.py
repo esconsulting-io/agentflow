@@ -10,6 +10,7 @@ from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.attachment_store import AttachmentStore
+from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
@@ -1123,7 +1124,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
         await db.create_agent(agent.config)
         cleanup.push_async_callback(db.delete_agent, agent_id)
         conversation = await ConversationService.create_conversation(owner_user_id=TEST_USER.user_id, agent_id=agent_id)
-        cleanup.push_async_callback(db.delete_conversation, conversation.id)
+        cleanup.push_async_callback(ConversationStore(db).delete_conversation, conversation.id)
         attachment_id = str(uuid4())
         attachment_key = f"attachments/{attachment_id}/doc.txt"
         await AttachmentStore(db).create_attachment(

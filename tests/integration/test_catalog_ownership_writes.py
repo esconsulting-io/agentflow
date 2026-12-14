@@ -5,8 +5,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from framework.catalog_ownership import CatalogOwnershipUnavailable
 from framework.database.connection import get_database
-from framework.services.catalog_ownership import CatalogOwnershipUnavailable
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.custom_artifact_service import finalize_custom_artifact_draft
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 
@@ -122,10 +123,10 @@ async def test_upsert_preserves_unowned_legacy_and_system_writes(processing_tena
     }
     if kind == "skill":
         fields.update(is_system_skill=system, files={"notes.md": "Fictional support notes"})
-        upsert = db.upsert_db_skill
+        upsert = ContentCatalogStore(db).upsert_db_skill
     else:
         fields.update(label="Fictional brief", icon="document")
-        upsert = db.upsert_db_artifact
+        upsert = ContentCatalogStore(db).upsert_db_artifact
     for description in ("Initial unowned definition", "Updated unowned definition"):
         saved = await upsert(**fields, description=description)
         assert saved["id"] == resource_id
@@ -148,7 +149,7 @@ async def test_unresolved_owner_upsert_cannot_mutate_definition_or_files(
     scoped_draft, processing_tenant, kind, ownership
 ):
     db, resource_id, path = await scoped_tests._create_scoped_catalog_resource(scoped_draft, kind)
-    get = db.get_db_skill if kind == "skill" else db.get_db_artifact
+    get = ContentCatalogStore(db).get_db_skill if kind == "skill" else ContentCatalogStore(db).get_db_artifact
     before = await get(id=resource_id)
     async with db.async_session_factory() as session, session.begin():
         if ownership != "stored":
@@ -176,7 +177,7 @@ async def test_unresolved_owner_upsert_cannot_mutate_definition_or_files(
         try:
             with pytest.raises(CatalogOwnershipUnavailable, match=r"^Catalog ownership is unavailable\.$") as denied:
                 if kind == "skill":
-                    await db.upsert_db_skill(
+                    await ContentCatalogStore(db).upsert_db_skill(
                         id=resource_id,
                         name=before["name"],
                         description="Forbidden unresolved-owner upsert",
@@ -184,7 +185,7 @@ async def test_unresolved_owner_upsert_cannot_mutate_definition_or_files(
                         files={f"notes-{index}.md": "Forbidden replacement" for index in range(25)},
                     )
                 else:
-                    await db.upsert_db_artifact(
+                    await ContentCatalogStore(db).upsert_db_artifact(
                         id=resource_id,
                         name=before["name"],
                         description="Forbidden unresolved-owner upsert",

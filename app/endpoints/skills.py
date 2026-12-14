@@ -48,6 +48,7 @@ from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
@@ -79,6 +80,7 @@ from framework.services.catalog_draft_service import (
     mark_catalog_draft_created,
     require_catalog_draft,
 )
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import (
     Skill,
     SkillFileEntry,
@@ -369,7 +371,7 @@ async def _load_summaries(
             skills = skills[:limit]
         skill_ids = [skill.id for skill in skills]
         agents_by_skill = visible_agent_associations(
-            await db.get_agent_refs_by_skill(skill_ids, session=session), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_skill(skill_ids, session=session), principal=current_user
         )
         file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else None
     can_write = await _can_write_skills(current_user)
@@ -390,7 +392,7 @@ async def _load_detail_parts(
     db: PostgreSQLDatabase, skill: Skill, *, session: DbSession | None = None
 ) -> tuple[list[AgentRef], list[SkillFileEntry]]:
     """The assigned agents (before visibility filtering) and support-file listing of one skill."""
-    agents = (await db.get_agent_refs_by_skill([skill.id], session=session))[skill.id]
+    agents = (await AgentAssignmentStore(db).get_agent_refs_by_skill([skill.id], session=session))[skill.id]
     return agents, (await list_skill_file_entries(db, [skill.id], session=session))[skill.id]
 
 
@@ -761,7 +763,7 @@ async def _create_skill(
                     # the session closes (QRY-2).
                     raise CatalogDraftAlreadyFinalized(draft.state["skill_id"])
             ToolGrantChanges.track(session)
-            row = await db.create_db_skill(
+            row = await ContentCatalogStore(db).create_db_skill(
                 name=request.name,
                 description=request.description,
                 body=request.body,
@@ -881,7 +883,7 @@ async def _update_skill(
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
     async with write_scope(db, None) as session:
         ToolGrantChanges.track(session)
-        updated = await db.update_db_skill(
+        updated = await ContentCatalogStore(db).update_db_skill(
             skill.id,
             description=request.description,
             body=request.body,
@@ -951,7 +953,7 @@ async def delete_skill(skill_id: SkillIdPath, current_user: SkillWriter) -> Resp
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
     async with write_scope(db, None) as session:
         ToolGrantChanges.track(session)
-        await db.delete_db_skill(skill.id, session=session)
+        await ContentCatalogStore(db).delete_db_skill(skill.id, session=session)
         await record_catalog_mutation(
             session,
             current_user,
@@ -1028,7 +1030,9 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
     except ValueError as exc:
         raise _assignment_conflict(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="skill assignment")
-    agents_by_skill = visible_agent_associations(await db.get_agent_refs_by_skill([skill.id]), principal=current_user)
+    agents_by_skill = visible_agent_associations(
+        await AgentAssignmentStore(db).get_agent_refs_by_skill([skill.id]), principal=current_user
+    )
     return SkillSummary(
         **_summary_values(
             skill,

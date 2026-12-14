@@ -15,9 +15,11 @@ from app.endpoints import tool_draft_preview as preview, tools
 from framework.agents import history_rebuilder
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.context.tool_context import get_auth_principal
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
+from framework.database.conversation_store import ConversationStore
 from framework.services import tool_draft_preview_service as service
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
@@ -35,7 +37,7 @@ async def draft_preview(processing_tenant):
     actor = [owner]
     db = await get_database()
     await bootstrap_tenant(db)
-    conversation = await db.create_conversation(
+    conversation = await ConversationStore(db).create_conversation(
         ConversationData(
             id="preview_" + uuid4().hex,
             owner_user_id=owner.user_id,
@@ -43,7 +45,8 @@ async def draft_preview(processing_tenant):
             origin_type="user_chat",
             created_at=utc_now_naive(),
             updated_at=utc_now_naive(),
-        )
+        ),
+        current_principal=get_auth_principal,
     )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -172,7 +175,7 @@ async def test_a_member_previews_their_own_draft_and_reads_system_values(draft_p
     unable to author a tool."""
     client, owner, actor, _ = draft_preview
     member = authenticated_principal_fixture(user_id="preview-member", tenant_name=owner.tenant_name)
-    conversation = await (await get_database()).create_conversation(
+    conversation = await ConversationStore(await get_database()).create_conversation(
         ConversationData(
             id="preview_" + uuid4().hex,
             owner_user_id=member.user_id,
@@ -180,7 +183,8 @@ async def test_a_member_previews_their_own_draft_and_reads_system_values(draft_p
             origin_type="user_chat",
             created_at=utc_now_naive(),
             updated_at=utc_now_naive(),
-        )
+        ),
+        current_principal=get_auth_principal,
     )
     actor[0] = member
     draft = await make_draft(conversation.id)

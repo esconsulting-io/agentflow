@@ -15,6 +15,7 @@ from framework.agents.agent import Agent
 from framework.agents.discovery import register_agent_package
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.proposed_assignments import assignment_text
 from framework.execution_contract import ExecutionType
@@ -397,7 +398,7 @@ class AgentFactory:
             tool_configs = (
                 snapshot.assignment_policies[agent_id]
                 if snapshot is not None
-                else await db.get_agent_tool_configs(agent_id)
+                else await AgentAssignmentStore(db).get_agent_tool_configs(agent_id)
             )
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
             logger.error(
@@ -451,7 +452,11 @@ class AgentFactory:
         cls, db: Any, agent: Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
-        kb_ids = snapshot.knowledge_bases[agent_id] if snapshot is not None else await db.get_knowledge_bases(agent_id)
+        kb_ids = (
+            snapshot.knowledge_bases[agent_id]
+            if snapshot is not None
+            else await AgentAssignmentStore(db).get_knowledge_bases(agent_id)
+        )
         agent._registered_knowledge_bases = kb_ids
         logger.debug(f"Loaded {len(kb_ids)} knowledge bases for agent '{agent.name}'")
 

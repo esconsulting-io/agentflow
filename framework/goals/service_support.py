@@ -10,7 +10,7 @@ import uuid
 
 from sqlalchemy.exc import IntegrityError
 
-from framework.goals.conversation_markers import ATTENTION_REMINDERS_METADATA_KEY
+from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY
 from framework.goals.errors import GoalServiceError
 from framework.goals.models import (
     GOAL_ACTOR_TYPE_VALUES,

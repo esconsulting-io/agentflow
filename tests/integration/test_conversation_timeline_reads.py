@@ -11,7 +11,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.endpoints import conversation_streams
 from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_database
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_store import ConversationStore
 from framework.database.conversation_timeline_store import ConversationTimelineStore, TimelineAttachment, TimelineMetric
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.database.migration_models import (
@@ -380,12 +382,14 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         )
         await session.commit()
     try:
-        expected_conversation = await db.get_conversation(conversation_id)
+        expected_conversation = await ConversationStore(db).get_conversation(conversation_id)
         expected = (
             await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
             await AttachmentStore(db).get_conversation_attachments(conversation_id),
             await ConversationPartReadStore(db).get_conversation_parts(conversation_id),
-            await db.list_conversation_markers(conversation_id, user_id=user_id, state="active", limit=None),
+            await ConversationMarkerStore(db).list_conversation_markers(
+                conversation_id, user_id=user_id, state="active", limit=None
+            ),
             await conversation_run_store(db).list_conversation_runs(conversation_id, limit=3),
         )
         engine = db.engine.sync_engine

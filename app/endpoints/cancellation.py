@@ -51,6 +51,7 @@ from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_part_statuses import read_part_statuses
+from framework.database.conversation_store import ConversationStore
 from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
 from framework.error_codes import ErrorCode
 from framework.execution.recording import ExecutionService
@@ -378,7 +379,7 @@ async def _require_conversation_in_current_partition(conversation_id: str) -> No
     so an unpartitioned request addresses only unpartitioned conversations.
     """
     db = await get_database()
-    conversation = await db.get_conversation(conversation_id)
+    conversation = await ConversationStore(db).get_conversation(conversation_id)
     if conversation is None or conversation.scope_partition_key != current_runtime_scope_partition():
         raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
 

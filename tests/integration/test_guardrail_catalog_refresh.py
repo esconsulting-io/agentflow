@@ -7,6 +7,7 @@ import uuid
 import pytest
 from sqlalchemy import event, text
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.definition import GuardrailCadence, GuardrailDefinition
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
@@ -134,8 +135,8 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
         assert "test_custom" in active_slugs
 
         # An instance still on the previous defaults follows the new ones; an edited instance keeps its settings.
-        following = await db.get_agent_guardrail_instance(untouched.id, "test_plain")
-        kept = await db.get_agent_guardrail_instance(edited.id, "test_plain")
+        following = await AgentAssignmentStore(db).get_agent_guardrail_instance(untouched.id, "test_plain")
+        kept = await AgentAssignmentStore(db).get_agent_guardrail_instance(edited.id, "test_plain")
         assert (following["policy"], following["model"], following["check_every_n_messages"]) == (
             "new policy",
             _MODELS[1],

@@ -12,11 +12,14 @@ import pytest_asyncio
 from sqlalchemy import delete, event, select
 
 from framework.artifacts import Artifact
-from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.services.artifact_review_markers import artifact_review_marker_projection
+from framework.services.artifact_store import ArtifactStore
+from tests.utils import catalog_writes
+from tests.utils.catalog_writes import CatalogWrites
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -77,7 +80,9 @@ async def review_type(requires_database):
                 content={"subject": f"Draft {conversation_id}"},
                 state={"stream_status": "complete"},
             )
-            await db.create_artifact(artifact, review_marker_projection=artifact_review_marker_projection(current))
+            await ArtifactStore(db).create_artifact(
+                artifact, review_marker_projection=artifact_review_marker_projection(current)
+            )
             artifacts.append(artifact)
         return artifacts
 
@@ -108,12 +113,12 @@ async def _relabel(db, spec: Artifact, catalog_id: uuid.UUID, label: str) -> tup
 
     engine = db.engine.sync_engine
     event.listen(engine, "before_cursor_execute", count)
-    original_notify = postgresql_module.notify_conversation_streams_changed
-    postgresql_module.notify_conversation_streams_changed = capture
+    original_notify = catalog_writes.notify_conversation_streams_changed
+    catalog_writes.notify_conversation_streams_changed = capture
     try:
-        await db.update_db_artifact(str(catalog_id), spec.name, projection, label=label)
+        await CatalogWrites(db).update_db_artifact(str(catalog_id), spec.name, projection, label=label)
     finally:
-        postgresql_module.notify_conversation_streams_changed = original_notify
+        catalog_writes.notify_conversation_streams_changed = original_notify
         event.remove(engine, "before_cursor_execute", count)
     return statements, woken
 
@@ -130,7 +135,7 @@ async def test_reprojection_statement_count_does_not_grow_with_artifacts(review_
     assert few_woken == [{artifact.conversation_id for artifact in few}]
     assert many_woken == [{artifact.conversation_id for artifact in many}]
     for artifact in many:
-        [marker] = await db.list_conversation_markers(artifact.conversation_id)
+        [marker] = await ConversationMarkerStore(db).list_conversation_markers(artifact.conversation_id)
         assert (marker.state, marker.value["label"]) == ("active", "Note")
 
 
@@ -152,7 +157,7 @@ async def test_reprojection_resolves_reviews_whose_current_version_was_sent(revi
 
     await _relabel(db, spec, catalog_id, "Message")
 
-    [sent_marker] = await db.list_conversation_markers(sent.conversation_id)
-    [pending_marker] = await db.list_conversation_markers(pending.conversation_id)
+    [sent_marker] = await ConversationMarkerStore(db).list_conversation_markers(sent.conversation_id)
+    [pending_marker] = await ConversationMarkerStore(db).list_conversation_markers(pending.conversation_id)
     assert sent_marker.state == "resolved"
     assert (pending_marker.state, pending_marker.value["label"]) == ("active", "Message")

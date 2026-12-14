@@ -14,6 +14,7 @@ from sqlalchemy import event, text
 from app.endpoints import artifact_types, mcp_server_contracts, mcp_servers, skills
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import get_auth_principal, set_auth_principal
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.mcp import service as mcp_service
@@ -314,14 +315,14 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
     async with catalog_fixture(monkeypatch, 1) as (db, ids, body, principal, agent_name):
         acquired = asyncio.Event()
         never = asyncio.Event()
-        original = db.get_agent_refs_by_skill
+        original = AgentAssignmentStore.get_agent_refs_by_skill
 
         async def stalled(*args, **kwargs):
             acquired.set()
             await never.wait()
             return await original(*args, **kwargs)
 
-        monkeypatch.setattr(db, "get_agent_refs_by_skill", stalled)
+        monkeypatch.setattr(AgentAssignmentStore, "get_agent_refs_by_skill", stalled)
         task = asyncio.create_task(skills.list_catalog_skills(current_user=principal))
         await asyncio.wait_for(acquired.wait(), 5)
         assert db.engine.sync_engine.pool.checkedout() == 1
@@ -329,7 +330,7 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
         with pytest.raises(asyncio.CancelledError):
             await task
         assert db.engine.sync_engine.pool.checkedout() == 0
-        monkeypatch.setattr(db, "get_agent_refs_by_skill", original)
+        monkeypatch.setattr(AgentAssignmentStore, "get_agent_refs_by_skill", original)
         opened = []
 
         def connect(*args):

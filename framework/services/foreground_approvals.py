@@ -23,6 +23,7 @@ from framework.batch.job_store import (
     lock_processing_claim_in_session,
 )
 from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
+from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.migration_models import (
@@ -623,20 +624,6 @@ def register_foreground_approval_processor(processor: ForegroundApprovalProcesso
 
 def foreground_approval_processor() -> ForegroundApprovalProcessor:
     return foreground_approval_processor_slot.get()
-
-
-def foreground_successor_query(job_id: Any, run_id: Any) -> sa.Select:
-    """Positive handoff evidence; a merely prepared later card is not a drained successor."""
-    successor = ForegroundApprovalCheckpoint.__table__.alias("foreground_successor")
-    return (
-        sa.select(successor.c.job_id)
-        .where(
-            successor.c.predecessor_job_id == job_id,
-            successor.c.run_id == run_id,
-            successor.c.parked_at.is_not(None),
-        )
-        .correlate_except(successor)
-    )
 
 
 async def reconcile_foreground_approval_lifecycle(*, session: AsyncSession | None = None) -> int:

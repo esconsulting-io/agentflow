@@ -8,8 +8,10 @@ from uuid import uuid4
 
 import pytest
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationData
 from framework.database.connection import parse_database_url
+from framework.database.conversation_store import ConversationStore
 from framework.database.postgresql import PostgreSQLDatabase
 
 pytestmark = [
@@ -41,9 +43,9 @@ async def test_experiment_origin_round_trips_through_conversations(requires_data
     try:
         await database.initialize()
         initialized = True
-        await database.create_conversation(conversation)
+        await ConversationStore(database).create_conversation(conversation, current_principal=get_auth_principal)
         created = True
-        persisted = await database.get_conversation(conversation_id)
+        persisted = await ConversationStore(database).get_conversation(conversation_id)
 
         assert persisted is not None
         assert persisted.origin_type == EXPERIMENT_ORIGIN_TYPE
@@ -51,6 +53,6 @@ async def test_experiment_origin_round_trips_through_conversations(requires_data
         assert persisted.origin_metadata == {"surface": "internal_eval"}
     finally:
         if created:
-            await database.delete_conversation(conversation_id)
+            await ConversationStore(database).delete_conversation(conversation_id)
         if initialized:
             await database.close()

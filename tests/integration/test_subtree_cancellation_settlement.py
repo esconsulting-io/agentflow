@@ -33,6 +33,7 @@ from framework.cancellation import (
     wait_for_call_inactive,
 )
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils import redis_pool
 from tests.integration.conftest import CompletionIntent
@@ -323,7 +324,7 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
             if holder.poll() is None:
                 holder.kill()
                 holder.wait(timeout=10)
-            await (await get_database()).delete_conversation(state.cid)
+            await ConversationStore(await get_database()).delete_conversation(state.cid)
 
 
 async def test_stop_recovers_admission_lost_before_execution_and_permanently_suppresses_it(funded_agent_runtime):
@@ -375,4 +376,4 @@ async def test_stop_recovers_admission_lost_before_execution_and_permanently_sup
             assert (row.execution_started_at, row.drained_at, row.stop_job_id) == (None, None, None)
             assert row.producer_recovered_at is not None and row.stop_confirmed_at is not None
         finally:
-            await (await get_database()).delete_conversation(conversation.id)
+            await ConversationStore(await get_database()).delete_conversation(conversation.id)

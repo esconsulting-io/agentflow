@@ -16,8 +16,10 @@ from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -261,10 +263,12 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
                 {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
             ), (method, url)
 
-        stored = await (await get_database()).get_db_artifact(id=created["id"], include_unavailable=True)
+        stored = await ContentCatalogStore(await get_database()).get_db_artifact(
+            id=created["id"], include_unavailable=True
+        )
         assert stored is not None
         assert (stored["description"], stored["available"]) == ("Contract type.", True)
-        assert await (await get_database()).get_artifacts(agent_id) == []
+        assert await AgentAssignmentStore(await get_database()).get_artifacts(agent_id) == []
 
         readable = await contract_client.get(f"/api/v1/artifact-types/{created['id']}")
         assert readable.status_code == 200, readable.text
@@ -360,12 +364,12 @@ async def test_create_assigns_agent_ids_atomically(
         assert (
             await session.scalar(text("SELECT count(*) FROM artifacts WHERE name = :name"), {"name": rolled_back_name})
         ) == 0
-    assert await db.get_artifacts(agent_id) == []
+    assert await AgentAssignmentStore(db).get_artifacts(agent_id) == []
 
     created = await _create(contract_client, agent_ids=[agent_id])
     try:
         assert created["agents"] == [{"id": agent_id, "name": agent_name}]
-        assert await db.get_artifacts(agent_id) == [created["id"]]
+        assert await AgentAssignmentStore(db).get_artifacts(agent_id) == [created["id"]]
         assigned = await contract_client.get(f"/api/v1/agents/{agent_id}/artifact-types")
         assert assigned.status_code == 200, assigned.text
         assert [(row["id"], set(row)) for row in assigned.json()] == [(created["id"], _SUMMARY_FIELDS)]
@@ -408,12 +412,12 @@ async def test_agent_assignment_is_idempotent(act_as, contract_client: AsyncClie
                 created["id"],
                 [{"id": agent_id, "name": agent_name}],
             )
-        assert await db.get_artifacts(agent_id) == [created["id"]]
+        assert await AgentAssignmentStore(db).get_artifacts(agent_id) == [created["id"]]
 
         for _ in range(2):
             removed = await contract_client.delete(path)
             assert (removed.status_code, removed.content) == (204, b"")
-        assert await db.get_artifacts(agent_id) == []
+        assert await AgentAssignmentStore(db).get_artifacts(agent_id) == []
         assert (await contract_client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
     finally:
         await _purge(created["id"])
@@ -440,7 +444,7 @@ async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assig
 
         blocked = await contract_client.put(f"/api/v1/agents/{other_agent}/artifact-types/{created['id']}")
         assert (blocked.status_code, blocked.json()["code"]) == (409, "artifact_type_unavailable")
-        assert await (await get_database()).get_artifacts(other_agent) == []
+        assert await AgentAssignmentStore(await get_database()).get_artifacts(other_agent) == []
 
         # Saved artifacts of a paused type still render, so every caller can read it.
         act_as(_member())
@@ -458,7 +462,7 @@ async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assig
 async def test_system_types_accept_only_availability_changes(act_as, contract_client: AsyncClient) -> None:
     act_as(_admin())
     type_id = await _id_by_name(contract_client, "report")
-    before = await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
+    before = await ContentCatalogStore(await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
     assert before is not None
     try:
         for change in ({"description": "Rewritten."}, {"available": False, "label": "Rewritten"}):
@@ -475,7 +479,10 @@ async def test_system_types_accept_only_availability_changes(act_as, contract_cl
             )
         undeletable = await contract_client.delete(f"/api/v1/artifact-types/{type_id}")
         assert (undeletable.status_code, undeletable.json()["code"]) == (409, "artifact_type_not_editable")
-        assert await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True) == before
+        assert (
+            await ContentCatalogStore(await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
+            == before
+        )
 
         paused = await contract_client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": False})
         assert paused.status_code == 200, paused.text
@@ -559,7 +566,7 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
         ]:
             response = await contract_client.request(method, url, json=body)
             assert (response.status_code, response.json()["code"]) == (404, "artifact_type_not_found"), (method, url)
-        assert await (await get_database()).get_artifacts(agent_id) == []
+        assert await AgentAssignmentStore(await get_database()).get_artifacts(agent_id) == []
     finally:
         await _purge(created["id"])
 

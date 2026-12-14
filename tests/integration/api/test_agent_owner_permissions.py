@@ -23,6 +23,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import PII_GUARDRAIL_ID
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.tool_service import ToolService
 from framework.skills.defaults import skill_id_for
 from tests.fixtures.admin_only_agent import declare_admin_only
@@ -455,7 +456,7 @@ async def test_a_skill_never_carries_a_private_tool_to_another_members_agent(act
     finally:
         database = await get_database()
         for skill_id in skill_ids:
-            await database.delete_db_skill(skill_id)
+            await ContentCatalogStore(database).delete_db_skill(skill_id)
 
 
 async def test_only_an_admin_lets_a_tool_run_without_approval(act_as, owner_client: AsyncClient) -> None:

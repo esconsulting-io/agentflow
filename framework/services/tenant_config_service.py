@@ -8,6 +8,7 @@ from typing import cast
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.brand_values import has_brand_value
 from framework.database.connection import (
     get_current_tenant,
     get_database,
@@ -30,7 +31,6 @@ from framework.services.brand_profile_service import (
     update_brand_profile,
     validate_brand_rendering,
 )
-from framework.services.brand_value_utils import has_brand_value
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.tenant_config_store import BRAND_ASSET_FIELDS, TENANT_CONFIG_ID, get_persisted_brand_assets
 from framework.utils.async_tasks import fire_and_forget

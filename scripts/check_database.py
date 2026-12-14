@@ -39,7 +39,9 @@ async def main():
     # Test database connection
     print("Testing database connection...")
     try:
+        from framework.context.tool_context import get_auth_principal
         from framework.database.connection import get_database, health_check_database
+        from framework.database.conversation_store import ConversationStore
 
         db_healthy = await health_check_database()
         if db_healthy:
@@ -76,14 +78,14 @@ async def main():
 
         # Try to create and retrieve a conversation
         try:
-            await db.create_conversation(test_conv)
-            retrieved = await db.get_conversation("test-validation-conv")
+            await ConversationStore(db).create_conversation(test_conv, current_principal=get_auth_principal)
+            retrieved = await ConversationStore(db).get_conversation("test-validation-conv")
 
             if retrieved and retrieved.id == "test-validation-conv":
                 print("    ✅ Conversation CRUD operations work")
 
                 # Clean up test data
-                await db.delete_conversation("test-validation-conv")
+                await ConversationStore(db).delete_conversation("test-validation-conv")
             else:
                 print("    ❌ Conversation retrieval failed")
                 return 1

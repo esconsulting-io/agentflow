@@ -13,9 +13,11 @@ from framework.cancellation import OperationCancelled
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.migration_models import ArtifactModel, Conversation
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -81,7 +83,7 @@ async def test_rejected_artifact_cleanup_continues_after_database_io_failure(rev
     db, projection, draft, conversation_ids = review_store
     artifacts = [draft(subject) for subject in ("First", "Unavailable", "Last")]
     for artifact in artifacts:
-        await db.create_artifact(artifact, review_marker_projection=projection)
+        await ArtifactStore(db).create_artifact(artifact, review_marker_projection=projection)
     failed_id = artifacts[1].id
     injected = False
 
@@ -101,14 +103,20 @@ async def test_rejected_artifact_cleanup_continues_after_database_io_failure(rev
     persisted = [await ArtifactReadStore(db).get_artifact(artifact.id) for artifact in artifacts]
     assert [artifact.state["stream_status"] for artifact in persisted] == ["error", "complete", "error"]
     assert [artifact.content for artifact in persisted] == [artifact.content for artifact in artifacts]
-    markers = {marker.source_id: marker.state for marker in await db.list_conversation_markers(conversation_ids[0])}
+    markers = {
+        marker.source_id: marker.state
+        for marker in await ConversationMarkerStore(db).list_conversation_markers(conversation_ids[0])
+    }
     assert markers[failed_id] == "active"
     assert all(markers.get(artifact.id) != "active" for artifact in (artifacts[0], artifacts[2]))
 
     await ArtifactService.supersede_streamed_artifacts([artifact.id for artifact in artifacts])
     retried = [await ArtifactReadStore(db).get_artifact(artifact.id) for artifact in artifacts]
     assert all(artifact.state["stream_status"] == "error" for artifact in retried)
-    assert not any(marker.state == "active" for marker in await db.list_conversation_markers(conversation_ids[0]))
+    assert not any(
+        marker.state == "active"
+        for marker in await ConversationMarkerStore(db).list_conversation_markers(conversation_ids[0])
+    )
 
 
 @pytest.mark.parametrize(
@@ -118,7 +126,7 @@ async def test_rejected_artifact_cleanup_propagates_cancellation(review_store, f
     db, projection, draft, _ = review_store
     artifacts = [draft(subject) for subject in ("Cancelled", "Untouched")]
     for artifact in artifacts:
-        await db.create_artifact(artifact, review_marker_projection=projection)
+        await ArtifactStore(db).create_artifact(artifact, review_marker_projection=projection)
 
     def cancel_first(_connection, _cursor, statement, parameters, _context, _executemany):
         if statement.startswith("SELECT") and artifacts[0].id in parameters:

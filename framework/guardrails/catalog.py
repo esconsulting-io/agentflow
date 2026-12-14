@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
 from framework.database.connection import get_database, require_current_tenant
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.config import validate_guardrail_config
@@ -292,7 +293,7 @@ def _editor_setting(row: dict[str, object], available_models: tuple[str, ...]) -
     )
 
 
-def agent_guardrail_instance_payload(row: dict[str, object], setting: GuardrailSetting) -> GuardrailInstance:
+def agent_guardrail_instance_payload(row: GuardrailInstanceRow, setting: GuardrailSetting) -> GuardrailInstance:
     """An agent instance's settings, ``customized`` when any differs from its catalog row's shipped defaults."""
     definition = guardrail_definition(setting["id"])
     config = validate_guardrail_config(definition, row["config"])
@@ -559,7 +560,7 @@ async def prepare_agent_guardrail(
     """
     catalog = await require_guardrail_catalog_row(guardrail_id)
     definition = guardrail_definition(guardrail_id)
-    current = await (await get_database()).get_agent_guardrail_instance(agent_id, guardrail_id)
+    current = await AgentAssignmentStore(await get_database()).get_agent_guardrail_instance(agent_id, guardrail_id)
     if current is None and not catalog["available"]:
         raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
     if settings is None:

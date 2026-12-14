@@ -51,7 +51,7 @@ async def _goal_database(
     monkeypatch.setattr(reconciliation, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify_conversation_stream_changed)
     monkeypatch.setattr(
-        "framework.database.postgresql.notify_conversation_stream_changed",
+        "framework.database.conversation_marker_store.notify_conversation_stream_changed",
         _notify_conversation_stream_changed,
     )
 

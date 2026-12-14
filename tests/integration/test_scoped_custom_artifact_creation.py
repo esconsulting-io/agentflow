@@ -14,6 +14,7 @@ from framework.database.migration_models import (
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.custom_artifact_service import CustomArtifactDraftInvalidError, finalize_custom_artifact_draft
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
@@ -175,7 +176,7 @@ async def _create_scoped_catalog_resource(scoped_draft, kind):
             ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex),
             ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex),
         )
-        row = await db.create_db_skill(
+        row = await ContentCatalogStore(db).create_db_skill(
             name=f"g5-isolation-{uuid4().hex}",
             description="Fictional scope probe",
             body="Use supplied facts.",
@@ -203,7 +204,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
     if kind == "artifact":
         router, route = artifact_types.router, "artifact-types"
-        legacy = await db.create_db_artifact(
+        legacy = await ContentCatalogStore(db).create_db_artifact(
             name=f"g5_legacy_{uuid4().hex}",
             description="Legacy tenant definition",
             body="Fictional instructions.",
@@ -213,7 +214,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
         )
     else:
         router, route = skills.router, "skills"
-        legacy = await db.create_db_skill(
+        legacy = await ContentCatalogStore(db).create_db_skill(
             name=f"g5-legacy-{uuid4().hex}",
             description="Legacy tenant definition",
             body="Fictional instructions.",
@@ -247,7 +248,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = current_user
-    get_stored = db.get_db_artifact if kind == "artifact" else db.get_db_skill
+    get_stored = ContentCatalogStore(db).get_db_artifact if kind == "artifact" else ContentCatalogStore(db).get_db_skill
     before = await get_stored(id=resource_id)
     permitted = view in {"owner", "descendant"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -327,7 +328,7 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
     if kind == "artifact":
         for index in range(3):
             name = f"label_fallback_{uuid4().hex}"
-            await db.create_db_artifact(
+            await ContentCatalogStore(db).create_db_artifact(
                 name=name,
                 label=f"Global label {index}",
                 description="Fictional label probe",
@@ -434,7 +435,7 @@ async def test_definition_created_at_the_directory_root_is_tenant_wide(scoped_dr
         )
         table, resource_type = "artifacts", "artifact_type"
     else:
-        row = await db.create_db_skill(
+        row = await ContentCatalogStore(db).create_db_skill(
             name=f"root-selection-{uuid4().hex}",
             description="Fictional root-scope probe",
             body="Use supplied facts.",

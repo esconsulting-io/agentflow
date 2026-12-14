@@ -23,6 +23,11 @@ pytestmark = [pytest.mark.asyncio]
 _AGENT_ID = "agent-123"
 
 
+@pytest.fixture(autouse=True)
+def _assignment_store(monkeypatch):
+    monkeypatch.setattr(read_settings_module, "AgentAssignmentStore", lambda db: db)
+
+
 def _runtime(*, user_id: str | None = None, agent_id: str | None = None):
     return build_tool_runtime_context(
         call_id="call_read_settings",

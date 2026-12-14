@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -128,7 +129,7 @@ async def assign_saved_catalog_draft(
         if resource is None or resource.archived_at is not None:
             raise CatalogDraftError("The saved draft's catalog resource no longer exists.")
         if kind == "tool":
-            await db.lock_active_agents_in_session(write_session, agent_ids)
+            await lock_active_agents_in_session(write_session, agent_ids)
             await db.assign_tool_to_agents(agent_ids, resource_id, session=write_session)
         else:
             ToolGrantChanges.track(write_session)

@@ -1,13 +1,15 @@
-# pyright: reportCallIssue=false, reportArgumentType=false
+"""Store authored skills, knowledge availability and artifact types with their assignment rules."""
+
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 import json
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 import uuid
 
 from pydantic import JsonValue
-from sqlalchemy import text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,8 +19,16 @@ from framework.artifacts.history import (
     ArtifactTypeRevisionConflict,
     archive_artifact_definition,
 )
-from framework.database._mixin_contract import ContentCatalogHost
-from framework.database.errors import AgentsNotFoundError
+from framework.database.agent_assignment_store import lock_active_agents_in_session
+from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.migration_models import ArtifactInstance, ConversationMarker
+from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
+from framework.utils.json_types import JsonObject
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
+
+from framework.catalog_ownership import guard_owned_catalog_write
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
@@ -32,10 +42,11 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
     sync_agents_for_tool_skill,
 )
-from framework.services.catalog_ownership import guard_owned_catalog_write
+from framework.services.artifact_store import ArtifactStore
 from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
@@ -107,7 +118,10 @@ _CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
 }
 
 
-class _ContentCatalogMixin(ContentCatalogHost):
+@dataclass(frozen=True, slots=True)
+class ContentCatalogStore:
+    db: PostgreSQLDatabase
+
     @staticmethod
     async def _lock_catalog_resource_agents_in_session(
         session: AsyncSession, resource_type: Literal["skill", "artifact"], resource_id: str
@@ -128,9 +142,9 @@ class _ContentCatalogMixin(ContentCatalogHost):
         available: bool,
         *,
         session: AsyncSession | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 result = await session.execute(
                     text(
@@ -172,7 +186,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                             )
                         ).scalars()
                     )
-                    await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
+                    await sync_agent_tool_requirements(self.db, agent_ids=agent_ids, session=session)
                 if row and row["changed"]:
                     owner = owner_scope_from_columns(
                         row["owner_provider"],
@@ -209,7 +223,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         *,
         table: str,
         row_id: str,
-        fields: dict[str, Any],
+        fields: JsonObject,
         jsonb_fields: frozenset[str] = frozenset(),
         update_fields: frozenset[str] | None = None,
     ) -> None:
@@ -251,7 +265,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         creation_scope_path: tuple[ScopeRef, ...] = (),
         agent_ids: Sequence[str] = (),
         session: AsyncSession | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         """Idempotent upsert of a skill row + its support files, assigned to ``agent_ids`` in the same transaction.
 
         Used by both bootstrap (framework defaults) and tenant CRUD. ``creation_scope_path`` is the selected scope
@@ -260,7 +274,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         """
         owner_path = catalog_owner_path(creation_scope_path)
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await guard_owned_catalog_write(
                     session, "skill", id, owner_scope=owner_path[-1] if owner_path else None
                 )
@@ -328,10 +342,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
                         )
 
                 if owner_path:
-                    from framework.services.scoped_resource_binding_service import (  # noqa: PLC0415  # LAYER-1: services.scoped_resource_binding_service imports framework.database back (cycle)
-                        upsert_scoped_resource_binding_in_session,
-                    )
-
                     root, leaf = owner_path[0], owner_path[-1]
                     creation = {
                         "scoped_creation": True,
@@ -365,8 +375,8 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     )
 
                 if agent_ids:
-                    await self.assign_skill_to_agents(agent_ids, id, session=session)
-                await sync_agents_for_tool_skill(self, name, session=session)
+                    await self.db.assign_skill_to_agents(list(agent_ids), id, session=session)
+                await sync_agents_for_tool_skill(self.db, name, session=session)
                 return await self.get_db_skill(id=id, include_unavailable=True, session=session) or {}
         except SQLAlchemyError as e:
             e.add_note(f"Failed to upsert skill {id!r}")
@@ -379,11 +389,11 @@ class _ContentCatalogMixin(ContentCatalogHost):
         name: str | None = None,
         include_unavailable: bool = False,
         session: AsyncSession | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         if not (id or name):
             raise ValueError("get_db_skill requires id= or name=")
         try:
-            async with session_scope(self, session) as session:
+            async with session_scope(self.db, session) as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
                 if id:
                     result = await session.execute(
@@ -427,7 +437,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         creation_scope_path: tuple[ScopeRef, ...] = (),
         agent_ids: Sequence[str] = (),
         session: AsyncSession | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         return await self.upsert_db_skill(
             id=str(uuid.uuid4()),
             name=name,
@@ -446,22 +456,6 @@ class _ContentCatalogMixin(ContentCatalogHost):
             session=session,
         )
 
-    async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None:
-        """Share-lock ``agent_ids`` for a new assignment, or raise ``AgentsNotFoundError`` naming the missing ones."""
-        active = set(
-            (
-                await session.execute(
-                    text(
-                        "SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL FOR SHARE"
-                    ),
-                    {"ids": list(agent_ids)},
-                )
-            ).scalars()
-        )
-        missing = tuple(agent_id for agent_id in agent_ids if agent_id not in active)
-        if missing:
-            raise AgentsNotFoundError(missing)
-
     async def update_db_skill(
         self,
         skill_id: str,
@@ -479,10 +473,10 @@ class _ContentCatalogMixin(ContentCatalogHost):
         actor_user_id: str | None = None,
         expected_revision: int | None = None,
         session: AsyncSession | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         """Apply the given changes in one transaction; ``None`` when the skill is gone or the revision moved."""
         sets: list[str] = []
-        params: dict[str, Any] = {"id": skill_id}
+        params: JsonObject = {"id": skill_id}
         where_parts = ["id = CAST(:id AS uuid)", "archived_at IS NULL"]
         if expected_revision is not None:
             where_parts.append("revision = :expected_revision")
@@ -520,7 +514,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
             return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
 
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 if changes_requirements or available is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
@@ -577,9 +571,9 @@ class _ContentCatalogMixin(ContentCatalogHost):
                         params,
                     )
                 if changes_requirements:
-                    await sync_agents_for_tool_skill(self, current.name, session=session)
+                    await sync_agents_for_tool_skill(self.db, current.name, session=session)
                 if available is not None:
-                    await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
+                    await sync_agent_tool_requirements(self.db, agent_ids=consumer_agent_ids, session=session)
                 return await self.get_db_skill(id=skill_id, include_unavailable=True, session=session)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update skill {skill_id!r}")
@@ -587,7 +581,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
 
     async def delete_db_skill(self, skill_id: str, *, session: AsyncSession | None = None) -> bool:
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
@@ -598,7 +592,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                     ),
                     {"id": skill_id},
                 )
-                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
+                await sync_agent_tool_requirements(self.db, agent_ids=agent_ids, session=session)
                 return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete skill {skill_id!r}")
@@ -622,16 +616,16 @@ class _ContentCatalogMixin(ContentCatalogHost):
         display_mode: str = "panel",
         summarizer_name: str | None = None,
         mdx_source: str | None = None,
-        example_data: dict[str, Any] | None = None,
+        example_data: JsonObject | None = None,
         created_by_user_id: str | None = None,
         available: bool = True,
         owner_scope: ScopeRef | None = None,
         agent_ids: Sequence[str] = (),
         session: AsyncSession | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         """Idempotent upsert of an artifact catalog row, assigned to ``agent_ids`` in the same transaction."""
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 if owner_scope is not None:
                     await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
                 await guard_owned_catalog_write(session, "artifact_type", id, owner_scope=owner_scope)
@@ -707,11 +701,11 @@ class _ContentCatalogMixin(ContentCatalogHost):
                         }
                     ),
                 )
-                await sync_agent_tool_requirements(self, agent_ids=bound_agent_ids, session=session)
+                await sync_agent_tool_requirements(self.db, agent_ids=bound_agent_ids, session=session)
                 if agent_ids:
-                    await self.lock_active_agents_in_session(session, agent_ids)
+                    await lock_active_agents_in_session(session, agent_ids)
                     for agent_id in agent_ids:
-                        await self.assign_artifact(agent_id, id, session=session)
+                        await self.db.assign_artifact(agent_id, id, session=session)
                 artifact = await self.get_db_artifact(id=id, include_unavailable=True, session=session)
             if artifact is None:
                 raise RuntimeError(f"Upserted artifact {id!r} not found")
@@ -728,11 +722,11 @@ class _ContentCatalogMixin(ContentCatalogHost):
         include_unavailable: bool = False,
         include_archived: bool = False,
         session: AsyncSession | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
-            async with session_scope(self, session) as session:
+            async with session_scope(self.db, session) as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
                 active_filter = "" if include_archived else " AND archived_at IS NULL"
                 if id:
@@ -776,13 +770,13 @@ class _ContentCatalogMixin(ContentCatalogHost):
         display_mode: str = "panel",
         summarizer_name: str | None = None,
         mdx_source: str | None = None,
-        example_data: dict[str, Any] | None = None,
+        example_data: JsonObject | None = None,
         created_by_user_id: str | None,
         available: bool,
         owner_scope: ScopeRef | None = None,
         agent_ids: Sequence[str] = (),
         session: AsyncSession | None = None,
-    ) -> dict[str, Any]:
+    ) -> JsonObject:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
             name=name,
@@ -825,12 +819,12 @@ class _ContentCatalogMixin(ContentCatalogHost):
         display_mode: str | None = None,
         summarizer_name: str | None = None,
         mdx_source: str | None = None,
-        example_data: dict[str, Any] | None = None,
+        example_data: JsonObject | None = None,
         available: bool | None = None,
         expected_revision: int | None = None,
         actor_user_id: str | None = None,
         clear_summarizer_name: bool = False,
-    ) -> dict[str, Any] | None:
+    ) -> JsonObject | None:
         await guard_owned_catalog_write(session, "artifact_type", artifact_id)
         consumer_agent_ids: list[str] = []
         if available is not None:
@@ -854,7 +848,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         if expected_revision is not None and locked["revision"] != expected_revision:
             raise ArtifactTypeRevisionConflict(locked["revision"])
         sets: list[str] = []
-        params: dict[str, Any] = {"id": artifact_id}
+        params: JsonObject = {"id": artifact_id}
         if description is not None:
             sets.append("description = :description")
             params["description"] = description
@@ -920,7 +914,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         )
         row = result.mappings().first()
         if row is not None and available is not None:
-            await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
+            await sync_agent_tool_requirements(self.db, agent_ids=consumer_agent_ids, session=session)
         return dict(row) if row else None
 
     async def _archive_db_artifact_in_session(
@@ -946,5 +940,175 @@ class _ContentCatalogMixin(ContentCatalogHost):
         )
         archived = result.first() is not None
         if archived:
-            await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
+            await sync_agent_tool_requirements(self.db, agent_ids=agent_ids, session=session)
         return archived
+
+    @staticmethod
+    async def _resolve_artifact_review_markers_in_session(
+        session: AsyncSession,
+        artifact_type: str,
+    ) -> list[str]:
+        now = utc_now_aware()
+        result = await session.execute(
+            text(
+                """
+                UPDATE conversation_markers AS markers
+                   SET state = 'resolved',
+                       resolved_at = :now,
+                       updated_at = :now
+                 WHERE markers.kind = 'needs_review'
+                   AND markers.state = 'active'
+                   AND markers.source_type = 'artifact'
+                   AND markers.source_id IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1
+                         FROM artifact_instances AS artifacts
+                        WHERE artifacts.id = markers.source_id
+                          AND artifacts.artifact_type = :artifact_type
+                   )
+                RETURNING markers.conversation_id
+                """
+            ),
+            {"artifact_type": artifact_type, "now": now},
+        )
+        return [row[0] for row in result.fetchall()]
+
+    async def _reproject_artifact_review_markers_in_session(
+        self,
+        session: AsyncSession,
+        artifact_type: str,
+        projection: ArtifactReviewMarkerProjection,
+    ) -> set[str]:
+        projector = projection.projector
+        if projector is None:
+            raise ValueError("Review marker reprojection requires a projector")
+        result = await session.execute(
+            select(ArtifactInstance)
+            .where(
+                ArtifactInstance.artifact_type == artifact_type,
+                ArtifactInstance.draft_owner_call_id.is_(None),
+            )
+            .order_by(ArtifactInstance.id)
+            .with_for_update()
+        )
+        db_artifacts = result.scalars().all()
+        resolved_by_event: set[str] = set()
+        if projection.review_resolves_on:
+            event_result = await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT instance.id
+                    FROM artifact_instances AS instance
+                    JOIN conversation_parts AS part
+                      ON part.conversation_id = instance.conversation_id
+                     AND part.extra_metadata->>'artifact_id' = instance.id
+                    WHERE instance.artifact_type = :artifact_type
+                      AND part.part_type = 'system_event'
+                      AND part.replaced_at IS NULL
+                      AND part.extra_metadata->>'trigger_type' = 'artifact_action'
+                      AND CAST(:review_resolves_on AS jsonb)
+                          ? (part.extra_metadata->>'artifact_action')
+                      AND part.started_at >= instance.updated_at
+                    """
+                ),
+                {
+                    "artifact_type": artifact_type,
+                    "review_resolves_on": json.dumps(sorted(projection.review_resolves_on)),
+                },
+            )
+            resolved_by_event = {row[0] for row in event_result.fetchall()}
+
+        event_resolver = min(projection.review_resolves_on, default=None)
+        artifacts = []
+        for db_artifact in db_artifacts:
+            artifact = self.db._artifact_to_data(db_artifact)
+            if artifact.id in resolved_by_event and event_resolver is not None:
+                artifact = artifact.model_copy(update={"state": {**artifact.state, event_resolver: True}})
+            artifacts.append(artifact)
+        if not artifacts:
+            return set()
+
+        # Every review marker of the type's artifacts, locked in one statement (artifact locks are already held).
+        marker_result = await session.execute(
+            select(ConversationMarker)
+            .where(
+                ConversationMarker.kind == "needs_review",
+                ConversationMarker.source_type == "artifact",
+                ConversationMarker.source_id.in_(
+                    select(ArtifactInstance.id).where(
+                        ArtifactInstance.artifact_type == artifact_type,
+                        ArtifactInstance.draft_owner_call_id.is_(None),
+                    )
+                ),
+            )
+            .order_by(ConversationMarker.id)
+            .with_for_update()
+        )
+        markers = {
+            (cast(str, marker.conversation_id), cast(str, marker.source_id)): marker
+            for marker in marker_result.scalars().all()
+        }
+        changed_conversations: set[str] = set()
+        inserts: list[JsonObject] = []
+        updates: list[JsonObject] = []
+        for artifact in artifacts:
+            if artifact.draft is not None:
+                continue
+            db_marker = markers.get((artifact.conversation_id, artifact.id))
+            existing = self.db._conversation_marker_to_data(db_marker) if db_marker is not None else None
+            marker = projector(artifact, existing)
+            if marker is None or marker == existing:
+                continue
+            ArtifactStore.validate_projected_review_marker(artifact, marker, db_marker)
+            (inserts if db_marker is None else updates).append(marker.model_dump())
+            changed_conversations.add(artifact.conversation_id)
+        if inserts:
+            await session.execute(insert(ConversationMarker), inserts)
+        if updates:
+            await session.execute(update(ConversationMarker), updates)
+        return changed_conversations
+
+    async def update_artifact_type_in_session(
+        self,
+        session: AsyncSession,
+        artifact_id: str,
+        artifact_type: str,
+        review_marker_projection_factory: Callable[[JsonObject], ArtifactReviewMarkerProjection] | None,
+        **artifact_updates: Any,
+    ) -> tuple[JsonObject | None, set[str]]:
+        """Update the catalog and review markers; caller commits before notifying returned conversations."""
+        changed_conversations: set[str] = set()
+        row = await self._update_db_artifact_in_session(
+            session,
+            artifact_id,
+            **artifact_updates,
+        )
+        if row is None:
+            return None, set()
+        if review_marker_projection_factory is not None:
+            projection = review_marker_projection_factory(row)
+            if projection.artifact_type != artifact_type or projection.catalog_updated_at != row["updated_at"]:
+                raise ValueError("Artifact review marker projection does not match the updated catalog row")
+            if projection.projector is None:
+                conversation_ids = await self._resolve_artifact_review_markers_in_session(
+                    session,
+                    artifact_type,
+                )
+                changed_conversations = set(conversation_ids)
+            else:
+                changed_conversations = await self._reproject_artifact_review_markers_in_session(
+                    session,
+                    artifact_type,
+                    projection,
+                )
+        return row, changed_conversations
+
+    async def archive_artifact_type_in_session(
+        self, session: AsyncSession, artifact_id: str, artifact_type: str
+    ) -> tuple[bool, list[str]]:
+        """Archive the catalog and resolve review markers; caller commits before notifying."""
+        archived = await self._archive_db_artifact_in_session(session, artifact_id)
+        conversation_ids = (
+            await self._resolve_artifact_review_markers_in_session(session, artifact_type) if archived else []
+        )
+        return archived, conversation_ids

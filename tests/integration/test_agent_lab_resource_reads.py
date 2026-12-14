@@ -10,6 +10,7 @@ from sqlalchemy import delete, event
 
 from app import agent_lab_promotion, candidate_config
 from app.endpoints import agent_lab
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent,
@@ -332,10 +333,10 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
         assert (await db.get_agent(created_id)).llm_config == tested_runtime
         assert (await db.get_agent(source_id)).llm_config == source_llm_config
         assert await configuration_fingerprint(source_id, principal.user_id) == fingerprint
-        assert await db.get_skills(created_id) == [str(skill_ids[0])]
-        assert await db.get_artifacts(created_id) == [str(artifact_ids[0])]
-        assert set(await db.get_skills(source_id)) == set(map(str, skill_ids))
-        assert set(await db.get_artifacts(source_id)) == set(map(str, artifact_ids))
+        assert await AgentAssignmentStore(db).get_skills(created_id) == [str(skill_ids[0])]
+        assert await AgentAssignmentStore(db).get_artifacts(created_id) == [str(artifact_ids[0])]
+        assert set(await AgentAssignmentStore(db).get_skills(source_id)) == set(map(str, skill_ids))
+        assert set(await AgentAssignmentStore(db).get_artifacts(source_id)) == set(map(str, artifact_ids))
         async with db.async_session_factory() as session:
             selected_tools = await session.scalars(
                 select(AgentTools.tool_id).where(AgentTools.agent_id == created_id, AgentTools.live())

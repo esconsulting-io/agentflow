@@ -27,6 +27,7 @@ from app.endpoints import (
 )
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_store import ConversationStore
 from framework.database.prompt_store import PromptStore
 from framework.database.user_settings_store import UserSettingsStore
 from framework.execution import root_turn
@@ -92,7 +93,7 @@ async def chat(bootstrapped_tenant, agent_registry):
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             yield client, agent.id, conversation.id
     finally:
-        await db.delete_conversation(conversation.id)
+        await ConversationStore(db).delete_conversation(conversation.id)
         await db.delete_agent(agent.id)
 
 

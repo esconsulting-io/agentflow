@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database._agent_catalog_mixin import _AgentCatalogMixin
+from framework.database.agent_assignment_store import AgentAssignmentStore
 
 
 class _Rows:
@@ -29,7 +29,7 @@ class _Session:
         return _Rows(self.rows)
 
 
-class _Catalog(_AgentCatalogMixin):
+class _Catalog:
     def __init__(self, rows: list[tuple[str, object]]) -> None:
         self.rows = rows
 
@@ -41,7 +41,9 @@ class _Catalog(_AgentCatalogMixin):
 async def test_get_agent_tool_configs_returns_exact_json_objects() -> None:
     catalog = _Catalog([("search_web", {"execution_timeout": 15})])
 
-    assert await catalog.get_agent_tool_configs("agent-main") == {"search_web": {"execution_timeout": 15}}
+    assert await AgentAssignmentStore(catalog).get_agent_tool_configs("agent-main") == {
+        "search_web": {"execution_timeout": 15}
+    }
 
 
 @pytest.mark.asyncio
@@ -50,4 +52,4 @@ async def test_get_agent_tool_configs_rejects_non_object_values(malformed: objec
     catalog = _Catalog([("search_web", malformed)])
 
     with pytest.raises(ValueError, match="agent_tools.config for tool 'search_web' must be a JSON object"):
-        await catalog.get_agent_tool_configs("agent-main")
+        await AgentAssignmentStore(catalog).get_agent_tool_configs("agent-main")

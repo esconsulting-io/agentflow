@@ -47,6 +47,7 @@ from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.agent_tool_requirements import RequiredToolError
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.validation import is_exact_str
@@ -408,7 +409,7 @@ def _model_not_allowed(exc: TenantModelPolicyError) -> ApiError:
 async def _set_knowledge_base_available(kb, available: bool, current_user: AuthenticatedPrincipal) -> None:  # noqa: ANN001
     db = await get_database()
     try:
-        row = await db.set_db_knowledge_base_available(kb.id, available)
+        row = await ContentCatalogStore(db).set_db_knowledge_base_available(kb.id, available)
     except KnowledgeBaseQuarantinedError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT,

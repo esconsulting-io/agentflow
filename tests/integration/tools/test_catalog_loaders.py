@@ -20,6 +20,7 @@ from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
 from framework.database.connection import get_database
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills import get_skill_by_id, get_skill_file_content
 from framework.skills.defaults import skill_id_for
@@ -275,7 +276,7 @@ async def test_load_skill_body_ignores_a_skill_named_after_its_id(children) -> N
     canvas = await get_skill_by_id(db, uuid.UUID(skill_id_for("html-canvas")), include_unavailable=False)
     assert canvas is not None
     impostor_name = validate_skill_name(canvas.id)
-    await db.create_db_skill(
+    await ContentCatalogStore(db).create_db_skill(
         name=impostor_name,
         description="Named after another skill's id.",
         body="IMPOSTOR BODY",
@@ -511,7 +512,7 @@ async def test_scoped_load_of_static_base_brand_uses_assigned_content(children, 
     [static] = scan_skill_root(tmp_path)
     monkeypatch.setattr(brand_profile_service, "load_skill_defaults", lambda: [static])
     db = await get_database()
-    await db.upsert_db_skill(
+    await ContentCatalogStore(db).upsert_db_skill(
         id=static.id,
         name=static.name,
         description=static.description,

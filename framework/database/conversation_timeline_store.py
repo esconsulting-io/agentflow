@@ -17,6 +17,7 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.conversation_read_store import conversation_summary_columns
 from framework.database.execution_metric_store import conversation_metrics_query
 from framework.database.migration_models import (
@@ -136,7 +137,7 @@ class ConversationTimelineStore:
             markers = (
                 (
                     await session.execute(
-                        self.db._conversation_markers_query(
+                        ConversationMarkerStore(self.db).conversation_markers_query(
                             conversation_id,
                             user_id=user_id,
                             state="active",

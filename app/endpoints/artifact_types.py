@@ -75,6 +75,7 @@ from framework.catalog_scope_policy import (
     selected_catalog_scope,
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import AgentRef, ArtifactReviewMarkerProjection
 from framework.database.catalog_assignment_reads import lock_artifact_type_row
@@ -99,6 +100,7 @@ from framework.services.agent_tool_requirements import RequiredResourceError, re
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftAuthoringDetailsError,
     CustomArtifactDraftInvalidError,
@@ -517,7 +519,8 @@ async def _load_summaries(
             # Capped after the catalog-exposure and one-per-name filters, before the per-type agent reads.
             specs = specs[:limit]
         agents_by_type = visible_agent_associations(
-            await db.get_agent_refs_by_artifact([spec.id for spec in specs], session=scoped), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_artifact([spec.id for spec in specs], session=scoped),
+            principal=current_user,
         )
         resource_graph = await read_skill_dependency_graph(scoped)
     can_write = await _can_write_custom_types(current_user, specs)
@@ -539,7 +542,7 @@ async def _detail(
 ) -> ArtifactTypeDetail:
     async with session_scope(db, session) as scoped:
         agents = visible_agent_associations(
-            await db.get_agent_refs_by_artifact([spec.id], session=scoped), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_artifact([spec.id], session=scoped), principal=current_user
         )[spec.id]
         resource_graph = await read_skill_dependency_graph(scoped)
     return ArtifactTypeDetail(
@@ -683,7 +686,7 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
     _require_loadable_spec_body(body)
     try:
         async with write_scope(db, None) as session:
-            row = await db.create_db_artifact(
+            row = await ContentCatalogStore(db).create_db_artifact(
                 name=request.name,
                 description=request.description,
                 body=body,
@@ -924,9 +927,9 @@ async def _update_artifact_type(
         if request.available is not None:
             await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
         await lock_artifact_type_row(session, spec.id)
-        before = await db.get_db_artifact(id=spec.id, include_unavailable=True, session=session)
+        before = await ContentCatalogStore(db).get_db_artifact(id=spec.id, include_unavailable=True, session=session)
         try:
-            row, changed_conversations = await db.update_artifact_type_in_session(
+            row, changed_conversations = await ContentCatalogStore(db).update_artifact_type_in_session(
                 session,
                 spec.id,
                 spec.name,
@@ -978,8 +981,10 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
     spec = await _require_artifact_type(db, artifact_type_id)
     _guard_editable_definition(spec)
     async with write_scope(db, None) as session:
-        before = await db.get_db_artifact(id=spec.id, include_unavailable=True, session=session)
-        archived, changed_conversations = await db.archive_artifact_type_in_session(session, spec.id, spec.name)
+        before = await ContentCatalogStore(db).get_db_artifact(id=spec.id, include_unavailable=True, session=session)
+        archived, changed_conversations = await ContentCatalogStore(db).archive_artifact_type_in_session(
+            session, spec.id, spec.name
+        )
         if not archived:
             raise _artifact_type_not_found(artifact_type_id)
         await record_catalog_mutation(
@@ -1054,7 +1059,8 @@ async def _assign_artifact_type(
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     async with session_scope(db, None) as session:
         agents = visible_agent_associations(
-            await db.get_agent_refs_by_artifact([spec.id], session=session), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_artifact([spec.id], session=session),
+            principal=current_user,
         )[spec.id]
         resource_graph = await read_skill_dependency_graph(session)
     return ArtifactTypeSummary(

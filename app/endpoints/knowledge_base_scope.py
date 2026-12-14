@@ -13,6 +13,7 @@ from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_knowledge_base_scope
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -124,7 +125,7 @@ async def resolve_agent_knowledge_base_scope(
         )
         raise KnowledgeBaseAccessDenied("No requested knowledge bases are assigned to this agent.")
 
-    assigned_kb_ids = set(await db.get_knowledge_bases(agent_db_id))
+    assigned_kb_ids = set(await AgentAssignmentStore(db).get_knowledge_bases(agent_db_id))
     denied_kb_ids = [kb_id for kb_id in requested if kb_id not in assigned_kb_ids]
     reachable: dict[str, Any] = {}
     if not denied_kb_ids:

@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import delete, event
 
 from framework.database.connection import parse_database_url
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.migration_models import Conversation, ConversationMarker
 from framework.database.postgresql import PostgreSQLDatabase
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -118,7 +119,7 @@ async def test_bulk_marker_read_preserves_visibility_state_order_limit_and_missi
             await session.commit()
 
         event.listen(database.engine.sync_engine, "before_cursor_execute", _count_marker_queries)
-        markers = await database.list_conversation_markers_for_conversations(
+        markers = await ConversationMarkerStore(database).list_conversation_markers_for_conversations(
             [conversation_b, missing_conversation, conversation_a],
             user_id=viewer_id,
             state="active",

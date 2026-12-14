@@ -5,9 +5,8 @@ from uuid import UUID
 
 import httpx
 
-from framework.budget.principals import TEAMS_BOT_PROVIDER
 from framework.domain_errors import DomainOperationError
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import TEAMS_BOT_PROVIDER, AuthenticatedPrincipal, PrincipalRef
 from framework.utils.http_client import create_http_client
 
 

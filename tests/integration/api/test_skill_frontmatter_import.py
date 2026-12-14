@@ -11,6 +11,7 @@ import pytest
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -108,9 +109,9 @@ Instructions only.
             assert copied.json() == {**document, "name": f"{name}-copy"}
     finally:
         if copy_id is not None:
-            await (await get_database()).delete_db_skill(copy_id)
+            await ContentCatalogStore(await get_database()).delete_db_skill(copy_id)
         if skill_id is not None:
             db = await get_database()
-            await db.delete_db_skill(skill_id)
+            await ContentCatalogStore(db).delete_db_skill(skill_id)
         await close_database()
         set_current_tenant(None)

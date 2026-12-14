@@ -44,6 +44,7 @@ from framework.services.artifact_service import (
     ArtifactPresentationContractError,
     ArtifactService,
 )
+from framework.services.artifact_store import ArtifactStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,
@@ -500,7 +501,7 @@ async def test_presentation_rejects_a_draft_changed_after_selection(
         "revision": "update_artifact_content_state_with_system_events",
         "nested": "promote_artifact_draft",
     }[kind]
-    persist = getattr(db, method_name)
+    persist = getattr(ArtifactStore, method_name)
     changed = False
 
     async def change_after_selection(*args, **kwargs):
@@ -520,7 +521,7 @@ async def test_presentation_rejects_a_draft_changed_after_selection(
                     )
         return await persist(*args, **kwargs)
 
-    monkeypatch.setattr(db, method_name, change_after_selection)
+    monkeypatch.setattr(ArtifactStore, method_name, change_after_selection)
     with pytest.raises(ArtifactDraftConflictError, match="selected draft"):
         await ArtifactService.present_artifact(selected.id, presenter=presenter)
 

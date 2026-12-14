@@ -11,6 +11,7 @@ from sqlalchemy import text
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_MODEL
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session
+from framework.database.conversation_store import ConversationStore
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -103,7 +104,7 @@ async def test_an_improver_turn_requests_the_pinned_model_at_the_provider(
         ("api.anthropic.com", EVAL_IMPROVER_MODEL.removeprefix("anthropic/"))
     ]
     assert fake_lab_provider == []
-    await db.delete_conversation(conversation.id)
+    await ConversationStore(db).delete_conversation(conversation.id)
 
 
 async def test_existing_tenants_converge_to_the_pinned_model_unless_they_chose_one(portable_api):  # noqa: F811

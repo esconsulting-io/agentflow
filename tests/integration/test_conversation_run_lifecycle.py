@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_store import ConversationStore
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
@@ -760,7 +761,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                 await job_store.mark_cancelled(job_id, reason="Compare fixture cleanup")
                 await job_store.delete_job(job_id)
             if owned_conversation is not None:
-                await (await get_database()).delete_conversation(owned_conversation.id)
+                await ConversationStore(await get_database()).delete_conversation(owned_conversation.id)
             set_auth_principal(previous_principal)
         return
     if outcome.startswith("standalone"):
@@ -843,7 +844,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         finally:
             await drain_background_tasks(timeout=30)
             if owned_conversation is not None:
-                await (await get_database()).delete_conversation(owned_conversation.id)
+                await ConversationStore(await get_database()).delete_conversation(owned_conversation.id)
             set_auth_principal(previous_principal)
         return
     actual_prepare = sub_agent_start_service.prepare_agent_chat_run
@@ -1033,7 +1034,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     finally:
         await drain_background_tasks(timeout=30)
         if observed:
-            await (await get_database()).delete_conversation(observed[0][0].conversation_id)
+            await ConversationStore(await get_database()).delete_conversation(observed[0][0].conversation_id)
 
 
 @pytest.mark.asyncio

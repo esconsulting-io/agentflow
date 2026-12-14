@@ -24,6 +24,7 @@ from framework.database.definition_versions import (
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.services.content_catalog_store import ContentCatalogStore
 
 router = APIRouter(prefix="/artifact-types", tags=["Artifact Types"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -77,7 +78,9 @@ class RestoreArtifactVersionRequest(BaseModel):
 async def _current(session: DbSession, db: PostgreSQLDatabase, artifact_type_id: UUID) -> dict[str, Any]:
     spec = await types._require_artifact_type(db, artifact_type_id, session=session)
     types._guard_editable_definition(spec)
-    row = await db.get_db_artifact(id=str(artifact_type_id), include_unavailable=True, session=session)
+    row = await ContentCatalogStore(db).get_db_artifact(
+        id=str(artifact_type_id), include_unavailable=True, session=session
+    )
     if row is None:
         raise types._artifact_type_not_found(artifact_type_id)
     return row

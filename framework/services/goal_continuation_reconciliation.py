@@ -15,11 +15,10 @@ from config.settings import (
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
 from framework.database import clock as database_clock
+from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
-    ATTENTION_REMINDERS_METADATA_KEY,
-    GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
     visible_goal_attention_marker,
 )

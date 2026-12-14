@@ -13,7 +13,9 @@ from framework.artifacts.catalog import get_artifact_labels
 from framework.database.catalog_origins import read_active_definition_id
 from framework.database.connection import get_database
 from framework.services.agent_tool_requirements import read_resource_graph
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
+from tests.utils.catalog_writes import CatalogWrites
 
 pytestmark = [
     pytest.mark.integration,
@@ -31,16 +33,16 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
     artifact_ids: list[UUID] = []
 
     try:
-        deleted_skill = await database.create_db_skill(
+        deleted_skill = await ContentCatalogStore(database).create_db_skill(
             name=skill_name,
             description="Old inactive skill",
             body="Old skill body",
             created_by_user_id="integration-test",
         )
         skill_ids.append(UUID(deleted_skill["id"]))
-        assert await database.delete_db_skill(deleted_skill["id"])
+        assert await ContentCatalogStore(database).delete_db_skill(deleted_skill["id"])
 
-        recreated_skill = await database.create_db_skill(
+        recreated_skill = await ContentCatalogStore(database).create_db_skill(
             name=skill_name,
             description="Recreated skill",
             body="New skill body",
@@ -48,17 +50,17 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
         )
         skill_ids.append(UUID(recreated_skill["id"]))
         assert recreated_skill["id"] != deleted_skill["id"]
-        assert (await database.get_db_skill(name=skill_name))["id"] == recreated_skill["id"]
+        assert (await ContentCatalogStore(database).get_db_skill(name=skill_name))["id"] == recreated_skill["id"]
 
         with pytest.raises(IntegrityError):
-            await database.create_db_skill(
+            await ContentCatalogStore(database).create_db_skill(
                 name=skill_name,
                 description="Duplicate active skill",
                 body="Duplicate body",
                 created_by_user_id="integration-test",
             )
 
-        archived_artifact = await database.create_db_artifact(
+        archived_artifact = await ContentCatalogStore(database).create_db_artifact(
             name=artifact_name,
             description="Old inactive artifact",
             body="Old teaching prompt",
@@ -67,9 +69,9 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
             available=True,
         )
         artifact_ids.append(UUID(archived_artifact["id"]))
-        assert await database.archive_db_artifact(archived_artifact["id"], artifact_name)
+        assert await CatalogWrites(database).archive_db_artifact(archived_artifact["id"], artifact_name)
 
-        recreated_artifact = await database.create_db_artifact(
+        recreated_artifact = await ContentCatalogStore(database).create_db_artifact(
             name=artifact_name,
             description="Recreated artifact",
             body="New teaching prompt",
@@ -80,7 +82,7 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
         artifact_ids.append(UUID(recreated_artifact["id"]))
         assert recreated_artifact["id"] != archived_artifact["id"]
         assert (
-            await database.get_db_artifact(
+            await ContentCatalogStore(database).get_db_artifact(
                 name=artifact_name,
                 include_unavailable=True,
                 include_archived=True,
@@ -94,7 +96,7 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
         ).id == archived_artifact["id"]
 
         with pytest.raises(IntegrityError):
-            await database.create_db_artifact(
+            await ContentCatalogStore(database).create_db_artifact(
                 name=artifact_name,
                 description="Duplicate active artifact",
                 body="Duplicate prompt",
@@ -125,8 +127,8 @@ async def test_deleted_skill_is_hidden_from_readers_and_can_be_restored_or_its_n
             definition = await read_active_definition_id(session, "skill", skill_id)
             graph = await read_resource_graph(session)
         return (
-            await database.get_db_skill(id=skill_id, include_unavailable=True) is not None,
-            await database.get_db_skill(name=name, include_unavailable=True) is not None,
+            await ContentCatalogStore(database).get_db_skill(id=skill_id, include_unavailable=True) is not None,
+            await ContentCatalogStore(database).get_db_skill(name=name, include_unavailable=True) is not None,
             name in {skill.name for skill in await list_skills(db=database, include_unavailable=True)},
             await get_skill_by_id(database, UUID(skill_id), include_unavailable=True) is not None,
             definition is not None,
@@ -144,33 +146,33 @@ async def test_deleted_skill_is_hidden_from_readers_and_can_be_restored_or_its_n
     live = (True,) * 6
     hidden = (False,) * 6
     try:
-        first = await database.create_db_skill(
+        first = await ContentCatalogStore(database).create_db_skill(
             name=name, description="First", body="First body", created_by_user_id="integration-test"
         )
         skill_ids.append(UUID(first["id"]))
         assert await readers(first["id"]) == live
-        assert await database.update_db_skill(first["id"], description="Renamed") is not None
+        assert await ContentCatalogStore(database).update_db_skill(first["id"], description="Renamed") is not None
 
-        assert await database.delete_db_skill(first["id"])
+        assert await ContentCatalogStore(database).delete_db_skill(first["id"])
         assert await readers(first["id"]) == hidden
-        assert await database.update_db_skill(first["id"], description="Ghost") is None
+        assert await ContentCatalogStore(database).update_db_skill(first["id"], description="Ghost") is None
         assert await stored() == [(False, False)]
 
-        restored = await database.upsert_db_skill(
+        restored = await ContentCatalogStore(database).upsert_db_skill(
             id=first["id"], name=name, description="Restored", body="Restored body"
         )
         assert restored["id"] == first["id"]
         assert await readers(first["id"]) == live
         assert await stored() == [(True, True)]
 
-        assert await database.delete_db_skill(first["id"])
-        second = await database.create_db_skill(
+        assert await ContentCatalogStore(database).delete_db_skill(first["id"])
+        second = await ContentCatalogStore(database).create_db_skill(
             name=name, description="Second", body="Second body", created_by_user_id="integration-test"
         )
         skill_ids.append(UUID(second["id"]))
         assert second["id"] != first["id"]
         assert await readers(second["id"]) == live
-        assert (await database.get_db_skill(name=name) or {})["description"] == "Second"
+        assert (await ContentCatalogStore(database).get_db_skill(name=name) or {})["description"] == "Second"
         assert await stored() == [(False, False), (True, True)]
     finally:
         async with database.async_session_factory() as session:
@@ -200,7 +202,7 @@ async def test_archived_artifact_type_is_hidden_and_its_name_restorable(
             return {row[0] for row in rows}
 
     try:
-        created = await database.create_db_artifact(
+        created = await ContentCatalogStore(database).create_db_artifact(
             name=name,
             description="Archived type",
             body="Teaching prompt",
@@ -213,20 +215,22 @@ async def test_archived_artifact_type_is_hidden_and_its_name_restorable(
         assert created["is_active"] is True
         assert await legacy_flags() == {artifact_id: (True, True)}
 
-        assert await database.archive_db_artifact(artifact_id, name)
+        assert await CatalogWrites(database).archive_db_artifact(artifact_id, name)
         assert await legacy_flags() == {artifact_id: (False, False)}
-        assert not await database.archive_db_artifact(artifact_id, name)
+        assert not await CatalogWrites(database).archive_db_artifact(artifact_id, name)
 
         # Every live reader hides it.
-        assert await database.get_db_artifact(id=artifact_id, include_unavailable=True) is None
-        assert await database.get_db_artifact(name=name, include_unavailable=True) is None
+        assert await ContentCatalogStore(database).get_db_artifact(id=artifact_id, include_unavailable=True) is None
+        assert await ContentCatalogStore(database).get_db_artifact(name=name, include_unavailable=True) is None
         assert await get_artifact(database, artifact_id, include_unavailable=True) is None
         assert name not in {a.name for a in await list_artifacts(db=database, include_unavailable=True)}
         assert name not in await streaming_names()
-        assert await database.update_db_artifact(artifact_id, name, None, description="Edited") is None
+        assert await CatalogWrites(database).update_db_artifact(artifact_id, name, None, description="Edited") is None
 
         # Readers that list archived types show it as archived (the wire's computed ``archived``).
-        archived_row = await database.get_db_artifact(id=artifact_id, include_unavailable=True, include_archived=True)
+        archived_row = await ContentCatalogStore(database).get_db_artifact(
+            id=artifact_id, include_unavailable=True, include_archived=True
+        )
         assert archived_row is not None and archived_row["is_active"] is False
         listed = {
             a.id: a
@@ -242,10 +246,10 @@ async def test_archived_artifact_type_is_hidden_and_its_name_restorable(
             )
             await session.commit()
         assert await legacy_flags() == {artifact_id: (True, True)}
-        assert await database.archive_db_artifact(artifact_id, name)
+        assert await CatalogWrites(database).archive_db_artifact(artifact_id, name)
 
         # Upserting the archived id restores the same row.
-        restored = await database.upsert_db_artifact(
+        restored = await ContentCatalogStore(database).upsert_db_artifact(
             id=artifact_id,
             name=name,
             description="Restored type",
@@ -260,8 +264,8 @@ async def test_archived_artifact_type_is_hidden_and_its_name_restorable(
         assert name in await streaming_names()
 
         # Archived again, the name can be created as a new live row.
-        assert await database.archive_db_artifact(artifact_id, name)
-        recreated = await database.create_db_artifact(
+        assert await CatalogWrites(database).archive_db_artifact(artifact_id, name)
+        recreated = await ContentCatalogStore(database).create_db_artifact(
             name=name,
             description="Recreated type",
             body="Teaching prompt",

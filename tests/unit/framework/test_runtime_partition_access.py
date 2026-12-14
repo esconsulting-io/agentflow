@@ -6,10 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.database.conversation_read_store import ConversationReadStore
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.services import access_control_service, artifact_service, conversation_service
+from framework.services.artifact_store import ArtifactStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 from tests.utils.principal_fakes import principal_namespace
 
@@ -119,6 +121,7 @@ async def test_artifact_catalog_reads_pass_runtime_partition_with_constant_io(
     )
     partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
     monkeypatch.setattr(artifact_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(artifact_service, "ArtifactStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service, "current_runtime_scope_partition", lambda: partition)
 
     assert await artifact_service.ArtifactService.list_artifacts_for_user("auth0|alice") == (
@@ -136,7 +139,7 @@ def test_artifact_catalog_query_filters_by_runtime_partition() -> None:
     database = make_postgresql_db()
     partition = "fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account"
 
-    filters = database._artifact_list_filters(  # noqa: SLF001
+    filters = ArtifactStore(database)._artifact_list_filters(  # noqa: SLF001
         user_id="auth0|alice",
         artifact_type=None,
         state=None,
@@ -169,7 +172,7 @@ async def test_conversation_lookup_rejects_partition_mismatch_before_related_rea
     related_read = AsyncMock(side_effect=AssertionError("related conversation rows must not be read"))
 
     monkeypatch.setattr(ConversationReadStore, "conversation_has_active_agent_run", related_read)
-    conversation = await database.get_conversation(
+    conversation = await ConversationStore(database).get_conversation(
         "conv_existing",
         user_id="auth0|alice",
         scope_partition_key="fake:account:demo-account",

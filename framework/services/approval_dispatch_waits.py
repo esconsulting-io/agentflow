@@ -9,11 +9,11 @@ import sqlalchemy as sa
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch.job_store import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
+from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
-    ConversationRun,
     ForegroundApprovalCheckpoint,
 )
 from framework.execution.root_turn_authority import current_root_turn
@@ -25,7 +25,7 @@ from framework.services.approval_manager import (
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.services.foreground_approvals import foreground_successor_query, prepare_foreground_approval
+from framework.services.foreground_approvals import prepare_foreground_approval
 from framework.services.response_write_fences import seal_job_writer_in_session
 
 if TYPE_CHECKING:
@@ -174,24 +174,6 @@ async def prepare_dispatch_approval(
         response,
         claim.job_id,
         protocol="foreground_v1" if metadata["operation"] == "foreground_approval" else "background_v1",
-    )
-
-
-def foreground_dispatch_run_query(job_id):
-    """The original recipient and root must still own an open foreground run."""
-    return (
-        sa.select(ConversationRun.id)
-        .join(ForegroundApprovalCheckpoint, ForegroundApprovalCheckpoint.run_id == ConversationRun.id)
-        .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == ForegroundApprovalCheckpoint.job_id)
-        .join(BatchJob, BatchJob.id == ApprovalDispatchWait.job_id)
-        .where(
-            ForegroundApprovalCheckpoint.job_id == job_id,
-            ~sa.exists(foreground_successor_query(ForegroundApprovalCheckpoint.job_id, ConversationRun.id)),
-            ConversationRun.status.in_(("running", "waiting_for_user")),
-            ConversationRun.conversation_id == BatchJob.job_metadata["config"]["conversation_id"].astext,
-            ConversationRun.root_call_id == ApprovalDispatchWait.root_call_id,
-            ConversationRun.user_id == BatchJob.created_by_user_id,
-        )
     )
 
 

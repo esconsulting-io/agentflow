@@ -11,6 +11,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails.catalog import assign_agent_guardrail, get_guardrail_settings
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -134,7 +135,9 @@ async def test_a_tenant_holding_the_retired_guardrails_lists_resolves_and_review
             ADHERENCE_GUARDRAIL_ID,
             ROOST_OPEN_SAFETY_GUARDRAIL_ID,
         ]
-        assert [row["slug"] for row in await db.list_agent_guardrail_instances(agent.id)] == [PII_GUARDRAIL_ID]
+        assert [row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent.id)] == [
+            PII_GUARDRAIL_ID
+        ]
 
         plan = await resolve_guardrail_execution_plan(agent.id)
         turn = plan.for_turn(user_message_number=1)

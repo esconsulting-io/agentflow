@@ -10,6 +10,7 @@ from sqlalchemy import text
 from framework.agents import configuration_service as agent_configuration_service
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -97,13 +98,16 @@ async def test_new_agents_hold_only_listed_guardrails_and_bootstrap_binds_none()
                 {"agent_id": empty_agent.id, "slug": ADHERENCE_GUARDRAIL_ID},
             )
             await session.commit()
-        existing = await db.get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID)
+        existing = await AgentAssignmentStore(db).get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID)
 
         await tenant_bootstrap._sync_guardrail_catalog(db, tenant)
 
         assert await _instance_rows(db, subset_agent.id) == [(PII_GUARDRAIL_ID, True, "user")]
         assert await _instance_rows(db, empty_agent.id) == [(ADHERENCE_GUARDRAIL_ID, True, "system_default")]
-        assert await db.get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID) == existing
+        assert (
+            await AgentAssignmentStore(db).get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID)
+            == existing
+        )
         assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == {adherence["slug"]}
 
         assert await db.unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is True

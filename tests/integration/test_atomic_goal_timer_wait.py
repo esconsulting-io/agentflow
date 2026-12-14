@@ -320,12 +320,9 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
             )
         import json
 
+        from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
         from framework.database.migration_models import ConversationMarker
-        from framework.goals.conversation_markers import (
-            ATTENTION_REMINDERS_METADATA_KEY,
-            GOAL_MARKER_SOURCE_TYPE,
-            goal_attention_marker_id,
-        )
+        from framework.goals.conversation_markers import goal_attention_marker_id
 
         expected = {}
         async with db.async_session_factory() as session, session.begin():

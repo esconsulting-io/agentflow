@@ -27,6 +27,7 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.cancellation import OperationCancelled
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_store import ConversationStore
 from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
@@ -81,7 +82,7 @@ async def chat(processing_tenant, monkeypatch):
             yield client, agent.id, conversation.id
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
-        await db.delete_conversation(conversation.id)
+        await ConversationStore(db).delete_conversation(conversation.id)
         await db.delete_agent(agent.id)
 
 

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
@@ -990,10 +991,10 @@ async def test_archived_tool_link_is_hidden_and_reassigning_restores_the_row(
 
     async def readers() -> list[object]:
         assignments = (await get_active_agent_tool_assignments(database, [agent_id]))[agent_id]
-        refs = await database.get_agent_refs_by_tool([tool])
+        refs = await AgentAssignmentStore(database).get_agent_refs_by_tool([tool])
         return [
             tool in assignments.tool_ids,
-            tool_name in await database.get_agent_tool_configs(agent_id),
+            tool_name in await AgentAssignmentStore(database).get_agent_tool_configs(agent_id),
             [ref.id for ref in refs.get(tool, [])] == [agent_id],
         ]
 

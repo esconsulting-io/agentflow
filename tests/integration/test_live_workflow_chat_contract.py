@@ -53,6 +53,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_store import ConversationStore
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
@@ -217,13 +218,13 @@ async def test_in_flight_workflow_chat_is_listable_immediately_for_owner_and_ten
 
         # Access levels drive the SPA composer: owner can write, tenant
         # members watch.
-        owner_view = await db.get_conversation(conversation_id, user_id=_OWNER_USER_ID)
-        member_view = await db.get_conversation(conversation_id, user_id=_TENANT_MEMBER_USER_ID)
+        owner_view = await ConversationStore(db).get_conversation(conversation_id, user_id=_OWNER_USER_ID)
+        member_view = await ConversationStore(db).get_conversation(conversation_id, user_id=_TENANT_MEMBER_USER_ID)
         assert owner_view is not None and owner_view.access_level == "owner"
         assert member_view is not None and member_view.access_level == "viewer"
     finally:
-        await db.delete_conversation(conversation_id)
-        await db.delete_conversation(private_conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(private_conversation_id)
 
 
 async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
@@ -279,7 +280,7 @@ async def test_tenant_viewer_can_complete_active_workflow_artifact_review():
             is False
         )
     finally:
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
 
 
 def _viewer_asgi_app() -> FastAPI:
@@ -463,7 +464,7 @@ async def test_tenant_viewer_attaches_mid_run_and_streams_durable_checkpoints():
         consumer.cancel()
         await asyncio.gather(consumer, return_exceptions=True)
         await exit_stack.aclose()
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
 
 
 async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
@@ -539,7 +540,7 @@ async def test_attach_disconnect_does_not_cancel_run_and_reattach_recovers():
         assert await agent_chat_runtime.settle_conversation_run(run_id=run_id, status="completed") is None
     finally:
         await resources.aclose()
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
 
 
 async def test_follow_up_turn_access_owner_editor_tenant_viewer():
@@ -621,4 +622,4 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
         assert response.json()["detail"] == f"Conversation {conversation_id} not found."
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)

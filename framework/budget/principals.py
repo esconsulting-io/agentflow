@@ -2,10 +2,8 @@
 
 from uuid import UUID
 
-from framework.identity.principal import parse_canonical_principal_id
-from framework.slack.identity import SLACK_BOT_PROVIDER
+from framework.identity.principal import SLACK_BOT_PROVIDER, TEAMS_BOT_PROVIDER, parse_canonical_principal_id
 
-TEAMS_BOT_PROVIDER = "teams-bot"
 BOT_ISSUERS = {SLACK_BOT_PROVIDER: "slack-bots", TEAMS_BOT_PROVIDER: "teams-bots"}
 BOT_PRINCIPAL_SQL_PATTERNS = ["afp:v1:service:c2xhY2stYm90:%", "afp:v1:service:dGVhbXMtYm90:%"]
 

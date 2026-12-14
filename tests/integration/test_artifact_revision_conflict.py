@@ -10,6 +10,7 @@ from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
+from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -43,7 +44,7 @@ async def test_two_writers_of_the_same_snapshot_commit_exactly_one_revision():
         )
 
     async def revise(title):
-        return await db.update_artifact_content_state_with_system_events(
+        return await ArtifactStore(db).update_artifact_content_state_with_system_events(
             artifact_id,
             {**original, "title": title},
             {"stream_status": "complete"},
@@ -62,7 +63,7 @@ async def test_two_writers_of_the_same_snapshot_commit_exactly_one_revision():
     assert saved.content == successes[0].content
     assert saved.content == {**original, "title": successes[0].content["title"]}
     assert saved.updated_by_part_id == f"part_{saved.content['title']}"
-    typed_revision = await db.update_artifact_content_state_with_system_events(
+    typed_revision = await ArtifactStore(db).update_artifact_content_state_with_system_events(
         artifact_id,
         {**saved.content, "flag": 1},
         {"stream_status": "complete"},

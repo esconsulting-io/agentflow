@@ -77,6 +77,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database, tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
@@ -89,6 +90,7 @@ from framework.models.approval_models import (
     validate_approval_timeout_seconds,
 )
 from framework.services.artifact_review_markers import artifact_review_marker_projection, build_review_marker_projection
+from framework.services.artifact_store import ArtifactStore
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.json_types import JsonObject
@@ -667,7 +669,7 @@ async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | Non
     revision = await ArtifactReadStore(db).get_artifact_draft_revision(artifact_id, scope.agent_call_id)
     if revision is not None:
         return revision
-    return await db.fork_artifact_draft_revision(
+    return await ArtifactStore(db).fork_artifact_draft_revision(
         artifact_id,
         draft_id=_new_artifact_id(),
         conversation_id=scope.conversation_id,
@@ -796,7 +798,7 @@ class ArtifactService:
             state=normalized_state,
             draft=await _new_artifact_draft(conversation_id, artifact_type),
         )
-        return await db.create_artifact(
+        return await ArtifactStore(db).create_artifact(
             artifact,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
                 db,
@@ -849,13 +851,13 @@ class ArtifactService:
         )
         if write_context and artifact.draft is None:
             system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
-            created = await db.create_artifact_with_system_events(
+            created = await ArtifactStore(db).create_artifact_with_system_events(
                 artifact,
                 system_events,
                 review_marker_projection=review_marker_projection,
             )
         else:
-            created = await db.create_artifact(
+            created = await ArtifactStore(db).create_artifact(
                 artifact,
                 review_marker_projection=review_marker_projection,
             )
@@ -936,7 +938,7 @@ class ArtifactService:
         db = await get_database()
         try:
             if presenter.delegated:
-                await db.promote_artifact_draft(
+                await ArtifactStore(db).promote_artifact_draft(
                     artifact_id,
                     owner_call_id=draft.owner_call_id,
                     selected_draft=artifact,
@@ -952,7 +954,7 @@ class ArtifactService:
                         spec, summarizer, published, published.content, published.state
                     )
 
-                await db.publish_artifact_draft(
+                await ArtifactStore(db).publish_artifact_draft(
                     artifact_id,
                     owner_call_id=draft.owner_call_id,
                     selected_draft=artifact,
@@ -1066,7 +1068,7 @@ class ArtifactService:
         excluded = tuple(INTERNAL_ARTIFACT_TYPES)
         scope_partition_key = current_runtime_scope_partition()
         artifacts, total = await asyncio.gather(
-            db.list_artifacts_for_user(
+            ArtifactStore(db).list_artifacts_for_user(
                 user_id,
                 artifact_type=artifact_type,
                 state=state,
@@ -1076,7 +1078,7 @@ class ArtifactService:
                 scope_partition_key=scope_partition_key,
                 legacy_offset=legacy_offset,
             ),
-            db.count_artifacts_for_user(
+            ArtifactStore(db).count_artifacts_for_user(
                 user_id,
                 artifact_type=artifact_type,
                 state=state,
@@ -1108,7 +1110,7 @@ class ArtifactService:
     async def delete_artifact(artifact_id: str) -> bool:
         """Hard-delete an artifact instance."""
         db = await get_database()
-        return await db.delete_artifact(artifact_id)
+        return await ArtifactStore(db).delete_artifact(artifact_id)
 
     @staticmethod
     async def update_artifact_state(
@@ -1131,7 +1133,7 @@ class ArtifactService:
         current = await ArtifactReadStore(db).get_artifact(artifact_id)
         if current is None:
             return None
-        return await db.update_artifact_state(
+        return await ArtifactStore(db).update_artifact_state(
             artifact_id,
             state,
             review_marker_projection=await ArtifactService._build_review_marker_projection(
@@ -1163,7 +1165,7 @@ class ArtifactService:
         """Merge backend action state and return the exact derived action events recorded."""
         result, action_events, _marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
-            lambda db, event_builder, marker_projection: db.update_artifact_state_and_system_events(
+            lambda db, event_builder, marker_projection: ArtifactStore(db).update_artifact_state_and_system_events(
                 artifact_id,
                 state,
                 system_events=system_events,
@@ -1220,7 +1222,9 @@ class ArtifactService:
         """Conditionally merge backend action state and return its events and review marker."""
         result, action_events, marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
-            lambda db, event_builder, marker_projection: db.update_artifact_state_and_system_events_if_matches(
+            lambda db, event_builder, marker_projection: ArtifactStore(
+                db
+            ).update_artifact_state_and_system_events_if_matches(
                 artifact_id,
                 state,
                 expected_state,
@@ -1247,7 +1251,7 @@ class ArtifactService:
         current = await ArtifactReadStore(db).get_artifact(artifact_id)
         if current is None:
             return None, {}, False
-        artifact, previous, updated = await db.update_artifact_state_if_matches(
+        artifact, previous, updated = await ArtifactStore(db).update_artifact_state_if_matches(
             artifact_id,
             state,
             expected_state,
@@ -1334,7 +1338,7 @@ class ArtifactService:
 
         result, action_events, marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
-            lambda db, event_builder, marker_projection: db.update_artifact_state_and_system_events(
+            lambda db, event_builder, marker_projection: ArtifactStore(db).update_artifact_state_and_system_events(
                 artifact_id,
                 state,
                 system_event_builder=event_builder,
@@ -1397,7 +1401,7 @@ class ArtifactService:
                 conversation_id=current.conversation_id,
                 previous=current.content if isinstance(current.content, dict) else None,
             )
-        return await db.update_artifact_content(
+        return await ArtifactStore(db).update_artifact_content(
             artifact_id,
             content,
             updated_by_part_id,
@@ -1430,7 +1434,7 @@ class ArtifactService:
         if current is None:
             return None
         artifact_id = current.id
-        return await db.update_artifact_content(
+        return await ArtifactStore(db).update_artifact_content(
             artifact_id,
             content_delta,
             updated_by_part_id,
@@ -1507,7 +1511,7 @@ class ArtifactService:
                 locked.artifact_type, locked.content, normalized_content, locked.state
             )
 
-        artifact = await db.update_artifact_content_state_with_system_events(
+        artifact = await ArtifactStore(db).update_artifact_content_state_with_system_events(
             artifact_id,
             selected_draft.content if selected_draft is not None else normalized_content,
             state,
@@ -1694,7 +1698,9 @@ class ArtifactService:
     @staticmethod
     async def resolve_terminal_approval_markers() -> int:
         db = await get_database()
-        return await db.resolve_terminal_approval_markers()
+        return await ConversationMarkerStore(db).resolve_terminal_approval_markers(
+            [status.value for status in ApprovalStatus if status != ApprovalStatus.PENDING]
+        )
 
     @staticmethod
     async def update_approval_artifact_state(
@@ -1719,7 +1725,7 @@ class ArtifactService:
     ) -> tuple[ArtifactData | None, bool]:
         """Atomically apply a terminal approval state only while it is pending."""
         db = await get_database()
-        artifact, _previous_state, matched = await db.update_artifact_state_if_matches(
+        artifact, _previous_state, matched = await ArtifactStore(db).update_artifact_state_if_matches(
             approval_id,
             {
                 **state,
@@ -1884,7 +1890,7 @@ class ArtifactService:
                 events.append(user_edit_event)
             return events
 
-        artifact = await db.update_artifact_content_with_system_events(
+        artifact = await ArtifactStore(db).update_artifact_content_with_system_events(
             artifact_id,
             normalized_content,
             updated_by_part_id,

@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.models.agent_models import AgentConfig
@@ -76,7 +77,7 @@ async def test_agent_update_round_trips_without_replacing_kb_assignments(process
             assert response is not None and persisted is not None
             assert response.retrieval_mode == persisted.retrieval_mode == mode
             assert response.kb_retrieval_options == persisted.kb_retrieval_options == preferences
-            assert await db.get_knowledge_bases(agent_id) == [str(kb_id)]
+            assert await AgentAssignmentStore(db).get_knowledge_bases(agent_id) == [str(kb_id)]
     finally:
         async with db.async_session_factory() as session:
             await session.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))

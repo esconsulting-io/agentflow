@@ -7,6 +7,7 @@ import httpx
 from httpx import AsyncClient
 import pytest
 
+from framework.database.conversation_store import ConversationStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolService
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
@@ -112,4 +113,4 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
     assert (request.tool_name, request.status, request.input_data) == ("get_current_time", "completed", {})
     assert any(part.part_type == "agent_text" and part.content == "Clock read." for part in parts)
     assert fake_lab_provider == []
-    await db.delete_conversation(conversation.id)
+    await ConversationStore(db).delete_conversation(conversation.id)

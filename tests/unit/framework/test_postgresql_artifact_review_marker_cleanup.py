@@ -10,8 +10,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactReviewMarkerProjection, InternalArtifactPersistenceProjection
+from framework.services.artifact_store import ArtifactStore
+from framework.services.content_catalog_store import ContentCatalogStore
+from tests.utils import catalog_writes
+from tests.utils.catalog_writes import CatalogWrites
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -79,9 +82,8 @@ async def test_artifact_write_projection_requires_the_locked_catalog_version() -
         review_resolves_on=frozenset({"sent"}),
         projector=projector,
     )
-    db = make_postgresql_db()
 
-    locked_projector = await db._lock_artifact_review_marker_projection(
+    locked_projector = await ArtifactStore._lock_artifact_review_marker_projection(
         session,  # type: ignore[arg-type]
         projection,
     )
@@ -100,19 +102,17 @@ async def test_artifact_write_projection_rejects_a_stale_catalog_version() -> No
         review_resolves_on=frozenset({"sent"}),
         projector=None,
     )
-    db = make_postgresql_db()
 
     with pytest.raises(RuntimeError, match="changed during artifact persistence"):
-        await db._lock_artifact_review_marker_projection(session, projection)  # type: ignore[arg-type]
+        await ArtifactStore._lock_artifact_review_marker_projection(session, projection)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
 async def test_internal_artifact_projection_requires_catalog_absence() -> None:
     session = _FakeSession(rows=[])
     projection = InternalArtifactPersistenceProjection(artifact_type="approval_request")
-    db = make_postgresql_db()
 
-    projector = await db._lock_artifact_review_marker_projection(
+    projector = await ArtifactStore._lock_artifact_review_marker_projection(
         session,  # type: ignore[arg-type]
         projection,
     )
@@ -127,17 +127,16 @@ async def test_internal_artifact_projection_requires_catalog_absence() -> None:
 async def test_internal_artifact_projection_rejects_catalog_presence() -> None:
     session = _FakeSession(rows=[(datetime(2026, 1, 1, tzinfo=timezone.utc),)])
     projection = InternalArtifactPersistenceProjection(artifact_type="approval_request")
-    db = make_postgresql_db()
 
     with pytest.raises(RuntimeError, match="changed during artifact persistence"):
-        await db._lock_artifact_review_marker_projection(session, projection)  # type: ignore[arg-type]
+        await ArtifactStore._lock_artifact_review_marker_projection(session, projection)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
 async def test_resolve_artifact_review_markers_filters_by_artifact_instance_type() -> None:
     session = _FakeSession(rows=[("conv_b",), ("conv_a",), ("conv_b",)])
     db = make_postgresql_db()
-    conversation_ids = await db._resolve_artifact_review_markers_in_session(
+    conversation_ids = await ContentCatalogStore(db)._resolve_artifact_review_markers_in_session(
         session,  # type: ignore[arg-type]
         "draft_email",
     )
@@ -176,17 +175,20 @@ async def test_artifact_type_update_resolves_markers_in_the_catalog_transaction(
     update_row = AsyncMock(return_value=row)
     resolve_markers = AsyncMock(return_value=["conv_a"])
     reproject_markers = AsyncMock()
-    monkeypatch.setattr(db, "_update_db_artifact_in_session", update_row)
-    monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
-    monkeypatch.setattr(db, "_reproject_artifact_review_markers_in_session", reproject_markers)
+
+    class CatalogDouble(CatalogWrites):
+        _update_db_artifact_in_session = update_row
+        _resolve_artifact_review_markers_in_session = resolve_markers
+        _reproject_artifact_review_markers_in_session = reproject_markers
+
     notified: list[str] = []
 
     async def capture_notification(conversation_ids) -> None:
         notified.extend(conversation_ids)
 
-    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", capture_notification)
+    monkeypatch.setattr(catalog_writes, "notify_conversation_streams_changed", capture_notification)
 
-    result = await db.update_db_artifact(
+    result = await CatalogDouble(db).update_db_artifact(
         "artifact-type-id",
         "draft_email",
         lambda updated_row: ArtifactReviewMarkerProjection(

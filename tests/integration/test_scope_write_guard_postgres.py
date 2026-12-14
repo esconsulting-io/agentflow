@@ -40,6 +40,7 @@ from framework.plugins.contracts import (
 from framework.plugins.registry import plugin_registry
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import (
     ScopedResourceBindingService,
@@ -138,7 +139,7 @@ class _Store:
     async def artifact(self, owner: ScopeRef | None) -> dict:
         if owner is not None:
             await self.prepare_catalog()
-        return await self.prompt_database().create_db_artifact(
+        return await ContentCatalogStore(self.prompt_database()).create_db_artifact(
             name=f"guard_{self.scope.scope_id.replace('-', '')}",
             description="Owned artifact",
             label="Guard",
@@ -152,7 +153,7 @@ class _Store:
     async def legacy_catalog(self, kind: str) -> dict:
         if kind == "artifact_type":
             return await self.artifact(None)
-        return await self.prompt_database().create_db_skill(
+        return await ContentCatalogStore(self.prompt_database()).create_db_skill(
             name=f"guard_{self.scope.scope_id.replace('-', '')}",
             description="Legacy skill",
             body="Use facts.",

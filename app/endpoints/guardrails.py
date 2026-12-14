@@ -25,6 +25,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.access import visible_agent_associations
+from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbSession
@@ -271,7 +272,8 @@ async def _visible_agents(
 ) -> dict[str, list[AgentRef]]:
     db = await get_database()
     return visible_agent_associations(
-        await db.get_agent_refs_by_guardrail(guardrail_ids, session=session), principal=current_user
+        await AgentAssignmentStore(db).get_agent_refs_by_guardrail(guardrail_ids, session=session),
+        principal=current_user,
     )
 
 
@@ -448,7 +450,7 @@ async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentU
 
 
 def _agent_guardrail(
-    setting: GuardrailSetting, row: dict[str, object], *, agents: list[AgentRef], caller: _Caller
+    setting: GuardrailSetting, row: GuardrailInstanceRow, *, agents: list[AgentRef], caller: _Caller
 ) -> AgentGuardrail:
     instance = agent_guardrail_instance_payload(row, setting)
     return AgentGuardrail(
@@ -465,7 +467,7 @@ async def _list_agent_guardrails(
     settings = {str(setting["id"]): setting for setting in await get_guardrail_settings(session=session)}
     instances = [
         row
-        for row in await db.list_agent_guardrail_instances(agent.id, session=session)
+        for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent.id, session=session)
         if include_unavailable or settings[row["slug"]]["available"]
     ]
     agents = await _visible_agents([row["slug"] for row in instances], current_user, session=session)
@@ -500,7 +502,7 @@ async def _assign_guardrail(
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
     except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
-    row = await (await get_database()).get_agent_guardrail_instance(agent.id, guardrail_id)
+    row = await AgentAssignmentStore(await get_database()).get_agent_guardrail_instance(agent.id, guardrail_id)
     if row is None:
         raise RuntimeError(f"Guardrail '{guardrail_id}' instance for agent '{agent.id}' was not written")
     agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]

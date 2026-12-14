@@ -191,6 +191,8 @@ CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS = 255
 CONVERSATION_GRANT_SOURCE_MAX_CHARS = 64
 
 CONVERSATION_MARKER_KINDS = frozenset(CONVERSATION_ATTENTION_PRIORITIES)
+GOAL_MARKER_SOURCE_TYPE = "goal"
+ATTENTION_REMINDERS_METADATA_KEY = "attention_reminders"
 ConversationMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
 ConversationMarkerState: TypeAlias = Literal["active", "resolved"]

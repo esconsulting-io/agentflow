@@ -14,6 +14,7 @@ from framework.artifacts.runtime import list_runtime_artifacts
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillFile, SkillModel
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.runtime import list_runtime_skills
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 
@@ -129,7 +130,12 @@ async def test_saved_skill_canvas_requirements_migrate_without_losing_content_or
         assert after[skill_id]["required_artifacts"] == artifacts
         assert after[skill_id]["revision"] == 8
     assert after[ids["unaffected"]] == before[ids["unaffected"]]
-    assert await db.update_db_skill(str(ids["active"]), body="Stale editor content", expected_revision=7) is None
+    assert (
+        await ContentCatalogStore(db).update_db_skill(
+            str(ids["active"]), body="Stale editor content", expected_revision=7
+        )
+        is None
+    )
     assert await snapshots() == after
     await upgrade()
     assert await snapshots() == after

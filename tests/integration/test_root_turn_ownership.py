@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from app.agent_start_service import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_store import ConversationStore
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import (
@@ -50,7 +51,7 @@ async def conversation(processing_tenant):
     await db.create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
     created = await ConversationService.create_conversation(owner_user_id=OWNER, title="original", agent_id=agent_id)
     yield created
-    await db.delete_conversation(created.id)
+    await ConversationStore(db).delete_conversation(created.id)
     await db.delete_agent(agent_id)
 
 

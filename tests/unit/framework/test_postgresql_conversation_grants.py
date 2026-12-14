@@ -10,6 +10,7 @@ import pytest
 
 from framework.database.base import ConversationContextRefData, ConversationGrantData
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ConversationContextRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -178,7 +179,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     db = make_postgresql_db()
     db._async_session_factory = _ContextRefSessionFactory([kept_ref, dropped_ref], captured)
 
-    refs = await db.replace_conversation_context_refs(
+    refs = await ConversationStore(db).replace_conversation_context_refs(
         "conv_1",
         [
             ConversationContextRefData(
@@ -223,7 +224,7 @@ async def test_replace_conversation_context_refs_normalizes_legacy_none_metadata
         metadata=None,
     )
 
-    refs = await db.replace_conversation_context_refs("conv_1", [legacy_ref])
+    refs = await ConversationStore(db).replace_conversation_context_refs("conv_1", [legacy_ref])
 
     assert captured["committed"] is True
     added_refs = cast(list[ConversationContextRef], captured["added"])

@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import (
@@ -58,7 +59,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
             ),
             updated_by="tenant-disable-test",
         )
-        before = await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
+        before = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
         warm_plan = await resolve_guardrail_execution_plan(agent.id)
         assert PII_GUARDRAIL_ID in {item.slug for item in warm_plan.prompt_background}
 
@@ -77,7 +78,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
         assert disabled["available"] is False
         disabled_plan = await resolve_guardrail_execution_plan(agent.id)
         assert PII_GUARDRAIL_ID not in {item.slug for item in disabled_plan.prompt_background}
-        assert await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) == before
+        assert await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) == before
         with pytest.raises(GuardrailUnavailableError):
             await assign_agent_guardrail(
                 unassigned_agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test"
@@ -96,7 +97,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
             ),
             updated_by="tenant-disable-test",
         )
-        edited_while_disabled = await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
+        edited_while_disabled = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
         assert edited_while_disabled is not None
         assert edited_while_disabled["instance_id"] == before["instance_id"]
 
@@ -122,7 +123,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
         runtime = next(item for item in resumed.prompt_background if item.slug == PII_GUARDRAIL_ID)
         assert runtime.replacement_message == "Agent-specific message."
         assert runtime.cadence == "first_message"
-        after = await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
+        after = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
         assert after is not None and before is not None
         for field in ("instance_id", "policy", "model", "config", "replacement_message", "cadence", "is_active"):
             assert after[field] == before[field]
@@ -209,7 +210,7 @@ async def test_catalog_customization_and_hiding_do_not_change_agent_instances(
             ),
             updated_by="guardrail-agent-test",
         )
-        agent_custom = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
+        agent_custom = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
         assert agent_custom is not None
         assert agent_custom["policy"] == "Agent-only policy."
         assert agent_custom["replacement_message"] == "Agent-only replacement."
@@ -417,7 +418,9 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             updated_by="agent-b-test",
         )
         await db.unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
-        assert PII_GUARDRAIL_ID not in {row["slug"] for row in await db.list_agent_guardrail_instances(agent_b.id)}
+        assert PII_GUARDRAIL_ID not in {
+            row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent_b.id)
+        }
 
         await assign_agent_guardrail(agent_b.id, PII_GUARDRAIL_ID, settings=None, updated_by="agent-b-test")
         runtime_b_reassigned = await runtime(agent_b.id)
@@ -467,7 +470,7 @@ async def test_unavailable_guardrail_stops_running_for_agents_that_hold_it() -> 
             available=False,
             updated_by="available-gate-test",
         )
-        held = await db.get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
+        held = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID)
         assert held is not None and held["is_active"] is True
         unavailable_plan = await resolve_guardrail_execution_plan(agent.id)
         assert PII_GUARDRAIL_ID not in {item.slug for item in unavailable_plan.prompt_background}
@@ -485,11 +488,11 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
 
         async def readers() -> list[object]:
             plan = await resolve_guardrail_execution_plan(agent_id)
-            refs = await db.get_agent_refs_by_guardrail([PII_GUARDRAIL_ID])
-            instance = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
+            refs = await AgentAssignmentStore(db).get_agent_refs_by_guardrail([PII_GUARDRAIL_ID])
+            instance = await AgentAssignmentStore(db).get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)
             return [
-                [row["slug"] for row in await db.list_active_agent_guardrails(agent_id)],
-                [row["slug"] for row in await db.list_agent_guardrail_instances(agent_id)],
+                [row["slug"] for row in await AgentAssignmentStore(db).list_active_agent_guardrails(agent_id)],
+                [row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent_id)],
                 None if instance is None else instance["instance_id"],
                 [ref.id for ref in refs[PII_GUARDRAIL_ID]],
                 PII_GUARDRAIL_ID in {item.slug for item in plan.prompt_background},

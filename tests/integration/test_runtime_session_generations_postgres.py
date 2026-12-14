@@ -11,7 +11,6 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.database._catalog_mixin import _ContentCatalogMixin
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_sessions import (
@@ -21,6 +20,7 @@ from framework.execution.runtime_sessions import (
     revoke_runtime_snapshots_for_scope_in_session,
     runtime_principal_key,
 )
+from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.settings import user_settings_fixture
 
@@ -220,7 +220,7 @@ async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_trans
     )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
-    class _Database(_ContentCatalogMixin):
+    class _Database:
         async_session_factory = sessions
 
     kb_id = uuid.uuid4()
@@ -295,7 +295,7 @@ async def test_kb_availability_change_revokes_owner_scope_snapshot_in_same_trans
             )
         assert loaded.context_document == context
 
-        updated = await _Database().set_db_knowledge_base_available(str(kb_id), False)
+        updated = await ContentCatalogStore(_Database()).set_db_knowledge_base_available(str(kb_id), False)
         assert updated is not None and updated["available"] is False
 
         async with sessions() as session:

@@ -15,6 +15,7 @@ from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.services.artifact_review_markers import artifact_review_marker_projection
+from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -83,7 +84,9 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
             )
             await connection.commit()
             db.install_session_factory(async_sessionmaker(connection, expire_on_commit=False))
-            updated = await db.update_artifact_state(artifact_id, {"viewed": True}, review_marker_projection=projection)
+            updated = await ArtifactStore(db).update_artifact_state(
+                artifact_id, {"viewed": True}, review_marker_projection=projection
+            )
             assert updated is not None and updated.state == {"viewed": True}
             persisted = await ArtifactReadStore(db).get_artifact(artifact_id)
             assert persisted is not None and persisted.content == {"count": 58} and persisted.state == {"viewed": True}
@@ -98,14 +101,14 @@ async def test_archived_history_updates_keep_creation_and_catalog_version_gates(
                 id=str(uuid.uuid4()), conversation_id=conversation_id, artifact_type=spec.name, content={"count": 59}
             )
             with pytest.raises(RuntimeError, match="changed during artifact persistence"):
-                await db.create_artifact(new_artifact, review_marker_projection=projection)
+                await ArtifactStore(db).create_artifact(new_artifact, review_marker_projection=projection)
             assert await ArtifactReadStore(db).get_artifact(new_artifact.id) is None
             await connection.execute(
                 text("UPDATE artifacts SET updated_at = :newer"), {"newer": catalog_time + timedelta(seconds=1)}
             )
             await connection.commit()
             with pytest.raises(RuntimeError, match="changed during artifact persistence"):
-                await db.update_artifact_state(
+                await ArtifactStore(db).update_artifact_state(
                     artifact_id,
                     {"viewed": False},
                     review_marker_projection=replace(projection, catalog_updated_at=catalog_time),

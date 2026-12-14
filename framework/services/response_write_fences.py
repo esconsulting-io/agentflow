@@ -22,6 +22,7 @@ import sqlalchemy as sa
 from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS, settings
 from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
 from framework.context.tool_context import get_auth_principal
+from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.base import compare_variant_group
 from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
 from framework.database.migration_models import (
@@ -284,21 +285,27 @@ async def _run_fence(session: Any, run_id: str, *, exclusive: bool = False) -> t
     return _parsed_run_fence(row)
 
 
+async def lock_current_processing_claim_in_session(session: Any) -> BatchJobOwnership | None:
+    """Hold the current job claim through this write when a background worker owns it."""
+    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+
+    claim = current_job_claim()
+    if claim is not None:
+        await lock_processing_claim_in_session(session, claim)
+    return claim
+
+
 async def park_root_writer_for_approval_in_session(session: Any, job_id: str) -> str:
     """Seal a drained root producer against its exact previously admitted checkpoint.
 
     This is deliberately separate from terminal finalization: a parked root has
     no new writer until its approved job installs the single successor below.
     """
-    from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-
     lease = current_root_turn()
     if lease is None or lease.run_id is None:
         raise _lost("Foreground approval parking requires its actual root owner")
     lease.check()
-    claim = current_job_claim()
-    if claim is not None:
-        await lock_processing_claim_in_session(session, claim)
+    claim = await lock_current_processing_claim_in_session(session)
     await _lock_live_root(session, lease.authority)
     row, fence = await _run_fence(session, lease.run_id, exclusive=True)
     saved = await session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
@@ -1713,7 +1720,7 @@ async def fence_generated_writer_in_session(
         ):
             raise _lost("A replay guard cannot authorize another transaction")
         target = issuer.target
-        expected_ids = _expected_intent_part_ids(target)
+        expected_ids = target.expected_part_ids()
         if (
             (root_call_id is not None and root_call_id != issuer.response_root_call_id)
             or (part_id is not None and part_id not in expected_ids)
@@ -2186,7 +2193,7 @@ async def fence_part_writer_in_session(session: Any, part: Any) -> None:
         if target.kind == "snapshot":
             raise _lost("Request-snapshot replay cannot mutate conversation parts")
         if target.kind == "execution_part":
-            expected_ids = _expected_intent_part_ids(target)
+            expected_ids = target.expected_part_ids()
             if part.id not in expected_ids or part.call_id != target.call_id:
                 raise _lost("Completion replay cannot mutate another execution")
         elif target.kind in {"text", "reasoning"}:
@@ -2213,16 +2220,6 @@ async def fence_part_writer_in_session(session: Any, part: Any) -> None:
         parent_call_id=part.parent_call_id,
         required=generated,
     )
-
-
-def _expected_intent_part_ids(target: WriterIntentTarget) -> frozenset[str]:
-    if target.part_id is None:
-        return frozenset()
-    if target.kind == "execution_part":
-        return frozenset({target.part_id, build_execution_response_part_id(target.part_id)})
-    if target.kind in {"text", "reasoning"}:
-        return frozenset({target.part_id})
-    return frozenset()
 
 
 @asynccontextmanager
@@ -2321,8 +2318,6 @@ async def fence_run_owner_in_session(session: Any, run_id: str) -> None:
     claim = current_job_claim()
     if lease is None:
         if claim is not None and claim.operation == "foreground_approval":
-            from framework.services.foreground_approvals import foreground_successor_query
-
             await fence_active_job_claim_in_session(session, claim)
             valid = await session.scalar(
                 sa.text("""

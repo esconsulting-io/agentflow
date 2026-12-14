@@ -87,7 +87,9 @@ class _PartitionedConversationStore:
             scope_partition_keys is None or row.scope_partition_key in scope_partition_keys
         )
 
-    async def create_conversation(self, conversation: ConversationData) -> ConversationData:
+    async def create_conversation(
+        self, conversation: ConversationData, *, current_principal, session
+    ) -> ConversationData:
         self.rows[conversation.id] = conversation
         return conversation
 
@@ -151,6 +153,7 @@ class _PartitionedConversationStore:
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationStore]:
     store = _PartitionedConversationStore()
     monkeypatch.setattr(conversation_service, "ConversationReadStore", lambda owner: owner)
+    monkeypatch.setattr(conversation_service, "ConversationStore", lambda owner: owner)
     monkeypatch.setattr(conversation_service, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(conversations, "get_database", AsyncMock(return_value=store))
     monkeypatch.setattr(access_control_service, "ConversationGrantStore", lambda owner: owner)

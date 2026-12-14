@@ -13,6 +13,7 @@ from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
 from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import ArtifactService
+from framework.services.artifact_store import ArtifactStore
 from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 
@@ -129,7 +130,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     if repair_existing:
         assert await ArtifactService.resolve_terminal_approval_markers() == 1
     else:
-        _, _, matched = await db.update_artifact_state_if_matches(
+        _, _, matched = await ArtifactStore(db).update_artifact_state_if_matches(
             request_id,
             {
                 "status": status.value,

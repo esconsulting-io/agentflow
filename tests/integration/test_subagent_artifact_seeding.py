@@ -11,6 +11,7 @@ from sqlalchemy import text
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
 from framework.artifacts.defaults import artifact_id_for
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 
 pytestmark = [
@@ -59,7 +60,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
                 parent_ids=[parent_id],
             )
             created_ids.append(created.id)
-            assert set(await db.get_artifacts(created.id)) == expected
+            assert set(await AgentAssignmentStore(db).get_artifacts(created.id)) == expected
             async with db.async_session_factory() as session:
                 sources = set(
                     (

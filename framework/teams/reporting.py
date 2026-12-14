@@ -3,9 +3,9 @@
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 
-from framework.budget.principals import TEAMS_BOT_PROVIDER
 from framework.database.migration_models import TeamsBot
 from framework.identity.channel_reporting import ChannelReportingSource
+from framework.identity.principal import TEAMS_BOT_PROVIDER
 from framework.teams.identity import teams_bot_identity
 
 TEAMS_REPORTING_SOURCE = ChannelReportingSource(

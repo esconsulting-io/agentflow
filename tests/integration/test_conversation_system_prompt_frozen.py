@@ -53,6 +53,7 @@ from framework.models.system_prompt_provenance import prompt_sha256, system_prom
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services.agent_lab_source_changes import rollback_source_change
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
     SystemPromptScope,
@@ -1197,7 +1198,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
     artifact_id = str(uuid4())
     skill_ids, kb_id = {}, None
     try:
-        row = await db.create_db_skill(
+        row = await ContentCatalogStore(db).create_db_skill(
             name=baseline_skill,
             description="Initially authorized fixture skill.",
             body="Fixture procedure.",
@@ -1225,7 +1226,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
         assert baseline["resource_catalog:available_knowledge_bases"] == prompt_sha256("")
         child = await db.get_agent_by_name("ResearchAgent")
         for name, agent_id in ((root_skill, conversation.agent_id), (child_skill, child.id)):
-            row = await db.create_db_skill(
+            row = await ContentCatalogStore(db).create_db_skill(
                 name=name,
                 description="New exact catalog metadata after freeze.",
                 body="Use only when explicitly requested.",
@@ -1233,7 +1234,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
                 agent_ids=[agent_id],
             )
             skill_ids[name] = UUID(row["id"])
-        await db.upsert_db_artifact(
+        await ContentCatalogStore(db).upsert_db_artifact(
             id=artifact_id,
             name=artifact_name,
             description="New catalog artifact after freeze.",

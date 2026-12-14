@@ -18,6 +18,7 @@ from app.endpoints.scope_tenant_authorization import require_scope_tenant_mappin
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.catalog_ownership import CatalogOwnershipError
 from framework.error_codes import ErrorCode
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
@@ -39,7 +40,6 @@ from framework.plugins.registry import (
     plugin_registry,
 )
 from framework.services._scoped_storage_common import validate_key, validate_required_string
-from framework.services.catalog_ownership import CatalogOwnershipError
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,

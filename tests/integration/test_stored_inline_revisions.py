@@ -19,6 +19,7 @@ from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
@@ -50,7 +51,7 @@ def _strings(node: Any) -> Iterator[str]:
 async def _review_markers(conversation_id: str) -> dict[str, Any]:
     return {
         marker.source_id: marker
-        for marker in await (await get_database()).list_conversation_markers(conversation_id)
+        for marker in await ConversationMarkerStore(await get_database()).list_conversation_markers(conversation_id)
         if marker.kind == "needs_review"
     }
 

@@ -27,6 +27,7 @@ from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbRow
@@ -188,7 +189,8 @@ async def knowledge_base_summaries(
     """Catalog summaries for rows read by ``read_catalog_rows``, with the agents the caller can see."""
     scope_authority = KnowledgeBaseScopeAuthority(selected_path=owner_scope_path or ())
     agents_by_kb = visible_agent_associations(
-        await (await get_database()).get_agent_refs_by_kb([row["id"] for row in rows]), principal=current_user
+        await AgentAssignmentStore(await get_database()).get_agent_refs_by_kb([row["id"] for row in rows]),
+        principal=current_user,
     )
     return [
         KnowledgeBaseSummary.model_validate(
@@ -326,7 +328,9 @@ async def authorized_knowledge_base_detail(
     if not rows:
         raise KnowledgeBaseNotFound(kb.id)
     row = rows[0]
-    agents_by_kb = visible_agent_associations(await db.get_agent_refs_by_kb([kb.id]), principal=current_user)
+    agents_by_kb = visible_agent_associations(
+        await AgentAssignmentStore(db).get_agent_refs_by_kb([kb.id]), principal=current_user
+    )
     return KnowledgeBaseDetail.model_validate(
         {
             **_catalog_fields(

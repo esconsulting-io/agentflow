@@ -15,6 +15,7 @@ from framework.context.tool_context import (
     set_auth_principal,
     set_runtime_resources,
 )
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
@@ -44,14 +45,20 @@ async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing
     set_auth_principal(principal)
     for row, expected in ((main, set()), (author, SKILLS)):
         agent = await AgentFactory.create_from_db(row.id)
-        before = (await db.get_skills(row.id), await db.get_artifacts(row.id))
+        before = (
+            await AgentAssignmentStore(db).get_skills(row.id),
+            await AgentAssignmentStore(db).get_artifacts(row.id),
+        )
         for surface in (None, *AUTHORING):
             await agent.bind_runtime_artifact_types(
                 RuntimeContext(memory_enabled=False, origin_type="user_chat", origin_surface=surface)
             )
             bound = get_runtime_resources()
             assert SKILLS.intersection(s.name for s in bound.skills) == expected
-        assert (await db.get_skills(row.id), await db.get_artifacts(row.id)) == before
+        assert (
+            await AgentAssignmentStore(db).get_skills(row.id),
+            await AgentAssignmentStore(db).get_artifacts(row.id),
+        ) == before
     set_runtime_resources(None)
     set_auth_principal(None)
 
@@ -85,8 +92,8 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
                 {"id": main.id, "ids": [chosen, bulk_chosen]},
             )
         ).all() == sorted([(chosen, "user"), (bulk_chosen, "user")])
-    current_skills = await db.get_skills(main.id)
-    current_artifacts = await db.get_artifacts(main.id)
+    current_skills = await AgentAssignmentStore(db).get_skills(main.id)
+    current_artifacts = await AgentAssignmentStore(db).get_artifacts(main.id)
     async with db.async_session_factory() as session, session.begin():
         await db.replace_agent_assignments_in_session(
             session, main.id, skill_ids=current_skills, artifact_ids=current_artifacts
@@ -104,7 +111,10 @@ async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_
     catalog = await runtime_resource_catalog(db=db, agent_id=main.id)
     assert {s.name for s in catalog.skills} >= SKILLS
     assert {a.name for a in catalog.artifacts} >= ARTIFACTS
-    assert (await db.get_skills(main.id), await db.get_artifacts(main.id)) == (current_skills, current_artifacts)
+    assert (
+        await AgentAssignmentStore(db).get_skills(main.id),
+        await AgentAssignmentStore(db).get_artifacts(main.id),
+    ) == (current_skills, current_artifacts)
 
 
 async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(processing_tenant, monkeypatch):

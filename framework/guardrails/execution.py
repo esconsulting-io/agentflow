@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 
 from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.context.tool_context import get_auth_principal
+from framework.database.agent_assignment_store import ActiveGuardrailRow, AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import (
     RuntimeResourceDecision,
@@ -128,7 +129,7 @@ class GuardrailEvaluation:
     end_turn: bool = False
 
 
-def _runtime_from_row(row: dict[str, object]) -> GuardrailRuntime:
+def _runtime_from_row(row: ActiveGuardrailRow) -> GuardrailRuntime:
     """A runtime guardrail from an active instance joined to its catalog row."""
     slug = row["slug"]
     if not isinstance(slug, str):
@@ -206,7 +207,7 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
     decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
-        for row in await db.list_active_agent_guardrails(agent_id)
+        for row in await AgentAssignmentStore(db).list_active_agent_guardrails(agent_id)
         if _guardrail_runs_for_caller(guardrail := _runtime_from_row(row), decisions)
     ]
     return GuardrailExecutionPlan(

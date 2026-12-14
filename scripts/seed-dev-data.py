@@ -20,7 +20,9 @@ import os
 from uuid import uuid4
 
 from agents import register_agent_implementations
+from framework.context.tool_context import get_auth_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.conversation_store import ConversationStore
 
 register_agent_implementations()
 
@@ -92,7 +94,7 @@ async def seed_database():
                     is_active=True,
                 )
                 try:
-                    await db.create_conversation(conv_data)
+                    await ConversationStore(db).create_conversation(conv_data, current_principal=get_auth_principal)
                     sample_conversations.append(conv_data)
                     print(f"  ✓ Created conversation: {conv_data.title} ({conv_data.id})")
                 except (ValueError, RuntimeError, OSError) as e:

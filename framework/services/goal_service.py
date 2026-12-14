@@ -11,11 +11,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from framework.batch.job_store import mark_cancelled
 from framework.database import clock as database_clock
+from framework.database.base import GOAL_MARKER_SOURCE_TYPE
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
-    GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
     goal_user_attention_marker_kind,
 )

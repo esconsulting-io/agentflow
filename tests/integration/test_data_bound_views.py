@@ -56,6 +56,7 @@ from framework.context.resolvers.agentflow_output import ARTIFACT_REF_TYPE, reso
 from framework.context.tool_context import current_auth_principal, set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactInstance, TenantConfigModel
 from framework.identity.principal import PrincipalRef
 from framework.services.artifact_service import ArtifactService
@@ -284,7 +285,7 @@ async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPa
     set_tenant_context(os.environ["TENANT"])
     for conversation_id in created:
         await get_result_cache().clear_conversation(conversation_id)
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
 
 
 async def agent_text(conversation_id: str) -> str:

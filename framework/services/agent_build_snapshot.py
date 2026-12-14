@@ -9,6 +9,7 @@ from sqlalchemy import String, func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import Agent as AgentRow, AgentSubagents
 from framework.database.proposed_assignments import proposed_setup_sha256
@@ -128,7 +129,7 @@ async def _read_agent_build_snapshot(
         if not ids:
             return AgentBuildSnapshot({}, {}, {}, {}, {}, {}, {})
         tool_rows = await _load_active_agent_tool_rows(db, ids, session=read_session, include_catalog=True)
-        knowledge_bases = await db.get_knowledge_bases_by_agent_ids(ids, session=read_session)
+        knowledge_bases = await AgentAssignmentStore(db).get_knowledge_bases_by_agent_ids(ids, session=read_session)
     # Nodes and active edges share one read. Child policy data already belongs
     # to these detached node rows; do not fetch/deserialize it a second time.
     agent_rows = {row.id: row for row, _children in rows}

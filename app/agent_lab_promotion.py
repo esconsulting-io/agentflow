@@ -21,6 +21,7 @@ from framework.agents.configuration_service import (
     AgentConfigurationService,
     InvalidPromptCompositionError,
 )
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
@@ -212,7 +213,7 @@ async def _fork_agent(
     kb_ids = (
         list(source_agent.knowledge_bases)
         if source_agent.knowledge_bases is not None
-        else await (await get_database()).get_knowledge_bases(source_agent_id)
+        else await AgentAssignmentStore(await get_database()).get_knowledge_bases(source_agent_id)
     )
     assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
     if kb_ids:

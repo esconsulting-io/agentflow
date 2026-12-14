@@ -13,6 +13,7 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
+from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
@@ -58,7 +59,10 @@ async def test_list_markers_for_conversations_uses_one_tenant_database_call() ->
     markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
     database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
 
-    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)) as get_db:
+    with (
+        patch("framework.services.conversation_service.ConversationMarkerStore", return_value=database),
+        patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)) as get_db,
+    ):
         result = await ConversationService.list_markers_for_conversations(
             ["conv-one", "conv-two"],
             user_id="auth0|viewer",
@@ -115,7 +119,7 @@ def test_validate_conversation_grant_values_bounds_db_backed_strings():
 
 
 def test_build_context_ref_rows_keeps_canonical_metadata_only():
-    refs = ConversationService._build_context_ref_rows(
+    refs = build_context_ref_rows(
         "conv_1",
         [
             {
@@ -135,7 +139,7 @@ def test_build_context_ref_rows_keeps_canonical_metadata_only():
 
 
 def test_build_context_ref_rows_merges_duplicate_db_keys():
-    refs = ConversationService._build_context_ref_rows(
+    refs = build_context_ref_rows(
         "conv_1",
         [
             {
@@ -170,7 +174,7 @@ def test_build_context_ref_rows_merges_duplicate_db_keys():
 
 
 def test_build_context_ref_rows_treats_explicit_null_metadata_as_omitted():
-    refs = ConversationService._build_context_ref_rows(
+    refs = build_context_ref_rows(
         "conv_1",
         [
             {
@@ -187,7 +191,7 @@ def test_build_context_ref_rows_treats_explicit_null_metadata_as_omitted():
 
 def test_build_context_ref_rows_rejects_non_object_metadata():
     with pytest.raises(ValueError, match="metadata must be a JSON object"):
-        ConversationService._build_context_ref_rows(
+        build_context_ref_rows(
             "conv_1",
             [
                 {
@@ -202,7 +206,7 @@ def test_build_context_ref_rows_rejects_non_object_metadata():
 
 def test_build_rows_reject_unsupported_mapping_keys():
     with pytest.raises(ValueError, match="Conversation access grant contains unsupported keys"):
-        ConversationService._build_access_grant_rows(
+        build_access_grant_rows(
             "conv_1",
             [
                 {
@@ -216,7 +220,7 @@ def test_build_rows_reject_unsupported_mapping_keys():
         )
 
     with pytest.raises(ValueError, match="Conversation context ref contains unsupported keys"):
-        ConversationService._build_context_ref_rows(
+        build_context_ref_rows(
             "conv_1",
             [
                 {
@@ -304,6 +308,11 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
             attention_user_id="auth0|reviewer",
             viewer_user_id="auth0|viewer",
         )
+
+
+@pytest.fixture(autouse=True)
+def conversation_store(monkeypatch):
+    monkeypatch.setattr("framework.services.conversation_service.ConversationStore", lambda owner: owner)
 
 
 @pytest.mark.parametrize(("user_id", "expected_allow_tenant_scope"), [(None, True), ("auth0|alice", False)])
@@ -467,7 +476,10 @@ async def test_create_marker_uses_empty_value_object_when_omitted():
     db = AsyncMock()
     db.create_conversation_marker.side_effect = lambda marker: marker
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with (
+        patch("framework.services.conversation_service.ConversationMarkerStore", return_value=db),
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+    ):
         marker = await ConversationService.create_marker(
             conversation_id="conv_1",
             kind="needs_reply",
@@ -646,7 +658,7 @@ async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_colli
 async def test_create_conversation_generates_opaque_server_id():
     """create_conversation never accepts a client-supplied id; the server picks ``conv_<uuid12>``."""
     db = AsyncMock()
-    db.create_conversation.side_effect = lambda conversation: conversation
+    db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         first = await ConversationService.create_conversation(owner_user_id="auth0|alice", title="t1")
@@ -660,7 +672,7 @@ async def test_create_conversation_generates_opaque_server_id():
 
 async def test_create_conversation_persists_authenticated_runtime_partition():
     db = AsyncMock()
-    db.create_conversation.side_effect = lambda conversation: conversation
+    db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with (
         patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
@@ -708,7 +720,7 @@ async def test_get_or_create_conversation_by_origin_creates_when_no_match():
     """Missing dedup row triggers a normal create with a server-generated id."""
     db = AsyncMock()
     db.find_conversation_by_origin.return_value = None
-    db.create_conversation.side_effect = lambda conversation: conversation
+    db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(
@@ -748,7 +760,7 @@ async def test_get_or_create_conversation_by_origin_recovers_from_integrity_race
 async def test_get_or_create_conversation_by_origin_always_creates_when_origin_id_none():
     """No origin_id ⇒ no dedup lookup, always fresh insert."""
     db = AsyncMock()
-    db.create_conversation.side_effect = lambda conversation: conversation
+    db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -52,7 +53,7 @@ async def test_batch_resource_ids_group_rows_and_key_unassigned_agents() -> None
         ],
     )
 
-    result = await db.get_skills_by_agent_ids(["agent-a", "agent-b", "agent-unassigned"])
+    result = await AgentAssignmentStore(db).get_skills_by_agent_ids(["agent-a", "agent-b", "agent-unassigned"])
 
     assert result == {
         "agent-a": [
@@ -80,7 +81,7 @@ async def test_batch_resource_ids_short_circuit_empty_agent_list() -> None:
 
     db._async_session_factory = _SessionFactoryShouldNotBeCalled()
 
-    assert await db.get_artifacts_by_agent_ids([]) == {}
+    assert await AgentAssignmentStore(db).get_artifacts_by_agent_ids([]) == {}
 
 
 async def test_batch_resource_public_wrappers_target_their_junctions() -> None:
@@ -95,7 +96,7 @@ async def test_batch_resource_public_wrappers_target_their_junctions() -> None:
         db = make_postgresql_db()
         db._async_session_factory = _FakeSessionFactory(captured, rows=[])
 
-        await getattr(db, method_name)(["agent-a"])
+        await getattr(AgentAssignmentStore(db), method_name)(["agent-a"])
 
         sql = str(captured["statement"])
         assert f"FROM {expected_table}" in sql

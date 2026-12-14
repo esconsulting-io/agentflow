@@ -15,11 +15,9 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from framework.database.base import ConversationMarkerKind
+from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE, ConversationMarkerKind
 from framework.database.migration_models import ConversationPart
 from framework.goals.conversation_markers import (
-    ATTENTION_REMINDERS_METADATA_KEY,
-    GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
     goal_attention_marker_kind,
     goal_attention_marker_value,

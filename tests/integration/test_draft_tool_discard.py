@@ -6,8 +6,11 @@ import os
 
 import pytest
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationData
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.database.conversation_marker_store import ConversationMarkerStore
+from framework.database.conversation_store import ConversationStore
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.artifact_service import ArtifactService
 from framework.utils.datetime_utils import utc_now_aware
@@ -29,7 +32,7 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
     conversation_id = RealTestDataFactory.create_unique_id("conv_tool_draft")
     now = utc_now_aware()
     try:
-        await db.create_conversation(
+        await ConversationStore(db).create_conversation(
             ConversationData(
                 id=conversation_id,
                 origin_type="user_chat",
@@ -37,7 +40,8 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
                 title="Tool draft discard",
                 created_at=now,
                 updated_at=now,
-            )
+            ),
+            current_principal=get_auth_principal,
         )
         artifact = await ArtifactService.create_artifact(
             conversation_id=conversation_id,
@@ -47,7 +51,7 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
             state={"stream_status": "complete"},
         )
         marker_id = review_marker_id(conversation_id, artifact.id)
-        assert (await db.get_conversation_marker(marker_id)).state == "active"
+        assert (await ConversationMarkerStore(db).get_conversation_marker(marker_id)).state == "active"
 
         updated, action_events, projected = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact.id,
@@ -62,7 +66,7 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
         assert [event["extra_metadata"]["artifact_action"] for event in action_events] == ["discarded"]
         assert projected is not None
         assert projected.state == "resolved"
-        assert (await db.get_conversation_marker(marker_id)).state == "resolved"
+        assert (await ConversationMarkerStore(db).get_conversation_marker(marker_id)).state == "resolved"
     finally:
-        await db.delete_conversation(conversation_id)
+        await ConversationStore(db).delete_conversation(conversation_id)
         await close_database()

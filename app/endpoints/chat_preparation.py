@@ -51,6 +51,7 @@ from framework.database.base import (
     PromptBlockDefinition,
 )
 from framework.database.connection import get_database
+from framework.database.conversation_store import ConversationStore
 from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
@@ -440,7 +441,7 @@ async def _persist_conversation_start_prompt_snapshots(
 
     try:
         db = await get_database()
-        await db.merge_conversation_metadata(conversation_id, metadata, preserve_existing=True)
+        await ConversationStore(db).merge_conversation_metadata(conversation_id, metadata, preserve_existing=True)
     except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
         safe_increment("conversation_start_prompt_snapshot_persist_failed")
         runtime_events.log_chat_prompt_snapshot_persist_failed(logger, type(exc).__name__, exc_info=True)

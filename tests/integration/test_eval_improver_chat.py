@@ -45,6 +45,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import (
     AgentTools,
@@ -738,7 +739,10 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     since the apply, or runs twice."""
     db = await get_database()
     agent_id = await evaluated_agent(improver, tools=("generate_image",))
-    assigned = [await ToolService.get_tool_by_name(name) for name in await db.get_agent_tool_configs(agent_id)]
+    assigned = [
+        await ToolService.get_tool_by_name(name)
+        for name in await AgentAssignmentStore(db).get_agent_tool_configs(agent_id)
+    ]
     block = "number_only_" + uuid4().hex[:8]
     unnamed = {
         "model_id": MODEL,
@@ -1654,4 +1658,4 @@ async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_ad
     (adopted,), _ = await chat(owner, [("apply_configuration", {**adoption, "name": name})])
     created = await db.get_agent(json.loads(adopted)["agent"]["agent_id"])
     assert created.created_by_user_id == owner.user_id
-    assert tool.name in await db.get_agent_tool_configs(created.id)
+    assert tool.name in await AgentAssignmentStore(db).get_agent_tool_configs(created.id)

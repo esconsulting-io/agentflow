@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.services.catalog_ownership import catalog_owners
+from framework.catalog_ownership import catalog_owners
 from framework.services.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     change_catalog_ownership_activation,

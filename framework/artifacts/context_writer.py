@@ -11,6 +11,7 @@ from typing import Any
 
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
+from framework.services.artifact_store import ArtifactStore
 from framework.services.system_events import (
     OpenArtifactSystemEventAction,
     SystemEventKind,
@@ -133,7 +134,7 @@ async def write_artifact_action_part(
         unique_suffix=unique_suffix,
     )
     db = await get_database()
-    created = await db.upsert_artifact_action_and_project_review_marker(
+    created = await ArtifactStore(db).upsert_artifact_action_and_project_review_marker(
         conversation_id=conversation_id,
         system_event=payload,
         artifact_id=artifact_id,

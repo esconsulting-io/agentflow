@@ -7,6 +7,7 @@ from sqlalchemy import event, text
 
 from framework.database.connection import get_database
 from framework.plugins.contracts import ScopeRef
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures import catalog_ownership
@@ -29,7 +30,7 @@ async def test_created_skill_inherits_only_below_its_creation_scope(database, sc
     root = ScopeRef(provider="external", scope_type="product", scope_id=str(uuid4()))
     leaf = ScopeRef(provider="external", scope_type=scope_type, scope_id=str(uuid4()))
     name = f"studio-summary-{uuid4().hex}"
-    row = await database.create_db_skill(
+    row = await ContentCatalogStore(database).create_db_skill(
         name=name,
         description="Summarize supplied studio notes",
         body="Use supplied facts.",
@@ -86,7 +87,7 @@ async def test_scope_binding_failure_rolls_back_skill_files_and_parent_exclusion
     event.listen(database.engine.sync_engine, "before_cursor_execute", reject_leaf)
     try:
         with pytest.raises(RuntimeError, match="Injected leaf binding failure"):
-            await database.create_db_skill(
+            await ContentCatalogStore(database).create_db_skill(
                 name=name,
                 description="Rollback fixture",
                 body="Use supplied facts.",
@@ -97,7 +98,7 @@ async def test_scope_binding_failure_rolls_back_skill_files_and_parent_exclusion
     finally:
         event.remove(database.engine.sync_engine, "before_cursor_execute", reject_leaf)
     assert binding_writes == 2
-    assert await database.get_db_skill(name=name, include_unavailable=True) is None
+    assert await ContentCatalogStore(database).get_db_skill(name=name, include_unavailable=True) is None
     async with database.async_session_factory() as session:
         bindings = await session.execute(
             text("SELECT count(*) FROM scoped_resource_bindings WHERE provider = :provider AND scope_id = :id"),
@@ -119,7 +120,7 @@ async def test_scoped_creation_batches_support_files(database, file_count):
 
     event.listen(database.engine.sync_engine, "before_cursor_execute", count_file_writes)
     try:
-        row = await database.create_db_skill(
+        row = await ContentCatalogStore(database).create_db_skill(
             name=f"studio-summary-{uuid4().hex}",
             description="Batch fixture",
             body="Use supplied facts.",

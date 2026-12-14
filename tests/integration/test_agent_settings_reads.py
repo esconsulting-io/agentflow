@@ -20,6 +20,7 @@ from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     Agent,
@@ -257,15 +258,15 @@ async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_rest
 
     async def readers() -> list[object]:
         lab = await get_agent_lab_resource_options(db, agent_id, include_body=False)
-        skill_refs = await db.get_agent_refs_by_skill([resource])
-        artifact_refs = await db.get_agent_refs_by_artifact([resource])
+        skill_refs = await AgentAssignmentStore(db).get_agent_refs_by_skill([resource])
+        artifact_refs = await AgentAssignmentStore(db).get_agent_refs_by_artifact([resource])
         return [
             [item.id for item in await _agent_skills(agent_id, user)],
             [item.id for item in await _agent_artifact_types(agent_id, user)],
-            await db.get_skills(agent_id),
-            await db.get_artifacts(agent_id),
-            (await db.get_skills_by_agent_ids([agent_id]))[agent_id],
-            (await db.get_artifacts_by_agent_ids([agent_id]))[agent_id],
+            await AgentAssignmentStore(db).get_skills(agent_id),
+            await AgentAssignmentStore(db).get_artifacts(agent_id),
+            (await AgentAssignmentStore(db).get_skills_by_agent_ids([agent_id]))[agent_id],
+            (await AgentAssignmentStore(db).get_artifacts_by_agent_ids([agent_id]))[agent_id],
             [ref.id for ref in skill_refs[resource]],
             [ref.id for ref in artifact_refs[resource]],
             sorted(lab.skill_ids),

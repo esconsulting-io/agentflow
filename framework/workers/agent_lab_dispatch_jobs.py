@@ -18,6 +18,7 @@ from framework.database.agent_lab_approvals import grant_lane_editor, save_recom
 from framework.database.base import ConversationData, ConversationGrantData
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_store import ConversationStore
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -242,8 +243,8 @@ async def commit_agent_lab_recommendation_approval(
 
     await notify_conversation_stream_changed(session_id)
     await notify_conversation_stream_changed(child_id)
-    parent_data = await db.get_conversation(session_id)
-    child_data = await db.get_conversation(child_id)
+    parent_data = await ConversationStore(db).get_conversation(session_id)
+    child_data = await ConversationStore(db).get_conversation(child_id)
     if parent_data is None or child_data is None:
         raise RuntimeError("Agent Lab approval committed but its conversation could not be reloaded")
     return parent_data, child_data

@@ -16,9 +16,11 @@ from framework.services.catalog_ownership_activation import (
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.custom_artifact_service import finalize_custom_artifact_draft
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes, drain_receipt  # noqa: F401
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
+from tests.utils.catalog_writes import CatalogWrites
 
 scoped_draft = scoped_tests.scoped_draft
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -60,7 +62,7 @@ async def test_inactive_scoped_creation_has_zero_side_effects(scoped_draft, kind
     before = await _snapshot(db)
     with pytest.raises(CatalogOwnershipInactive, match="^Scoped resource saving is not activated for this tenant\\.$"):
         if kind == "skill":
-            await db.create_db_skill(
+            await ContentCatalogStore(db).create_db_skill(
                 name=f"inactive-{uuid4().hex}",
                 description="Fictional summary",
                 body="Use facts.",
@@ -69,7 +71,7 @@ async def test_inactive_scoped_creation_has_zero_side_effects(scoped_draft, kind
                 creation_scope_path=path,
             )
         elif kind == "artifact":
-            await db.create_db_artifact(
+            await ContentCatalogStore(db).create_db_artifact(
                 name=f"inactive_{uuid4().hex}",
                 label="Fictional brief",
                 description="Fictional summary",
@@ -427,13 +429,13 @@ async def test_classifier_rejects_all_owners_atomically_before_activation(proces
     db = await get_database()
     async with db.async_session_factory() as session:
         baseline = await change_catalog_ownership_activation(session, tenant=processing_tenant)
-    skill = await db.create_db_skill(
+    skill = await ContentCatalogStore(db).create_db_skill(
         name=f"classify-{uuid4().hex}",
         description="Fictional notes",
         body="Use facts.",
         created_by_user_id="operator-fixture",
     )
-    artifact = await db.create_db_artifact(
+    artifact = await ContentCatalogStore(db).create_db_artifact(
         name=f"classify_{uuid4().hex}",
         label="Fictional brief",
         description="Fictional notes",
@@ -653,13 +655,15 @@ async def test_deactivated_owner_edits_cannot_mutate_support_files_or_definition
         await change_catalog_ownership_activation(
             session, tenant=processing_tenant, expected_revision=revision, deactivate=True, apply=True
         )
-    get = db.get_db_skill if kind == "skill" else db.get_db_artifact
+    get = ContentCatalogStore(db).get_db_skill if kind == "skill" else ContentCatalogStore(db).get_db_artifact
     before = await get(id=resource_id)
     with pytest.raises(CatalogOwnershipInactive):
         if kind == "skill":
-            await db.update_db_skill(resource_id, description="Forbidden edit", upsert_files={"notes.md": "Forbidden"})
+            await ContentCatalogStore(db).update_db_skill(
+                resource_id, description="Forbidden edit", upsert_files={"notes.md": "Forbidden"}
+            )
         else:
-            await db.update_db_artifact(resource_id, before["name"], None, description="Forbidden edit")
+            await CatalogWrites(db).update_db_artifact(resource_id, before["name"], None, description="Forbidden edit")
     assert await get(id=resource_id) == before
     if kind == "skill":
         async with db.async_session_factory() as session:
@@ -675,7 +679,7 @@ async def test_deactivated_owner_edits_cannot_mutate_support_files_or_definition
 @pytest.mark.usefixtures("active_catalog_owner_writes")
 async def test_deactivated_upsert_cannot_mutate_owned_definition(scoped_draft, processing_tenant, kind, ownership):
     db, resource_id, path = await scoped_tests._create_scoped_catalog_resource(scoped_draft, kind)
-    get = db.get_db_skill if kind == "skill" else db.get_db_artifact
+    get = ContentCatalogStore(db).get_db_skill if kind == "skill" else ContentCatalogStore(db).get_db_artifact
     before = await get(id=resource_id)
     async with db.async_session_factory() as session, session.begin():
         revision = (
@@ -714,7 +718,7 @@ async def test_deactivated_upsert_cannot_mutate_owned_definition(scoped_draft, p
             )
             with pytest.raises(error):
                 if kind == "skill":
-                    await db.upsert_db_skill(
+                    await ContentCatalogStore(db).upsert_db_skill(
                         id=resource_id,
                         name=before["name"],
                         description="Forbidden inactive upsert",
@@ -722,7 +726,7 @@ async def test_deactivated_upsert_cannot_mutate_owned_definition(scoped_draft, p
                         files={f"notes-{index}.md": "Forbidden inactive replacement" for index in range(25)},
                     )
                 else:
-                    await db.upsert_db_artifact(
+                    await ContentCatalogStore(db).upsert_db_artifact(
                         id=resource_id,
                         name=before["name"],
                         description="Forbidden inactive upsert",
@@ -768,10 +772,10 @@ async def test_inactive_upsert_preserves_unowned_legacy_and_system_writes(proces
     }
     if kind == "skill":
         fields.update(is_system_skill=system, files={"notes.md": "Fictional support notes"})
-        upsert = db.upsert_db_skill
+        upsert = ContentCatalogStore(db).upsert_db_skill
     else:
         fields.update(label="Fictional brief", icon="document")
-        upsert = db.upsert_db_artifact
+        upsert = ContentCatalogStore(db).upsert_db_artifact
     for description in ("Initial unowned definition", "Updated unowned definition"):
         saved = await upsert(**fields, description=description)
         assert saved["id"] == resource_id
@@ -790,7 +794,7 @@ async def test_inactive_upsert_preserves_unowned_legacy_and_system_writes(proces
 
 @pytest.mark.parametrize("kind", ["skill", "artifact"])
 @pytest.mark.usefixtures("active_catalog_owner_writes")
-async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(processing_tenant, monkeypatch, kind):
+async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(processing_tenant, kind):
     import asyncio
 
     from framework.plugins.contracts import ScopeRef
@@ -802,27 +806,27 @@ async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(p
         ScopeRef(provider="external", scope_type="hq", scope_id=uuid4().hex),
     )
     fields = {"id": resource_id, "name": f"upsert-race-{uuid4().hex}", "body": "Fictional facts."}
+    reached_insert, release_insert, deactivation_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    paused = False
+
+    class PausingCatalog(ContentCatalogStore):
+        async def _upsert_catalog_row(self, session, **kwargs):
+            nonlocal paused
+            if kwargs["row_id"] == resource_id and not paused:
+                paused = True
+                reached_insert.set()
+                await release_insert.wait()
+            return await super()._upsert_catalog_row(session, **kwargs)
+
+    catalog = PausingCatalog(db)
     if kind == "skill":
         fields["files"] = {"notes.md": "Fictional support notes"}
-        upsert = db.upsert_db_skill
+        upsert = catalog.upsert_db_skill
         owner = {"creation_scope_path": path}
     else:
         fields.update(label="Fictional brief", icon="document")
-        upsert = db.upsert_db_artifact
+        upsert = catalog.upsert_db_artifact
         owner = {"owner_scope": path[-1]}
-    reached_insert, release_insert, deactivation_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    original = db._upsert_catalog_row
-    paused = False
-
-    async def pause_first_insert(session, **kwargs):
-        nonlocal paused
-        if kwargs["row_id"] == resource_id and not paused:
-            paused = True
-            reached_insert.set()
-            await release_insert.wait()
-        return await original(session, **kwargs)
-
-    monkeypatch.setattr(db, "_upsert_catalog_row", pause_first_insert)
     pid = []
 
     async def deactivate():
@@ -877,10 +881,12 @@ async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(p
         assert not deactivation.done()
         release_insert.set()
         await asyncio.wait_for(asyncio.gather(writer, waiting_writer), timeout=5)
-        assert (await (db.get_db_skill if kind == "skill" else db.get_db_artifact)(id=resource_id))[
-            "description"
-        ] == "Unselected upsert"
-        from framework.services.catalog_ownership import catalog_owners
+        assert (
+            await (
+                ContentCatalogStore(db).get_db_skill if kind == "skill" else ContentCatalogStore(db).get_db_artifact
+            )(id=resource_id)
+        )["description"] == "Unselected upsert"
+        from framework.catalog_ownership import catalog_owners
 
         async with db.async_session_factory() as session:
             owners = await catalog_owners(session, "skill" if kind == "skill" else "artifact_type", [resource_id])

@@ -27,6 +27,8 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
+from framework.catalog_ownership import require_catalog_writes_available
+from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.connection import get_current_tenant, get_database, tenant_write_scope
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.execution.runtime_scope_keys import canonical_scope_partition
@@ -35,7 +37,6 @@ from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.catalog_ownership import require_catalog_writes_available
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware
 
@@ -478,7 +479,7 @@ async def finalize_custom_artifact_draft(
         if agent_ids:
             await write_session.flush()
             db = await get_database()
-            await db.lock_active_agents_in_session(write_session, agent_ids)
+            await lock_active_agents_in_session(write_session, agent_ids)
             for agent_id in agent_ids:
                 await db.assign_artifact(agent_id, str(catalog_id), session=write_session)
 

@@ -4277,6 +4277,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.AgentAssignmentStore", lambda database: database)
     _patch_kb_search(monkeypatch, search_knowledge_bases)
     with pytest.raises(ApiError) as exc_info:
         await agent_chat_execution.start_agent_chat(
@@ -4486,6 +4487,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.AgentAssignmentStore", lambda database: database)
     _patch_kb_search(monkeypatch, search_knowledge_bases)
     monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", build_runtime_kwargs)
     monkeypatch.setattr(

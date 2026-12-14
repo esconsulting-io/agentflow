@@ -24,6 +24,7 @@ from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -726,7 +727,7 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(
     assert skill is not None
     original = sorted(skill.required_tools)
     try:
-        await db.update_db_skill(skill.id, required_tools=[*original, added_tool])
+        await ContentCatalogStore(db).update_db_skill(skill.id, required_tools=[*original, added_tool])
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
         assert added_tool in configured.list_tools()
         assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == {
@@ -741,7 +742,7 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(
                 == 0
             )
     finally:
-        await db.update_db_skill(skill.id, required_tools=original)
+        await ContentCatalogStore(db).update_db_skill(skill.id, required_tools=original)
     assert added_tool not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
 
 
@@ -1048,7 +1049,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     from framework.services.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
-    planning = await db.get_db_skill(name="planning", include_unavailable=True)
+    planning = await ContentCatalogStore(db).get_db_skill(name="planning", include_unavailable=True)
     assert planning is not None
     planning_tool = (await ToolService.list_tools_by_names(["planning"]))[0]
     updater_tool = (await ToolService.list_tools_by_names(["update_artifact"]))[0]
@@ -1103,7 +1104,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
         ]
 
     async def restore_playbook():
-        await db.upsert_db_skill(
+        await ContentCatalogStore(db).upsert_db_skill(
             id=planning["id"],
             name="planning",
             description=planning["description"],
@@ -1113,13 +1114,13 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
             required_tools=planning["required_tools"],
             is_system_skill=planning["is_system_skill"],
         )
-        await db.update_db_skill(planning["id"], available=planning["available"])
+        await ContentCatalogStore(db).update_db_skill(planning["id"], available=planning["available"])
 
     try:
         if mutation == "pause":
-            await db.update_db_skill(planning["id"], available=False)
+            await ContentCatalogStore(db).update_db_skill(planning["id"], available=False)
         else:
-            assert await db.delete_db_skill(planning["id"])
+            assert await ContentCatalogStore(db).delete_db_skill(planning["id"])
         metadata = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id, omit_unavailable_producers=True)
         assert {skill.name for skill in metadata.skills} == shared_skills
         assert {artifact.name for artifact in metadata.artifacts} == shared_artifacts

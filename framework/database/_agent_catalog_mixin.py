@@ -14,14 +14,17 @@ from config.agent_execution import DEFAULT_MAX_TURNS
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.database._mixin_contract import AgentCatalogHost
 from framework.database._postgresql_helpers import _validate_agent_name
+from framework.database.agent_assignment_store import (
+    _AGENT_GUARDRAIL_INSTANCE_COLUMNS,
+    _assignment_identifiers,
+    lock_active_agents_in_session,
+)
 from framework.database.agent_definition_history import (
     AgentDefinitionRevisionConflict,
     agent_definition_document,
     retain_agent_definition_change,
 )
-from framework.database.base import AgentRef
 from framework.database.migration_models import Agent
-from framework.database.proposed_assignments import assignment_text
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE
 from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
@@ -58,23 +61,6 @@ from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
-# Instance rows always join their catalog row (alias g) for the slug; the instance (alias a) holds only the
-# editable settings plus identity and audit columns.
-_AGENT_GUARDRAIL_INSTANCE_COLUMNS = """
-a.instance_id, a.guardrail_id::text AS guardrail_id, g.slug, a.policy, a.model,
-a.config, a.replacement_message, a.cadence, a.check_every_n_messages, a.on_violation,
-(a.archived_at IS NULL) AS is_active,
-a.assignment_source, a.created_by_user_id, a.updated_by_user_id, a.created_at, a.updated_at
-"""
-
-# Assignment table and resource column names are interpolated into SQL, so only these exact pairs are accepted.
-_ASSIGNMENT_RESOURCE_COLUMNS: dict[str, str] = {
-    "agent_knowledge_bases": "knowledge_base_id",
-    "agent_skills": "skill_id",
-    "agent_artifacts": "artifact_id",
-    "agent_tools": "tool_id",
-}
-
 
 async def require_agent_name_available(
     session: AsyncSession,
@@ -95,13 +81,6 @@ async def require_agent_name_available(
     existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
     if existing_agent_id:
         raise AgentConfigurationConflict(f"Agent name '{agent_name}' is already in use")
-
-
-def _assignment_identifiers(table: str, resource_column: str) -> tuple[str, str]:
-    """Return ``(table, resource_column)`` only when they name a known assignment table and its resource column."""
-    if _ASSIGNMENT_RESOURCE_COLUMNS.get(table) != resource_column:
-        raise ValueError(f"Unknown assignment table/column {table!r}.{resource_column!r}")
-    return table, resource_column
 
 
 class _AgentCatalogMixin(AgentCatalogHost):
@@ -939,31 +918,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
         )
         await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
 
-    async def get_agent_tool_configs(
-        self, agent_id: str, *, session: AsyncSession | None = None
-    ) -> dict[str, dict[str, Any]]:
-        """Get config for all tools assigned to an agent. Returns {tool_name: config_dict}."""
-        try:
-            async with session_scope(self, session) as scoped:
-                result = await scoped.execute(
-                    assignment_text(
-                        "SELECT tools.name, agent_tools.config FROM agent_tools "
-                        "JOIN tools ON tools.id = agent_tools.tool_id "
-                        "WHERE agent_tools.agent_id = :agent_id AND agent_tools.archived_at IS NULL"
-                    ),
-                    {"agent_id": agent_id},
-                )
-                configs: dict[str, dict[str, Any]] = {}
-                for row in result.fetchall():
-                    cfg = row[1]
-                    if not isinstance(cfg, dict):
-                        raise ValueError(f"agent_tools.config for tool '{row[0]}' must be a JSON object")
-                    configs[row[0]] = cfg
-                return configs
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get tool configs for agent {agent_id}")
-            raise
-
     async def assign_knowledge_base(
         self, agent_id: str, knowledge_base_id: str, *, session: AsyncSession | None = None
     ) -> bool:
@@ -978,19 +932,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
             "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, session=session
         )
 
-    async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-        return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
-
-    async def get_knowledge_bases_by_agent_ids(
-        self, agent_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids(
-            "agent_knowledge_bases",
-            "knowledge_base_id",
-            agent_ids,
-            session=session,
-        )
-
     async def assign_skill(self, agent_id: str, skill_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._assign_resource(
             "agent_skills", "skill_id", [agent_id], skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
@@ -1000,7 +941,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         """Attach an explicit skill selection and converge all selected agents together."""
         if not agent_ids:
             return
-        await self.lock_active_agents_in_session(session, agent_ids)
+        await lock_active_agents_in_session(session, agent_ids)
         await self._assign_resource(
             "agent_skills", "skill_id", agent_ids, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
         )
@@ -1080,14 +1021,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
             "agent_skills", "skill_id", agent_id, skill_id, assignment_source=USER_ASSIGNMENT_SOURCE, session=session
         )
 
-    async def get_skills(self, agent_id: str) -> list[str]:
-        return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
-
-    async def get_skills_by_agent_ids(
-        self, agent_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids("agent_skills", "skill_id", agent_ids, session=session)
-
     async def assign_artifact(self, agent_id: str, artifact_id: str, *, session: AsyncSession | None = None) -> bool:
         return await self._assign_resource(
             "agent_artifacts",
@@ -1107,14 +1040,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
             assignment_source=USER_ASSIGNMENT_SOURCE,
             session=session,
         )
-
-    async def get_artifacts(self, agent_id: str) -> list[str]:
-        return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
-
-    async def get_artifacts_by_agent_ids(
-        self, agent_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids("agent_artifacts", "artifact_id", agent_ids, session=session)
 
     async def validate_guardrail_assignments_in_session(
         self,
@@ -1311,80 +1236,6 @@ class _AgentCatalogMixin(AgentCatalogHost):
             e.add_note(f"Failed to unassign guardrail {guardrail_slug!r} from agent {agent_id}")
             raise
 
-    async def list_active_agent_guardrails(
-        self, agent_id: str, *, session: AsyncSession | None = None
-    ) -> list[dict[str, Any]]:
-        """Active instances for runtime enforcement: the catalog's code-owned fields plus the instance settings.
-
-        A run bound to a proposed setup of ``agent_id`` reads the setup's instances in place of the saved ones.
-        """
-        try:
-            async with session_scope(self, session) as scoped:
-                result = await scoped.execute(
-                    assignment_text(
-                        """
-                        SELECT g.slug, g.stage, g.execution_mode, g.evaluator_type, g.available,
-                               a.policy, a.model, a.config, a.replacement_message, a.cadence,
-                               a.check_every_n_messages, a.on_violation
-                        FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
-                        WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
-                        ORDER BY g.slug
-                        """
-                    ),
-                    {"agent_id": agent_id},
-                )
-                return [dict(row._mapping) for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to list active guardrails for agent {agent_id}")
-            raise
-
-    async def list_agent_guardrail_instances(
-        self, agent_id: str, *, session: AsyncSession | None = None
-    ) -> list[dict[str, Any]]:
-        """Return active, agent-owned guardrail instance rows for the settings UI."""
-        try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(
-                    text(
-                        f"""
-                        SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                        FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
-                        WHERE a.agent_id = :agent_id AND a.archived_at IS NULL
-                        ORDER BY g.slug
-                        """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
-                    ),
-                    {"agent_id": agent_id},
-                )
-                return [dict(row._mapping) for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to list guardrail instances for agent {agent_id}")
-            raise
-
-    async def get_agent_guardrail_instance(
-        self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
-    ) -> dict[str, Any] | None:
-        """Return one active, agent-owned guardrail instance by its guardrail's slug."""
-        try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(
-                    text(
-                        f"""
-                        SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                        FROM agent_guardrails a
-                        JOIN guardrails g ON g.id = a.guardrail_id AND g.archived_at IS NULL
-                        WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.archived_at IS NULL
-                        """  # noqa: S608  # QRY-5[module-constant]: _AGENT_GUARDRAIL_INSTANCE_COLUMNS module constant
-                    ),
-                    {"agent_id": agent_id, "guardrail_slug": guardrail_slug},
-                )
-                row = result.fetchone()
-                return dict(row._mapping) if row else None
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get guardrail instance {guardrail_slug!r} for agent {agent_id}")
-            raise
-
     async def update_agent_guardrail_instance_in_session(
         self,
         session: AsyncSession,
@@ -1520,135 +1371,4 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 return cast(CursorResult[Any], result).rowcount > 0  # stubs type DML execute() as Result
         except SQLAlchemyError as e:
             e.add_note(f"Failed to unassign {resource_col}={resource_id!r} from agent {agent_id}")
-            raise
-
-    async def _get_resource_ids(
-        self, table: str, resource_col: str, agent_id: str, *, session: AsyncSession | None = None
-    ) -> list[str]:
-        table, resource_col = _assignment_identifiers(table, resource_col)
-        try:
-            async with session_scope(self, session) as scoped:
-                result = await scoped.execute(
-                    assignment_text(
-                        f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
-                        f"WHERE agent_id = :agent_id AND archived_at IS NULL ORDER BY {resource_col}"
-                    ),
-                    {"agent_id": agent_id},
-                )
-                return [row[0] for row in result.fetchall()]
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get {resource_col}s for agent {agent_id}")
-            raise
-
-    async def _get_resource_ids_by_agent_ids(
-        self,
-        table: str,
-        resource_col: str,
-        agent_ids: list[str],
-        *,
-        session: AsyncSession | None = None,
-    ) -> dict[str, list[str]]:
-        """Return active resource IDs grouped for every requested agent."""
-        table, resource_col = _assignment_identifiers(table, resource_col)
-        resources_by_agent_id = {agent_id: [] for agent_id in agent_ids}
-        if not agent_ids:
-            return resources_by_agent_id
-        try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(
-                    assignment_text(
-                        f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
-                        f"WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND archived_at IS NULL "
-                        f"ORDER BY agent_id, {resource_col}"
-                    ),
-                    {"agent_ids": agent_ids},
-                )
-                for agent_id, resource_id in result.fetchall():
-                    resources_by_agent_id[agent_id].append(resource_id)
-                return resources_by_agent_id
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get {resource_col}s for agents {agent_ids!r}")
-            raise
-
-    async def get_agent_refs_by_kb(self, kb_ids: list[str]) -> dict[str, list[AgentRef]]:
-        return await self._get_agent_refs_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
-
-    async def get_agent_refs_by_tool(
-        self, tool_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[AgentRef]]:
-        return await self._get_agent_refs_by_resource("agent_tools", "tool_id", tool_ids, session=session)
-
-    async def get_agent_refs_by_skill(
-        self, skill_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[AgentRef]]:
-        return await self._get_agent_refs_by_resource("agent_skills", "skill_id", skill_ids, session=session)
-
-    async def get_agent_refs_by_guardrail(
-        self, guardrail_slugs: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[AgentRef]]:
-        """``{guardrail_slug: [AgentRef, ...]}`` for active assignments to active agents, sorted by agent name."""
-        mapping: dict[str, list[AgentRef]] = {slug: [] for slug in guardrail_slugs}
-        if not guardrail_slugs:
-            return mapping
-        try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(
-                    text(
-                        "SELECT g.slug, a.id::text, a.name "
-                        "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
-                        "JOIN guardrails g ON g.id = j.guardrail_id AND g.archived_at IS NULL "
-                        "WHERE j.archived_at IS NULL AND a.archived_at IS NULL "
-                        "AND g.slug = ANY(:slugs) "
-                        "ORDER BY g.slug, a.name"
-                    ),
-                    {"slugs": guardrail_slugs},
-                )
-                for slug, agent_id, agent_name in result.all():
-                    mapping[slug].append(AgentRef(id=agent_id, name=agent_name))
-            return mapping
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get agents for guardrails {guardrail_slugs!r}")
-            raise
-
-    async def get_agent_refs_by_artifact(
-        self, artifact_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[AgentRef]]:
-        return await self._get_agent_refs_by_resource("agent_artifacts", "artifact_id", artifact_ids, session=session)
-
-    async def _get_agent_refs_by_resource(
-        self,
-        table: str,
-        resource_col: str,
-        resource_ids: list[str],
-        *,
-        session: AsyncSession | None = None,
-    ) -> dict[str, list[AgentRef]]:
-        """``{resource_id: [AgentRef, ...]}`` for the given junction table.
-
-        Joins ``<table>`` to ``agents`` and returns active bindings only,
-        sorted by agent name within each resource. Every input id is keyed
-        in the result (empty list when no active bindings) so callers can
-        index without ``.get`` defaults.
-        """
-        table, resource_col = _assignment_identifiers(table, resource_col)
-        mapping: dict[str, list[AgentRef]] = {rid: [] for rid in resource_ids}
-        if not resource_ids:
-            return mapping
-        try:
-            async with session_scope(self, session) as scoped_session:
-                result = await scoped_session.execute(
-                    text(
-                        f"SELECT j.{resource_col}::text, a.id::text, a.name "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
-                        f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
-                        f"WHERE j.archived_at IS NULL AND a.archived_at IS NULL "
-                        f"AND j.{resource_col} = ANY(:ids) "
-                        f"ORDER BY j.{resource_col}, a.name"
-                    ),
-                    {"ids": [uuid.UUID(rid) for rid in resource_ids]},
-                )
-                for resource_id, agent_id, agent_name in result.all():
-                    mapping[resource_id].append(AgentRef(id=agent_id, name=agent_name))
-            return mapping
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get agents for {resource_col}s {resource_ids!r}")
             raise

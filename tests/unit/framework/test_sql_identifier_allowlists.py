@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database._agent_catalog_mixin import _ASSIGNMENT_RESOURCE_COLUMNS, _assignment_identifiers
-from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database.agent_assignment_store import _ASSIGNMENT_RESOURCE_COLUMNS, _assignment_identifiers
 from framework.knowledge.file_access import managed_file_read_predicate
 from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.vectordb.pgvector_db import _VECTOR_COLUMNS
 from framework.memory.store import _recall_scope_filter
+from framework.services.content_catalog_store import ContentCatalogStore
 
 
 @pytest.mark.parametrize(("table", "column"), sorted(_ASSIGNMENT_RESOURCE_COLUMNS.items()))
@@ -41,7 +41,7 @@ def test_assignment_identifiers_reject_unknown_pairs(table: str, column: str) ->
 async def test_catalog_upsert_rejects_unknown_table_or_column(table: str, fields: dict[str, str]) -> None:
     session = AsyncMock()
     with pytest.raises(ValueError, match="Unknown catalog upsert"):
-        await _ContentCatalogMixin._upsert_catalog_row(None, session, table=table, row_id="id", fields=fields)
+        await ContentCatalogStore._upsert_catalog_row(None, session, table=table, row_id="id", fields=fields)
     session.execute.assert_not_awaited()
 
 

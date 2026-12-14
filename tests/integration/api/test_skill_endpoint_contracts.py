@@ -17,8 +17,10 @@ from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 from framework.skills.defaults import scan_skill_root, skill_id_for
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -99,7 +101,7 @@ async def agent(contract_client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
 
 async def _delete_skill(skill_id: str) -> None:
     db = await get_database()
-    await db.delete_db_skill(skill_id)
+    await ContentCatalogStore(db).delete_db_skill(skill_id)
 
 
 async def _create(contract_client: AsyncClient, **fields) -> dict:
@@ -352,7 +354,7 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
         stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None
         assert (stored.description, stored.available) == ("Contract skill.", True)
-        assert await (await get_database()).get_skills(agent_id) == []
+        assert await AgentAssignmentStore(await get_database()).get_skills(agent_id) == []
     finally:
         await _delete_skill(skill_id)
 
@@ -443,12 +445,12 @@ async def test_create_assigns_agent_ids_atomically(
         assert (
             await session.scalar(text("SELECT count(*) FROM skills WHERE name = :name"), {"name": rolled_back_name})
         ) == 0
-    assert await db.get_skills(agent_id) == []
+    assert await AgentAssignmentStore(db).get_skills(agent_id) == []
 
     created = await _create(contract_client, agent_ids=[agent_id])
     try:
         assert created["agents"] == [{"id": agent_id, "name": agent_name}]
-        assert await db.get_skills(agent_id) == [created["id"]]
+        assert await AgentAssignmentStore(db).get_skills(agent_id) == [created["id"]]
         assigned = await contract_client.get(f"/api/v1/agents/{agent_id}/skills")
         assert assigned.status_code == 200, assigned.text
         assert [(row["id"], set(row)) for row in assigned.json()] == [(created["id"], _SUMMARY_FIELDS)]
@@ -633,14 +635,14 @@ async def test_agent_assignment_is_idempotent(act_as, contract_client: AsyncClie
                 skill["id"],
                 [{"id": agent_id, "name": agent_name}],
             )
-        assert await db.get_skills(agent_id) == [skill["id"]]
+        assert await AgentAssignmentStore(db).get_skills(agent_id) == [skill["id"]]
         listed = await contract_client.get(f"/api/v1/agents/{agent_id}/skills")
         assert [row["id"] for row in listed.json()] == [skill["id"]]
 
         for _ in range(2):
             removed = await contract_client.delete(path)
             assert (removed.status_code, removed.content) == (204, b"")
-        assert await db.get_skills(agent_id) == []
+        assert await AgentAssignmentStore(db).get_skills(agent_id) == []
         assert (await contract_client.get(f"/api/v1/agents/{agent_id}/skills")).json() == []
     finally:
         await _delete_skill(skill["id"])
@@ -671,7 +673,7 @@ async def test_paused_skills_keep_assignments_but_cannot_be_newly_assigned(
 
         blocked = await contract_client.put(f"/api/v1/agents/{other_agent}/skills/{skill['id']}")
         assert (blocked.status_code, blocked.json()["code"]) == (409, "skill_unavailable")
-        assert await (await get_database()).get_skills(other_agent) == []
+        assert await AgentAssignmentStore(await get_database()).get_skills(other_agent) == []
 
         act_as(_member())
         hidden = await contract_client.get(f"/api/v1/skills/{skill['id']}")

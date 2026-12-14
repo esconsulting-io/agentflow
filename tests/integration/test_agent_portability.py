@@ -26,6 +26,7 @@ from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, tenant_context
+from framework.database.conversation_store import ConversationStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.tool_service import ToolService
@@ -652,7 +653,7 @@ async def test_authored_thinking_history_survives_save_reload_and_native_chat(
         for part in parts
     )
     assert fake_lab_provider == []
-    await db.delete_conversation(conversation.id)
+    await ConversationStore(db).delete_conversation(conversation.id)
     cleared = await client.patch(
         f"/api/v1/agents/{source['id']}",
         json={

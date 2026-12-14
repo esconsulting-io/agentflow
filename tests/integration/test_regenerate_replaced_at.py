@@ -31,6 +31,7 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.conversation_store import ConversationStore
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import ExecutionType
 from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
@@ -105,7 +106,7 @@ async def test_repeated_regeneration_reanchors_the_persisted_root_notice_without
                 if part.part_type == "system_event"
             )
     finally:
-        await db.delete_conversation(conversation.id)
+        await ConversationStore(db).delete_conversation(conversation.id)
 
 
 def _make_part(

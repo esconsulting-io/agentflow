@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog_store import GuardrailCatalogStore
@@ -638,7 +639,10 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
             await guardrail_catalog.assign_agent_guardrail(
                 guardrail_agent[0], slug, settings=None, updated_by=_admin().user_id
             )
-        instances = {slug: await db.get_agent_guardrail_instance(guardrail_agent[0], slug) for slug in retained}
+        instances = {
+            slug: await AgentAssignmentStore(db).get_agent_guardrail_instance(guardrail_agent[0], slug)
+            for slug in retained
+        }
         plan = await resolve_guardrail_execution_plan(guardrail_agent[0])
         assert {item.slug for item in plan.prompt_blocking} == {ADHERENCE_GUARDRAIL_ID}
         assert {item.slug for item in plan.prompt_background} == {PII_GUARDRAIL_ID}
@@ -667,7 +671,10 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
             for slug in retained:
                 assert rows[slug]["available"] == before[slug]["available"]
                 assert rows[slug]["model"] == before[slug]["model"]
-                assert await db.get_agent_guardrail_instance(guardrail_agent[0], slug) == instances[slug]
+                assert (
+                    await AgentAssignmentStore(db).get_agent_guardrail_instance(guardrail_agent[0], slug)
+                    == instances[slug]
+                )
         # Explicit normal convergence after the operator repairs model configuration restores the catalog entry.
         await _sync_guardrail_catalog(db, os.environ["TENANT"])
         recovered = await guardrail_contract_client.get(f"/api/v1/guardrails/{missing}")

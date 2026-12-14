@@ -6,13 +6,12 @@ from typing import cast
 import uuid
 
 from framework.database.base import (
+    GOAL_MARKER_SOURCE_TYPE,
     ConversationMarkerData,
     ConversationMarkerKind,
 )
 from framework.goals.models import GoalCheckpoint, GoalRunData
 
-GOAL_MARKER_SOURCE_TYPE = "goal"
-ATTENTION_REMINDERS_METADATA_KEY = "attention_reminders"
 ATTENTION_REMINDER_ACTOR_ID = "attention_reminder"
 
 

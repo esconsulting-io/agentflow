@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.connection import get_database
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 
 pytestmark = [
@@ -62,7 +63,7 @@ async def _delete_tool(db, tool_id: str) -> None:
 
 
 async def _create_custom_skill(db, *, required_tools: list[str] | None) -> str:
-    row = await db.create_db_skill(
+    row = await ContentCatalogStore(db).create_db_skill(
         name=f"req-tools-{uuid.uuid4().hex[:16]}",
         description="temporary integration-test skill",
         body="# Instructions",
@@ -87,7 +88,7 @@ async def test_required_tools_round_trip_and_empty_default():
     with_req = await _create_custom_skill(db, required_tools=[tool_name])
     without_req = await _create_custom_skill(db, required_tools=None)
     try:
-        catalog_row = await db.get_db_skill(id=with_req, include_unavailable=True)
+        catalog_row = await ContentCatalogStore(db).get_db_skill(id=with_req, include_unavailable=True)
         assert catalog_row["required_tools"] == [tool_name]
 
         skill = await get_skill_by_id(db, uuid.UUID(with_req), include_unavailable=True)
@@ -113,18 +114,20 @@ async def test_update_required_tools_changes_set_and_bumps_revision():
 
     skill_id = await _create_custom_skill(db, required_tools=None)
     try:
-        before = await db.get_db_skill(id=skill_id, include_unavailable=True)
+        before = await ContentCatalogStore(db).get_db_skill(id=skill_id, include_unavailable=True)
         assert before["required_tools"] == []
         base_revision = int(before["revision"])
 
-        updated = await db.update_db_skill(skill_id, required_tools=[tool_name])
+        updated = await ContentCatalogStore(db).update_db_skill(skill_id, required_tools=[tool_name])
         assert updated["required_tools"] == [tool_name]
         assert int(updated["revision"]) == base_revision + 1
 
         # Stale optimistic lock is rejected without mutating the row.
-        conflict = await db.update_db_skill(skill_id, required_tools=[], expected_revision=base_revision)
+        conflict = await ContentCatalogStore(db).update_db_skill(
+            skill_id, required_tools=[], expected_revision=base_revision
+        )
         assert conflict is None
-        current = await db.get_db_skill(id=skill_id, include_unavailable=True)
+        current = await ContentCatalogStore(db).get_db_skill(id=skill_id, include_unavailable=True)
         assert current["required_tools"] == [tool_name]
         assert int(current["revision"]) == base_revision + 1
     finally:

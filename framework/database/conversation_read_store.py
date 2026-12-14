@@ -40,6 +40,7 @@ from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_TENANT_GRANTEE_ID,
     ConversationData,
+    ConversationHistoryCursor,
     ConversationInboxCountsData,
     ConversationRecallMatch,
     validate_conversation_origin_type_filter,
@@ -180,6 +181,23 @@ def conversation_summary_columns() -> tuple[sa.ColumnElement, sa.ColumnElement, 
 @dataclass
 class ConversationReadStore:
     db: PostgreSQLDatabase
+
+    async def get_conversation_history_cursor(
+        self,
+        conversation_id: str,
+        *,
+        scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> ConversationHistoryCursor | None:
+        """Read replay freshness with one scoped point query and no UI summaries."""
+        statement = select(Conversation.structural_version, Conversation.append_seq).where(
+            Conversation.id == conversation_id
+        )
+        if scope_partition_key is not None:
+            statement = statement.where(Conversation.scope_partition_key == scope_partition_key)
+        async with session_scope(self.db, session) as scoped:
+            row = (await scoped.execute(statement)).one_or_none()
+            return ConversationHistoryCursor(row.structural_version, row.append_seq) if row is not None else None
 
     @staticmethod
     def _active_attention_marker_exists(

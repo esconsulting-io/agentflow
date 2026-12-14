@@ -248,7 +248,8 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
 
 
 @pytest.mark.asyncio
-async def test_load_tool_config_overrides_disables_tools_with_malformed_policy():
+async def test_load_tool_config_overrides_disables_tools_with_malformed_policy(monkeypatch):
+    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     for name in ("send_email", "approval_calc", "unsafe_tool", "string_timeout", "short_timeout", "bad_shape"):
         tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
@@ -275,7 +276,8 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
 
 
 @pytest.mark.asyncio
-async def test_catalog_approval_defaults_load_before_assignment_overrides():
+async def test_catalog_approval_defaults_load_before_assignment_overrides(monkeypatch):
+    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     for name in ("send_email", "approval_calc", "short_timeout", "bad_shape"):
         tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
@@ -341,7 +343,8 @@ def test_sub_agent_approval_config_rejects_falsey_non_object_metadata():
 
 
 @pytest.mark.asyncio
-async def test_load_tool_config_overrides_fails_closed_on_db_failure():
+async def test_load_tool_config_overrides_fails_closed_on_db_failure(monkeypatch):
+    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))

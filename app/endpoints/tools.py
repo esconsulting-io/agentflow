@@ -59,6 +59,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import DEFAULT_TOOL_TIMEOUT
 from framework.agents.access import visible_agent_associations
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef
 from framework.database.catalog_assignment_reads import agent_tool_assignment_configs
 from framework.database.connection import get_database
@@ -828,7 +829,8 @@ async def _load_summaries(
             and _tool_is_visible(current_user, row)
         ][:limit]
         agents_by_tool = visible_agent_associations(
-            await db.get_agent_refs_by_tool([row.id for row in rows], session=scoped), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_tool([row.id for row in rows], session=scoped),
+            principal=current_user,
         )
         graph = await read_skill_dependency_graph(scoped)
         shows_locks = principal_can_administer_agent_resources(current_user)
@@ -964,7 +966,7 @@ async def _tool_detail(
             raise _tool_not_found(tool.id)
         row = rows[0]
         agents_by_tool = visible_agent_associations(
-            await db.get_agent_refs_by_tool([row.id], session=scoped), principal=current_user
+            await AgentAssignmentStore(db).get_agent_refs_by_tool([row.id], session=scoped), principal=current_user
         )
         graph = await read_skill_dependency_graph(scoped)
         shows_locks = principal_can_administer_agent_resources(current_user)

@@ -24,6 +24,7 @@ from framework.agents.configuration_service import validate_artifact_ids, valida
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.admin_audit_store import record_audit_event
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -416,21 +417,21 @@ async def _load_agent_resource_values(
         loaders["resources.toolIds"] = tool_ids()
     if "resources.knowledgeBaseIds" in paths:
         loaders["resources.knowledgeBaseIds"] = (
-            db.get_knowledge_bases(agent_id)
+            AgentAssignmentStore(db).get_knowledge_bases(agent_id)
             if session is None
-            else resource_ids(db.get_knowledge_bases_by_agent_ids([agent_id], session=session))
+            else resource_ids(AgentAssignmentStore(db).get_knowledge_bases_by_agent_ids([agent_id], session=session))
         )
     if "resources.skillIds" in paths:
         loaders["resources.skillIds"] = (
-            db.get_skills(agent_id)
+            AgentAssignmentStore(db).get_skills(agent_id)
             if session is None
-            else resource_ids(db.get_skills_by_agent_ids([agent_id], session=session))
+            else resource_ids(AgentAssignmentStore(db).get_skills_by_agent_ids([agent_id], session=session))
         )
     if "resources.artifactIds" in paths:
         loaders["resources.artifactIds"] = (
-            db.get_artifacts(agent_id)
+            AgentAssignmentStore(db).get_artifacts(agent_id)
             if session is None
-            else resource_ids(db.get_artifacts_by_agent_ids([agent_id], session=session))
+            else resource_ids(AgentAssignmentStore(db).get_artifacts_by_agent_ids([agent_id], session=session))
         )
     if not loaders:
         return {}

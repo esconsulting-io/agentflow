@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database import postgresql as postgresql_module
+from tests.utils import catalog_writes
+from tests.utils.catalog_writes import CatalogWrites
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -76,10 +77,13 @@ async def test_archive_db_artifact_resolves_review_markers_and_notifies_streams(
     archive_row = AsyncMock(return_value=True)
     resolve_markers = AsyncMock(return_value=["conv_b", "conv_a", "conv_b"])
     notify = AsyncMock()
-    monkeypatch.setattr(db, "_archive_db_artifact_in_session", archive_row)
-    monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", notify)
-    archived = await db.archive_db_artifact(
+
+    class CatalogDouble(CatalogWrites):
+        _archive_db_artifact_in_session = archive_row
+        _resolve_artifact_review_markers_in_session = resolve_markers
+
+    monkeypatch.setattr(catalog_writes, "notify_conversation_streams_changed", notify)
+    archived = await CatalogDouble(db).archive_db_artifact(
         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         "custom_artifact",
     )
@@ -101,11 +105,14 @@ async def test_archive_db_artifact_does_not_resolve_markers_when_archive_misses(
     archive_row = AsyncMock(return_value=False)
     resolve_markers = AsyncMock()
     notify = AsyncMock()
-    monkeypatch.setattr(db, "_archive_db_artifact_in_session", archive_row)
-    monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", notify)
 
-    archived = await db.archive_db_artifact(
+    class CatalogDouble(CatalogWrites):
+        _archive_db_artifact_in_session = archive_row
+        _resolve_artifact_review_markers_in_session = resolve_markers
+
+    monkeypatch.setattr(catalog_writes, "notify_conversation_streams_changed", notify)
+
+    archived = await CatalogDouble(db).archive_db_artifact(
         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         "custom_artifact",
     )

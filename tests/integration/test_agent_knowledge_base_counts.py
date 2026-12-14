@@ -8,6 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -245,10 +246,10 @@ async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_t
     kb_id, agent_id = owned.kb.id, owned.agent_id
 
     async def readers() -> list[object]:
-        refs = await db.get_agent_refs_by_kb([kb_id])
+        refs = await AgentAssignmentStore(db).get_agent_refs_by_kb([kb_id])
         return [
-            await db.get_knowledge_bases(agent_id),
-            (await db.get_knowledge_bases_by_agent_ids([agent_id])).get(agent_id, []),
+            await AgentAssignmentStore(db).get_knowledge_bases(agent_id),
+            (await AgentAssignmentStore(db).get_knowledge_bases_by_agent_ids([agent_id])).get(agent_id, []),
             [ref.id for ref in refs.get(kb_id, [])],
             [entry.id for entry in await list_knowledge_bases(db=db, agent_id=agent_id)],
             [str(record.id) for record in await list_agent_knowledge_base_records(agent_id=agent_id, kb_ids=None)],

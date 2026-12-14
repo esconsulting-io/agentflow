@@ -9,6 +9,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.context.tool_context import get_auth_principal
 from framework.conversation_list_filters import (
     validate_conversation_attention_viewer_scope,
     validate_conversation_feedback_filter,
@@ -22,9 +23,11 @@ from framework.database.agent_lab_approvals import update_agent_lab_auto_if_curr
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
@@ -76,7 +79,6 @@ from framework.database.base import (
     ConversationRecallMatch,
     ConversationRunData,
     GoalBackgroundTurnCountsData,
-    dedupe_conversation_context_refs,
     json_object_arg,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
@@ -84,6 +86,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_current_tenant, require_canonical_tenant_session
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
+from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.execution_contract import (
@@ -134,24 +137,6 @@ ORPHANED_RUN_ERROR_INFO = {
 # Ceiling on rows a single sweep pass will terminalise for one tenant.
 ORPHANED_RUN_SWEEP_LIMIT = 500
 
-_ACCESS_GRANT_INPUT_FIELDS = frozenset(
-    {
-        "grantee_type",
-        "grantee_id",
-        "access_level",
-        "grant_source",
-    }
-)
-_CONTEXT_REF_INPUT_FIELDS = frozenset(
-    {
-        "ref_system",
-        "ref_type",
-        "ref_id",
-        "relationship",
-        "label",
-        "metadata",
-    }
-)
 # Each marker projection writes the marker and its run status in one statement.
 _ACTIVE_MARKER_AND_RUN_STATUS_SQL = """
                 WITH marker_write AS (
@@ -374,65 +359,14 @@ class ConversationService:
             creation_scope=current_runtime_creation_scope(get_current_tenant(), partition),
             created_at=now,
             updated_at=now,
-            access_grants=ConversationService._build_access_grant_rows(conversation_id, access_grants),
-            context_refs=ConversationService._build_context_ref_rows(conversation_id, context_refs),
+            access_grants=build_access_grant_rows(conversation_id, access_grants),
+            context_refs=build_context_ref_rows(conversation_id, context_refs),
         )
         validate_goal_metadata_update(metadata)
         db = await get_database()
-        return await db.create_conversation(conversation, **({"session": session} if session is not None else {}))
-
-    @staticmethod
-    def _build_access_grant_rows(
-        conversation_id: str,
-        access_grants: Sequence[ConversationGrantData | Mapping[str, Any]] | None,
-    ) -> list[ConversationGrantData]:
-        prepared: list[ConversationGrantData] = []
-        for grant in access_grants or ():
-            if isinstance(grant, ConversationGrantData):
-                prepared.append(grant.model_copy(update={"conversation_id": conversation_id}))
-                continue
-            if isinstance(grant, Mapping):
-                unknown_fields = set(grant) - _ACCESS_GRANT_INPUT_FIELDS
-                if unknown_fields:
-                    raise ValueError(f"Conversation access grant contains unsupported keys: {sorted(unknown_fields)}")
-                prepared.append(
-                    ConversationGrantData(
-                        conversation_id=conversation_id,
-                        **dict(grant),
-                    )
-                )
-                continue
-            raise ValueError("Conversation access_grants entries must be objects")
-        return prepared
-
-    @staticmethod
-    def _build_context_ref_rows(
-        conversation_id: str,
-        context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None,
-    ) -> list[ConversationContextRefData]:
-        prepared: list[ConversationContextRefData] = []
-        for ref in context_refs or ():
-            if isinstance(ref, ConversationContextRefData):
-                prepared.append(ref.model_copy(update={"conversation_id": conversation_id}))
-                continue
-            if isinstance(ref, Mapping):
-                unknown_fields = set(ref) - _CONTEXT_REF_INPUT_FIELDS
-                if unknown_fields:
-                    raise ValueError(f"Conversation context ref contains unsupported keys: {sorted(unknown_fields)}")
-                ref_payload = dict(ref)
-                if ref_payload.get("metadata") is None:
-                    ref_payload.pop("metadata", None)
-                elif not isinstance(ref_payload["metadata"], dict):
-                    raise ValueError("Conversation context ref metadata must be a JSON object")
-                prepared.append(
-                    ConversationContextRefData(
-                        conversation_id=conversation_id,
-                        **ref_payload,
-                    )
-                )
-                continue
-            raise ValueError("Conversation context_refs entries must be objects")
-        return dedupe_conversation_context_refs(prepared)
+        return await ConversationStore(db).create_conversation(
+            conversation, current_principal=get_auth_principal, session=session
+        )
 
     @staticmethod
     async def find_conversation_by_origin(
@@ -445,7 +379,7 @@ class ConversationService:
         if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         db = await get_database()
-        return await db.find_conversation_by_origin(
+        return await ConversationStore(db).find_conversation_by_origin(
             owner_user_id=owner_user_id,
             origin_type=origin_type,
             origin_id=origin_id,
@@ -506,7 +440,7 @@ class ConversationService:
     async def get_history_cursor(conversation_id: str) -> ConversationHistoryCursor | None:
         """Internal history freshness read; never a grant or content lookup."""
         db = await get_database()
-        return await db.get_conversation_history_cursor(
+        return await ConversationReadStore(db).get_conversation_history_cursor(
             conversation_id, scope_partition_key=current_runtime_scope_partition()
         )
 
@@ -521,7 +455,7 @@ class ConversationService:
         if visibility is not None:
             visibility.require_tenant(get_current_tenant())
         db = await get_database()
-        return await db.get_conversation(
+        return await ConversationStore(db).get_conversation(
             conversation_id,
             user_id=user_id,
             scope_partition_key=None if visibility is not None else current_runtime_scope_partition(),
@@ -559,7 +493,7 @@ class ConversationService:
 
         # Merge metadata atomically (no pre-read required)
         if metadata is not None:
-            await db.merge_conversation_metadata(conversation_id, metadata)
+            await ConversationStore(db).merge_conversation_metadata(conversation_id, metadata)
 
         if scalar_updates:
             return await db.update_conversation(conversation_id, scalar_updates)
@@ -583,7 +517,7 @@ class ConversationService:
             if not updated:
                 return None
             await notify_conversation_stream_changed(conversation_id)
-            return await db.get_conversation(conversation_id)
+            return await ConversationStore(db).get_conversation(conversation_id)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}")
             raise
@@ -959,7 +893,7 @@ class ConversationService:
             return
 
         desired: dict[tuple[str, str], ConversationGrantData] = {}
-        for grant in ConversationService._build_access_grant_rows(conversation_id, access_grants):
+        for grant in build_access_grant_rows(conversation_id, access_grants):
             grant_source = validate_conversation_grant_source(grant.grant_source)
             if grant_source not in managed_source_set:
                 continue
@@ -999,9 +933,9 @@ class ConversationService:
         context_refs: Sequence[ConversationContextRefData | Mapping[str, Any]] | None,
     ) -> None:
         """Make context refs on an existing origin-deduped conversation match the provided set."""
-        refs = ConversationService._build_context_ref_rows(conversation_id, context_refs)
+        refs = build_context_ref_rows(conversation_id, context_refs)
         db = await get_database()
-        await db.replace_conversation_context_refs(conversation_id, refs)
+        await ConversationStore(db).replace_conversation_context_refs(conversation_id, refs)
 
     @staticmethod
     async def mark_read(conversation_id: str, user_id: str) -> datetime | None:
@@ -1409,8 +1343,7 @@ class ConversationService:
         ConversationService._validate_marker(kind=kind, state=state, source_type=source_type)
         marker_value = json_object_arg(value, "value")
         now = utc_now_aware()
-        db = await get_database()
-        return await db.create_conversation_marker(
+        return await ConversationMarkerStore(await get_database()).create_conversation_marker(
             ConversationMarkerData(
                 id=marker_id or f"cm_{uuid.uuid4().hex[:12]}",
                 conversation_id=conversation_id,
@@ -1428,8 +1361,7 @@ class ConversationService:
     @staticmethod
     async def get_marker(marker_id: str) -> ConversationMarkerData | None:
         """Get a conversation marker by ID."""
-        db = await get_database()
-        return await db.get_conversation_marker(marker_id)
+        return await ConversationMarkerStore(await get_database()).get_conversation_marker(marker_id)
 
     @staticmethod
     async def update_marker(
@@ -1469,14 +1401,12 @@ class ConversationService:
 
         if not updates:
             return await ConversationService.get_marker(marker_id)
-        db = await get_database()
-        return await db.update_conversation_marker(marker_id, updates)
+        return await ConversationMarkerStore(await get_database()).update_conversation_marker(marker_id, updates)
 
     @staticmethod
     async def resolve_marker(marker_id: str) -> ConversationMarkerData | None:
         """Resolve a conversation marker."""
-        db = await get_database()
-        return await db.resolve_conversation_marker(marker_id)
+        return await ConversationMarkerStore(await get_database()).resolve_conversation_marker(marker_id)
 
     @staticmethod
     async def resolve_attention_markers(
@@ -1486,8 +1416,7 @@ class ConversationService:
         marker_ids: Sequence[str],
     ) -> list[ConversationMarkerData] | None:
         """Validate and resolve an attention-marker batch atomically."""
-        db = await get_database()
-        return await db.resolve_conversation_attention_markers(
+        return await ConversationMarkerStore(await get_database()).resolve_conversation_attention_markers(
             conversation_id=conversation_id,
             user_id=user_id,
             marker_ids=marker_ids,
@@ -1580,8 +1509,7 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker kind: {kind}")
         if state is not None and state not in CONVERSATION_MARKER_STATES:
             raise ValueError(f"Unsupported conversation marker state: {state}")
-        db = await get_database()
-        return await db.list_conversation_markers(
+        return await ConversationMarkerStore(await get_database()).list_conversation_markers(
             conversation_id,
             user_id=user_id,
             kind=kind,
@@ -1605,8 +1533,7 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker kind: {kind}")
         if state is not None and state not in CONVERSATION_MARKER_STATES:
             raise ValueError(f"Unsupported conversation marker state: {state}")
-        db = await get_database()
-        return await db.list_conversation_markers_for_conversations(
+        return await ConversationMarkerStore(await get_database()).list_conversation_markers_for_conversations(
             list(conversation_ids),
             user_id=user_id,
             kind=kind,
@@ -1627,8 +1554,7 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker kind: {kind}")
         if state is not None and state not in CONVERSATION_MARKER_STATES:
             raise ValueError(f"Unsupported conversation marker state: {state}")
-        db = await get_database()
-        return await db.count_conversation_markers(
+        return await ConversationMarkerStore(await get_database()).count_conversation_markers(
             conversation_id,
             user_id=user_id,
             kind=kind,

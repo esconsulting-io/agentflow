@@ -16,6 +16,7 @@ from sqlalchemy import text
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import filter_skills_for_runtime, get_skill_by_id
 from framework.tool_catalog import SKILL_LOADER_TOOL_NAME
 
@@ -111,7 +112,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
     tool_name = f"retry-tool-{uuid.uuid4().hex[:16]}"
     tool_id = await _create_unavailable_tool(db, tool_name)
 
-    skill_row = await db.create_db_skill(
+    skill_row = await ContentCatalogStore(db).create_db_skill(
         name=f"retry-skill-{uuid.uuid4().hex[:16]}",
         description="temporary retry-test skill",
         body="# Instructions",

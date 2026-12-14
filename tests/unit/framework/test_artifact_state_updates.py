@@ -25,7 +25,6 @@ from framework.artifacts.plans import (
     describe_user_plan_step_delta,
 )
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
-from framework.database import postgresql as postgresql_module
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactData,
@@ -41,6 +40,7 @@ from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services import (
     artifact_review_markers as artifact_review_markers_module,
     artifact_service as artifact_service_module,
+    artifact_store as artifact_store_module,
 )
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
@@ -48,6 +48,7 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
+from framework.services.artifact_store import ArtifactStore
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -187,6 +188,7 @@ async def test_create_approval_artifact_uses_explicit_catalogless_projection(
     db = SimpleNamespace()
     db.create_artifact = AsyncMock(side_effect=lambda artifact, **_kwargs: artifact)
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "get_artifact", AsyncMock(return_value=None))
@@ -236,6 +238,7 @@ async def test_approval_terminal_update_uses_explicit_approval_projection(
         update_artifact_state_if_matches=AsyncMock(return_value=(artifact, artifact.state, True))
     )
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=database))
 
@@ -409,6 +412,7 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
         return db
 
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
     _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(label=name, actions={}, artifact_type=name))
@@ -1190,6 +1194,7 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
+    store = ArtifactStore(database)
     db_artifact = _db_artifact(artifact_type="draft_email", state={"stream_status": "complete"})
 
     def projector(_artifact, existing):
@@ -1197,7 +1202,7 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
 
     projection = _review_projection(artifact_type="draft_email", projector=projector)
     monkeypatch.setattr(
-        database,
+        store,
         "_lock_artifact_for_review_projection",
         AsyncMock(return_value=(db_artifact, projector)),
     )
@@ -1216,11 +1221,11 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
         return True
 
     monkeypatch.setattr(database, "_upsert_system_event_parts", _upsert)
-    monkeypatch.setattr(database, "_project_artifact_review_marker", _project)
+    monkeypatch.setattr(store, "_project_artifact_review_marker", _project)
     notify = AsyncMock()
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
 
-    created = await database.upsert_artifact_action_and_project_review_marker(
+    created = await store.upsert_artifact_action_and_project_review_marker(
         conversation_id="conv_1",
         system_event={"part_id": "ctx_action_art_1_sent_evt_1"},
         artifact_id="art_1",
@@ -1235,7 +1240,7 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
 
     session.count_result = _ActionCountResult(event_count=200)
     with pytest.raises(ArtifactActionEventLimitError):
-        await database.upsert_artifact_action_and_project_review_marker(
+        await store.upsert_artifact_action_and_project_review_marker(
             conversation_id="conv_1",
             system_event={"part_id": "ctx_action_art_1_sent_evt_201"},
             artifact_id="art_1",
@@ -1264,9 +1269,9 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
         normalize_calls.append((type_name, dict(state)))
         return {**state, "normalized": True}
 
-    monkeypatch.setattr(postgresql_module, "normalize_artifact_state", _normalize_artifact_state)
+    monkeypatch.setattr(artifact_store_module, "normalize_artifact_state", _normalize_artifact_state)
 
-    artifact, previous = await database._update_artifact_state_locked(
+    artifact, previous = await ArtifactStore(database)._update_artifact_state_locked(
         "art_1",
         {"paused": False},
         review_marker_projection=_review_projection(artifact_type="automation"),
@@ -1300,9 +1305,9 @@ async def test_postgres_state_action_update_notifies_conversation_stream(monkeyp
     upsert = AsyncMock()
     notify = AsyncMock()
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", upsert)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
 
-    artifact, previous = await database.update_artifact_state_and_system_events(
+    artifact, previous = await ArtifactStore(database).update_artifact_state_and_system_events(
         "art_1",
         {"sent": True},
         review_marker_projection=_review_projection(artifact_type="draft_plan"),
@@ -1323,6 +1328,7 @@ async def test_postgres_state_update_projects_marker_before_commit(monkeypatch: 
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
+    store = ArtifactStore(database)
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", AsyncMock())
 
     def projector(_artifact: ArtifactData, _existing):
@@ -1335,9 +1341,9 @@ async def test_postgres_state_update_projects_marker_before_commit(monkeypatch: 
         assert session.committed is False
         return True
 
-    monkeypatch.setattr(database, "_project_artifact_review_marker", project_in_transaction)
+    monkeypatch.setattr(store, "_project_artifact_review_marker", project_in_transaction)
 
-    await database.update_artifact_state_and_system_events(
+    await store.update_artifact_state_and_system_events(
         "art_1",
         {"sent": True},
         review_marker_projection=_review_projection(artifact_type="draft_plan", projector=projector),
@@ -1363,9 +1369,9 @@ async def test_postgres_system_event_only_update_notifies_conversation_stream(mo
         },
     )
     monkeypatch.setattr(database, "_upsert_system_event_parts", upsert)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
 
-    artifact, previous = await database.update_artifact_state_and_system_events(
+    artifact, previous = await ArtifactStore(database).update_artifact_state_and_system_events(
         "art_1",
         {"sent": True},
         system_events=system_events,
@@ -1391,7 +1397,7 @@ async def test_postgres_content_update_rejects_missing_expected_version() -> Non
     database._async_session_factory = lambda: session
 
     with pytest.raises(ValueError, match="version is None, expected 1"):
-        await database.update_artifact_content(
+        await ArtifactStore(database).update_artifact_content(
             "art_1",
             {"version": 2, "steps": []},
             "part_2",
@@ -1417,7 +1423,7 @@ async def test_postgres_content_merge_preserves_keys_changed_since_base() -> Non
     )
     database._async_session_factory = lambda: session
 
-    await database.update_artifact_content(
+    await ArtifactStore(database).update_artifact_content(
         "art_1",
         {"title": "Generated title", "html": "<html></html>", "source_summary": "Generated summary"},
         "part_2",
@@ -1449,7 +1455,7 @@ async def test_postgres_content_update_can_skip_parent_conversation_touch(monkey
 
     monkeypatch.setattr(database, "_bump_conversation_activity_for_artifact", _bump_conversation_activity_for_artifact)
 
-    await database.update_artifact_content(
+    await ArtifactStore(database).update_artifact_content(
         "art_1",
         {"title": "Streaming draft"},
         "part_2",
@@ -1475,7 +1481,7 @@ async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_c
     )
     database._async_session_factory = lambda: session
 
-    await database.update_artifact_content(
+    await ArtifactStore(database).update_artifact_content(
         "art_1",
         {"audio_file_id": "file_generated", "audio_filename": "episode.mp3"},
         "part_2",
@@ -1510,9 +1516,9 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
         normalize_calls.append((type_name, dict(state)))
         return {**state, "normalized": True}
 
-    monkeypatch.setattr(postgresql_module, "normalize_artifact_state", _normalize_artifact_state)
+    monkeypatch.setattr(artifact_store_module, "normalize_artifact_state", _normalize_artifact_state)
 
-    artifact, previous, updated = await database.update_artifact_state_if_matches(
+    artifact, previous, updated = await ArtifactStore(database).update_artifact_state_if_matches(
         "art_1",
         {"paused": False},
         {"last_operation": "pause"},
@@ -1550,13 +1556,14 @@ async def test_postgres_orphan_transition_projects_marker_before_commit(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
+    store = ArtifactStore(database)
     project_orphan = AsyncMock(return_value=True)
     notify = AsyncMock()
-    monkeypatch.setattr(database, "_project_terminal_approval_marker", project_orphan)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(store, "_project_terminal_approval_marker", project_orphan)
+    monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
     projection = ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE)
 
-    artifact, _previous, updated = await database.update_artifact_state_if_matches(
+    artifact, _previous, updated = await store.update_artifact_state_if_matches(
         "art_1",
         {
             "status": ApprovalStatus.ORPHANED.value,
@@ -1617,7 +1624,7 @@ async def test_terminal_approval_resolves_marker_without_waiting_for_the_stream(
         artifact_type=APPROVAL_ARTIFACT_TYPE,
     )
 
-    changed = await PostgreSQLDatabase._project_terminal_approval_marker(
+    changed = await ArtifactStore._project_terminal_approval_marker(
         _ProjectionSession(),  # type: ignore[arg-type]
         artifact,
         ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
@@ -1661,7 +1668,7 @@ async def test_orphan_projection_resolves_background_marker_without_a_conversati
         artifact_type=APPROVAL_ARTIFACT_TYPE,
     )
 
-    changed = await PostgreSQLDatabase._project_terminal_approval_marker(
+    changed = await ArtifactStore._project_terminal_approval_marker(
         _ProjectionSession(),  # type: ignore[arg-type]
         artifact,
         ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
@@ -1704,7 +1711,7 @@ async def test_orphan_projection_rejects_malformed_background_marker_contract(
     )
 
     with pytest.raises(ValueError, match=message):
-        await PostgreSQLDatabase._project_terminal_approval_marker(
+        await ArtifactStore._project_terminal_approval_marker(
             _ProjectionSession(),  # type: ignore[arg-type]
             artifact,
             ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
@@ -1723,7 +1730,7 @@ async def test_postgres_conditional_state_update_rejects_changed_reviewed_conten
     )
     database._async_session_factory = lambda: session
 
-    artifact, previous, updated = await database.update_artifact_state_if_matches(
+    artifact, previous, updated = await ArtifactStore(database).update_artifact_state_if_matches(
         "art_1",
         {"applying": True},
         {"applying": False},
@@ -1751,7 +1758,7 @@ async def test_postgres_conditional_state_update_uses_strict_json_identity() -> 
     )
     database._async_session_factory = lambda: session
 
-    artifact, previous, updated = await database.update_artifact_state_if_matches(
+    artifact, previous, updated = await ArtifactStore(database).update_artifact_state_if_matches(
         "art_1",
         {"applying": True},
         {"applying": False},
@@ -1777,7 +1784,7 @@ async def test_postgres_conditional_state_update_uses_strict_state_identity() ->
     )
     database._async_session_factory = lambda: session
 
-    artifact, previous, updated = await database.update_artifact_state_if_matches(
+    artifact, previous, updated = await ArtifactStore(database).update_artifact_state_if_matches(
         "art_1",
         {"applying": False},
         {"applying": True},
@@ -1823,7 +1830,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
 
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
-    await database.update_artifact_content_with_system_events(
+    await ArtifactStore(database).update_artifact_content_with_system_events(
         "art_1",
         {"version": 2},
         "part_2",
@@ -1855,7 +1862,7 @@ async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatc
 
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
-    await database.update_artifact_content_with_system_events(
+    await ArtifactStore(database).update_artifact_content_with_system_events(
         "art_1",
         {"title": "Ep 1 (edited)", "audio_file_id": "att_stale"},
         "part_2",
@@ -1894,10 +1901,10 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
         assert updated_artifact.state["status"] == "published"
         return [builder_event]
 
-    monkeypatch.setattr(postgresql_module, "normalize_artifact_state", lambda _type_name, state: state)
+    monkeypatch.setattr(artifact_store_module, "normalize_artifact_state", lambda _type_name, state: state)
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
-    await database.update_artifact_content_state_with_system_events(
+    await ArtifactStore(database).update_artifact_content_state_with_system_events(
         "art_1",
         {"version": 2},
         {"status": "published"},
@@ -1935,6 +1942,7 @@ async def test_authored_revision_checks_managed_fields_against_the_locked_snapsh
         get_artifact=AsyncMock(return_value=current), update_artifact_content_state_with_system_events=persist
     )
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "artifact_server_managed_content_keys", lambda _type: {"server_id"})
@@ -2480,6 +2488,7 @@ async def test_user_custom_edit_validates_and_locks_the_same_catalog_snapshot(mo
     lookup = AsyncMock(side_effect=[spec, changed])
     persist = AsyncMock(wraps=db.update_artifact_content_with_system_events)
     monkeypatch.setattr(artifact_service_module, "ArtifactReadStore", lambda database: database)
+    monkeypatch.setattr(artifact_service_module, "ArtifactStore", lambda database: database)
     monkeypatch.setattr(artifact_service_module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "get_artifact", lookup)

@@ -18,6 +18,7 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, job_claim_scope, mark_processing
 from framework.database.connection import get_async_session, get_database
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.detached_run_state import subscriber_count
@@ -55,7 +56,7 @@ async def handoff_conversation(processing_tenant):
     finally:
         async with get_async_session() as session, session.begin():
             await session.execute(sa.text("DELETE FROM batch_jobs WHERE created_by_user_id=:id"), {"id": OWNER})
-        await database.delete_conversation(created.id)
+        await ConversationStore(database).delete_conversation(created.id)
         await database.delete_agent(agent_id)
 
 

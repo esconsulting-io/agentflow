@@ -544,6 +544,7 @@ def kb_catalog(monkeypatch):
     async def _fake_get_database():
         return fake_db
 
+    monkeypatch.setattr(list_get_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(list_get_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
     monkeypatch.setattr("framework.knowledge.kb_lookup.get_database", _fake_get_database)
@@ -861,6 +862,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "gather_authorized_attachment_contents",
         _fake_gather_authorized_attachment_contents,
     )
+    monkeypatch.setattr(knowledge_base_scope_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(knowledge_base_scope_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
         "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
@@ -985,6 +987,7 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
         )
     )
     get_database = AsyncMock(return_value=database)
+    monkeypatch.setattr(update_endpoints, "ContentCatalogStore", lambda db: db)
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
     authorize_knowledge_base = AsyncMock(
         return_value=SimpleNamespace(id=knowledge_base_id, name="PublicKB", description="", updated_at=None)
@@ -1394,6 +1397,7 @@ async def test_selected_scope_catalog_matches_real_product_hq_account_binding_in
 
     monkeypatch.setattr(knowledge_base_authorization, "resolve_admin_scope_selection", resolve_selected_scope)
     monkeypatch.setattr(knowledge_base_authorization, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(list_get_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
 
     marker_by_id = {policy["id"]: policy["marker"] for policy in policies}
@@ -1447,6 +1451,7 @@ async def test_selected_account_catalog_excludes_ownerless_legacy_knowledge_base
     fake_db = FakeDatabase(records=records, agent_rows=[], bound_kb_ids={selected_policy["id"]})
     effective_service = _fixture_effective_service({selected_policy["id"]: selected_policy["owner"]})
     monkeypatch.setattr(knowledge_base_authorization, "ScopedConfigEffectiveService", lambda: effective_service)
+    monkeypatch.setattr(list_get_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(list_get_endpoints, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
         knowledge_base_authorization,

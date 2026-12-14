@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+from framework.database.conversation_marker_store import ConversationMarkerStore
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -63,7 +64,7 @@ async def test_list_conversation_markers_for_conversations_executes_one_partitio
     session = _CapturingSession([marker])
     db.install_session_factory(lambda: _SessionContext(session))  # type: ignore[arg-type]
 
-    markers = await db.list_conversation_markers_for_conversations(
+    markers = await ConversationMarkerStore(db).list_conversation_markers_for_conversations(
         ["conv-two", "conv-one"],
         user_id="auth0|viewer",
         state="active",
@@ -90,4 +91,4 @@ async def test_list_conversation_markers_for_conversations_skips_query_for_empty
 
     db.install_session_factory(_SessionFactoryShouldNotBeCalled())  # type: ignore[arg-type]
 
-    assert await db.list_conversation_markers_for_conversations([], state="active") == []
+    assert await ConversationMarkerStore(db).list_conversation_markers_for_conversations([], state="active") == []

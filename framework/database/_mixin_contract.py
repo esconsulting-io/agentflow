@@ -50,25 +50,6 @@ if TYPE_CHECKING:
             allow_none_keys: set[str] | None = None,
         ) -> None: ...
 
-    class AgentAssignment(ABC):
-        """Provided by ``_AgentCatalogMixin``."""
-
-        @abstractmethod
-        async def assign_skill_to_agents(
-            self, agent_ids: list[str], skill_id: str, *, session: AsyncSession
-        ) -> None: ...
-
-        @abstractmethod
-        async def assign_artifact(
-            self, agent_id: str, artifact_id: str, *, session: AsyncSession | None = None
-        ) -> bool: ...
-
-    class AgentLock(ABC):
-        """Provided by ``_ContentCatalogMixin``."""
-
-        @abstractmethod
-        async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None: ...
-
     class SystemEventParts(ABC):
         """Provided by ``PostgreSQLDatabase``."""
 
@@ -118,14 +99,11 @@ if TYPE_CHECKING:
             rows: Sequence[RowMapping],
         ) -> list[ConversationPartData]: ...
 
-    class AgentCatalogHost(AgentRows, AgentAssignment, AgentLock, SessionHost): ...
-
-    class ContentCatalogHost(AgentAssignment, AgentLock, SessionHost): ...
+    class AgentCatalogHost(AgentRows, SessionHost): ...
 
     class ConversationPartsHost(SystemEventParts, ConversationPartsQueries, SessionHost): ...
 
 else:
     SessionHost = object
     AgentCatalogHost = object
-    ContentCatalogHost = object
     ConversationPartsHost = object

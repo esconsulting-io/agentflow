@@ -1684,6 +1684,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         )
     )
     serve_agent_lab_sessions(monkeypatch, session)
+    monkeypatch.setattr(promotion, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", AsyncMock(return_value=part))
     monkeypatch.setattr(
@@ -1866,6 +1867,7 @@ async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatc
 
     source = AgentConfig(id="source", name="Source", knowledge_bases=["restricted-kb"])
     db = SimpleNamespace(get_agent=AsyncMock(return_value=source))
+    monkeypatch.setattr(promotion, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(promotion, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
