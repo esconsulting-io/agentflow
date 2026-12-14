@@ -10,12 +10,8 @@ import pytest
 from app.endpoints import llm
 from app.middleware.auth0_middleware import get_current_principal
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
-    TenantLLMService,
-    TenantModelPolicy,
-    TenantModelPolicyError,
-)
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
+from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]

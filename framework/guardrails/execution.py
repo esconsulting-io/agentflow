@@ -44,7 +44,7 @@ from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
 
 if TYPE_CHECKING:
-    from framework.services.tenant_llm_service import TenantModelPolicy
+    from framework.tenant_model_policy import TenantModelPolicy
 
 
 @dataclass(frozen=True, slots=True)

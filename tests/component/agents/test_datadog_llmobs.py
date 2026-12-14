@@ -18,7 +18,7 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
 )
-from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
+from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 

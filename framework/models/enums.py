@@ -8,7 +8,7 @@ Designed from first principles for simplicity, robustness, and extensibility.
 from enum import Enum
 from typing import Any
 
-from framework.vision.types import VISION_FILE_TYPES
+from framework.image_formats import VISION_FILE_TYPES
 
 # === CORE MESSAGE & EXECUTION ENUMS ===
 

@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from framework.database.connection import get_async_session, tenant_context, validate_tenant_name  # noqa: E402
-from framework.identity.display_backfill import backfill_profile_page  # noqa: E402
+from framework.database.principal_display_backfill import backfill_profile_page  # noqa: E402
 
 
 async def backfill(tenant: str, batch_size: int) -> None:

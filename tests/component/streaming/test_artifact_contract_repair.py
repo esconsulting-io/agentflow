@@ -24,7 +24,7 @@ from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_context
 from framework.models.executable import Event, EventType
-from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.service_registry import ServiceRegistry

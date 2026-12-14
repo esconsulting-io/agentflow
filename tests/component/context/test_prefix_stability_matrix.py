@@ -72,7 +72,7 @@ from framework.agents import history_rebuilder as history_rebuilder_module
 from framework.agents._models import TurnBudget
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._turn_budget_note import build_turn_budget_note
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager, SummaryRequest
 from framework.agents.history_rebuilder import (
     _HistoryRebuilder,
     build_sub_agent_scoped_history,
@@ -98,6 +98,7 @@ from framework.llm._prompt_cache import (
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import (
     INJECTED_CONTINUATION_KEY,

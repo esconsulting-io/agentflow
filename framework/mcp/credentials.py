@@ -9,7 +9,7 @@ import re
 from typing import Any, cast
 
 from framework.credential_binding import secret_associated_data
-from framework.mcp.models import (
+from framework.mcp_contract import (
     AUTH_TYPES,
     CREDENTIAL_SCOPES,
     MCP_CREDENTIAL_STATUSES,

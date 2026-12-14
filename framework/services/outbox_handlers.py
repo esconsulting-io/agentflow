@@ -77,6 +77,20 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.outbox_contract import (
+    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+    HANDLER_CLEANUP_DELETED_CONVERSATIONS,
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
+    HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
+    HANDLER_QUESTION_ANSWER_FOLLOW_UP,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    HANDLER_RECORD_LLM_USAGE,
+    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+)
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.background_follow_up_jobs import enqueue_background_follow_up_job
@@ -93,20 +107,6 @@ from framework.services.llm_request_snapshot_service import (
     parse_request_manifest,
     provider_request_blob,
     upsert_request_blobs,
-)
-from framework.services.outbox_handler_names import (
-    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-    HANDLER_CLEANUP_DELETED_CONVERSATIONS,
-    HANDLER_COMPLETE_EXECUTION_PART,
-    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-    HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
-    HANDLER_QUESTION_ANSWER_FOLLOW_UP,
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-    HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
-    HANDLER_RECORD_LLM_USAGE,
-    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
-    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
 )
 from framework.services.outbox_service import (
     OutboxPostCommit,
@@ -859,7 +859,7 @@ def register_default_outbox_handlers() -> None:
 # Register at import time so any module that imports
 # ``framework.services.outbox_handlers`` wires the handlers before any
 # enqueue call can run. Producers import handler names from
-# ``outbox_handler_names`` instead, so the API entry point (``app.asgi``) and
+# ``outbox_contract`` instead, so the API entry point (``app.asgi``) and
 # the outbox worker import this module explicitly.
 register_default_outbox_handlers()
 

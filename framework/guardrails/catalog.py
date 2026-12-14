@@ -43,11 +43,11 @@ from framework.guardrails.validation import (
 from framework.logging.enhanced_logger import get_logger
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
-    TenantModelPolicy,
     chat_model_waterfall,
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
 

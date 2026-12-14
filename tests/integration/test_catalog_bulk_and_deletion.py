@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework import outbox_contract
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.database import connection
 from framework.database.connection import get_database
@@ -21,7 +22,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services import (
     conversation_service,
-    outbox_handler_names,
     outbox_handlers,  # noqa: F401 - registers HANDLER_CLEANUP_DELETED_CONVERSATIONS
     outbox_service,
 )
@@ -102,7 +102,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     apply_inline = outbox_service.schedule_outbox_apply
 
     async def defer_cleanup(outbox_id, handler, payload):
-        if handler == outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS:
+        if handler == outbox_contract.HANDLER_CLEANUP_DELETED_CONVERSATIONS:
             scheduled.append((outbox_id, handler, payload))
         else:
             await apply_inline(outbox_id, handler, payload)
@@ -127,7 +127,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         assert (await session.get(ConversationPart, part) is not None) is fail_after_delete
         assert await session.scalar(
             sa.text("SELECT count(*) FROM persistence_outbox WHERE handler = :handler"),
-            {"handler": outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
+            {"handler": outbox_contract.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
         ) == (0 if fail_after_delete else 1)
     assert len(scheduled) == (0 if fail_after_delete else 1)
     if fail_after_delete:
@@ -143,7 +143,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
             row = (
                 await session.execute(
                     sa.text("SELECT attempts FROM persistence_outbox WHERE handler = :handler"),
-                    {"handler": outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
+                    {"handler": outbox_contract.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
                 )
             ).one()
             assert row.attempts == 1
@@ -153,7 +153,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 sa.text("UPDATE persistence_outbox SET next_retry_at = NOW() WHERE handler = :handler"),
-                {"handler": outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
+                {"handler": outbox_contract.HANDLER_CLEANUP_DELETED_CONVERSATIONS},
             )
         token = current_tenant_id.set(None)
         try:
@@ -311,7 +311,7 @@ async def test_deleted_conversation_cache_rows_go_with_the_conversation(processi
     async with db.async_session_factory() as session:
         assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {kept_cached_id}
     await outbox_service.enqueue_outbox(
-        outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS, {"conversation_ids": ids}, apply_inline=False
+        outbox_contract.HANDLER_CLEANUP_DELETED_CONVERSATIONS, {"conversation_ids": ids}, apply_inline=False
     )
     statements = []
 

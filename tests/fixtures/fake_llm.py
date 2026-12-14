@@ -32,11 +32,8 @@ import pytest
 
 from framework.observability.metrics import MetricsClient
 from framework.services import tenant_llm_service
-from framework.services.tenant_llm_service import (
-    ResolvedLiteLLMCredentials,
-    ResolvedTenantModel,
-    TenantModelPolicy,
-)
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, ResolvedTenantModel
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 FAKE_BILLING_SCOPE_ID = "billing-scope-test"

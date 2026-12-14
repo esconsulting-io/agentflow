@@ -6,7 +6,7 @@ visible on later turns until history compaction drops its turn; pixels never ent
 
 ``resolve_attachment_images`` turns every reference in an outgoing request into the provider ``image_url`` part, or
 into an explicit text part. Images are re-encoded once to the provider-independent normalized size
-(``framework.vision.types``), so a replayed image has the same bytes on every request and stays inside the cached
+(``framework.image_formats``), so a replayed image has the same bytes on every request and stays inside the cached
 prompt prefix. Each request carries at most its provider's image budget, newest first; older images are named with
 a ``view_file`` pointer instead of being sent. Readability follows the attachment read rule ``view_file`` uses
 (``framework.attachments.resolve.readable_attachment_ids``).
@@ -37,13 +37,13 @@ from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_att
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import tenant_session_scope
 from framework.document_parsing.native_parser import read_native_document
+from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.services import s3_service
 from framework.utils.async_tasks import bounded_gather
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 from framework.vision.message_formatter import is_ready_vision_file
-from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

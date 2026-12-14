@@ -22,7 +22,8 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.tool import Tool
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401

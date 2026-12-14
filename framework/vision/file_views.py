@@ -50,6 +50,7 @@ from framework.document_parsing.native_parser import (
 from framework.document_parsing.pdf_render import SlideCrop
 from framework.document_parsing.slide_archive import MAX_DECK_BYTES, SlideDeck
 from framework.exceptions import ToolError, ToolValidationError
+from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.sources.slide_deck import MAX_VIEW_PAGES, asset_key, load_slide_deck, prepare_slide_deck
@@ -61,7 +62,6 @@ from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
 from framework.vision.mcp_images import mcp_image_parts
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
-from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
 
 TOOL_NAME = "view_file"
 VIEW_PREPARED_STATUS = "view_prepared"

@@ -32,8 +32,8 @@ from framework.database.connection import get_current_tenant, get_database, set_
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
+from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
-from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import (
     TerminalOutboxError,
     _handlers,
@@ -525,13 +525,13 @@ def protected_writer():
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
     from framework.execution.recording import ExecutionService
-    from framework.services import llm_request_snapshot_service, outbox_service
-    from framework.services.outbox_handler_names import (
+    from framework.outbox_contract import (
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,
         HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     )
+    from framework.services import llm_request_snapshot_service, outbox_service
 
     def retain_durable_row(coro, **_kwargs):
         coro.close()

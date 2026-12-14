@@ -25,10 +25,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import MemoryConfig
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution_contract import ExecutionType
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id

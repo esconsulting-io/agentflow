@@ -22,19 +22,14 @@ from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from config.settings import (
-    HISTORY_COMPACTION_THRESHOLD_PCT,
-    HISTORY_KEEP_MESSAGES,
-    HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS,
-    HISTORY_SUMMARY_MAX_TOKENS,
-    HISTORY_SUMMARY_TIMEOUT_SECONDS,
-)
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.database.connection import tenant_session_scope
+from framework.execution.root_turn_authority import current_root_turn
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.message_seq import message_seq, strip_seq_keys
-from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
+from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.reasoning import message_for_local_token_count
 from framework.llm.reasoning import (
     ReasoningReplayScope,
@@ -48,6 +43,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
+from framework.outbox_contract import WriterIntentTarget
 from framework.prompts.system_context import conversation_summary_event, escape_context_body, named_context_block
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.services.child_notice_receipts import pinned_receipt_seqs
@@ -74,11 +70,6 @@ _COMPACTION_MARKER_RE = re.compile(
 TokenCountMemoKey = tuple[str, str]
 # ``(kind, model, digest-of-payload)``. See ``_envelope_token_count``.
 EnvelopeTokenMemoKey = tuple[str, str, str]
-
-# A missing model-registry entry is a configuration failure. Keep history
-# bounded until the registry is repaired instead of allowing an uncapped tail
-# to reach an unknown provider context window.
-UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS = 16_000
 
 
 class HistoryBudgetExceeded(RuntimeError):
@@ -366,56 +357,6 @@ def _per_message_token_counts(
                 memo.popitem(last=False)
             memo[key] = tokens
     return counts
-
-
-class MemoryConfig(BaseModel):
-    """Configuration for conversation memory management."""
-
-    keep_messages: int = HISTORY_KEEP_MESSAGES
-    recent_user_messages_max_tokens: int = HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS
-    summary_max_tokens: int = HISTORY_SUMMARY_MAX_TOKENS
-    summary_timeout_seconds: float = HISTORY_SUMMARY_TIMEOUT_SECONDS
-    compaction_threshold_pct: float = HISTORY_COMPACTION_THRESHOLD_PCT
-
-    @classmethod
-    def from_agent(cls, agent: Any) -> "MemoryConfig":
-        """Create MemoryConfig from an Agent's configuration."""
-        cfg = agent.config
-        return cls(
-            keep_messages=cfg.keep_messages,
-        )
-
-    def compaction_limit_for(self, model: str) -> tuple[int, int]:
-        """Return the active context window and configured compaction limit."""
-        window = self.context_window_for(model)
-        return window, int(window * self.compaction_threshold_pct / 100)
-
-    def output_token_limit_for(self, model: str, max_tokens: int | None) -> int:
-        """Return the output limit an agent turn on ``model`` sends.
-
-        The limit is ``max_tokens`` when set, else the model's catalog maximum
-        output, capped at half the compaction limit. The pre-request context
-        check admits input up to the compaction limit minus this value, so the cap
-        keeps that input budget positive and input plus output inside the context
-        window, which OpenRouter and pre-4.5 Claude models enforce by rejecting
-        the request.
-        """
-        requested = max_tokens if max_tokens is not None else model_max_output_tokens(model)
-        _, policy_limit_tokens = self.compaction_limit_for(model)
-        return min(requested, policy_limit_tokens // 2)
-
-    @staticmethod
-    def context_window_for(model: str) -> int:
-        """Resolve a model window, failing toward the conservative local cap."""
-        window = get_model_context_window(model)
-        if window is None:
-            window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS
-            logger.warning(
-                "Model context window is not registered; applying conservative history cap",
-                event="conversation_memory.context_window_unknown",
-                data={"model": model, "fallback_context_window": window},
-            )
-        return window
 
 
 class MemoryCheckpointFingerprint(BaseModel):
@@ -1031,15 +972,13 @@ class ConversationMemoryManager:
         ):
             return front + [conversation_summary_message(existing_checkpoint)] + pinned_before + current_turn
 
-        from framework.execution.root_turn_authority import current_root_turn
-
         root_source = None
         covered_prefix = copy.deepcopy(old_msgs)
         summary_material: dict[str, Any] = {}
         if can_persist and checkpoint_scope_key is None and current_root_turn() is not None:
             from sqlalchemy import text
 
-            from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+            from framework.services.response_write_fences import capture_current_writer_in_session
 
             async with tenant_session_scope(None) as session:  # boundary: commits before summarization I/O
                 issuer = await capture_current_writer_in_session(

@@ -22,10 +22,10 @@ from framework.database.connection import get_database
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm.providers import litellm_transport
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from tests.fixtures.principals import set_full_context_fixture

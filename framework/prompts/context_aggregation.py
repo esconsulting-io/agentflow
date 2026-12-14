@@ -23,6 +23,7 @@ from typing import Any
 
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from framework.image_formats import VISION_FILE_TYPES
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
@@ -35,7 +36,6 @@ from framework.prompts.system_context import (
 from framework.prompts.utils import xml_attr
 from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens
-from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 

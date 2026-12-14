@@ -18,7 +18,7 @@ from framework.attachments.policy import (
     MAX_ATTACHMENT_CONTEXT_TOKENS,
 )
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.vision.types import MAX_IMAGE_SIZE
+from framework.image_formats import MAX_IMAGE_SIZE
 
 
 @pytest.fixture(autouse=True)

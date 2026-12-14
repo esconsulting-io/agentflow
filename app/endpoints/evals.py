@@ -178,11 +178,8 @@ from framework.services.evaluation_run_service import (
 )
 from framework.services.skill_draft_preview_service import publish_preview, require_private_preview_access
 from framework.services.skill_preview_acceptance import preview_plan
-from framework.services.tenant_llm_service import (
-    TenantModelPolicyError,
-    get_tenant_llm_service,
-    resolve_model_access_availability,
-)
+from framework.services.tenant_llm_service import get_tenant_llm_service, resolve_model_access_availability
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.async_tasks import bounded_gather, queue_items
 from framework.utils.loop_local import LoopKeyed
 from framework.utils.validation import is_unpadded_str

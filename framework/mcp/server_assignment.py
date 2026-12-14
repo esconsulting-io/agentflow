@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database
 from framework.database.proposed_assignments import assignment_text
 from framework.identity.authorization import resource_is_owned_by
-from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService, McpServiceError, _row_to_server
+from framework.mcp_contract import McpServerRecord
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.utils.db_session import session_scope

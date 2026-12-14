@@ -38,10 +38,10 @@ from framework.batch.job_store import (
     mark_cancelled_in_session,
     mark_failed_in_session,
 )
-from framework.billing.conversation_spend import conversation_spend_select
 from framework.budget.run_budget import RunBudget
 from framework.database._sqlstate import constraint_name
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.conversation_spend import conversation_spend_select
 from framework.database.migration_models import (
     ConversationPart,
     ConversationRun,

@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
-    MemoryConfig,
     SummaryRequest,
     compaction_request_digest,
     conversation_summary_message,
@@ -39,6 +38,7 @@ from framework.database._root_memory_checkpoint_source import (
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import strip_seq_keys
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.services.conversation_service import ConversationService

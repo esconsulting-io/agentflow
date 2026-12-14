@@ -66,13 +66,6 @@ from framework.mcp.catalog import (
 )
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
-from framework.mcp.models import (
-    McpServerRecord,
-    McpServerSummaryRecord,
-    build_agentflow_tool_name,
-    credential_scope_for_auth_type,
-    index_imported_mcp_tools,
-)
 from framework.mcp.oauth_flow import (
     revoke_oauth_credentials,
 )
@@ -80,6 +73,13 @@ from framework.mcp.service import McpService, McpServiceError, McpToolAlreadyImp
 from framework.mcp.token_refresh import (
     McpTokenRefreshError,
     oauth_refresh_lock_key,
+)
+from framework.mcp_contract import (
+    McpServerRecord,
+    McpServerSummaryRecord,
+    build_agentflow_tool_name,
+    credential_scope_for_auth_type,
+    index_imported_mcp_tools,
 )
 from framework.security.redaction import redact_text
 from framework.services.execution_locks import acquire_locks

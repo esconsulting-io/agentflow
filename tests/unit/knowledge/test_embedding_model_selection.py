@@ -11,7 +11,7 @@ from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build
 from framework.knowledge.multi_kb_search import search_knowledge_bases
 from framework.knowledge.search_models import SearchParams
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.tenant_model_policy import TenantModelPolicyError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

@@ -30,6 +30,7 @@ import sqlalchemy as sa
 from config.settings import settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm.provider_request import provider_request_snapshot
+from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services import llm_request_snapshot_service as snapshot_service
 from framework.services.llm_request_snapshot_service import (
     BLOB_REAP_SLACK,
@@ -46,7 +47,6 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
-from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import drain_outbox, enqueue_outbox, get_outbox_retry_policy
 from framework.vision.attachment_images import image_parts_as_references

@@ -763,7 +763,7 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
 
 def _validate_vision_image_budgets(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     """Require an image budget for every vision model's provider, so replayed images never exceed its limits."""
-    from framework.vision.types import PROVIDER_IMAGE_BUDGETS
+    from framework.image_formats import PROVIDER_IMAGE_BUDGETS
 
     unbudgeted = sorted(
         model_id
@@ -773,7 +773,7 @@ def _validate_vision_image_budgets(specs: Mapping[str, ModelSpec], *, source: st
     if unbudgeted:
         raise RuntimeError(
             f"{source} declares vision models whose provider has no image budget in "
-            f"framework.vision.types.PROVIDER_IMAGE_BUDGETS: {unbudgeted}"
+            f"framework.image_formats.PROVIDER_IMAGE_BUDGETS: {unbudgeted}"
         )
 
 

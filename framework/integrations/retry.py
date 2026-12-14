@@ -15,10 +15,10 @@ from framework.integrations.failure_ledger import record_integration_success
 from framework.integrations.manifests import get_connection_provider
 from framework.integrations.states import IntegrationEntryState, UnknownIntegrationEntry, resolve_integration_states
 from framework.mcp.credentials import headers_for_credential
-from framework.mcp.models import credential_scope_for_auth_type
 from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from framework.mcp_contract import credential_scope_for_auth_type
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.db_session import session_scope, write_scope
 

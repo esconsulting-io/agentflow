@@ -54,9 +54,9 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.council_models import validate_council_models
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
 from framework.llm.helper_models import AgentFlowLLMHelper
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import (
     get_decision_model_ids,
-    get_default_enabled_model_ids,
     get_image_generation_model_ids,
     get_known_model_ids,
     get_model_catalog_ids,
@@ -122,6 +122,7 @@ from framework.services.secrets_manager import (
     SecretsManagerService,
     resolve_platform_provider_api_key,
 )
+from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
@@ -207,8 +208,6 @@ __all__ = [
     "ResolvedTenantModel",
     "SUPPORTED_EMBEDDING_MODEL_IDS",
     "TenantLLMService",
-    "TenantModelPolicy",
-    "TenantModelPolicyError",
     "get_available_guardrail_model_ids",
     "bedrock_litellm_params",
     "get_supported_byo_model_ids",
@@ -272,66 +271,6 @@ class ModelAccessReferenced(ValueError):
                 "clear or replace it first."
             )
         super().__init__(" ".join(reasons))
-
-
-@dataclass(frozen=True)
-class TenantModelPolicy:
-    mode: Literal["platform", "byo"]
-    # Providers with a usable credential in this mode: platform keys (or the AWS
-    # credential chain for Bedrock) in platform mode, saved tenant keys in BYO mode.
-    # A model whose provider is not listed is not available.
-    configured_providers: frozenset[str]
-    allowed_models: frozenset[str]
-    enabled_models: frozenset[str] = field(default_factory=lambda: frozenset(get_default_enabled_model_ids()))
-    disabled_providers: frozenset[str] = field(default_factory=frozenset)
-    disabled_models: frozenset[str] = field(default_factory=frozenset)
-    enabled_embedding_models: frozenset[str] = field(default_factory=lambda: frozenset({DEFAULT_EMBEDDING_MODEL}))
-    # Tenant Default model: the second step of the model waterfall, used by every
-    # call without an explicit model choice. ``None`` means "not set".
-    default_model: str | None = None
-    default_image_generation_model: str | None = None
-    default_decision_model: str | None = None
-    # Workspace default council models, in seat order: the members a council or election call without ``models``
-    # seats. Policies built only to check model availability leave it empty.
-    default_council_models: tuple[str, ...] = ()
-    runtime_allowed_models: frozenset[str] | None = None
-
-    @property
-    def uses_byo(self) -> bool:
-        return self.mode == "byo"
-
-    def is_provider_enabled(self, provider: str | None) -> bool:
-        return bool(provider) and provider not in self.disabled_providers
-
-    def is_model_enabled(self, model: str) -> bool:
-        if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
-            return False
-        provider = get_model_provider(model, default="")
-        if provider not in self.configured_providers:
-            return False
-        category = get_model_category(model)
-        if category == "embedding":
-            return model in self.enabled_embedding_models
-        if not self.is_provider_enabled(provider) or model in self.disabled_models:
-            return False
-        if category == "chat" and (model not in self.enabled_models or not is_agentflow_model_catalog_id(model)):
-            return False
-        if category in {"image_generation", "decision"} and not self.uses_byo and model not in self.enabled_models:
-            return False
-        return not self.uses_byo or model in self.allowed_models
-
-    def is_guardrail_model_enabled(self, model: str) -> bool:
-        """Return whether a chat model is enabled for guardrail evaluation."""
-        if get_model_category(model) != "chat":
-            return False
-        if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
-            return False
-        provider = get_model_provider(model, default="")
-        if provider not in self.configured_providers:
-            return False
-        if not self.is_provider_enabled(provider) or model in self.disabled_models:
-            return False
-        return model in (self.allowed_models if self.uses_byo else self.enabled_models)
 
 
 @dataclass(frozen=True)
@@ -501,10 +440,6 @@ class _TenantModelPolicyState:
     enabled_models: frozenset[str]
     disabled_models: frozenset[str]
     enabled_embedding_models: frozenset[str] = field(default_factory=lambda: frozenset({DEFAULT_EMBEDDING_MODEL}))
-
-
-class TenantModelPolicyError(RuntimeError):
-    """Raised when a tenant BYO model policy blocks an LLM call."""
 
 
 @dataclass(frozen=True)
@@ -3371,8 +3306,6 @@ def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str
     temperature = spec.default_temperature if spec is not None else None
     if model is not None and stored_temperature is not None and not temperature_range_error(model, stored_temperature):
         temperature = stored_temperature
-    from framework.agents.conversation_memory import MemoryConfig
-
     max_tokens = (
         MemoryConfig().output_token_limit_for(model, llm_config.get("max_tokens")) if model is not None else None
     )

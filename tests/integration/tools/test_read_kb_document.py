@@ -41,10 +41,10 @@ from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
+from framework.line_pages import READ_PAGE_CHARS
 from framework.llm import http_client as provider_http
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import (
-    READ_PAGE_CHARS,
     tool_result_storage_metadata,
     tool_result_to_json_string,
 )

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from framework.mcp.credentials import McpCredentialRecord
-    from framework.mcp.models import McpServerRecord
+    from framework.mcp_contract import McpServerRecord
 
 T = TypeVar("T")
 CacheKey = tuple[str | None, str | None, str | None, str | None, str]

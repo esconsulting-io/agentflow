@@ -17,7 +17,7 @@ from typing import Any, Literal, TypeAlias, cast
 import yaml
 
 from framework.integrations.directory_metadata import validate_directory_metadata
-from framework.mcp.models import (
+from framework.mcp_contract import (
     AuthType,
     McpServerRecord,
     validate_https_url,

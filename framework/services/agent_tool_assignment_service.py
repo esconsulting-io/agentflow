@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from framework.database.proposed_assignments import assignment_text
 from framework.extensions.contributions import extension_contribution_registry
+from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.services.tool_service import ToolData, ToolService
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
 from framework.utils.db_session import session_scope
@@ -226,8 +227,6 @@ async def _load_active_agent_tool_rows(
 
 
 def _active_agent_tool_assignments_from_rows(rows: list[Any]) -> dict[str, ActiveAgentToolAssignments]:
-    from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
-
     tools_by_agent_id: dict[str, list[tuple[str, str]]] = {}
     fingerprints_by_agent_id: dict[str, list[tuple[str, str]]] = {}
     agent_names_by_id: dict[str, str] = {}

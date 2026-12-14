@@ -21,7 +21,9 @@ from framework.mcp.catalog import (
     McpCatalogStatus,
     McpCatalogTransport,
 )
-from framework.mcp.models import (
+from framework.mcp.oauth_config import validate_mcp_oauth_configuration
+from framework.mcp.service import McpService
+from framework.mcp_contract import (
     AuthType,
     CatalogStatus,
     CredentialScope,
@@ -34,8 +36,6 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
-from framework.mcp.oauth_config import validate_mcp_oauth_configuration
-from framework.mcp.service import McpService
 from framework.security.redaction import redact_text
 
 logger = get_logger()

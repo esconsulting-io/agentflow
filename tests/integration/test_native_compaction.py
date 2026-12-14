@@ -16,13 +16,14 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents import conversation_memory
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager, SummaryRequest
 from framework.agents.history_rebuilder import rebuild
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, Conversation, ConversationPart
 from framework.execution.root_turn_authority import current_root_turn
 from framework.llm.http_client import close_shared_http_client
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
@@ -152,7 +153,7 @@ async def test_native_model_compacts_once_and_resends_the_item_verbatim(
     operation settles from the model's published catalog token prices for every provider.
     """
     await _prepare_tenant(processing_tenant, model, monkeypatch)
-    monkeypatch.setattr(conversation_memory, "get_model_context_window", lambda _model: 9_000)
+    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 9_000)
     compaction = _compaction_item(model)
     events_before = await _compact_usage_events()
 

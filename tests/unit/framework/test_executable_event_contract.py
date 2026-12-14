@@ -17,6 +17,7 @@ from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution_contract import ExecutionType
 from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
+from framework.models.events import get_end_event_result
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
@@ -29,7 +30,7 @@ from framework.models.executable import (
 )
 from framework.services.timeline_service import TimelineBuilder, _execution_error_content
 from framework.streaming import event_json
-from framework.streaming.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
+from framework.streaming.event_collection import collect_events_to_json, visible_text_delta
 from framework.streaming.event_json import event_to_base_dict, event_to_public_dict
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context

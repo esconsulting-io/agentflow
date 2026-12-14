@@ -5,12 +5,8 @@ from __future__ import annotations
 import pytest
 
 from framework.llm.model_registry import get_model_spec
-from framework.services.tenant_llm_service import (
-    TenantLLMService,
-    TenantModelPolicyError,
-    chat_model_waterfall,
-    resolved_agent_llm_config,
-)
+from framework.services.tenant_llm_service import TenantLLMService, chat_model_waterfall, resolved_agent_llm_config
+from framework.tenant_model_policy import TenantModelPolicyError
 from tests.fixtures.tenant_model_policy import clear_default_council_models, use_platform_provider_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

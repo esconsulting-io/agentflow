@@ -31,7 +31,12 @@ from framework.mcp.credentials import (
     encrypt_mcp_server_secret,
     validate_mcp_credential_payload,
 )
-from framework.mcp.models import (
+from framework.mcp.server_updates import (
+    require_reconnect_after_oauth_client_change,
+    retire_credentials_after_server_update,
+    write_server_update,
+)
+from framework.mcp_contract import (
     AUTH_TYPES,
     CATALOG_STATUSES,
     CREDENTIAL_SCOPES,
@@ -52,11 +57,6 @@ from framework.mcp.models import (
     validate_mcp_name_segment,
     validate_oauth_scopes_string,
     validate_uuid_string,
-)
-from framework.mcp.server_updates import (
-    require_reconnect_after_oauth_client_change,
-    retire_credentials_after_server_update,
-    write_server_update,
 )
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation

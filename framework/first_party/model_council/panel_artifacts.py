@@ -21,11 +21,8 @@ from framework.llm.council_models import (
 )
 from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.services.artifact_service import ArtifactService
-from framework.services.tenant_llm_service import (
-    TenantModelPolicyError,
-    get_tenant_llm_service,
-    resolve_tenant_model,
-)
+from framework.services.tenant_llm_service import get_tenant_llm_service, resolve_tenant_model
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.argument_locks import resolve_chat_model_argument
 from framework.utils.validation import trimmed_str_or_none
 

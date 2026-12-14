@@ -35,12 +35,12 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id, is_execution_request_part_type
 from framework.logging.enhanced_logger import get_logger
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.security.redaction import exception_log_data
 from framework.services.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
 )
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import (
     _RECLAIMED_NESTED_REQUEST_ERROR,

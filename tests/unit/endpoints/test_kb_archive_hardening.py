@@ -451,7 +451,7 @@ async def test_create_from_files_cleans_up_when_job_admission_fails(
 
 @pytest.mark.asyncio
 async def test_unavailable_image_default_rejects_before_staging_or_creation(monkeypatch):
-    from framework.services.tenant_llm_service import TenantModelPolicyError
+    from framework.tenant_model_policy import TenantModelPolicyError
 
     reason = "No available vision model could be verified for image processing."
     select = AsyncMock(side_effect=TenantModelPolicyError(reason))

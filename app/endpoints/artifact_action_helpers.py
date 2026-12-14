@@ -26,8 +26,8 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
 from framework.services.artifact_service import ArtifactService
-from framework.services.outbox_handler_names import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.json_types import JsonObject
 

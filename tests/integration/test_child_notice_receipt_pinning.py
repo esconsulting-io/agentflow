@@ -21,7 +21,6 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
-    MemoryConfig,
     SummaryRequest,
     build_memory_checkpoint_fingerprint,
 )
@@ -34,6 +33,7 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm import litellm_service
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers import litellm_transport
 from framework.services.conversation_service import ConversationService

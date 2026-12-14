@@ -12,8 +12,8 @@ from sqlalchemy import event
 from framework.database.connection import get_database, tenant_context
 from framework.mcp import service as mcp_service_module
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.models import index_imported_mcp_tools
 from framework.mcp.service import McpService, McpServiceError
+from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
@@ -513,9 +513,9 @@ async def test_background_access_refresh_preserves_authority_without_remote_io_a
     from framework.agents.agent import Agent as RuntimeAgent
     from framework.context.tool_context import clear_context
     from framework.database.migration_models import Agent, AgentTools, ToolModel
-    from framework.mcp.models import parse_mcp_tool_configuration
     from framework.mcp.projection_refresh import refresh_projection_candidates
     from framework.mcp.runtime_tool import McpTool
+    from framework.mcp_contract import parse_mcp_tool_configuration
     from framework.models.executable import ExecutionContext
     from framework.services.agent_tool_assignment_service import (
         AgentToolAuthorityError,
@@ -801,7 +801,7 @@ async def test_legacy_approved_catalog_upgrades_unchanged_hash_but_requires_revi
     import hashlib
     import json
 
-    from framework.mcp.models import tool_digest
+    from framework.mcp_contract import tool_digest
 
     suffix = uuid.uuid4().hex[:12]
     server = await _create_server(suffix)

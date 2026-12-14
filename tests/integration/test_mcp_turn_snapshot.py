@@ -10,9 +10,9 @@ from sqlalchemy import event
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.models import McpToolConfiguration
 from framework.mcp.runtime_tool import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.mcp.service import McpService
+from framework.mcp_contract import McpToolConfiguration
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id

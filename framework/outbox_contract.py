@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.services.response_write_fences import WriterIntentTarget
+from pydantic import BaseModel, ConfigDict
+
 from framework.utils.json_types import JsonObject
 
 # Handler names are stored in the DB as strings; changing them is a
@@ -29,6 +30,17 @@ HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP = "integration_connected_follow_up"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
+
+
+class WriterIntentTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    kind: Literal["execution_part", "text", "reasoning", "snapshot", "scope"]
+    conversation_id: str | None = None
+    call_id: str | None = None
+    root_call_id: str | None = None
+    part_id: str | None = None
+    parent_call_id: str | None = None
 
 
 def protected_outbox_target(handler_name: str, payload: JsonObject) -> WriterIntentTarget | None:
@@ -74,5 +86,6 @@ __all__ = [
     "HANDLER_RECORD_LLM_USAGE",
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
     "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
+    "WriterIntentTarget",
     "protected_outbox_target",
 ]

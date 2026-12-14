@@ -17,7 +17,7 @@ from framework.billing.provider_dispatch_attempt import (
     PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
 )
 from framework.database.connection import close_database, tenant_context
-from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
+from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials

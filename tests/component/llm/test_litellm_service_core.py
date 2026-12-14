@@ -51,6 +51,7 @@ from framework.llm.reasoning import (
 )
 from framework.models.enums import USER_TURN_STARTED_AT_KEY
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
@@ -419,7 +420,7 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     from framework.utils.service_registry import ServiceRegistry
 
     checked_model, replacement_model = "openai/gpt-5.4-mini", "openai/gpt-5.4"
-    policy = tenant_llm_service.TenantModelPolicy(
+    policy = TenantModelPolicy(
         mode="platform",
         configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),

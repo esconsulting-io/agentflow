@@ -180,7 +180,7 @@ async def test_model_policy_requires_an_enabled_native_model_before_credentials_
     from dataclasses import replace
 
     from framework.context.tool_context import current_auth_principal
-    from framework.services.tenant_llm_service import TenantModelPolicy
+    from framework.tenant_model_policy import TenantModelPolicy
     from tests.fixtures.principals import authenticated_principal_fixture
 
     principal = authenticated_principal_fixture(user_id="decision-policy", tenant_name="test-tenant")

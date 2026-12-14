@@ -38,9 +38,9 @@ from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.identity.principal import canonical_principal_id
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id

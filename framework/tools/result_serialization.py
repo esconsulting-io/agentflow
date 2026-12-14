@@ -50,8 +50,6 @@ VALID_RETRIEVAL_SOURCES = frozenset({"tool_response", "sub_agent_response"})
 KB_DOCUMENT_CONTEXT_WINDOW_FRACTION = 0.25
 KB_DOCUMENT_RESPONSE_RESERVE_FRACTION = 0.10
 KB_DOCUMENT_MESSAGE_OVERHEAD_TOKENS = 256
-# Readers page their source in windows of at most this many characters (about 8k tokens of prose).
-READ_PAGE_CHARS = 32_000
 _KB_DOCUMENT_PAGE_HEADER = re.compile(
     r"(?:\*\*Next:\*\* start_line=\d+\n)?"
     r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"

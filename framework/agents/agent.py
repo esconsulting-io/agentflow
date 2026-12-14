@@ -45,7 +45,6 @@ from framework.agents.context_window import fit_attachment_context
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
-    MemoryConfig,
     OutboundContextBudgetExceeded,
     SummaryRequest,
 )
@@ -164,6 +163,7 @@ from framework.llm.litellm_service import (
     get_llm_service,
     reasoning_replay_scope,
 )
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.llm.model_registry import (
@@ -214,6 +214,10 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
+from framework.outbox_contract import (
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+)
 from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_text
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
@@ -229,10 +233,6 @@ from framework.services.child_notice_receipts import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
-from framework.services.outbox_handler_names import (
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-)
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.system_events import (

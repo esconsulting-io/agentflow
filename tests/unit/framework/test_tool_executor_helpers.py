@@ -17,7 +17,7 @@ from pydantic import BaseModel
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, count_message_tokens
+from framework.agents.conversation_memory import ConversationMemoryManager, count_message_tokens
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
@@ -61,6 +61,7 @@ from framework.execution_contract import (
     ExecutionType,
     response_part_type_for_kind,
 )
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
 from framework.models.events import (

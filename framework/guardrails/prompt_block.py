@@ -55,7 +55,8 @@ from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
+from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

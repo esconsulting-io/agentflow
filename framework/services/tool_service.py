@@ -16,6 +16,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, tool_lock_key
@@ -186,8 +187,6 @@ class ToolData:
     def runtime_available(self) -> bool:
         if self.source != MCP_SERVER_TOOL_SOURCE:
             return True
-        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
-
         return parse_mcp_tool_configuration(self.configuration).catalog_status == "active"
 
 
@@ -249,7 +248,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         tool.runtime_configuration = dict(config)
         return tool
     if tool_data.source == MCP_SERVER_TOOL_SOURCE:
-        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
         from framework.mcp.runtime_tool import McpTool  # noqa: PLC0415  # LAYER-1: import cycle with mcp.runtime_tool
 
         mcp_config = parse_mcp_tool_configuration(config)
@@ -418,8 +416,6 @@ def _validate_tool_runtime_contract(
         parse_custom_api_tool_configuration(configuration)
         return
     if source == MCP_SERVER_TOOL_SOURCE:
-        from framework.mcp.models import parse_mcp_tool_configuration  # noqa: PLC0415  # LAYER-1: cycle with mcp.models
-
         if function_code is not None:
             raise ValueError("MCP tools must persist function_code=NULL")
         extras = sorted(set(configuration) - _MCP_TOOL_CONFIGURATION_KEYS)

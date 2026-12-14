@@ -28,9 +28,9 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
+from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer

@@ -316,3 +316,15 @@ class Event:
             (metadata or EventMetadata(content_type="json")).with_content_type("json"),
             seq=seq,
         )
+
+
+def get_end_event_result(event: Any) -> tuple[bool, Any]:
+    """Return ``(True, result)`` for END events that carry the executable result payload."""
+    if (
+        isinstance(event, Event)
+        and event.type == EventType.END
+        and isinstance(event.content, dict)
+        and "result" in event.content
+    ):
+        return True, event.content["result"]
+    return False, None

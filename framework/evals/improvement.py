@@ -13,9 +13,9 @@ from pydantic import JsonValue
 from sqlalchemy import CTE, Select, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.billing.conversation_spend import conversation_spend_select
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, tenant_session_scope
+from framework.database.conversation_spend import conversation_spend_select
 from framework.database.migration_models import (
     ConversationUntrustedContent,
     EvaluationCandidateAttempt,

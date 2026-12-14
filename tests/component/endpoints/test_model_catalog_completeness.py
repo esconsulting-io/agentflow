@@ -15,7 +15,8 @@ from framework.llm.model_registry import (
     get_supported_embedding_model_ids,
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
+from framework.services.tenant_llm_service import ResolvedModelPricing
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 

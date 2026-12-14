@@ -1,6 +1,6 @@
 """Paged reads of an attachment's text for the model.
 
-Pages are line-addressed and numbered by ``framework.tools.line_pages``; the header names the attachment and its
+Pages are line-addressed and numbered by ``framework.line_pages``; the header names the attachment and its
 content trust. Text files (``TEXT_FILE_EXTENSIONS``) are read as their original UTF-8 bytes; uploaded HTML and every
 other type are read through their parser.
 """
@@ -18,11 +18,11 @@ from framework.attachments.ingestion import get_attachment_content
 from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
 from framework.citations.handles import PageCitation
 from framework.citations.read_pages import cited_read_page
+from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
 from framework.exceptions import ToolError
+from framework.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.tools.content_trust import UNTRUSTED_DOCUMENT, content_trust_header
-from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.startup_slot import StartupSlot

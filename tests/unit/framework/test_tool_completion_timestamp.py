@@ -68,7 +68,7 @@ class _EchoToolManager:
 
 class _PassthroughMemoryManager:
     def __init__(self) -> None:
-        from framework.agents.conversation_memory import MemoryConfig
+        from framework.llm.memory_config import MemoryConfig
 
         self.config = MemoryConfig()
 

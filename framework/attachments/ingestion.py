@@ -50,6 +50,7 @@ from framework.database import connection
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.image_formats import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
 from framework.knowledge.upload_staging import resolve_path_under_root
 from framework.llm.litellm_errors import is_litellm_exception
@@ -58,7 +59,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
 from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
-from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
 

@@ -25,10 +25,10 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.mcp import oauth_flow, token_refresh
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, _client_error
-from framework.mcp.models import McpToolConfiguration
 from framework.mcp.oauth_flow import McpOauthFlowError, discover_authorization_server, start_authorization
 from framework.mcp.runtime_tool import McpServerRequestError, McpTool
 from framework.mcp.service import McpService
+from framework.mcp_contract import McpToolConfiguration
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service

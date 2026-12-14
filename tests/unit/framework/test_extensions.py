@@ -79,10 +79,10 @@ from framework.security.public_fetch_policy import (
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
-    TenantModelPolicy,
     get_supported_byo_model_ids,
     get_supported_embedding_model_ids,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.registry import tool_registry
 
 

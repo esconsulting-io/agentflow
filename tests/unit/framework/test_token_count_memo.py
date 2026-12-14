@@ -330,8 +330,9 @@ async def test_native_replay_tokens_evict_oversized_tool_turn_and_recount_warm_m
 
     import litellm
 
-    from framework.agents.conversation_memory import MemoryConfig, SummaryRequest
+    from framework.agents.conversation_memory import SummaryRequest
     from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+    from framework.llm.memory_config import MemoryConfig
     from framework.llm.reasoning import ReasoningReplayScope, reasoning_provenance
     from framework.llm.usage_helpers import count_local_tokens
     from tests.unit.framework.test_conversation_memory_compaction import _FakeLLMService

@@ -34,9 +34,9 @@ from framework.execution.runtime_scope_snapshot import capture_current_runtime_s
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
+from framework.outbox_contract import WriterIntentTarget
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
-    WriterIntentTarget,
     WriterIssuer,
     _parsed_run_fence,
     _run_fence,

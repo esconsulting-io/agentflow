@@ -24,12 +24,11 @@ from framework.services.tenant_llm_service import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
-    TenantModelPolicy,
-    TenantModelPolicyError,
     get_available_guardrail_model_ids,
     get_supported_byo_model_ids,
     openrouter_litellm_params,
 )
+from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"

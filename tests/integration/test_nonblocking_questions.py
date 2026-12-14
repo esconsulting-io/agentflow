@@ -38,8 +38,9 @@ from framework.services.question_answer_follow_up import (
     trigger_question_answer_follow_up,
 )
 from framework.services.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from framework.services.tenant_llm_service import ResolvedTenantModel
 from framework.services.timeline_service import TimelineBuilder
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

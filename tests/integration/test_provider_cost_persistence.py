@@ -38,7 +38,7 @@ from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
-from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
+from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_handlers import _record_llm_usage
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service

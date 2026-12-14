@@ -38,7 +38,8 @@ from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
 from framework.models.candidate_config_overrides import AgentLabEvaluatedOverrides, EvaluationCandidateOverrides
 from framework.services.agent_lab_source_changes import current_source_settings, restored_settings
-from framework.services.tenant_llm_service import TenantModelPolicy, resolved_agent_llm_config
+from framework.services.tenant_llm_service import resolved_agent_llm_config
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.registry import tool_registry
 from framework.utils.display_name import resolve_tool_display_name
 

@@ -15,8 +15,8 @@ from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
-    TenantModelPolicy,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 
 
 @pytest.fixture

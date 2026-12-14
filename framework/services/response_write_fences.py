@@ -47,6 +47,7 @@ from framework.execution_contract import (
     build_terminal_agent_text_part_id,
 )
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART, WriterIntentTarget
 from framework.services.access_control_service import require_conversation_access
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import is_exact_str
@@ -57,17 +58,6 @@ if TYPE_CHECKING:
 RUN_WRITER_KEY = "_writer_fence"
 JOB_INTENTS_KEY = "_writer_intents"
 PRIVATE_WRITER_METADATA_KEYS = frozenset({RUN_WRITER_KEY, JOB_INTENTS_KEY})
-
-
-class WriterIntentTarget(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    kind: Literal["execution_part", "text", "reasoning", "snapshot", "scope"]
-    conversation_id: str | None = None
-    call_id: str | None = None
-    root_call_id: str | None = None
-    part_id: str | None = None
-    parent_call_id: str | None = None
 
 
 class WriterIssuer(BaseModel):
@@ -1315,7 +1305,6 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
 ) -> list[_ReclaimedNestedRequestSource]:
     """Load nested requests using only rows returned by this transaction's reclaim UPDATE."""
     from framework.batch.job_store import SUB_AGENT_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 
     transaction = _settlement_transaction(session)
     tenant_name = _identity(resolved_tenant_name())

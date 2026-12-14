@@ -43,10 +43,6 @@ from framework.integrations.action_completion import (
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.models import (
-    McpServerRecord,
-    validate_https_url,
-)
 from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
@@ -65,6 +61,10 @@ from framework.mcp.oauth_flow import (
 from framework.mcp.projection_refresh import activate_projected_oauth_grant
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.user_connections import member_can_connect_server
+from framework.mcp_contract import (
+    McpServerRecord,
+    validate_https_url,
+)
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope

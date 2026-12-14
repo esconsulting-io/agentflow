@@ -66,6 +66,7 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
+from framework.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
@@ -75,7 +76,6 @@ from framework.services.artifact_service import (
     ArtifactStatePermissionError,
 )
 from framework.services.docx_export import markdown_to_docx
-from framework.services.outbox_handler_names import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 from framework.services.pdf_export import markdown_to_pdf
 from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
 

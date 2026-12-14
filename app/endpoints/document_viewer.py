@@ -41,9 +41,9 @@ from framework.knowledge.kb_source_objects import (
 from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.slide_deck import load_slide_deck
 from framework.knowledge.upload_staging import MAX_FILE_SIZE
+from framework.line_pages import select_line_page, split_page_lines
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
-from framework.tools.line_pages import select_line_page, split_page_lines
 from framework.utils.text_digest import source_text_sha256
 from framework.utils.validation import is_unpadded_str
 

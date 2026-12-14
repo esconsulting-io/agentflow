@@ -11,7 +11,8 @@ from framework.knowledge.sources.image_text import default_file_image_text_confi
 from framework.knowledge.sources.image_text_policy import PdfRegionImageTextConfig
 from framework.llm import provider_model_access
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantModelPolicy, TenantModelPolicyError
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 
 OPENAI = "openai/gpt-5.4-mini"
 ANTHROPIC = "anthropic/claude-sonnet-4-6"

@@ -30,11 +30,11 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import action_request_id, parse_action_request_id
 from framework.integrations.directory import get_integration_directory
 from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
+from framework.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session
 from framework.services.system_events import SystemEventKind, write_system_event_in_session
 from framework.utils.datetime_utils import utc_now_aware

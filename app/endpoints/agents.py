@@ -123,11 +123,8 @@ from framework.services.agent_catalog_access import (
 )
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.resource_drafts import ResourceDraftCreation
-from framework.services.tenant_llm_service import (
-    TenantModelPolicy,
-    get_tenant_llm_service,
-    resolved_agent_llm_config,
-)
+from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry

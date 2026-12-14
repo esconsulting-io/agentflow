@@ -29,18 +29,6 @@ def visible_text_delta(event: Any) -> str | None:
     return event.content
 
 
-def get_end_event_result(event: Any) -> tuple[bool, Any]:
-    """Return ``(True, result)`` for END events that carry the executable result payload."""
-    if (
-        isinstance(event, Event)
-        and event.type == EventType.END
-        and isinstance(event.content, dict)
-        and "result" in event.content
-    ):
-        return True, event.content["result"]
-    return False, None
-
-
 async def collect_events_to_json(
     event_generator: AsyncIterator[Any],
     *,

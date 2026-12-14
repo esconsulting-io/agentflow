@@ -34,7 +34,13 @@ from framework.mcp.credentials import (
     validate_mcp_credential_payload,
     validate_mcp_header_map,
 )
-from framework.mcp.models import (
+from framework.mcp.runtime_tool import McpTool
+from framework.mcp.service import (
+    McpService,
+    McpServiceError,
+    _row_to_server,
+)
+from framework.mcp_contract import (
     McpServerRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
@@ -42,12 +48,6 @@ from framework.mcp.models import (
     parse_mcp_tool_configuration,
     validate_mcp_icon,
     validate_streamable_http_endpoint,
-)
-from framework.mcp.runtime_tool import McpTool
-from framework.mcp.service import (
-    McpService,
-    McpServiceError,
-    _row_to_server,
 )
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext

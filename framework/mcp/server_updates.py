@@ -12,7 +12,7 @@ from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
     # Type-only: importing framework.mcp at runtime would run the package __init__ and join its import cycle.
-    from framework.mcp.models import McpServerRecord
+    from framework.mcp_contract import McpServerRecord
 
 
 async def write_server_update(

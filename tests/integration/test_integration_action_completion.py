@@ -196,8 +196,9 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
     from framework.agents.agent_factory import AgentFactory
     from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+    from framework.services.tenant_llm_service import ResolvedTenantModel
     from framework.services.tool_service import ToolService
+    from framework.tenant_model_policy import TenantModelPolicy
     from tests.utils.mock_services import MockLLMService
 
     async def resolve_model(_tenant_id, model, **_kwargs):
@@ -492,9 +493,9 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     from framework.integrations.directory import get_integration_directory, record_catalog_install
     from framework.integrations.manifests import CONNECTION_PROVIDERS
     from framework.integrations.states import resolve_integration_states
-    from framework.mcp.models import McpToolConfiguration
     from framework.mcp.runtime_tool import McpTool
     from framework.mcp.user_connections import member_can_connect_server
+    from framework.mcp_contract import McpToolConfiguration
     from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
     from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.tools.tool_manager import ToolManager

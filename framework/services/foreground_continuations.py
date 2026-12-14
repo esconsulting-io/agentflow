@@ -19,8 +19,9 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.executable import ExecutionContext
+from framework.outbox_contract import WriterIntentTarget
 from framework.services.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
-from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+from framework.services.response_write_fences import capture_current_writer_in_session
 from framework.tools.tool import Tool
 from framework.utils.startup_slot import StartupSlot
 

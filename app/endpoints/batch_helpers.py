@@ -23,7 +23,8 @@ from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.llm.model_registry import temperature_range_error
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.tenant_model_policy import TenantModelPolicyError
 
 MAX_RESULTS_LIMIT = 10_000
 _MISSING_BUDGET_CONTEXT = object()

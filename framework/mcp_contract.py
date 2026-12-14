@@ -25,7 +25,6 @@ from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_ht
 from framework.ui_icon_contract import UI_ICON_KEYS
 from framework.utils.validation import is_exact_str
 
-MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"
 
 CredentialScope: TypeAlias = Literal["tenant", "user"]

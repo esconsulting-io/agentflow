@@ -12,16 +12,16 @@ from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.models import (
-    CredentialScope,
-    McpServerRecord,
-    credential_scope_for_auth_type,
-)
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
     oauth_token_needs_refresh,
     refresh_oauth_credential,
+)
+from framework.mcp_contract import (
+    CredentialScope,
+    McpServerRecord,
+    credential_scope_for_auth_type,
 )
 from framework.prompts.block_registry import invalidate_prompt_block_cache
 from framework.security.redaction import exception_log_data, redact_text

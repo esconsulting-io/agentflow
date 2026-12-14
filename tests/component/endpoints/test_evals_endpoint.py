@@ -45,7 +45,8 @@ from framework.services.evaluation_run_service import (
     EvaluationQuestionInput,
     EvaluationReportMetric,
 )
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService, TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

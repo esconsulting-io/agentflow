@@ -10,13 +10,14 @@ from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.billing.errors import ModelPricingMissingError
 from framework.memory import embedding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_model_policy import TenantModelPolicy
 
 
 async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_storage(monkeypatch):
     from framework.services import tenant_llm_service
 
     titan = "bedrock/amazon.titan-embed-text-v2:0"
-    policy = tenant_llm_service.TenantModelPolicy(
+    policy = TenantModelPolicy(
         mode="platform",
         configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),

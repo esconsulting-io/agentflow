@@ -21,10 +21,10 @@ from framework.execution_contract import (
 )
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_value
 from framework.services import outbox_service
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.utils.validation import require_trimmed_str
 

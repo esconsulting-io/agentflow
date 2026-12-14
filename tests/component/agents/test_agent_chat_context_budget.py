@@ -24,7 +24,6 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
-    MemoryConfig,
     OutboundContextBudgetExceeded,
     conversation_summary_message,
 )
@@ -32,6 +31,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     ReasoningReplayScope,
 )
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.models.executable import ExecutionContext
@@ -586,7 +586,7 @@ async def test_agent_turn_without_catalog_output_limit_fails_before_dispatch(mon
 
 async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -> None:
     """An unregistered window still leaves a positive input budget and a sendable output limit."""
-    with patch("framework.agents.conversation_memory.get_model_context_window", return_value=None):
+    with patch("framework.llm.memory_config.get_model_context_window", return_value=None):
         # 16_000-token fallback window -> 14_400 policy limit; the 128_000
         # catalog maximum would make the input budget negative.
         assert await _sent_output_limit("openai/gpt-5.4", {"temperature": 1.0}) == 7_200
@@ -624,7 +624,7 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
     """
     model = SUMMARY_MODEL
     store = _install_checkpoint_store(monkeypatch)
-    monkeypatch.setattr("framework.agents.conversation_memory.get_model_context_window", lambda _model: 10_000)
+    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 10_000)
     service = LiteLLMService()
     agent = _guard_agent(service, "LongConversationAgent")
     summarizer = _FakeSummarizerService()

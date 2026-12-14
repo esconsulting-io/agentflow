@@ -30,6 +30,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_current_tenant, get_database
+from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,
     _sha256,
@@ -39,7 +40,6 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
-from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import enqueue_outbox
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper

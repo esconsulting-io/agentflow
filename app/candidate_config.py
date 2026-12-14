@@ -54,8 +54,9 @@ from framework.services.agent_tool_assignment_service import get_active_agent_to
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.services.tool_service import ToolService
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope
 from framework.utils.validation import validation_error_summary
 

@@ -1739,7 +1739,7 @@ Violation (`framework/rules_fixture.py`):
 ```python
 from pydantic import TypeAdapter
 
-from framework.mcp.models import mcp_schema_validator
+from framework.mcp_contract import mcp_schema_validator
 
 
 class Answer:
@@ -1766,7 +1766,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from framework.mcp.models import mcp_schema_validator
+from framework.mcp_contract import mcp_schema_validator
 
 
 class Answer:
@@ -4526,7 +4526,7 @@ Violation (`framework/vision/shim.py`):
 
 ```python
 from framework.document_parsing.image_reader import ImageMetadata as ImageMetadata
-import framework.vision.types as types
+import framework.image_formats as types
 
 
 def describe(image: ImageMetadata) -> str:

@@ -1,6 +1,6 @@
 from pydantic import TypeAdapter
 
-from framework.mcp.models import mcp_schema_validator
+from framework.mcp_contract import mcp_schema_validator
 
 
 class Answer:

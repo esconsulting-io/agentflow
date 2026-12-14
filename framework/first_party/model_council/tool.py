@@ -109,10 +109,11 @@ from framework.first_party.model_council.prompts import (
     render_persona_header,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.events import get_end_event_result
 from framework.models.executable import EventType, reserve_owned_seq_block
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
-from framework.streaming.event_collection import get_end_event_result, visible_text_delta
+from framework.streaming.event_collection import visible_text_delta
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.service_registry import ServiceRegistry
 

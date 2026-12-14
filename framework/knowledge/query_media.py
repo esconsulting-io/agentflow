@@ -22,7 +22,8 @@ from config.settings import (
 from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_task_model
+from framework.services.tenant_llm_service import resolve_task_model
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import attachment_image_part, resolve_attachment_images
 from framework.vision.message_formatter import is_ready_vision_file

@@ -15,7 +15,9 @@ from typing import Annotated
 from pydantic import Field
 
 from framework.exceptions import ToolError
-from framework.tools.result_serialization import READ_PAGE_CHARS
+
+# Readers page their source in windows of at most this many characters (about 8k tokens of prose).
+READ_PAGE_CHARS = 32_000
 
 MAX_PAGE_LINE_CHARS = 1024
 MAX_PAGE_LINES = 10_000

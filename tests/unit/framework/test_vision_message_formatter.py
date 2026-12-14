@@ -2,9 +2,9 @@
 
 from uuid import uuid4
 
+from framework.image_formats import VISION_FILE_TYPES
 from framework.models.enums import FileType
 from framework.vision.message_formatter import create_vision_message, is_ready_vision_file, is_vision_file
-from framework.vision.types import VISION_FILE_TYPES
 
 
 def test_vision_file_types_cover_supported_attachment_images():

@@ -47,14 +47,14 @@ from framework.mcp.connection import (
     negotiate,
 )
 from framework.mcp.credentials import validate_mcp_header_map
-from framework.mcp.models import (
+from framework.mcp.session_pool import McpSessionScope, current_session_pool
+from framework.mcp_contract import (
     catalog_digest,
     tool_digest,
     validate_json_schema,
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
 )
-from framework.mcp.session_pool import McpSessionScope, current_session_pool
 from framework.security.public_http2 import public_http2_transport
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed

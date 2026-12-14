@@ -7,6 +7,7 @@ from pydantic import Field, StrictFloat, StrictInt
 from framework.decorators import tool
 from framework.document_parsing.pdf_render import SlideCrop
 from framework.exceptions import ToolError, ToolValidationError
+from framework.image_formats import VISION_FILE_TYPES
 from framework.knowledge.sources.slide_deck import MAX_VIEW_PAGES
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.vision.file_views import (
@@ -17,7 +18,6 @@ from framework.vision.file_views import (
     page_evidence,
     require_view_source,
 )
-from framework.vision.types import VISION_FILE_TYPES
 
 
 @tool(

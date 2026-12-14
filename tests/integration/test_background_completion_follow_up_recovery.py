@@ -19,9 +19,9 @@ from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services import background_follow_up_jobs
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import OutboxQueue, enqueue_outbox
 from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks

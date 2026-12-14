@@ -8,8 +8,8 @@ import pytest
 
 from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from framework.image_formats import MAX_IMAGE_SIZE
 from framework.vision.analyzer import VisionAnalysisError
-from framework.vision.types import MAX_IMAGE_SIZE
 
 
 async def test_token_counting_uses_the_model_tokenizer():

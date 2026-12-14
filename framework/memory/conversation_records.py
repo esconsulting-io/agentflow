@@ -28,6 +28,7 @@ from typing import Any
 from framework.agents import history_rebuilder
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.citations.source_slots import without_source_handles
+from framework.content_provenance import content_trust_label
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -40,7 +41,6 @@ from framework.models.enums import normalize_role
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.tools.content_trust import content_trust_label
 
 logger = get_logger()
 

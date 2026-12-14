@@ -11,8 +11,8 @@ import uuid
 
 import pytest
 
-from framework.mcp.models import McpServerRecord
 from framework.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService, McpServiceError
+from framework.mcp_contract import McpServerRecord
 
 pytestmark = [pytest.mark.asyncio]
 

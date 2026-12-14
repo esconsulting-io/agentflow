@@ -58,9 +58,9 @@ from framework.models.executable_run_steps import (
     record_execution_metrics,
 )
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.security.redaction import redact_text, redact_value
 from framework.services import outbox_service
-from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.decimal_format import canonical_decimal

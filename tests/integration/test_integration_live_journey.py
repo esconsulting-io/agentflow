@@ -29,7 +29,8 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantModelPolicy, get_tenant_llm_service
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_tenant_llm_service
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [

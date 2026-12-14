@@ -79,7 +79,7 @@ async def main():
     async def save_and_lose(*args, **kwargs):
         await save(*args, **kwargs)
         if phase in {"joined", "live", "shutdown", "service-sync", "approval-after-recovery"}:
-            from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_REASONING_SEGMENT
+            from framework.outbox_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
             from framework.services.outbox_service import enqueue_outbox
 
             context = args[0]

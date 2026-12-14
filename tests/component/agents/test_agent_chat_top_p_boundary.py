@@ -23,8 +23,8 @@ from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
-    TenantModelPolicy,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 

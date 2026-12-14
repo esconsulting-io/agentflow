@@ -58,11 +58,8 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.system_context import PromptPart
 from framework.services.agent_catalog_service import agent_metadata_read_session
-from framework.services.tenant_llm_service import (
-    TenantModelPolicy,
-    get_available_chat_model_ids,
-    resolved_agent_llm_config,
-)
+from framework.services.tenant_llm_service import get_available_chat_model_ids, resolved_agent_llm_config
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.json_types import JsonObject
 
 router = APIRouter(tags=["agents"])

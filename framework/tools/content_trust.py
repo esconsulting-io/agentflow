@@ -13,47 +13,18 @@ marks its conversation as having read untrusted content (see ``framework.tools.e
 
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
+
+from framework.content_provenance import content_trust_label
 
 UNTRUSTED_WEB = "untrusted_web"
 UNTRUSTED_EXTERNAL = "untrusted_external"
-UNTRUSTED_REFERENCE = "untrusted_reference"
-UNTRUSTED_DOCUMENT = "untrusted_document"
 STORED_USER_DATA = "stored_user_data"
 SUB_AGENT_OUTPUT = "sub_agent_output"
 
 # Labels that describe provenance without carrying outsiders' text: the member's own stored memories, and a
 # sub-agent's reply, whose own tool reads mark the conversation themselves.
 TRUSTED_CONTENT_LABELS: frozenset[str] = frozenset({STORED_USER_DATA, SUB_AGENT_OUTPUT})
-
-_TEXT_HEADER_RE = re.compile(r"^\*\*Content trust:\*\* ([a-z][a-z0-9_]*)$", re.MULTILINE)
-
-
-def content_trust_header(label: str) -> str:
-    """The header line a text result uses to state its ``content_trust`` label."""
-    return f"**Content trust:** {label}"
-
-
-def content_trust_label(result: Any) -> str | None:
-    """A tool result's ``content_trust`` label, if it states one.
-
-    An object result (or its JSON text) states it at its top level; any other text result states it on a
-    ``content_trust_header`` line.
-    """
-    if isinstance(result, str):
-        if '"content_trust"' in result:
-            try:
-                parsed = json.loads(result)
-            except json.JSONDecodeError:
-                parsed = None
-            if isinstance(parsed, dict):
-                return content_trust_label(parsed)
-        header = _TEXT_HEADER_RE.search(result)
-        return header.group(1) if header else None
-    trust = result.get("content_trust") if isinstance(result, dict) else None
-    return trust if isinstance(trust, str) and trust else None
 
 
 def untrusted_content_label(result: Any) -> str | None:
@@ -68,11 +39,7 @@ __all__ = [
     "STORED_USER_DATA",
     "SUB_AGENT_OUTPUT",
     "TRUSTED_CONTENT_LABELS",
-    "UNTRUSTED_DOCUMENT",
     "UNTRUSTED_EXTERNAL",
-    "UNTRUSTED_REFERENCE",
     "UNTRUSTED_WEB",
-    "content_trust_header",
-    "content_trust_label",
     "untrusted_content_label",
 ]

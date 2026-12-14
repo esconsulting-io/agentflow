@@ -45,10 +45,10 @@ from framework.security.redaction import exception_log_data
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
-    TenantModelPolicy,
     resolve_tenant_litellm_credentials,
     validate_tenant_embedding_model,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 
 logger = get_logger()

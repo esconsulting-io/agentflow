@@ -114,6 +114,7 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
+from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import (
@@ -126,7 +127,6 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_guard import execution_guard, execution_start_guard
-from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments

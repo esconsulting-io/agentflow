@@ -6,8 +6,8 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 
 from typing import Any
 
+from framework.image_formats import VISION_FILE_TYPES
 from framework.logging.enhanced_logger import get_logger
-from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 

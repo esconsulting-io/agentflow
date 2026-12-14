@@ -39,7 +39,6 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
-    MemoryConfig,
     SummaryRequest,
     conversation_summary_message,
 )
@@ -52,8 +51,10 @@ from framework.execution.attachments import attached_document, build_user_conten
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
+from framework.image_formats import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import strip_seq_keys
 from framework.llm.model_registry import (
     get_model_provider,
@@ -77,7 +78,6 @@ from framework.vision import attachment_images, file_views
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.file_views import _unsupported
-from framework.vision.types import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.tools.kb_files_world import (

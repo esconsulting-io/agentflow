@@ -80,7 +80,7 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
 
 
 async def test_disabled_reranker_is_rejected_without_persisting_or_changing_model(monkeypatch):
-    from framework.services.tenant_llm_service import TenantModelPolicyError
+    from framework.tenant_model_policy import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
     monkeypatch.setattr(
@@ -372,7 +372,7 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
 
 
 async def test_unavailable_explicit_image_model_preserves_existing_configuration(monkeypatch):
-    from framework.services.tenant_llm_service import TenantModelPolicyError
+    from framework.tenant_model_policy import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
     principal = _auth_user()

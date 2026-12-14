@@ -13,7 +13,7 @@ import pytest
 from framework.attachments import parsers as parsers_module
 from framework.attachments.parsers import AttachmentParseError, ImageParser
 from framework.document_parsing.image_reader import inspect_image_file
-from framework.vision.types import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
+from framework.image_formats import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
 
 
 def _png_chunk(chunk_type: bytes, payload: bytes) -> bytes:

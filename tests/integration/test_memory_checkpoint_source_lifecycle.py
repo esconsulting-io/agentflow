@@ -12,7 +12,6 @@ import sqlalchemy as sa
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
-    MemoryConfig,
     SummaryRequest,
     build_memory_checkpoint_fingerprint,
 )
@@ -23,6 +22,7 @@ from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent, Conversation, ConversationPart
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import current_root_turn
+from framework.llm.memory_config import MemoryConfig
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService

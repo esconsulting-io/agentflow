@@ -47,7 +47,8 @@ from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.agent_tool_requirements import RequiredToolError
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.validation import is_exact_str
 
 

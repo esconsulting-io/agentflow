@@ -33,13 +33,13 @@ from framework.citations.egress import prepare_citation_invocation
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
+from framework.line_pages import READ_PAGE_CHARS
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.builtins import attachment_reads as attachment_tools
 from framework.tools.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
 from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import (
-    READ_PAGE_CHARS,
     tool_result_storage_metadata,
     tool_result_to_json_string,
 )

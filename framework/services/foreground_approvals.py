@@ -42,6 +42,7 @@ from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
+from framework.outbox_contract import WriterIntentTarget
 from framework.services.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
@@ -52,7 +53,6 @@ from framework.services.chat_event_fields import event_call_ids, event_metadata,
 from framework.services.foreground_steps import ForegroundStepRecovery
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
-    WriterIntentTarget,
     WriterIssuer,
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,

@@ -3,7 +3,7 @@
 Authorization is ``framework.knowledge.run_access``: the KB must be readable by this agent run, and every refusal
 returns the same NOT_FOUND as a missing document, so the model cannot tell unauthorized from absent.
 
-Pages are line-addressed and numbered by ``framework.tools.line_pages``. The header names the document by file name or
+Pages are line-addressed and numbered by ``framework.line_pages``. The header names the document by file name or
 public URL, never by a server path.
 """
 
@@ -18,6 +18,7 @@ import uuid
 from config.settings import settings
 from framework.citations.handles import PageCitation
 from framework.citations.read_pages import cited_read_page
+from framework.content_provenance import UNTRUSTED_REFERENCE, content_trust_header
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError
 from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
@@ -31,16 +32,13 @@ from framework.knowledge.kb_source_objects import (
 from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
+from framework.line_pages import READ_PAGE_CHARS, render_line_page, select_line_page, split_page_lines
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
-from framework.tools.content_trust import UNTRUSTED_REFERENCE, content_trust_header
-from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
-from framework.tools.result_serialization import READ_PAGE_CHARS
 from framework.utils.text_digest import source_text_sha256
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import ToolRuntimeContext
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.utils.loop_local import LoopLocal
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
@@ -58,7 +56,7 @@ _legacy_text_caches: LoopLocal[SingleFlightTtlCache[tuple[object, ...], str]] = 
         should_cache=lambda text: len(text) <= 1_000_000,
     )
 )
-assert READ_PAGE_CHARS + _HEADER_BUDGET_CHARS <= MAX_TOOL_EVENT_CONTENT_CHARS, (
+assert READ_PAGE_CHARS + _HEADER_BUDGET_CHARS <= settings.AGENTFLOW_TOOL_EVENT_MAX_CHARS, (
     "A knowledge-base document page must fit one tool event"
 )
 

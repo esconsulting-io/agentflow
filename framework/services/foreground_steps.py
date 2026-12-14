@@ -12,7 +12,8 @@ from framework.batch.job_store import current_job_claim, lock_processing_claim_i
 from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ForegroundApprovalCheckpoint
 from framework.execution.root_turn_authority import current_root_turn
-from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+from framework.outbox_contract import WriterIntentTarget
+from framework.services.response_write_fences import capture_current_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

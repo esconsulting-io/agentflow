@@ -8,12 +8,12 @@ from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
-    MemoryConfig,
     SummaryRequest,
     build_memory_checkpoint_fingerprint,
     checkpoint_extends_incrementally,
 )
 from framework.agents.trace_phases import TracePhaseRecorder
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import (
     ReasoningConfig,
@@ -905,7 +905,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         config=MemoryConfig(summary_max_tokens=200),
         llm_service=_LongSummaryLLMService(summary_chars=1_200),
     )
-    monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 5_000)
+    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 5_000)
     monkeypatch.setattr(
         conversation_memory_module,
         "count_local_tokens",

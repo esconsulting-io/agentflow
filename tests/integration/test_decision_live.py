@@ -10,7 +10,8 @@ import pytest
 from framework.context.tool_context import current_auth_principal
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionSubmission
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantModelPolicy
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.real_api]

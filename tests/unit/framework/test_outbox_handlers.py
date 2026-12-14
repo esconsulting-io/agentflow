@@ -25,14 +25,14 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.plugins.contracts import ScopeRef
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.outbox_handler_names import (
+from framework.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.plugins.contracts import ScopeRef
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.outbox_handlers import (
     _absorb_integrity_error,
     _artifact_action_follow_up,

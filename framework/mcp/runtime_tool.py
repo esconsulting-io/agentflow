@@ -25,14 +25,6 @@ from framework.mcp.credentials import (
     McpCredentialRecord,
     headers_for_credential,
 )
-from framework.mcp.models import (
-    CredentialScope,
-    McpServerRecord,
-    McpToolConfiguration,
-    credential_scope_for_auth_type,
-    mcp_schema_validator,
-    parse_mcp_tool_configuration,
-)
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope
 from framework.mcp.token_refresh import (
@@ -40,6 +32,14 @@ from framework.mcp.token_refresh import (
     McpTokenRefreshError,
     oauth_token_needs_refresh,
     refresh_oauth_credential,
+)
+from framework.mcp_contract import (
+    CredentialScope,
+    McpServerRecord,
+    McpToolConfiguration,
+    credential_scope_for_auth_type,
+    mcp_schema_validator,
+    parse_mcp_tool_configuration,
 )
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext

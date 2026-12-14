@@ -78,7 +78,6 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents.conversation_memory import MemoryConfig
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.connections.workspace_keys import resolve_external_api_key
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
@@ -92,6 +91,7 @@ from framework.llm.llm_config import (
     LLMGenerationConfig,
     validate_top_p_value,
 )
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import (
     ModelOutputLimitUnavailableError,
     ResponsesAPIRequiredError,
@@ -151,7 +151,6 @@ from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
     ResolvedTenantModel,
     TenantLLMService,
-    TenantModelPolicyError,
     TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
     get_supported_embedding_model_ids,
@@ -163,6 +162,7 @@ from framework.services.tenant_llm_service import (
 )
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.service_registry import ServiceRegistry
 

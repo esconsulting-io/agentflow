@@ -16,7 +16,8 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.decisions import jobs, service
 from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, TenantModelPolicy
+from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture

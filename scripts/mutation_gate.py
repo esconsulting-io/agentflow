@@ -820,7 +820,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M10-unknown-window-uncapped",
-        "framework/agents/conversation_memory.py",
+        "framework/llm/memory_config.py",
         "window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS",
         "window = 10**9",
         "An unregistered model bypasses the conservative window and can send an unbounded history to its provider.",
@@ -931,7 +931,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M20-output-limit-unfitted",
-        "framework/agents/conversation_memory.py",
+        "framework/llm/memory_config.py",
         "        return min(requested, policy_limit_tokens // 2)",
         "        return requested",
         "An output limit larger than half the compaction limit yields a negative input budget, so every "

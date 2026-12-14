@@ -6,16 +6,16 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from framework.agents.conversation_memory import MemoryConfig
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.llm.reasoning import REASONING_BUDGET_TOKENS, ReasoningConfig
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
-    TenantModelPolicy,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 
 BUDGET_MODELS = [
     "anthropic/claude-opus-4-5-20251101",

@@ -7,7 +7,7 @@ import warnings
 
 from PIL import Image
 
-from framework.vision.types import (
+from framework.image_formats import (
     AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD,
     AUTO_HIGH_DETAIL_SIZE_THRESHOLD,
     IMAGE_FORMATS,

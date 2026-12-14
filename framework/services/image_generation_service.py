@@ -31,11 +31,11 @@ from framework.llm.model_registry import (
 )
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import (
-    TenantModelPolicy,
     TenantProviderConfigurationSnapshot,
     get_tenant_llm_service,
     resolve_tenant_litellm_credentials,
 )
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.http_client import create_http_client
 

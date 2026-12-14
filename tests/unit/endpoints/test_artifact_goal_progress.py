@@ -12,11 +12,11 @@ from framework.artifacts import follow_up
 from framework.budget.providers import tenant_budget_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.plugins.contracts import ScopeRef
-from framework.services.outbox_handler_names import (
+from framework.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
+from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

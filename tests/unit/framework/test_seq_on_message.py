@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
+from framework.agents.conversation_memory import ConversationMemoryManager, SummaryRequest
+from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id

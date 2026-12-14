@@ -384,7 +384,8 @@ async def test_color_edit_preserves_inflight_classification_and_completed_progre
 async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation, processing_tenant, monkeypatch):
     """A supported helper must fit the output cap before financial admission."""
     from framework.llm.helper_models import AgentFlowLLMHelper
-    from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
+    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_model_policy import TenantModelPolicy
 
     name = "anthropic/claude-haiku-4-5-20251001"
     helpers = helper_assignments("openai/gpt-5.4-mini")

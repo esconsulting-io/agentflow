@@ -93,11 +93,8 @@ from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.security.redaction import exception_log_data, redact_value
-from framework.services.tenant_llm_service import (
-    TenantModelPolicyError,
-    resolve_tenant_model,
-    validate_tenant_embedding_model,
-)
+from framework.services.tenant_llm_service import resolve_tenant_model, validate_tenant_embedding_model
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:

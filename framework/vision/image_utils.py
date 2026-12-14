@@ -6,7 +6,7 @@ Provides utilities for image processing, encoding, and analysis for vision model
 
 from framework.document_parsing.image_reader import ImageMetadata
 from framework.document_parsing.native_parser import run_native_parser
-from framework.vision.types import IMAGE_PROCESSING_TIMEOUT_SECONDS, MAX_IMAGE_SIZE
+from framework.image_formats import IMAGE_PROCESSING_TIMEOUT_SECONDS, MAX_IMAGE_SIZE
 
 
 async def inspect_image_file_async(file_path: str, *, max_file_size: int = MAX_IMAGE_SIZE) -> ImageMetadata:

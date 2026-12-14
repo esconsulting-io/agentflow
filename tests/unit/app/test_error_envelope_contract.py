@@ -45,7 +45,7 @@ from framework.services.agent_resource_tool_requirements import PrivateToolAssig
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
-from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.tenant_model_policy import TenantModelPolicyError
 from main import app
 
 _RESETS_AT = datetime.now(UTC) + timedelta(days=3)

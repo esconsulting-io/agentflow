@@ -27,14 +27,14 @@ from framework.database.queue_claim import skip_locked_claim
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
-from framework.security.redaction import redact_text
-from framework.services.outbox_handler_names import (
+from framework.outbox_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     protected_outbox_target,
 )
+from framework.security.redaction import redact_text
 from framework.services.response_write_fences import (
     WriterIssuer,
     capture_current_writer_in_session,

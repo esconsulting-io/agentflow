@@ -23,7 +23,7 @@ from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.models import parse_mcp_tool_configuration
+from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,

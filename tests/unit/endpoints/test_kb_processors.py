@@ -16,7 +16,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_website_crawl_config,
 )
-from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.tenant_model_policy import TenantModelPolicyError
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:

@@ -19,7 +19,8 @@ from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent, _PromptGuardrailError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.tenant_model_policy import TenantModelPolicyError
 
 _EXPECTED_PHASES = {
     "prepare_request_context",

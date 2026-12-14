@@ -37,13 +37,15 @@ from framework.llm.model_registry import (
     validate_json_schema_model_id,
 )
 from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+    from framework.services.tenant_llm_service import ResolvedTenantModel
+    from framework.tenant_model_policy import TenantModelPolicy
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
 
@@ -481,7 +483,7 @@ async def resolve_default_model(
     """The chat model an unset model argument runs on: the tenant's waterfall model that produces strict JSON
     Schema, resolved as dispatch resolves it (policy, runtime scope and provider entitlement). ``None`` when no
     model resolves. ``policy`` is the tenant model policy when the caller has already loaded it."""
-    from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+    from framework.services.tenant_llm_service import resolve_tenant_model
 
     try:
         resolved = await resolve_tenant_model(
@@ -603,11 +605,7 @@ async def resolve_chat_model_argument(
     ``omitted_uses`` names what the call runs on without the argument.
     """
     from framework.context.tool_context import get_tenant_id
-    from framework.services.tenant_llm_service import (
-        TenantModelPolicyError,
-        resolve_model_access_availability,
-        resolve_tenant_model,
-    )
+    from framework.services.tenant_llm_service import resolve_model_access_availability, resolve_tenant_model
 
     choices = await chat_model_choices()
     try:

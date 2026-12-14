@@ -29,7 +29,6 @@ from framework.mcp.credentials import (
     decrypt_mcp_credential_payload,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.models import McpServerRecord
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
     build_direct_callback_state,
@@ -42,6 +41,7 @@ from framework.mcp.oauth_flow import (
     validate_redirect_uri,
 )
 from framework.mcp.service import McpService
+from framework.mcp_contract import McpServerRecord
 from framework.oauth.flow_states import state_hash
 from framework.oauth.protocol import apply_client_authentication
 from framework.utils.datetime_utils import utc_now_aware

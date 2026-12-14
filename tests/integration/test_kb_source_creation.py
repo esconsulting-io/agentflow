@@ -271,7 +271,7 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
     if include_pdf:
         inputs.append(("Unreadable tables.pdf", b"not a PDF", "application/pdf"))
     else:
-        from framework.services.tenant_llm_service import TenantModelPolicyError
+        from framework.tenant_model_policy import TenantModelPolicyError
 
         monkeypatch.setattr(
             "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",

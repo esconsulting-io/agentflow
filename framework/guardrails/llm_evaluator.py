@@ -30,12 +30,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import (
-    TenantModelPolicy,
-    TenantModelPolicyError,
-    get_available_guardrail_model_ids,
-    get_tenant_llm_service,
-)
+from framework.services.tenant_llm_service import get_available_guardrail_model_ids, get_tenant_llm_service
+from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.service_registry import ServiceRegistry
 

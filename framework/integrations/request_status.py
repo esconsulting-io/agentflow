@@ -23,7 +23,7 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import integration_follow_up_call_id, integration_follow_up_pending_clause
 from framework.integrations.action_requests import parse_action_request_id
-from framework.services.outbox_handler_names import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
+from framework.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 
 
 @dataclass(frozen=True)

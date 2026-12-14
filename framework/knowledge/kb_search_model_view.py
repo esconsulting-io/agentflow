@@ -23,8 +23,8 @@ import re
 from typing import Any
 
 from framework.citations.handles import CitationHandleContractError, citation_handle_ordinal
+from framework.content_provenance import UNTRUSTED_REFERENCE
 from framework.knowledge.document_source import WEB_SOURCE_TYPES
-from framework.tools.content_trust import UNTRUSTED_REFERENCE
 
 KB_SEARCH_TOOL_NAME = "retrieval"
 

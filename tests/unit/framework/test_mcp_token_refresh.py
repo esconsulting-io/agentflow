@@ -29,7 +29,6 @@ from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
@@ -38,6 +37,7 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
+from framework.mcp_contract import McpServerRecord
 from framework.tenant_scope import CURRENT_TENANT
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
@@ -249,7 +249,7 @@ class _FakeStore:
             expires_at = None
             tokens = kwargs["payload"]["tokens"]
             if "expires_at" in tokens:
-                from framework.mcp.models import parse_oauth_expires_at
+                from framework.mcp_contract import parse_oauth_expires_at
 
                 expires_at = parse_oauth_expires_at(tokens["expires_at"])
             record = McpCredentialRecord(

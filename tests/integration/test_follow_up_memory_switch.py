@@ -16,8 +16,8 @@ from framework.artifacts.follow_up import trigger_artifact_action_follow_up
 from framework.batch import job_store
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
+from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services import background_follow_up_jobs
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.registry import tool_registry

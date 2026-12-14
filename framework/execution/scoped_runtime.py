@@ -21,7 +21,7 @@ from framework.extensions.registry import extension_registry
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
-from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.json_merge import merge_json_objects
 from framework.utils.validation import exact_str_or_none
 

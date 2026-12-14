@@ -60,14 +60,14 @@ from framework.mcp.credentials import (
     decrypt_mcp_credential_payload,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.models import (
+from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
+from framework.mcp.service import McpService, McpServiceError
+from framework.mcp_contract import (
     CredentialScope,
     McpServerRecord,
     parse_oauth_expires_at,
     validate_oauth_scopes_string,
 )
-from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
-from framework.mcp.service import McpService, McpServiceError
 from framework.oauth.flow_states import (
     complete_consumed_flow,
     fail_pending_flow,

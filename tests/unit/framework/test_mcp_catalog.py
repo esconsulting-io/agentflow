@@ -4,7 +4,7 @@ import pytest
 
 import framework.mcp.catalog as mcp_catalog
 from framework.mcp.catalog import get_mcp_catalog_manifest, list_mcp_catalog_manifests
-from framework.mcp.models import validate_streamable_http_endpoint
+from framework.mcp_contract import validate_streamable_http_endpoint
 
 
 def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:

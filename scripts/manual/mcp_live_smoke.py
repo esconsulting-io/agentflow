@@ -20,8 +20,8 @@ import uuid
 from framework.database.connection import tenant_context
 from framework.mcp.client import DiscoveredMcpTool
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService
+from framework.mcp_contract import McpServerRecord
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context

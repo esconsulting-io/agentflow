@@ -9,11 +9,8 @@ from app.endpoints import meta
 from framework.llm import provider_model_access
 from framework.llm.model_registry import ModelSpec
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services.tenant_llm_service import (
-    ResolvedModelPricing,
-    TenantModelPolicy,
-    TenantProviderConfigurationSnapshot,
-)
+from framework.services.tenant_llm_service import ResolvedModelPricing, TenantProviderConfigurationSnapshot
+from framework.tenant_model_policy import TenantModelPolicy
 from tests.fixtures.tenant_model_policy import helper_assignments
 from tests.utils.principal_fakes import principal_namespace
 

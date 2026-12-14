@@ -72,11 +72,11 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import PENDING_EXECUTION_STATUSES
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.outbox_contract import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, WriterIntentTarget
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handler_names import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+from framework.services.response_write_fences import capture_current_writer_in_session
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject

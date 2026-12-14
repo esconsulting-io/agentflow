@@ -35,7 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
 from framework.memory.store import MemoryStore
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.tenant_model_policy import TenantModelPolicyError
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

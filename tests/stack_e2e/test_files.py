@@ -178,7 +178,7 @@ def test_large_attachment_is_truncated_inline_and_paged_with_read_attachment(
     for _ in range(len(lines)):
         # The page reaches the model JSON-encoded, so match tokens rather than lines.
         sections += [int(number) for number in re.findall(r"Section (\d{5}):", page)]
-        # Each page header says "**Next:** start_line=K" while more remains (framework/tools/line_pages.py).
+        # Each page header says "**Next:** start_line=K" while more remains (framework/line_pages.py).
         next_page = re.search(r"\*\*Next:\*\* start_line=(\d+)", page)
         if next_page is None:
             break

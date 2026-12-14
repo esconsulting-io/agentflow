@@ -10,7 +10,7 @@ from typing import Any, Literal, cast
 from urllib.parse import urlparse
 import uuid
 
-from framework.mcp.models import validate_header_name, validate_json_schema, validate_uuid_string
+from framework.mcp_contract import validate_header_name, validate_json_schema, validate_uuid_string
 from framework.security.url_safety import UnsafeUrlError, parse_http_url
 from framework.utils.validation import is_exact_str
 
