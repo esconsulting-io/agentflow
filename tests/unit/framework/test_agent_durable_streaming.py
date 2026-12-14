@@ -1560,6 +1560,56 @@ async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
 
 
 @pytest.mark.asyncio
+async def test_stop_during_final_flush_drains_the_insert_then_records_cancellation(monkeypatch):
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
+    context = ExecutionContext(
+        call_id="call_1", root_call_id="call_1", conversation_id="conv_1", message_id="message_1"
+    )
+    inserting = asyncio.Event()
+    release_insert = asyncio.Event()
+    cancelling = asyncio.Event()
+    release_checkpoint = asyncio.Event()
+    writes = []
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2), None
+        yield None, _terminal_payload(final_response="visible")
+
+    async def insert(_handler, payload):
+        inserting.set()
+        await release_insert.wait()
+        writes.append((payload["part_id"], payload["status"]))
+
+    async def checkpoint(**kwargs):
+        cancelling.set()
+        await release_checkpoint.wait()
+        writes.append((kwargs["part_id"], kwargs["stream_state"]))
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", insert)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    async def consume():
+        async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
+            pass
+
+    async with asyncio.timeout(5):
+        delivery = asyncio.create_task(consume())
+        await inserting.wait()
+        delivery.cancel()
+        release_insert.set()
+        await cancelling.wait()
+        delivery.cancel()
+        release_checkpoint.set()
+        with pytest.raises(asyncio.CancelledError):
+            await delivery
+
+    part_id = context.assistant_message_state_part_id
+    assert part_id
+    assert writes == [(part_id, "streaming"), (part_id, "cancelled_partial")]
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(monkeypatch):
     """Item 2: when the consumer ``aclose()``s the chat-turn generator
     mid-stream (``GeneratorExit`` thrown at the yield point, the same signal

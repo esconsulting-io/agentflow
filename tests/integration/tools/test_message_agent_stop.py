@@ -8,6 +8,7 @@ delivery's own attempt, with no wall-clock timing:
 - ``hand_off``: the prompt is prepared (the source check passed); the model call has not started.
 - ``mid_stream``: the recipient's model response is partly streamed.
 - ``event_handler``: the delivery is handling a stream event while the producer is suspended at its yield.
+- ``final_flush``: the model finished, but the last streaming checkpoint has not returned.
 
 The Stop job that fences the rest of the subtree runs either ``late`` (only after the delivery attempt finished,
 the race behind the old ``test_background_child_update_waits_for_foreground_without_interrupting_it[True]`` flake)
@@ -92,7 +93,7 @@ async def _open_attempt_state(delivery_id: str) -> dict[str, list[Any]]:
 @pytest.mark.parametrize(
     ("stop_at", "stop_job"),
     [(point, job) for point in ("before_prepare", "hand_off", "mid_stream") for job in ("late", "prompt")]
-    + [("event_handler", "prompt")],
+    + [("event_handler", "prompt"), ("final_flush", "prompt")],
 )
 async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery(
     children, monkeypatch: pytest.MonkeyPatch, stop_at: str, stop_job: str
@@ -204,6 +205,17 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         monkeypatch.setattr(
             root_agent_follow_up_service, "record_conversation_run_event_markers", stop_while_handling_event
         )
+    elif stop_at == "final_flush":
+        real_checkpoint = agent_module.ExecutionService.checkpoint_assistant_message_state
+
+        async def stop_during_flush(**kwargs: Any) -> Any:
+            if kwargs["content"] == REPLY and kwargs["stream_state"] == "streaming" and not stopped.is_set():
+                # The first write has committed. The provider is done but the reply is still partial.
+                await stop_child()
+                await asyncio.Event().wait()
+            return await real_checkpoint(**kwargs)
+
+        monkeypatch.setattr(agent_module.ExecutionService, "checkpoint_assistant_message_state", stop_during_flush)
 
     try:
         harness = await children(script)
@@ -225,13 +237,13 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         assert (delivery["claim_token"], delivery["lease_expires_at"], delivery["heartbeat_at"]) == (None, None, None)
 
         recipient_saw_update = any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
-        assert recipient_saw_update is (stop_at in {"mid_stream", "event_handler"})
+        assert recipient_saw_update is (stop_at in {"mid_stream", "event_handler", "final_flush"})
         # A mid-stream stop leaves at most the already-streamed partial segment; nothing completes in the chat,
         # and no attempt run stays open.
         replies = [p for p in await harness.parts() if p.content == REPLY]
         assert all(p.status != "completed" and (p.extra_metadata or {}).get("partial") for p in replies), replies
-        assert replies == [] or stop_at in {"mid_stream", "event_handler"}, replies
-        if stop_at == "event_handler":
+        assert replies == [] or stop_at in {"mid_stream", "event_handler", "final_flush"}, replies
+        if stop_at in {"event_handler", "final_flush"}:
             assert [(p.status, p.extra_metadata["stream_state"]) for p in replies] == [
                 ("cancelled_partial", "cancelled_partial")
             ]

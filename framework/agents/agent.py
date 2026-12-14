@@ -281,7 +281,7 @@ from framework.tools.tool import (
     Tool,
 )
 from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import fire_and_forget
+from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.invariants import present
 from framework.utils.kwargs_utils import build_call_id
@@ -3030,7 +3030,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         turn_completion_phase: TracePhase | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
-        normal_chat_done = False
         saw_terminal_payload = False
         last_durable_checkpoint_at = 0.0
         last_durable_checkpoint_len = 0
@@ -3196,7 +3195,8 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
 
                 if should_checkpoint:
                     if terminal_checkpoint and durable_write_task is not None:
-                        await _await_durable_write_task()
+                        # Finish the first INSERT before a stop can issue its cancellation UPDATE.
+                        await await_cancellation_safe(_await_durable_write_task())
                     elif not terminal_checkpoint and durable_write_task is not None:
                         if not durable_write_task.done():
                             return
@@ -3361,7 +3361,6 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 # tuple) — fail loudly instead of silently persisting an empty
                 # turn with default tool_calls/reasoning.
                 raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
-            normal_chat_done = True
             if turn_generation_feedback:
                 # Buffered artifacts such as HTML canvas have no live result
                 # snapshot. Retain their trusted presentation markers as well
@@ -3413,24 +3412,25 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 else:
                     await _checkpoint_durable_text(force=True)
         finally:
-            # Single terminal checkpoint for every exit path. Inspect the live
-            # exception (awaiting here during ``aclose()`` is legal — only
-            # ``yield`` is forbidden in a generator's finally); see
-            # ``early_exit_terminal_state``. A cancelled segment records the
-            # producer's own cancellation, even after a Stop ended its claim.
+            # Model exhaustion leaves the segment open through the last streaming flush.
+            # Finish recording a stop even if the cancellation signal arrives during cleanup.
             exc = sys.exc_info()[1]
             terminal = (
                 None
                 if exc is None or durable_finalized
                 else early_exit_terminal_state(
                     exc,
-                    segment_open=bool(durable_text_part_id) and not normal_chat_done,
+                    segment_open=bool(durable_text_part_id),
                     error_fields=_exception_error_fields,
                 )
             )
             if terminal is not None:
-                with recording_own_cancellation() if terminal[0] == "cancelled_partial" else contextlib.nullcontext():
-                    await _checkpoint_durable_text(*terminal, force=True, raise_on_failure=False)
+                flush = _checkpoint_durable_text(*terminal, force=True, raise_on_failure=False)
+                if terminal[0] == "cancelled_partial":
+                    with recording_own_cancellation():
+                        await await_cancellation_safe(flush)
+                else:
+                    await flush
 
         # Complete this provider round before another request can admit sources.
         if turn_citations is not None:
