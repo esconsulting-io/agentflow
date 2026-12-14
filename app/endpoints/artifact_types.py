@@ -282,7 +282,7 @@ class ArtifactTypeDetail(_ArtifactTypeFields):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ARTIFACT_TYPE_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.ARTIFACT_TYPE_ADMIN_REQUIRED, _ARTIFACT_TYPE_ADMIN_MESSAGE)
 
 
 async def _is_artifact_type_writer(current_user: AuthenticatedPrincipal) -> bool:
@@ -334,7 +334,7 @@ def _guard_editable_definition(spec: Artifact) -> None:
     if not can_manage_catalog_owner(spec.owner_scope):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.ARTIFACT_TYPE_SCOPE_MISMATCH,
             "Artifact type definition can only be edited at its creation scope.",
         )
 

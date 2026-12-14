@@ -25,7 +25,7 @@ OUTBOX_OPERATIONS_SCOPE = "agentflow:outbox:operate"
 
 def _require_operator(principal: AuthenticatedPrincipal) -> None:
     if not principal.is_machine:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Outbox operations require a machine principal.")
+        raise ApiError(403, ErrorCode.MACHINE_PRINCIPAL_REQUIRED, "Outbox operations require a machine principal.")
     require_scoped_machine_principal(
         principal,
         required_scope=OUTBOX_OPERATIONS_SCOPE,
@@ -86,9 +86,9 @@ async def retry_outbox_entry(
             reason=request.reason,
         )
     except OutboxRecoveryNotFound as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.OUTBOX_ENTRY_NOT_FOUND, str(exc)) from exc
     except OutboxRecoveryConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.OUTBOX_RETRY_CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.OUTBOX_RETRY_INVALID, str(exc)) from exc
     return RetryOutboxResponse(id=entry_id)

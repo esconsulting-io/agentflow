@@ -523,9 +523,9 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
         listed = {row["id"]: row for row in (await guardrail_contract_client.get("/api/v1/guardrails")).json()}
         assert (listed[by_creator]["can_delete"], listed[_SLUG]["can_delete"]) == (False, False)
         refused = await guardrail_contract_client.delete(f"/api/v1/guardrails/{by_creator}")
-        assert (refused.status_code, refused.json()["code"]) == (403, "permission_denied")
+        assert (refused.status_code, refused.json()["code"]) == (403, "guardrail_delete_denied")
         built_in_for_member = await guardrail_contract_client.delete(f"/api/v1/guardrails/{_SLUG}")
-        assert (built_in_for_member.status_code, built_in_for_member.json()["code"]) == (403, "permission_denied")
+        assert (built_in_for_member.status_code, built_in_for_member.json()["code"]) == (403, "guardrail_delete_denied")
 
         act_as(creator)
         detail = (await guardrail_contract_client.get(f"/api/v1/guardrails/{by_creator}")).json()

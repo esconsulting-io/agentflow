@@ -230,7 +230,7 @@ class SkillFile(BaseModel):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _SKILL_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.SKILL_ADMIN_REQUIRED, _SKILL_ADMIN_MESSAGE)
 
 
 async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -303,7 +303,7 @@ def _guard_editable_definition(skill: Skill) -> None:
     if not can_manage_catalog_owner(skill.owner_scope):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.SKILL_SCOPE_MISMATCH,
             "Skill definition can only be edited at its creation scope.",
         )
 

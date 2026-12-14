@@ -205,7 +205,7 @@ async def _is_guardrail_admin(current_user: AuthenticatedPrincipal) -> bool:
 async def _require_guardrail_admin(current_user: AuthenticatedPrincipal) -> None:
     """Tenant-admin write gate for tenant settings and agent assignments."""
     if not await _is_guardrail_admin(current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _GUARDRAIL_ADMIN_MESSAGE)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.GUARDRAIL_ADMIN_REQUIRED, _GUARDRAIL_ADMIN_MESSAGE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,7 +442,7 @@ async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentU
     except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailDeleteForbiddenError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from None
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.GUARDRAIL_DELETE_DENIED, str(exc)) from None
     except GuardrailBuiltInError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_BUILT_IN, str(exc), {"guardrail_id": guardrail_id}

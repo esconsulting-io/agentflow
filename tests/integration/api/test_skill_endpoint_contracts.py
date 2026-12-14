@@ -344,7 +344,11 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
                 continue
             assert (response.status_code, response.json()) == (
                 403,
-                {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
+                {
+                    **_ADMIN_DENIAL,
+                    "code": "skill_admin_required" if method == "GET" else "permission_denied",
+                    "request_id": response.headers["X-Request-ID"],
+                },
             ), (method, url)
 
         detail = await contract_client.get(f"/api/v1/skills/{skill_id}")

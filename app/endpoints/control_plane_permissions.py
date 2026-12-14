@@ -45,11 +45,13 @@ def require_resource_scope_for_machine(
     inherit broad browser-user admin behavior.
     """
     if current_user.is_runtime_session:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot modify resource definitions.")
+        raise ApiError(
+            403, ErrorCode.RUNTIME_RESOURCE_WRITE_DENIED, "Runtime sessions cannot modify resource definitions."
+        )
     if has_resource_scope_for_machine(current_user, scope, admin_scopes=admin_scopes):
         return
 
-    raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Missing required {scope_kind} scope: {scope}")
+    raise ApiError(403, ErrorCode.RESOURCE_SCOPE_REQUIRED, f"Missing required {scope_kind} scope: {scope}")
 
 
 _SKILL_ADMIN_SCOPES = frozenset({"skills:admin", "skills:*"})

@@ -318,7 +318,7 @@ class McpCatalogEntry(BaseModel):
 
 
 def _permission_denied(message: str = _MCP_ADMIN_MESSAGE) -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, message)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.MCP_SERVER_ACCESS_DENIED, message)
 
 
 def _server_not_found(server_id: UUID | str) -> ApiError:

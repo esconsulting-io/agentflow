@@ -123,7 +123,7 @@ _TOOLKIT_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "t
 
 def _require_customer_toolkits_enabled() -> None:
     if not customer_toolkits_enabled():
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Customer toolkits are disabled for this deployment.")
+        raise ApiError(403, ErrorCode.TOOLKITS_DISABLED, "Customer toolkits are disabled for this deployment.")
 
 
 async def _require_toolkit_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -149,7 +149,7 @@ async def validate_toolkit(
             filename=request.filename,
         )
     except CustomerToolkitError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.TOOLKIT_VALIDATION_FAILED, str(exc)) from exc
     return preview
 
 
@@ -170,7 +170,7 @@ async def import_toolkit(
             filename=request.filename,
         )
     except CustomerToolkitError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.TOOLKIT_IMPORT_INVALID, str(exc)) from exc
 
     await invalidate_tenant_runtime_caches(tools=True, operation="toolkit import")
 
@@ -204,7 +204,7 @@ async def export_toolkit(
     try:
         payload = await export_customer_toolkit(module_name)
     except CustomerToolkitError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.TOOLKIT_NOT_FOUND, str(exc)) from exc
     return ToolkitExportResponse.model_validate(payload)
 
 
@@ -218,7 +218,7 @@ async def uninstall_toolkit(
     try:
         result = await uninstall_customer_toolkit(module_name, principal=current_user)
     except CustomerToolkitError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.TOOLKIT_NOT_FOUND, str(exc)) from exc
 
     await invalidate_tenant_runtime_caches(tools=True, operation="toolkit uninstall")
     return ToolkitUninstallResponse(module_name=result.module_name, removed_tools=result.removed_tools)

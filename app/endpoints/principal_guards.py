@@ -36,7 +36,7 @@ def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
     if not current_principal.is_machine:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+        raise ApiError(403, ErrorCode.MACHINE_PRINCIPAL_REQUIRED, detail)
 
 
 def require_scoped_machine_principal(
@@ -50,7 +50,9 @@ def require_scoped_machine_principal(
         return
     require_machine_principal(current_principal, detail=detail)
     if not _machine_has_scope(current_principal, required_scope):
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Machine token is missing required scope: {required_scope}")
+        raise ApiError(
+            403, ErrorCode.MACHINE_SCOPE_REQUIRED, f"Machine token is missing required scope: {required_scope}"
+        )
 
 
 def require_user_or_scoped_machine_principal(
@@ -64,7 +66,7 @@ def require_user_or_scoped_machine_principal(
         return
     if current_principal.is_machine and _machine_has_scope(current_principal, required_scope):
         return
-    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+    raise ApiError(403, ErrorCode.USER_OR_MACHINE_SCOPE_REQUIRED, detail)
 
 
 def require_user_or_scoped_machine_principal_any(
@@ -80,13 +82,13 @@ def require_user_or_scoped_machine_principal_any(
         return
     if current_principal.is_machine and any(_machine_has_scope(current_principal, scope) for scope in required_scopes):
         return
-    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+    raise ApiError(403, ErrorCode.USER_OR_MACHINE_SCOPE_REQUIRED, detail)
 
 
 def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_kind != "human":
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+        raise ApiError(403, ErrorCode.USER_PRINCIPAL_REQUIRED, detail)
 
 
 async def require_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
@@ -103,7 +105,7 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     """
     if principal_is_tenant_admin(current_principal):
         return
-    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+    raise ApiError(403, ErrorCode.TENANT_ADMIN_REQUIRED, detail)
 
 
 async def is_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:

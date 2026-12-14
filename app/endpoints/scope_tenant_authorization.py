@@ -14,8 +14,10 @@ async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[
     try:
         await require_tenant_mapping(principal=principal, path=path)
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Scope tenant mapping is temporarily unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.TENANT_MAPPER_UNAVAILABLE, "Scope tenant mapping is temporarily unavailable."
+        ) from exc
     except PermissionError as exc:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Selected scope is not mapped to the authenticated tenant."
+            403, ErrorCode.SCOPE_TENANT_MISMATCH, "Selected scope is not mapped to the authenticated tenant."
         ) from exc

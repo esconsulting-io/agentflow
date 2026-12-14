@@ -469,7 +469,7 @@ async def _is_admin(current_user: AuthenticatedPrincipal) -> bool:
 
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
     if not await _is_admin(current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.AGENT_ADMIN_REQUIRED, _ADMIN_MESSAGE)
 
 
 def _is_identity_update(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> bool:
@@ -817,7 +817,7 @@ async def _create_agent(
     except (AgentConfigurationTargetMissing, AgentsNotFoundError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.AGENT_INVALID, str(exc)) from exc
     except AgentCatalogAccessDenied as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.AGENT_CATALOG_DENIED, str(exc)) from exc
     except AgentNotConfigurable as exc:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.AGENT_CONFIGURATION_FORBIDDEN, str(exc)) from exc
     except AgentResourceNotVisible as exc:

@@ -348,7 +348,7 @@ def test_resolve_llm_api_key_rejects_user_principal():
     response = client.get("/internal/llm/config/resolve-key/openai")
 
     assert response.status_code == 403
-    assert response.json() == _error_body("permission_denied", "This endpoint requires a machine principal.")
+    assert response.json() == _error_body("machine_principal_required", "This endpoint requires a machine principal.")
 
 
 def test_save_llm_configuration_allows_machine_principal(monkeypatch):

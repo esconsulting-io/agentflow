@@ -184,7 +184,7 @@ async def get_agent_manifest(agent_id: str = Path(..., description="The agent id
 def _require_db_agent_id(agent: Agent, name: str) -> str:
     agent_id = getattr(agent, "_db_agent_id", None)
     if not agent_id:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent '{name}' not found")
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent '{name}' not found")
     return agent_id
 
 

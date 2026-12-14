@@ -106,7 +106,7 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
 async def load_visible_agent_config(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentConfig:
-    """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
+    """The active agent ``principal`` may see, or ``agent_not_found`` / ``agent_admin_required``."""
     db = await get_database()
     config = await db.get_agent(agent_id, session=session)
     if config is None or not config.is_active:
@@ -118,7 +118,9 @@ async def load_visible_agent_config(
         )
     if not agent_is_accessible(config.name, principal):
         raise ApiError(
-            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent."
+            status.HTTP_403_FORBIDDEN,
+            ErrorCode.AGENT_ADMIN_REQUIRED,
+            "Tenant admin permission required for this agent.",
         )
     return config
 
@@ -138,7 +140,7 @@ def require_agent_configuration_access(principal: AuthenticatedPrincipal, config
 async def load_configurable_agent_config(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentConfig:
-    """The active agent ``principal`` may see and change, or ``agent_not_found`` / ``permission_denied``."""
+    """Load a visible agent and require permission to change its configuration."""
     config = await load_visible_agent_config(agent_id, principal, session=session)
     require_agent_configuration_access(principal, config)
     return config
@@ -147,7 +149,7 @@ async def load_configurable_agent_config(
 async def load_assignment_agent(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentRef:
-    """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
+    """The active agent ``principal`` may see, or ``agent_not_found`` / ``agent_admin_required``."""
     config = await load_visible_agent_config(agent_id, principal, session=session)
     return AgentRef(id=agent_id, name=config.name)
 
@@ -155,7 +157,7 @@ async def load_assignment_agent(
 async def load_configurable_agent(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentRef:
-    """The active agent ``principal`` may see and change, or ``agent_not_found`` / ``permission_denied``."""
+    """Return a reference to a visible agent the principal may configure."""
     config = await load_configurable_agent_config(agent_id, principal, session=session)
     return AgentRef(id=agent_id, name=config.name)
 

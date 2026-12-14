@@ -646,7 +646,8 @@ def test_members_cannot_manage_slack_creation_authority_or_create_apps(monkeypat
             json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
         )
     assert response.status_code == 403
-    assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
+    expected_code = "tenant_admin_required" if operation == "read" else "permission_denied"
+    assert _denied_body(response) == (expected_code, _SLACK_ADMIN_DENIED)
     factory.assert_not_called()
 
 
@@ -802,5 +803,6 @@ def test_members_cannot_read_or_change_slack_bot_appearance(monkeypatch, operati
     else:
         response = client.put(path + "/icon", files={"image": ("pic.png", b"image", "image/png")})
     assert response.status_code == 403
-    assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
+    expected_code = "tenant_admin_required" if operation == "appearance_read" else "permission_denied"
+    assert _denied_body(response) == (expected_code, _SLACK_ADMIN_DENIED)
     factory.assert_not_called()

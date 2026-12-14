@@ -114,8 +114,11 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                 for path in paths:
                     private = await client.get(path)
                     assert private.status_code == 403, private.text
+                    expected_code = (
+                        "domain_access_denied" if path.startswith("/api/v1/conversations") else "agent_admin_required"
+                    )
                     assert private.json() == {
-                        "code": "permission_denied",
+                        "code": expected_code,
                         "message": "Tenant admin permission required for this agent.",
                         "details": None,
                         "request_id": "unknown",
@@ -171,7 +174,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     assert response.status_code == 403, response.text
                     assert response.json() == {
                         "request_id": response.headers["X-Request-ID"],
-                        "code": "permission_denied",
+                        "code": "agent_admin_required",
                         "message": "Tenant admin permission required for this agent.",
                         "details": None,
                         "detail": "Tenant admin permission required for this agent.",
@@ -185,7 +188,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                 assert response.status_code == 403, response.text
                 assert response.json() == {
                     "request_id": response.headers["X-Request-ID"],
-                    "code": "permission_denied",
+                    "code": "agent_admin_required",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,
                     "detail": "Tenant admin permission required for this agent.",
@@ -205,7 +208,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                 assert unassigned.status_code == 403, unassigned.text
                 assert unassigned.json() == {
                     "request_id": unassigned.headers["X-Request-ID"],
-                    "code": "permission_denied",
+                    "code": "agent_admin_required",
                     "message": "Tenant admin permission required for this agent.",
                     "details": None,
                     "detail": "Tenant admin permission required for this agent.",

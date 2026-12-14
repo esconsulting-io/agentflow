@@ -391,7 +391,7 @@ def test_list_integrations_rejects_non_admin_user():
     response = client.get("/api/v1/integrations")
 
     assert response.status_code == 403
-    assert _error_message(response, "permission_denied") == "This endpoint requires a tenant admin principal."
+    assert _error_message(response, "tenant_admin_required") == "This endpoint requires a tenant admin principal."
 
 
 # ---------------------------------------------------------------------------

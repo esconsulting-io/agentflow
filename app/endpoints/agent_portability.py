@@ -270,11 +270,11 @@ async def export_agent(
                     agent_id=agent_id,
                 )
             except AgentCatalogAccessDenied as exc:
-                raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+                raise ApiError(403, ErrorCode.AGENT_CATALOG_DENIED, str(exc)) from exc
             kb_authorization = await authorize_kbs(portable_configuration.knowledge_base_ids, session)
             if kb_authorization.readable_ids != set(portable_configuration.knowledge_base_ids):
                 raise ApiError(
-                    403, ErrorCode.PERMISSION_DENIED, "An agent knowledge base is outside the selected scope."
+                    403, ErrorCode.AGENT_EXPORT_SCOPE_DENIED, "An agent knowledge base is outside the selected scope."
                 )
             references = await read_resource_references(session, agent_id)
             references.extend(

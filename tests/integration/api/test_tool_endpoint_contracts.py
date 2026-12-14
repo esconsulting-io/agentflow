@@ -642,7 +642,7 @@ async def test_non_admin_is_refused_tool_administration_before_the_tool_is_loade
         assert response.status_code == 403
         assert response.json() == {
             "request_id": response.headers["X-Request-ID"],
-            "code": "permission_denied",
+            "code": "tool_access_denied",
             "message": "Tenant admin permission required to access tool configuration.",
             "details": None,
             "detail": "Tenant admin permission required to access tool configuration.",
@@ -733,11 +733,11 @@ async def test_admin_machine_needs_the_tool_scope_for_each_kind_of_write(
     path = f"/api/v1/tools/{created['id']}"
 
     act_as(_admin_machine())
-    assert (await tool_contract_client.patch(path, json={"available": False})).json()["code"] == "permission_denied"
+    assert (await tool_contract_client.patch(path, json={"available": False})).json()["code"] == "tool_access_denied"
     act_as(_admin_machine("tools:write"))
     assert (await tool_contract_client.patch(path, json={"approval_required": True})).json()[
         "code"
-    ] == "permission_denied"
+    ] == "tool_access_denied"
     paused = await tool_contract_client.patch(path, json={"available": False})
     assert paused.status_code == 200, paused.text
     act_as(_admin_machine("tools:approve-config"))

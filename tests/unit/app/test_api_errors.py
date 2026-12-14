@@ -391,7 +391,7 @@ def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatc
     assert response.status_code == 404
     assert response.json() == {
         "details": None,
-        "code": "not_found",
+        "code": "domain_not_found",
         "message": "Conversation not found",
         "detail": "Conversation not found",
         "request_id": "conversation-denial-proof",
@@ -417,7 +417,7 @@ def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
         assert invalid.status_code == 400
         assert invalid.json() == {
             "details": None,
-            "code": "bad_request",
+            "code": "domain_invalid_request",
             "message": "Agent ID is required",
             "detail": "Agent ID is required",
             "request_id": "catalog-invalid-proof",
@@ -429,7 +429,7 @@ def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
         assert missing.status_code == 404
         assert missing.json() == {
             "details": None,
-            "code": "not_found",
+            "code": "domain_not_found",
             "message": "Agent with ID 'agent-missing' not found",
             "detail": "Agent with ID 'agent-missing' not found",
             "request_id": "catalog-missing-proof",

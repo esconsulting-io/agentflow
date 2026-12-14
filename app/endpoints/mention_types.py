@@ -245,7 +245,7 @@ class MentionTypeEditorOptionsResponse(BaseModel):
 
 
 def _permission_denied() -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _MENTION_TYPE_ADMIN_MESSAGE)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.MENTION_TYPE_ADMIN_REQUIRED, _MENTION_TYPE_ADMIN_MESSAGE)
 
 
 async def _is_mention_type_admin(current_user: AuthenticatedPrincipal) -> bool:

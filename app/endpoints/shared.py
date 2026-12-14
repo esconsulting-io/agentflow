@@ -648,7 +648,9 @@ def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
     if db_agent_id is None:
         return fallback_id
     if not isinstance(db_agent_id, str) or not db_agent_id or db_agent_id != db_agent_id.strip():
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Agent database id must be a non-empty canonical string.")
+        raise ApiError(
+            500, ErrorCode.AGENT_DATABASE_ID_INVALID, "Agent database id must be a non-empty canonical string."
+        )
     return db_agent_id
 
 
@@ -1772,7 +1774,9 @@ async def invalidate_agent_runtime_cache(
         if not raise_on_failure:
             return
         raise ApiError(
-            500, ErrorCode.SERVER_ERROR, "Integration mutation committed but agent cache invalidation failed"
+            500,
+            ErrorCode.INTEGRATION_CACHE_INVALIDATION_FAILED,
+            "Integration mutation committed but agent cache invalidation failed",
         ) from exc
 
 
@@ -1781,17 +1785,17 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     try:
         validated_agent_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
     except ValueError:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent ID is required") from None
+        raise ApiError(400, ErrorCode.AGENT_ID_REQUIRED, "Agent ID is required") from None
     assert validated_agent_id is not None
 
     registry = get_agent_registry()
 
     agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{validated_agent_id}' not found")
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent with ID '{validated_agent_id}' not found")
 
     if not agent_is_accessible(agent.name, get_auth_principal()):
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent.")
+        raise ApiError(403, ErrorCode.AGENT_ADMIN_REQUIRED, "Tenant admin permission required for this agent.")
     return agent
 
 
@@ -1813,7 +1817,7 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     try:
         validated_subagent_id = validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
     except ValueError:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Sub-agent ID is required") from None
+        raise ApiError(400, ErrorCode.SUB_AGENT_ID_REQUIRED, "Sub-agent ID is required") from None
     assert validated_subagent_id is not None
 
     # Database-driven architecture: use async lazy loading
@@ -1840,7 +1844,7 @@ async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
     """
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if sub_agent is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
+        raise ApiError(404, ErrorCode.SUB_AGENT_NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
     return cast(SubAgent, sub_agent)
 
 

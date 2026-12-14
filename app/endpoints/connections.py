@@ -234,7 +234,7 @@ async def accessible_agent_tools(
     if agent is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, "Agent not found.")
     if not agent_is_accessible(agent.name, current_user):
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "You cannot use this agent.")
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.AGENT_USE_DENIED, "You cannot use this agent.")
     tools = tuple(tool for tool in agent.get_tools() if tool.role == ExecutionType.TOOL)
     for tool in tools:
         if not isinstance(tool, Tool):
@@ -250,7 +250,7 @@ def _require_member(current_user: AuthenticatedPrincipal) -> str:
     ):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.CONNECTION_MEMBER_REQUIRED,
             "Connections belong to a signed-in member's own account.",
         )
     return current_user.user_id

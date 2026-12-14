@@ -336,7 +336,7 @@ async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknow
     allowed = await admin.get("/connections/availability", params={"agent_id": ADMIN_ONLY_AGENT_ID})
 
     assert refused.status_code == 403, refused.text
-    assert refused.json()["code"] == "permission_denied"
+    assert refused.json()["code"] == "agent_use_denied"
     assert unknown.status_code == 404, unknown.text
     assert unknown.json()["code"] == "agent_not_found"
     for response in (refused, unknown):

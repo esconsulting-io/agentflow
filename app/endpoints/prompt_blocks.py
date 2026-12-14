@@ -535,7 +535,9 @@ def _require_block_management(row: Any, principal: AuthenticatedPrincipal) -> No
         raise _not_found(row.name)
     if not can_manage_catalog_owner(owner_scope, principal):
         raise ApiError(
-            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Edit this shared block at its creation scope."
+            status.HTTP_403_FORBIDDEN,
+            ErrorCode.PROMPT_BLOCK_SCOPE_MISMATCH,
+            "Edit this shared block at its creation scope.",
         )
 
 
@@ -709,7 +711,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
     if reg is not None and owner_scope is not None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.PROMPT_BLOCK_TENANT_REQUIRED,
             "Built-in shared blocks can only be changed at tenant scope.",
         )
     db = await get_database()

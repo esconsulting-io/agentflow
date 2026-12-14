@@ -67,7 +67,7 @@ async def add_integration_to_agent(
     body: Annotated[IntegrationAddRequest | None, Body()] = None,
 ) -> IntegrationAddResponse:
     if current_user.is_runtime_session:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
+        raise ApiError(403, ErrorCode.RUNTIME_ASSIGNMENT_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:
         async with get_async_session() as session:
@@ -147,7 +147,7 @@ async def add_integration_to_agent(
     except IntegrationActionConflict as exc:
         raise ApiError(409, ErrorCode.INTEGRATION_ACTION_CONFLICT, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.INTEGRATION_ASSIGNMENT_DENIED, str(exc)) from exc
     except McpServiceError as exc:
         raise ApiError(422, ErrorCode.INTEGRATION_ASSIGNMENT_INVALID, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError) as exc:
@@ -199,7 +199,7 @@ async def add_installed_mcp_server_to_agent(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> IntegrationAddResponse:
     if current_user.is_runtime_session:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime sessions cannot change agent integrations")
+        raise ApiError(403, ErrorCode.RUNTIME_ASSIGNMENT_DENIED, "Runtime sessions cannot change agent integrations")
     is_admin = await is_tenant_admin_principal(current_user, detail="Agent owner or tenant admin permission required")
     try:
         async with get_async_session() as session:
@@ -228,7 +228,7 @@ async def add_installed_mcp_server_to_agent(
                 after={"server_id": str(server_id), "assigned_tool_names": names},
             )
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.INTEGRATION_ASSIGNMENT_DENIED, str(exc)) from exc
     except McpServiceError as exc:
         raise ApiError(422, ErrorCode.INTEGRATION_ASSIGNMENT_INVALID, str(exc)) from exc
     except (McpClientError, McpTokenRefreshError) as exc:

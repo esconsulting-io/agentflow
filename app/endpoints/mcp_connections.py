@@ -35,7 +35,9 @@ async def list_mcp_connections(
     ] = MCP_CONNECTION_LIST_LIMIT,
 ) -> list[McpConnection]:
     if current_user.principal_kind != "human" or current_user.is_runtime_session:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "MCP accounts require a user principal.")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, ErrorCode.USER_PRINCIPAL_REQUIRED, "MCP accounts require a user principal."
+        )
     connections = await list_user_connections(current_user)
     # The runtime scope filter runs in code after the read, so the cap applies to the enabled connections.
     return [

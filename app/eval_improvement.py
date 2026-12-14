@@ -293,7 +293,7 @@ class ApplicationEvalImprovement:
         try:
             await load_visible_agent_config(baseline.agent_id, principal)
         except ApiError as exc:
-            if exc.code in (ErrorCode.AGENT_NOT_FOUND, ErrorCode.PERMISSION_DENIED):
+            if exc.code in (ErrorCode.AGENT_NOT_FOUND, ErrorCode.AGENT_ADMIN_REQUIRED):
                 return None
             raise
         current = await agent_in_use(baseline.agent_id, principal)

@@ -283,13 +283,13 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
             await session.commit()
         try:
             denied = await client.get(f"/api/v1/agents/{source['id']}/export")
-            assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied"), denied.text
+            assert (denied.status_code, denied.json()["code"]) == (403, "agent_catalog_denied"), denied.text
             assert "references" not in denied.json()
             if table != "prompt_blocks":
                 bad = deepcopy(payload)
                 bad["name"] = "ScopedImportDenied" + uuid4().hex
                 denied = await client.post("/api/v1/agents/import", json=bad)
-                assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied"), denied.text
+                assert (denied.status_code, denied.json()["code"]) == (403, "agent_catalog_denied"), denied.text
                 async with db.async_session_factory() as session:
                     assert (
                         await session.execute(
@@ -323,7 +323,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         await session.commit()
     try:
         denied = await client.get(f"/api/v1/agents/{source['id']}/export")
-        assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied"), denied.text
+        assert (denied.status_code, denied.json()["code"]) == (403, "agent_export_scope_denied"), denied.text
         assert "Private reference KB" not in denied.text
     finally:
         async with db.async_session_factory() as session:

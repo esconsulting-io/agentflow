@@ -496,7 +496,7 @@ def test_internal_eval_agents_rejects_user_principal(monkeypatch):
 
     assert response.status_code == 403
     assert response.json() == _error_body(
-        "permission_denied", "Internal eval agents endpoint requires a machine principal."
+        "machine_principal_required", "Internal eval agents endpoint requires a machine principal."
     )
 
 
@@ -533,7 +533,7 @@ def test_internal_eval_models_rejects_user_principal(monkeypatch):
 
     assert response.status_code == 403
     assert response.json() == _error_body(
-        "permission_denied", "Internal eval models endpoint requires a machine principal."
+        "machine_principal_required", "Internal eval models endpoint requires a machine principal."
     )
 
 

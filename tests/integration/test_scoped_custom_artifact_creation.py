@@ -281,7 +281,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
             message = f"{label} definition can only be edited at its creation scope."
             assert update.json() == {
                 "request_id": update.headers["X-Request-ID"],
-                "code": "permission_denied",
+                "code": "artifact_type_scope_mismatch" if kind == "artifact" else "skill_scope_mismatch",
                 "message": message,
                 "details": None,
                 "detail": message,

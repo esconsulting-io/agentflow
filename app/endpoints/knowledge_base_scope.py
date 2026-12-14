@@ -116,7 +116,7 @@ async def resolve_agent_knowledge_base_scope(
     if not requested:
         return []
     if len(requested) != len(set(requested)):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "knowledge_bases cannot contain duplicate values")
+        raise ApiError(400, ErrorCode.DUPLICATE_KNOWLEDGE_BASE, "knowledge_bases cannot contain duplicate values")
 
     if not agent_db_id:
         logger.warning(

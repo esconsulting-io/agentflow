@@ -175,7 +175,7 @@ async def test_agent_detail_preserves_agent_admission(relationship_catalog, rela
     if admin:
         assert private_response.json()["name"] == names[private[0]]
     else:
-        assert private_response.json()["code"] == "permission_denied"
+        assert private_response.json()["code"] == "agent_admin_required"
 
 
 @pytest.mark.parametrize("surface", ["detail", "list", "sub-agents"])

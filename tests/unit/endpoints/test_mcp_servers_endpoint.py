@@ -456,7 +456,7 @@ async def test_runtime_scope_denial_blocks_oauth_start(monkeypatch: pytest.Monke
             json={"completion_url": "https://app.example.com/mcp/oauth/complete"},
         )
     assert response.status_code == 403, response.text
-    assert response.json()["code"] == "permission_denied"
+    assert response.json()["code"] == "mcp_server_access_denied"
     start.assert_not_awaited()
 
 
@@ -545,7 +545,7 @@ async def test_direct_oauth_poll_is_visible_only_to_initiating_user(monkeypatch:
     async with _client(intruder) as client:
         intruder_response = await client.get(f"/api/v1/mcp-servers/{server.id}/oauth-flows/flow-1")
     assert intruder_response.status_code == 403
-    assert intruder_response.json()["code"] == "permission_denied"
+    assert intruder_response.json()["code"] == "mcp_server_access_denied"
 
 
 async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomically(

@@ -94,7 +94,7 @@ SignedInMember = Annotated[AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detai
 
 def require_member(principal: AuthenticatedPrincipal) -> None:
     if principal.principal_kind != "human" or principal.is_runtime_session:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _MEMBER_DETAIL)
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.INTEGRATION_ACTION_FORBIDDEN, _MEMBER_DETAIL)
 
 
 @router.get("/agents/{agent_id}/integrations/states", response_model=IntegrationStatesResponse)
@@ -112,7 +112,7 @@ async def integration_states(
     except LookupError as exc:
         raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.INTEGRATION_STATE_DENIED, str(exc)) from exc
     except ValueError as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INTEGRATION_ENTRY_INVALID, str(exc)) from exc
     return IntegrationStatesResponse(
@@ -146,7 +146,7 @@ async def integration_action_states(
     except LookupError as exc:
         raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.AGENT_NOT_FOUND, str(exc)) from exc
     except PermissionError as exc:
-        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.INTEGRATION_STATE_DENIED, str(exc)) from exc
     except ValueError as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INTEGRATION_ACTION_INVALID, str(exc)) from exc
     entry_states = {state.entry_id: state.state for state in states}

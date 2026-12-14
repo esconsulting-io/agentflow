@@ -127,7 +127,7 @@ async def test_owner_adds_installed_server_member_is_denied_and_audit_is_atomic(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://api.test") as client:
         forbidden = await client.post(path)
         assert forbidden.status_code == 403
-        assert forbidden.json()["code"] == "permission_denied"
+        assert forbidden.json()["code"] == "integration_assignment_denied"
         assert await list_assigned_mcp_server_ids([agent, unrelated]) == {agent: set(), unrelated: set()}
         principal = owner
         added = await client.post(path)

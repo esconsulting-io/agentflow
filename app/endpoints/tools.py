@@ -541,7 +541,7 @@ class ToolApprovalStats(BaseModel):
 
 
 def _permission_denied(message: str = _TOOL_ADMIN_MESSAGE) -> ApiError:
-    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, message)
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.TOOL_ACCESS_DENIED, message)
 
 
 async def _require_tool_admin(current_user: AuthenticatedPrincipal) -> None:

@@ -54,7 +54,7 @@ _RESETS_AT = datetime.now(UTC) + timedelta(days=3)
 _CASES: dict[type[BaseException], tuple[Callable[[], BaseException], int, str]] = {
     ApiError: (lambda: ApiError(409, ErrorCode.CONFLICT, "Taken.", {"name": "x"}), 409, "conflict"),
     StarletteHTTPException: (lambda: HTTPException(404, "Thing not found"), 404, "not_found"),
-    DomainOperationError: (lambda: DomainOperationError("access_denied", "No."), 403, "permission_denied"),
+    DomainOperationError: (lambda: DomainOperationError("access_denied", "No."), 403, "domain_access_denied"),
     UploadValidationError: (lambda: UploadValidationError("Bad file."), 400, "knowledge_base_upload_invalid"),
     PrivateToolAssignmentError: (
         lambda: PrivateToolAssignmentError([str(UUID(int=1))]),
