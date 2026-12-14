@@ -27,7 +27,7 @@
       "framework.database -> framework.knowledge": 2,
       "framework.database -> framework.llm": 1,
       "framework.database -> framework.models": 4,
-      "framework.database -> framework.services": 4,
+      "framework.database -> framework.services": 3,
       "framework.database -> framework.tenant_discovery": 3,
       "framework.decisions -> framework.services": 1,
       "framework.evals -> framework.services": 3,
@@ -252,7 +252,7 @@
       "framework/tools/tool.py": 2582
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 138
+      "framework/services/__init__.py": 132
     }
   }
 }

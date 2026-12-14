@@ -15,6 +15,7 @@ from app import agent_start_service as execution
 from app.endpoints import conversation_streams, conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.database import conversation_title_store as store
 from framework.database.connection import (
     close_database,
     get_async_session,
@@ -23,7 +24,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.execution.runtime_context import RuntimeContext
-from framework.services import conversation_title_generation as jobs, conversation_title_store as store
+from framework.services import conversation_title_generation as jobs
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

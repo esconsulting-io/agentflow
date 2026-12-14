@@ -282,8 +282,8 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr("framework.services.conversation_title_store.write_generated_title", _persist_title)
-    monkeypatch.setattr("framework.services.conversation_title_store.read_state", _no_existing_conversation)
+    monkeypatch.setattr("framework.database.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("framework.database.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("Quarterly Revenue Questions")
     service = ConversationTitleService(llm_service=llm)
@@ -323,8 +323,8 @@ async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch,
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr("framework.services.conversation_title_store.write_generated_title", _persist_title)
-    monkeypatch.setattr("framework.services.conversation_title_store.read_state", _no_existing_conversation)
+    monkeypatch.setattr("framework.database.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("framework.database.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("A Title")
     service = ConversationTitleService(llm_service=llm)

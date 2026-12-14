@@ -10,12 +10,13 @@ from app.endpoints.chat_preparation import ChatRunPreparation
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.database import conversation_title_store
 from framework.database.connection import tenant_context
+from framework.database.conversation_title_store import TitleState
 from framework.execution.runtime_context import RuntimeContext
-from framework.services import conversation_title_generation, conversation_title_store
+from framework.services import conversation_title_generation
 from framework.services.conversation_service import ConversationData
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.conversation_title_store import TitleState
 
 
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])

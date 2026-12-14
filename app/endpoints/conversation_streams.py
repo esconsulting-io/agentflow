@@ -42,6 +42,7 @@ from app.schemas.conversation_stream import (
 )
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversations.conversation_tail_projection import incremental_tail_parts, tail_scope
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
@@ -74,7 +75,6 @@ from framework.services.budget_warning_service import (
     list_for_viewer as list_budget_warnings_for_viewer,
 )
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
-from framework.services.conversation_tail_projection import incremental_tail_parts, tail_scope
 from framework.streaming.artifact_draft_projection import (
     artifact_control_parts_changed,
     load_artifact_privacy_context,

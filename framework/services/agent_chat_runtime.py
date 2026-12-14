@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
@@ -47,7 +48,6 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.child_notice_receipts import (
     consume_turn_receipts,
     note_turn_receipts_consumed,

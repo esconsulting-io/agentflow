@@ -16,6 +16,7 @@ from app.agent_start_service import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_store import ConversationStore
+from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import (
@@ -33,7 +34,6 @@ from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.utils import async_tasks, redis_pool
 from framework.utils.encryption import get_encryption_service

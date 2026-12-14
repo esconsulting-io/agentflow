@@ -28,18 +28,18 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
 from framework.database.conversation_store import ConversationStore
+from framework.database.conversation_title_store import (
+    DEFAULT_TITLE,
+    TITLE_STATE_KEY,
+    TitleState,
+    validate_title_metadata,
+)
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_root_turn_service import conversation_run_store, memory_checkpoint_store
-from framework.services.conversation_title_store import (
-    DEFAULT_TITLE,
-    TITLE_STATE_KEY,
-    TitleState,
-    validate_title_metadata,
-)
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 from framework.services.run_callback_delivery import enqueue_run_completion_callback

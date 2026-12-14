@@ -11,8 +11,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.connection import get_database
-from framework.services.conversation_info_service import get_conversation_info
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,

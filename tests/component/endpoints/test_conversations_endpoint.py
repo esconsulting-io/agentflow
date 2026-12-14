@@ -47,6 +47,7 @@ from framework.context_usage import (
     build_context_usage_snapshot,
 )
 from framework.conversation_visibility import ConversationReadVisibility
+from framework.conversations.conversation_info_service import ConversationInfo
 from framework.database import clock as database_clock
 from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -81,7 +82,6 @@ from framework.goals.models import (
     GoalSnapshot,
 )
 from framework.services import conversation_service
-from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive

@@ -61,6 +61,7 @@ from framework.database.base import (
     is_user_visible_part,
 )
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from framework.database.conversation_title_store import validate_title_metadata
 from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import (
@@ -82,7 +83,6 @@ from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import BudgetWarningPayload
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_store import validate_title_metadata
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder

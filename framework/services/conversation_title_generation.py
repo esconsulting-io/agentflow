@@ -5,8 +5,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from framework.budget.context import BudgetContext, budget_context_scope
+from framework.database import conversation_title_store
 from framework.logging.enhanced_logger import get_logger
-from framework.services import conversation_title_store
 from framework.services.conversation_title_service import ConversationTitleService
 
 logger = get_logger()

@@ -23,8 +23,8 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ConversationPartData,
 )
+from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
-from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.json_types import JsonObject
 

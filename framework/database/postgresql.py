@@ -47,6 +47,7 @@ from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
 )
+from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.database.migration_models import (
     Agent,
     ArtifactInstance,
@@ -57,7 +58,6 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 

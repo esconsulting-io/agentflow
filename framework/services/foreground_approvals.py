@@ -18,6 +18,7 @@ from framework.artifacts.json_contract import canonical_json_hash, json_values_e
 from framework.batch.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.context.tool_context import get_auth_principal
+from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
@@ -46,7 +47,6 @@ from framework.services.approval_manager import (
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIssuer,

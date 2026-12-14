@@ -15,6 +15,7 @@ from framework.agent_chat_error_classifier import classification_from_error_info
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.batch.job_identity import async_job_id
 from framework.billing.assistant_metadata import build_assistant_metadata
+from framework.conversations.delegation_timeline import project_delegation_timelines
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -61,7 +62,6 @@ from framework.models.system_events import (
 )
 from framework.security.redaction import exception_log_data
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
-from framework.services.delegation_timeline import project_delegation_timelines
 from framework.streaming.event_json import error_frame
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.progress import get_live_stream_content_type

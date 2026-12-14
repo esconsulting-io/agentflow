@@ -8,10 +8,10 @@ import pytest
 from app.endpoints import agent_lab
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 from framework.database.connection import get_database
+from framework.database.conversation_title_store import TITLE_STATE_KEY
 from framework.database.migration_models import Agent
 from framework.services.agent_lab_recommendations import AgentLabAutoState, update_agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_store import TITLE_STATE_KEY
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

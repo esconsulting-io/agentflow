@@ -310,7 +310,7 @@ async def _generate_title_with_helper(
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
     monkeypatch.setattr("framework.services.conversation_title_service.get_auth_principal", lambda: principal)
     monkeypatch.setattr(
-        "framework.services.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
+        "framework.database.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
     )
 
     title = await service.generate_title(
