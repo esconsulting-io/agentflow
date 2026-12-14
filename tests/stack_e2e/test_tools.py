@@ -99,7 +99,7 @@ def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: h
         runs = api.get(f"/conversations/{conversation_id}/runs")
         assert runs.status_code == 200, runs.text
         # An answer that lands after the turn ended starts the question's own follow-up run
-        # (framework/services/nonblocking_questions.py); only the idempotency key's run may come from the request.
+        # (framework/agents/nonblocking_questions.py); only the idempotency key's run may come from the request.
         requested = [
             run["message_id"] for run in runs.json()["runs"] if not run["message_id"].startswith("msg_question_answer_")
         ]

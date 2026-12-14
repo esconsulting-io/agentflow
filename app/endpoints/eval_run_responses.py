@@ -22,6 +22,7 @@ from app.endpoints.eval_request_models import (
     EvaluationJudgeResponse,
     EvaluationRunBudgetResponse,
 )
+from framework.agents.conversation_system_prompts import get_system_prompt_uses
 from framework.evals.evaluation_lab import EvaluationLabRunLink
 from framework.evals.judge_contract import (
     EvaluationJudgeContract,
@@ -37,7 +38,6 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.evaluation_run_service import EvaluationRunService, run_judge
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]

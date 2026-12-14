@@ -14,6 +14,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from framework.agents.delegation_events import bind_current_delegation_event_target
     from framework.budget.contributions import (
         BudgetGuardrailIdentityContributor,
         BudgetPrimaryContextProvider,
@@ -141,7 +142,6 @@ if TYPE_CHECKING:
         IntegrationToolBinding,
     )
     from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
-    from framework.services.delegation_events import bind_current_delegation_event_target
     from framework.services.runtime_session_service import (
         MachineRuntimeSessionRequest,
         RuntimeSessionResult,
@@ -447,7 +447,7 @@ _EXPORT_MODULES: dict[str, str] = {
     **dict.fromkeys(
         ["PublicFetchPolicyError", "register_public_fetch_policy"], "framework.security.public_fetch_policy"
     ),
-    **dict.fromkeys(["bind_current_delegation_event_target"], "framework.services.delegation_events"),
+    **dict.fromkeys(["bind_current_delegation_event_target"], "framework.agents.delegation_events"),
     **dict.fromkeys(
         ["MachineRuntimeSessionRequest", "RuntimeSessionResult", "issue_machine_runtime_session"],
         "framework.services.runtime_session_service",

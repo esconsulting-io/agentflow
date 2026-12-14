@@ -37,6 +37,7 @@ from framework.agent_lab.conversations import (
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.agents.access import agent_is_accessible
+from framework.agents.conversation_system_prompts import get_system_prompt_uses
 from framework.database import conversation_title_store
 from framework.database.agent_lab_rows import list_lab_created_agents
 from framework.database.base import (
@@ -75,7 +76,6 @@ from framework.services.agent_lab_reads import (
 )
 from framework.services.agent_lab_recommendations import agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.tool_catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.argument_locks import configured_locked_arguments

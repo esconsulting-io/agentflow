@@ -16,11 +16,11 @@ async def main():
     from agents import register_agent_implementations
     from app.endpoints import execution, shared
     from config import settings
+    from framework.agents import foreground_continuations
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.budget.funder_runtime import start_funder_runtime
     from framework.database.connection import get_async_session, tenant_context
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services import foreground_continuations
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool

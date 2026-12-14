@@ -29,6 +29,7 @@ from app.endpoints.scope_selection import principal_with_verified_scope
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config import settings
 from framework import conversation_part_store
+from framework.agents.delegation_events import inspect_delegation_event_target
 from framework.batch import job_cancellation
 from framework.cancellation import is_call_active
 from framework.context.tool_context import get_auth_principal
@@ -52,7 +53,6 @@ from framework.plugins.contracts import (
 from framework.plugins.registry import plugin_registry
 from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.delegation_events import inspect_delegation_event_target
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.tenant_registry import tenant_tools

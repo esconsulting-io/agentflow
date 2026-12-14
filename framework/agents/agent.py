@@ -28,7 +28,7 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import history_rebuilder
+from framework.agents import foreground_continuations as continuations, history_rebuilder
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -51,6 +51,7 @@ from framework.agents.conversation_memory import (
     OutboundContextBudgetExceeded,
 )
 from framework.agents.delegated_turn_checkpoint_service import save_delegated_turn_checkpoint
+from framework.agents.delegation_events import save_delegation_turn_budget_checkpoint
 from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.agents.foreground_catalog import foreground_catalog_is_resumable
 from framework.agents.history_rebuilder import (
@@ -63,6 +64,7 @@ from framework.agents.history_rebuilder import (
 from framework.agents.hydration_retention import evict_tool_results_at_turn_start, evict_tool_results_for_compaction
 from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.agents.memory_checkpoint import SummaryRequest
+from framework.agents.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
 from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
@@ -244,12 +246,7 @@ from framework.runtime_resources.artifacts import list_runtime_artifacts
 from framework.runtime_resources.dependencies import ResourceGraph, resource_closure
 from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_text
-from framework.services import (
-    agent_chat_runtime,
-    foreground_approvals,
-    foreground_continuations as continuations,
-    response_write_fences as standalone_writer,
-)
+from framework.services import agent_chat_runtime, foreground_approvals, response_write_fences as standalone_writer
 from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
@@ -259,7 +256,6 @@ from framework.services.child_notice_receipts import (
     record_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
 from framework.services.foreground_approvals import (
     AgentApprovalContinuation,
     AgentApprovalInvocation,
@@ -269,7 +265,6 @@ from framework.services.foreground_approvals import (
     resumed_foreground_agent_continuation,
     resumed_foreground_turn_budget,
 )
-from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
 from framework.services.response_write_fences import bind_response_root
 from framework.services.system_events import persist_built_system_event
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model

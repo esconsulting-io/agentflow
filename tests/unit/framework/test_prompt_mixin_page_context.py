@@ -671,11 +671,11 @@ async def test_prepare_request_context_build_timeout_fails_the_request_that_rend
     monkeypatch.setattr(prompt_mixin_module, "CONTEXT_BLOCKS_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
     monkeypatch.setattr(
-        "framework.services.conversation_system_prompts.load_conversation_system_prompt", AsyncMock(return_value=None)
+        "framework.agents.conversation_system_prompts.load_conversation_system_prompt", AsyncMock(return_value=None)
     )
     monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "framework.services.conversation_system_prompts.core_memory_withdrawal_revision",
+        "framework.agents.conversation_system_prompts.core_memory_withdrawal_revision",
         AsyncMock(return_value="no-withdrawals"),
     )
     monkeypatch.setattr("framework.prompts.db_blocks.load_db_prompt_blocks", AsyncMock(return_value=[]))

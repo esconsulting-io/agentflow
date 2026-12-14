@@ -11,6 +11,7 @@ from typing import Any
 
 from config.settings import settings, settings as process_settings
 from framework.agent_registry_errors import AgentRegistryUnavailable
+from framework.agents.foreground_continuations import foreground_continuation_processor
 from framework.agents.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
@@ -56,7 +57,6 @@ from framework.services.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,
 )
-from framework.services.foreground_continuations import foreground_continuation_processor
 from framework.services.goal_wait_setup import process_goal_wait_setup_job
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job

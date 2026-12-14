@@ -11,12 +11,12 @@ from pydantic import Field, ValidationError
 from typing_extensions import NotRequired, TypedDict
 
 from framework import ToolRuntimeContext, tool
+from framework.agents.nonblocking_questions import create_nonblocking_question
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.question_models import QuestionItem, QuestionRequest
 from framework.security.redaction import redact_text
-from framework.services.nonblocking_questions import create_nonblocking_question
 
 logger = get_logger()
 

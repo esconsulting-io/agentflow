@@ -14,6 +14,14 @@ import hashlib
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents.nonblocking_questions import (
+    QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
+    get_nonblocking_question,
+    nonblocking_question_answer_reached_a_turn,
+    question_answer_follow_up_call_id,
+    question_answer_follow_up_seed_part_id,
+    render_question_answer_body,
+)
 from framework.batch.job_store import JobMetadata, create_job
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
@@ -28,14 +36,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
     GoalBackgroundRunInFlightError,
     ensure_goal_background_run_slot,
-)
-from framework.services.nonblocking_questions import (
-    QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
-    get_nonblocking_question,
-    nonblocking_question_answer_reached_a_turn,
-    question_answer_follow_up_call_id,
-    question_answer_follow_up_seed_part_id,
-    render_question_answer_body,
 )
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.settings.run_preferences import load_follow_up_memory_capabilities

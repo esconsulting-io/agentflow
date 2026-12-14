@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
 from framework import conversation_part_store, stored_tool_results
 from framework.agents.conversation_records import format_conversation_recall_best_effort
+from framework.agents.foreground_continuations import foreground_join_is_eligible
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
@@ -143,7 +144,6 @@ from framework.services.foreground_approvals import (
     foreground_tool_approval_scope,
     scoped_foreground_approval_events,
 )
-from framework.services.foreground_continuations import foreground_join_is_eligible
 from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,

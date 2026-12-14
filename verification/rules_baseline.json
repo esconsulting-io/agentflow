@@ -143,7 +143,7 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "framework/agents/agent.py": 6801,
+      "framework/agents/agent.py": 6796,
       "framework/agents/history_rebuilder.py": 2001,
       "framework/agents/tool_executor.py": 3899,
       "framework/batch/job_store.py": 2789,
@@ -158,7 +158,7 @@
       "framework/tools/tool.py": 2512
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 88
+      "framework/services/__init__.py": 83
     }
   }
 }

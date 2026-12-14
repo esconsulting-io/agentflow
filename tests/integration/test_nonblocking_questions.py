@@ -23,6 +23,7 @@ from sqlalchemy import text
 from app.endpoints import questions as questions_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework import conversation_part_store
+from framework.agents import nonblocking_questions
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.question_answer_follow_up import (
@@ -37,7 +38,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
 from framework.outbox_service import drain_outbox
-from framework.services import nonblocking_questions
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import ResolvedTenantModel

@@ -31,6 +31,7 @@ from framework.agents import artifact_follow_up, goal_continuation_runner, goal_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
+from framework.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.agents.question_answer_follow_up import (
     QUESTION_ANSWER_FOLLOW_UP_OPERATION,
@@ -229,7 +230,6 @@ from framework.services.background_follow_up_jobs import (
     process_background_follow_up_job,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,

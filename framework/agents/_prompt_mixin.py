@@ -10,8 +10,17 @@ import json
 import time
 from typing import Any
 
-from framework.agents import prompt_composition
+from framework.agents import conversation_system_prompts, prompt_composition
 from framework.agents._models import RuntimeContextInvariants
+from framework.agents.conversation_system_prompts import (
+    PROMPT_CONFIGURATION_COMPONENT,
+    SystemPromptScope,
+    memory_access_digest,
+    prompt_configuration_digest,
+    record_system_prompt_use,
+    system_prompt_agent_key,
+    system_prompt_scope,
+)
 from framework.agents.history_rebuilder import stamp_user_message
 from framework.artifacts.artifact_view_service import get_viewer
 from framework.context.system_context import PromptPart
@@ -81,16 +90,6 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.security.redaction import exception_log_data
-from framework.services import conversation_system_prompts
-from framework.services.conversation_system_prompts import (
-    PROMPT_CONFIGURATION_COMPONENT,
-    SystemPromptScope,
-    memory_access_digest,
-    prompt_configuration_digest,
-    record_system_prompt_use,
-    system_prompt_agent_key,
-    system_prompt_scope,
-)
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import PromptMessage
 

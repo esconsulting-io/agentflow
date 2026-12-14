@@ -25,6 +25,13 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
 from framework.agents.conversation_records import format_conversation_recall_best_effort
+from framework.agents.conversation_system_prompts import (
+    core_memory_withdrawal_revision,
+    load_conversation_system_prompt,
+    prompt_configuration_digest,
+    request_scope_digest,
+    system_prompt_scope,
+)
 from framework.agents.prompt_composition import (
     _prompt_config_for_agent,
     compose_candidate_blocks,
@@ -113,13 +120,6 @@ from framework.prompts.user_templates import (
 from framework.services import agent_chat_runtime, root_turn
 from framework.services.agent_chat_runtime import conversation_run_freshness
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_system_prompts import (
-    core_memory_withdrawal_revision,
-    load_conversation_system_prompt,
-    prompt_configuration_digest,
-    request_scope_digest,
-    system_prompt_scope,
-)
 from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service

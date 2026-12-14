@@ -20,6 +20,7 @@ from app.foreground_continuation import (
 )
 from framework import conversation_part_store
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.foreground_steps import advance_foreground_step
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import mark_failed
 from framework.billing.attempt_funding import AttemptFundingEvidence
@@ -66,7 +67,6 @@ from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
-from framework.services.foreground_steps import advance_foreground_step
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
