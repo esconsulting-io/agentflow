@@ -40,8 +40,8 @@ from framework.models.agent_lab_recommendations import (
     AgentLabFeedback,
 )
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.services.agent_lab_recommendations import build_evidence_snapshot, validate_recommendation_configuration
 from framework.services.conversation_service import ConversationService
+from framework.workers.agent_lab_recommendations import build_evidence_snapshot, validate_recommendation_configuration
 from scripts import reasoning_effort_inventory
 from tests.fixtures.principals import authenticated_principal_fixture
 

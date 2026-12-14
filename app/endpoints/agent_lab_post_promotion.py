@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app import agent_lab_sessions
+from app.agent_lab.agent_lab_promotions import load_promotion_evidence
 from app.api_errors import ApiError
 from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints import agent_lab_session_state, evals
@@ -31,7 +32,6 @@ from framework.evals.run_records import latest_promotion_evaluation_run_id
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
-from framework.services.agent_lab_promotions import load_promotion_evidence
 from framework.services.agent_lab_source_changes import get_source_change
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService

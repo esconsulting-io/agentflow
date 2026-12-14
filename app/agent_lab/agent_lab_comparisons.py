@@ -34,11 +34,11 @@ from framework.models.agent_lab_comparisons import (
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.budget_context import budget_context_scope
 from framework.security.redaction import redact_text
-from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.workers.agent_lab_recommendations import _response_text
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

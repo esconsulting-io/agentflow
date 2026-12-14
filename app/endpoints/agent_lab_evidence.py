@@ -32,10 +32,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabFeedback,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.services.agent_lab_recommendations import (
-    AgentLabEvidenceTooLarge,
-    build_evidence_snapshot,
-)
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import (
@@ -46,6 +42,10 @@ from framework.services.conversation_trace_service import (
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.invariants import present
+from framework.workers.agent_lab_recommendations import (
+    AgentLabEvidenceTooLarge,
+    build_evidence_snapshot,
+)
 
 
 async def _source_response_request_snapshot(

@@ -7,6 +7,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request
 
 from app import agent_lab_sessions
+from app.agent_lab.agent_lab_comparisons import (
+    ComparisonInput,
+    compare_answers,
+    completed_answer_texts,
+    list_receipts,
+)
 from app.api_errors import ApiError
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints import agent_lab_session_state
@@ -20,12 +26,6 @@ from framework.models.agent_lab_comparisons import (
     AgentLabComparisonList,
     AgentLabComparisonReceipt,
     AgentLabComparisonRequest,
-)
-from framework.services.agent_lab_comparisons import (
-    ComparisonInput,
-    compare_answers,
-    completed_answer_texts,
-    list_receipts,
 )
 from framework.services.conversation_service import ConversationService
 

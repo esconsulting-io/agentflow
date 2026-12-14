@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from app.agent_lab.agent_lab_promotions import load_promotion_evidence
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
 from app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
@@ -28,7 +29,6 @@ from framework.database.catalog_origins import (
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.agent_lab_promotions import load_promotion_evidence
 from framework.utils.prompt_validation import validate_prompt_block_name
 
 router = APIRouter(prefix="/catalog", tags=["Catalog"], dependencies=[Depends(catalog_write_error_boundary)])

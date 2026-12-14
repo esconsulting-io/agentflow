@@ -15,7 +15,8 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
 )
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
-from framework.services.agent_lab_recommendations import (
+from framework.utils.service_registry import ServiceRegistry
+from framework.workers.agent_lab_recommendations import (
     AGENT_LAB_METADATA_KEY,
     _compile_analyst_result,
     build_evidence_snapshot,
@@ -25,7 +26,6 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
     validate_recommendation_configuration,
 )
-from framework.utils.service_registry import ServiceRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -298,7 +298,7 @@ async def test_auto_state_compare_and_swap_uses_the_stored_snapshot(monkeypatch)
         return conversation
 
     monkeypatch.setattr(
-        "framework.services.agent_lab_recommendations.ConversationService.update_agent_lab_auto_if_current",
+        "framework.workers.agent_lab_recommendations.ConversationService.update_agent_lab_auto_if_current",
         update_if_current,
     )
 
@@ -455,7 +455,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         )
     )
     monkeypatch.setattr(
-        "framework.services.agent_lab_recommendations.resolve_tenant_model",
+        "framework.workers.agent_lab_recommendations.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
     )
     if invalid in {"corrected_temperature", "inherited_temperature"}:
@@ -553,7 +553,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
                 ]
             )
 
-    monkeypatch.setattr("framework.services.agent_lab_recommendations.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("framework.workers.agent_lab_recommendations.resolve_tenant_model", resolve_model)
     ServiceRegistry.register("llm_service", FakeLlm())
     try:
         snapshot = build_evidence_snapshot(
@@ -588,7 +588,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
     assert calls[0]["model"] == (analyst_model_id or "anthropic/tenant-house-model")
     import hashlib
 
-    from framework.services.agent_lab_recommendations import analyst_prompt
+    from framework.workers.agent_lab_recommendations import analyst_prompt
 
     assert result.provenance.model_id == calls[0]["model"]
     assert result.provenance.reasoning == calls[0]["reasoning"]

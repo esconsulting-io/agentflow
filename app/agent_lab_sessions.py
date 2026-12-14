@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent_lab.agent_lab_reads import list_available_agent_lab_agent_ids
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
 from framework.agent_lab.conversations import (
@@ -20,7 +21,6 @@ from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
-from framework.services.agent_lab_reads import list_available_agent_lab_agent_ids
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,

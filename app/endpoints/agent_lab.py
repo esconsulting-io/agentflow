@@ -20,6 +20,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import agent_lab_sessions
+from app.agent_lab.agent_lab_candidate_writes import (
+    AgentLabCandidateConflict,
+    lock_candidate_configuration,
+    write_seed_history,
+)
+from app.agent_lab.agent_lab_reads import source_turn_tool_errors
 from app.agent_lab_draft_setup import resolve_draft
 from app.agent_lab_job_admission import enqueue_lane_in_session
 from app.agent_lab_lane_runtime import request_lane_publication, request_owned_lab_response
@@ -166,17 +172,6 @@ from framework.models.candidate_config_overrides import (
     recorded_setup,
     request_settings,
 )
-from framework.services.agent_lab_candidate_writes import (
-    AgentLabCandidateConflict,
-    lock_candidate_configuration,
-    write_seed_history,
-)
-from framework.services.agent_lab_reads import source_turn_tool_errors
-from framework.services.agent_lab_recommendations import (
-    agent_lab_auto_state,
-    recommendation_history,
-    update_agent_lab_auto_state,
-)
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
     source_change_replay,
@@ -194,6 +189,11 @@ from framework.workers.agent_lab_recommendation_jobs import (
     expire_agent_lab_recommendation_if_stale,
     recommendation_job_id,
     remove_agent_lab_recommendation_evidence,
+)
+from framework.workers.agent_lab_recommendations import (
+    agent_lab_auto_state,
+    recommendation_history,
+    update_agent_lab_auto_state,
 )
 
 logger = get_logger()

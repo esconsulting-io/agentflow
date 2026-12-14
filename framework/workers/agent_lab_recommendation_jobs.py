@@ -34,13 +34,13 @@ from framework.models.agent_lab_recommendations import (
 )
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import redact_text
-from framework.services.agent_lab_recommendations import (
+from framework.services.conversation_service import ConversationService
+from framework.utils.json_types import JsonObject
+from framework.workers.agent_lab_recommendations import (
     agent_lab_auto_state,
     recommend_agent_lab_configurations,
     update_agent_lab_auto_state,
 )
-from framework.services.conversation_service import ConversationService
-from framework.utils.json_types import JsonObject
 
 RECOMMENDATION_OPERATION = "agent_lab_recommendation"
 RECOMMENDATION_TIMEOUT_SECONDS = 120

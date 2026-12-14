@@ -10,6 +10,16 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app import agent_lab_sessions
+from app.agent_lab.agent_lab_candidate_writes import (
+    AgentLabCandidateConflict,
+    AgentLabCandidateLocked,
+    commit_candidate_change,
+)
+from app.agent_lab.agent_lab_reads import (
+    get_agent_lab_run_states,
+    is_agent_lab_candidate,
+    load_agent_lab_candidate_data,
+)
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
@@ -64,17 +74,6 @@ from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.models.tool_data import ToolData
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
-from framework.services.agent_lab_candidate_writes import (
-    AgentLabCandidateConflict,
-    AgentLabCandidateLocked,
-    commit_candidate_change,
-)
-from framework.services.agent_lab_reads import (
-    get_agent_lab_run_states,
-    is_agent_lab_candidate,
-    load_agent_lab_candidate_data,
-)
-from framework.services.agent_lab_recommendations import agent_lab_auto_state
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.tool_catalog import SYSTEM_TOOL_SOURCE
@@ -85,6 +84,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.validation import require_exact_str
+from framework.workers.agent_lab_recommendations import agent_lab_auto_state
 
 logger = get_logger()
 

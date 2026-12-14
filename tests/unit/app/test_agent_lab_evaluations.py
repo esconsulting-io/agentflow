@@ -871,7 +871,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
             "promotion_receipt_id": "retained-receipt",
         }
     )
-    from framework.services import agent_lab_promotions
+    from app.agent_lab import agent_lab_promotions
 
     monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
     monkeypatch.setattr(promotion, "retain_promotion_evidence", retained)

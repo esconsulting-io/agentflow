@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.agent_lab.agent_lab_promotions import retain_promotion_evidence
 from app.api_errors import ApiError
 from app.candidate_config import resolve_candidate_overrides
 from app.candidate_setup import require_promotable_setup
@@ -48,7 +49,6 @@ from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup, ResourceChanges
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
-from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
     apply_source_change,

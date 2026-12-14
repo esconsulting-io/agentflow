@@ -16,6 +16,7 @@ from pydantic import ValidationError
 import pytest
 
 from app import agent_lab_promotion as promotion, agent_lab_sessions
+from app.agent_lab.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from app.endpoints import agent_lab_session_state
 from app.endpoints.agent_lab import (
     AgentLabExperimentCandidate,
@@ -63,7 +64,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.models.tool_data import ToolData
-from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture

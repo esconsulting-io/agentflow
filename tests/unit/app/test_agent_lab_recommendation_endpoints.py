@@ -20,9 +20,9 @@ from framework.models.agent_lab_recommendations import AgentLabFeedback
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.tool_data import ToolData
 from framework.services import conversation_trace_service
-from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.llm_request_snapshot_service import RequestSnapshot
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+from framework.workers.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 

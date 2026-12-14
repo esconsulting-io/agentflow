@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import agent_lab_sessions
+from app.agent_lab.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
 from app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
 from app.api_errors import ApiError
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
@@ -19,7 +20,6 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.database.migration_models import BatchJob, ConversationPart, ConversationRun
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import write_scope
 from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim

@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 import pytest
 from sqlalchemy import text
 
+from app.agent_lab.agent_lab_promotions import retain_promotion_evidence
 from app.endpoints import (
     agent_lab,
     agent_lab_post_promotion as checks,
@@ -24,7 +25,6 @@ from framework.evals.judge_contract import capture_judge_contract
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
