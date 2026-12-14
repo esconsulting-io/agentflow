@@ -74,7 +74,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, insert as pg_insert
 
 from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, settings
+from framework.agents import history_rebuilder
 from framework.artifacts.json_contract import canonical_json_bytes
+from framework.batch.job_store import current_job_claim
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMRequestBlob
@@ -553,12 +555,12 @@ async def _rebuild_capture_reason(
     cache behind one conversation-cursor point read.
     """
     try:
-        from framework.agents.history_rebuilder import rebuild  # noqa: PLC0415  # LAYER-1: cycle with history_rebuilder
-
         if not conversation_id:
             history = []
         else:
-            rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=CAPTURE_REBUILD_TIMEOUT_S)
+            rebuilt = await asyncio.wait_for(
+                history_rebuilder.rebuild(conversation_id), timeout=CAPTURE_REBUILD_TIMEOUT_S
+            )
             history = strip_seq_keys(rebuilt)
         return (
             "verified"
@@ -880,8 +882,6 @@ async def record_llm_request_snapshot(
         return False
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
-    # The writer modules import the LLM service, which imports this module.
-    from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
 
     lease = current_root_turn()
     claim = current_job_claim()
@@ -1174,8 +1174,6 @@ async def _get_request_snapshots(
     else:
         raise ValueError(f"Unsupported request snapshot lookup column: {lookup_column}")
 
-    from framework.agents.history_rebuilder import rebuild  # noqa: PLC0415  # LAYER-1: cycle with history_rebuilder
-
     db = await get_database()
     async with session_scope(db, session) as read_session:
         rows = [
@@ -1241,7 +1239,7 @@ async def _get_request_snapshots(
         conversation_id = row["conversation_id"]
         scoped_history_unavailable = history_scope == "delegated"
         if conversation_id and not scoped_history_unavailable and conversation_id not in histories:
-            histories[conversation_id] = strip_seq_keys(await rebuild(conversation_id))
+            histories[conversation_id] = strip_seq_keys(await history_rebuilder.rebuild(conversation_id))
         history = histories.get(conversation_id, []) if conversation_id and not scoped_history_unavailable else []
         reconstructed: list[dict[str, Any]] = [*system, *history]
         reconstructed_hash = _reconstructed_hash(system, history)

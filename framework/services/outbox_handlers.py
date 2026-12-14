@@ -59,6 +59,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents import history_rebuilder
+from framework.artifacts import follow_up
+from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+from framework.batch import processor
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
@@ -176,9 +180,6 @@ async def _cleanup_deleted_conversations(
     *,
     session: AsyncSession,  # noqa: ARG001 - outbox handler signature; the cascade already removed the cache rows
 ) -> OutboxPostCommit:
-    from framework.agents.history_rebuilder import (  # noqa: PLC0415  # LAYER-1: cycle, framework.agents.history_rebuilder imports this module at load time
-        invalidate_history_caches,
-    )
 
     ids = payload["conversation_ids"]
     if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value for value in ids):
@@ -188,7 +189,7 @@ async def _cleanup_deleted_conversations(
     # cached_results rows already went with their conversations (FK ON DELETE CASCADE, CQ-096);
     # what is left outside the database is the history caches.
     for conversation_id in ids:
-        await invalidate_history_caches(conversation_id)
+        await history_rebuilder.invalidate_history_caches(conversation_id)
 
     async def notify() -> None:
         await notify_conversation_streams_changed(ids)
@@ -289,9 +290,8 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
     )
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
-        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+        await processor.process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
 
     return OutboxPostCommit(callback=_dispatch, description="subtree_cancellation.dispatch")
 
@@ -634,11 +634,6 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
 
 async def _artifact_action_follow_up(payload: dict[str, Any], *, session: AsyncSession) -> None:
-    from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
-        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
-        enqueue_artifact_action_follow_up_job,
-    )
 
     user_id = require_trimmed_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
@@ -661,7 +656,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any], *, session: AsyncS
         artifact_action_part_id=artifact_action_part_id,
         session=session,
     )
-    await enqueue_artifact_action_follow_up_job(
+    await follow_up.enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_id=require_trimmed_str(payload.get("artifact_id"), "artifact_id"),
@@ -681,11 +676,6 @@ async def _artifact_action_follow_up(payload: dict[str, Any], *, session: AsyncS
 
 
 async def _goal_progress_after_artifact_action(payload: dict[str, Any], *, session: AsyncSession) -> None:
-    from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
-        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-        KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
-        enqueue_goal_progress_after_artifact_action_job,
-    )
 
     user_id = require_trimmed_str(payload.get("user_id"), "user_id")
     conversation_id = require_trimmed_str(payload.get("conversation_id"), "conversation_id")
@@ -704,7 +694,7 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any], *, sessi
         artifact_action_part_id=artifact_action_part_id,
         session=session,
     )
-    await enqueue_goal_progress_after_artifact_action_job(
+    await follow_up.enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
@@ -743,9 +733,8 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
         raise TerminalOutboxError(f"Invalid background completion: {exc}") from exc
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
-        await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
+        await processor.process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
 
     return OutboxPostCommit(callback=_dispatch, description="background_completion_follow_up.dispatch")
 
@@ -780,9 +769,8 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     }
 
     async def _dispatch() -> None:
-        from framework.batch.processor import process_async_job  # noqa: PLC0415  # LAYER-1: cycle with batch.processor
 
-        await process_async_job(
+        await processor.process_async_job(
             wake_job_id,
             request_payload=request_payload,
             tenant_id=tenant_id,

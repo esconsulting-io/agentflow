@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_current_tenant, get_database
+from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
@@ -42,6 +43,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
@@ -217,13 +219,9 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     /tools API and tenant lazy-load both produce identical Tool instances,
     including version/updated_at metadata used by tool info responses.
     """
-    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     config = tool_data.configuration or {}
     if tool_data.source == CUSTOM_TOOL_SOURCE and "custom_api" in config:
-        from framework.integrations.custom_api_models import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_models imports this module at load time
-            parse_custom_api_tool_configuration,
-        )
         from framework.integrations.custom_api_runtime import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_runtime imports this module at load time
             CustomApiTool,
         )
@@ -388,14 +386,9 @@ def _validate_tool_runtime_contract(
     configuration: dict[str, Any],
     source: ToolSource = CUSTOM_TOOL_SOURCE,
 ) -> None:
-    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     source = validate_tool_source(source)
     if source == CUSTOM_TOOL_SOURCE and "custom_api" in configuration:
-        from framework.integrations.custom_api_models import (  # noqa: PLC0415  # LAYER-1: cycle, framework.integrations.custom_api_models imports this module at load time
-            parse_custom_api_tool_configuration,
-        )
-
         if function_code is not None:
             raise ValueError("Custom API tools must persist function_code=NULL")
         extras = sorted(set(configuration) - _CUSTOM_API_TOOL_CONFIGURATION_KEYS)

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.context.service_tier import clear_tenant_service_tier
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.identity.principal import (
     AuthenticatedPrincipal,
@@ -34,6 +33,7 @@ from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()

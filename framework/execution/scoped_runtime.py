@@ -18,6 +18,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.extensions import contributions
 from framework.extensions.registry import extension_registry
+from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.registry import is_builtin_provider
@@ -494,13 +495,9 @@ def runtime_resource_is_enabled(
     explicit deny-all projection. Direct-ID consumers cannot rely only on
     sparse decisions because a valid empty projection has no per-resource row.
     """
-    from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
-        can_access_admin_agents,
-    )
-
     normalized_type = _resource_type(resource_type)
     policy = contributions.extension_contribution_registry.resource_policy(normalized_type, resource_name)
-    if policy is not None and policy.admin_only and not can_access_admin_agents(principal):
+    if policy is not None and policy.admin_only and not principal_can_administer_agent_resources(principal):
         return False
     decisions = runtime_resource_decisions(principal)
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)

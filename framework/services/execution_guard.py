@@ -11,6 +11,7 @@ from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, AsyncIterator
 
+from framework.database import connection
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.execution_locks import acquire_locks, relationship_lock_key, tool_lock_keys
@@ -57,8 +58,6 @@ async def execution_guard(
         yield
         return
 
-    from framework.database.connection import get_database  # noqa: PLC0415  # LAYER-1: cycle with database.connection
-
     lock_keys: list[str] = []
     if agent_id is not None:
         lock_keys.extend(tool_lock_keys(agent_id, requested_tools))
@@ -68,7 +67,7 @@ async def execution_guard(
         # avoid deadlocking nested execution guards.
         lock_keys.extend(relationship_lock_key(parent_agent_id, child_id) for child_id in requested_children)
 
-    db = await get_database()
+    db = await connection.get_database()
     async with write_scope(db, session) as guard_session:
         await acquire_locks(guard_session, lock_keys)
         if agent_id is not None:

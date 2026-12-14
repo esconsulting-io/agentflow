@@ -7,6 +7,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import ToolRuntimeContext
@@ -155,10 +156,6 @@ async def _load_active_agent_tool_rows(
     authorization_column = ""
     parameters: dict[str, Any] = {"agent_ids": requested_ids}
     if mcp_runtime is not None:
-        from framework.mcp.server_assignment import (  # noqa: PLC0415  # LAYER-1: cycle, framework.mcp.server_assignment imports this module at load time
-            _EFFECTIVE_SERVER_ASSIGNMENT,
-        )
-
         parameters.update(
             mcp_user_id=mcp_runtime.identity.user_id, projection_max_stale=MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
         )

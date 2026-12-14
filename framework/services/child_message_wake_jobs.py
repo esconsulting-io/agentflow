@@ -14,6 +14,7 @@ from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.background_follow_up import owned_background_source
+from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import (
     BatchJobOwnership,
     JobMetadata,
@@ -411,9 +412,6 @@ async def wake_parent_with_child_message(
 async def process_child_message_wake_job(
     *, job_id: str, request_payload: JsonObject, tenant_id: str, user_id: str
 ) -> None:
-    from framework.batch.internal_wake_jobs import (  # noqa: PLC0415  # LAYER-1: cycle with internal_wake_jobs
-        run_internal_wake_job,
-    )
 
     request = child_message_wake_request(
         conversation_id=request_payload.get("conversation_id"),

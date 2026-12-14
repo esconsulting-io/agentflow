@@ -13,6 +13,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
+from framework.agents._models import LLM_CALL_OVERRIDES_ADAPTER, _RunState
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.batch.job_store import (
     BatchJobOwnership,
@@ -57,6 +58,7 @@ from framework.services.response_write_fences import (
     capture_current_writer_in_session,
     park_root_writer_for_approval_in_session,
 )
+from framework.tools.tool import Tool
 from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 
@@ -96,10 +98,6 @@ class AgentApprovalContinuation(BaseModel):
 
     @model_validator(mode="after")
     def validate_accepted_policy(self):
-        from framework.agents._models import (  # noqa: PLC0415  # LAYER-1: cycle with _models
-            LLM_CALL_OVERRIDES_ADAPTER,
-            _RunState,
-        )
 
         _RunState.parse_turn_budget_checkpoint(self.turn_budget)
         parameters = LLM_CALL_OVERRIDES_ADAPTER.validate_python(self.parameters)
@@ -230,7 +228,6 @@ def require_selected_foreground_approval_tools(
     """Reject a known impossible explicit selection before any model or prompt-preparation call."""
     if selected_tools is None or not foreground_approval_context_is_eligible(request_context):
         return
-    from framework.tools.tool import Tool  # noqa: PLC0415  # LAYER-1: cycle, framework.tools.tool imports this module
 
     with bind_tool_runtime_scopes(
         knowledge_bases=request_context.knowledge_bases,
