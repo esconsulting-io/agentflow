@@ -302,8 +302,8 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     session_tenant: str, guardrail_llm: _Provider
 ) -> None:
     """Fails when the request schema changes with the active policies (a new provider grammar per cadence and
-    agent), stops being strict, a grouped request omits an active policy, or a guardrail model is sent a reasoning
-    setting it cannot run with."""
+    agent), stops being strict, a grouped request omits an active policy, or a structured guardrail skips the
+    model's lowest supported reasoning effort."""
     structured_model = (await GuardrailCatalogStore(await get_database()).get_db_guardrail(PII_GUARDRAIL_ID))["model"]
     agent_id = await _agent(
         ADHERENCE_GUARDRAIL_ID,
@@ -345,7 +345,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     assert first["response_format"] == later["response_format"]
     schema = first["response_format"]["json_schema"]
     assert (schema["strict"], schema["schema"]["additionalProperties"]) == (True, False)
-    assert first["reasoning"] == ReasoningConfig(mode="disabled")
+    assert first["reasoning"] == later["reasoning"] == ReasoningConfig(mode="effort", effort="low")
 
     await _set_instance_model(agent_id, PII_GUARDRAIL_ID, mandatory_reasoning_model)
     (pii,) = [
@@ -355,6 +355,7 @@ async def test_every_policy_set_shares_one_strict_schema_and_each_model_gets_rea
     ]
     request = await evaluate((pii,))
     assert request["model"] == mandatory_reasoning_model
+    assert request["reasoning"] == ReasoningConfig(mode="effort", effort="medium")
     resolve_reasoning(request["reasoning"], get_model_spec(mandatory_reasoning_model))
 
 

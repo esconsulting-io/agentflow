@@ -364,23 +364,24 @@ def background_reasoning_for_model(model: str) -> ReasoningConfig:
     )
 
 
-def cheapest_supported_reasoning(spec: ModelSpec | None) -> ReasoningConfig:
+def cheapest_supported_reasoning(spec: ModelSpec | None, *, prefer_effort: bool = False) -> ReasoningConfig:
     """The cheapest reasoning intent ``spec`` actually accepts.
 
     Callers that only want to warm a connection or a prompt cache want the
     least thinking the model will agree to. ``mode="disabled"`` is cheapest but
     is a hard error on models that cannot stop reasoning, so fall back to the
     lowest supported effort, then to ``mode="omitted"`` (send no reasoning
-    control at all) for models that expose no selector.
+    control at all) for models that expose no selector. With ``prefer_effort``,
+    select the lowest nonzero effort even when reasoning can be disabled.
     """
     capabilities = getattr(spec, "reasoning", None) if spec is not None else None
     if capabilities is None or capabilities.state in {"unsupported", "unknown"}:
         return ReasoningConfig(mode="disabled")
+    efforts = request_reasoning_efforts(capabilities)
+    if efforts and (prefer_effort or not capabilities.supports_disabled):
+        return ReasoningConfig(mode="effort", effort=min(efforts, key=lambda e: REASONING_EFFORT_RANK[e]))
     if capabilities.supports_disabled:
         return ReasoningConfig(mode="disabled")
-    efforts = request_reasoning_efforts(capabilities)
-    if efforts:
-        return ReasoningConfig(mode="effort", effort=min(efforts, key=lambda e: REASONING_EFFORT_RANK[e]))
     return ReasoningConfig(mode="omitted")
 
 

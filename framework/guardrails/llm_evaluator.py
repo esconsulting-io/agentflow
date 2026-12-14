@@ -23,6 +23,7 @@ from framework.guardrails.parsing import (
 )
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
+    REASONING_BUDGET_TOKENS,
     background_reasoning_for_model,
     cheapest_supported_reasoning,
 )
@@ -356,20 +357,23 @@ async def call_guardrail_model(
     request_timeout: int,
 ) -> GuardrailModelResponse:
     """Send one guardrail request to exactly ``model``; the runtime evaluator and the settings probe share it."""
+    if model in GUARDRAIL_POLICY_NATIVE_MODELS:
+        reasoning = background_reasoning_for_model(model)
+    else:
+        # With reasoning off, structured checks can miss forbidden literals embedded in longer words.
+        spec = get_model_spec(model)
+        reasoning = cheapest_supported_reasoning(spec, prefer_effort=True)
+        if spec is not None and spec.thinking_mechanism == "budget" and reasoning.effort is not None:
+            # Budgeted thinking counts against max_tokens. Leave room for the verdict itself.
+            max_tokens += REASONING_BUDGET_TOKENS[reasoning.effort]
+
     llm_service = ServiceRegistry.get("llm_service")
     result = await llm_service.create_chat_completion(
         messages=messages,
         model=model,
         temperature=temperature,
         stream=False,
-        # Structured verdicts are small classifications, not chat reasoning.
-        # Disable optional thinking; retain the model's floor when mandatory.
-        # Dedicated policy-native evaluators keep their own reasoning intent.
-        reasoning=(
-            background_reasoning_for_model(model)
-            if model in GUARDRAIL_POLICY_NATIVE_MODELS
-            else cheapest_supported_reasoning(get_model_spec(model))
-        ),
+        reasoning=reasoning,
         max_tokens=max_tokens,
         tenant_id=tenant,
         allow_model_policy_fallback=False,

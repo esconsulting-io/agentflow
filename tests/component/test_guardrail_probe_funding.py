@@ -21,6 +21,7 @@ from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, mo
 from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
+from framework.llm.reasoning import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, get_available_guardrail_model_ids
 from framework.tenant_model_policy import TenantModelPolicy
@@ -164,6 +165,22 @@ async def test_probe_sends_the_runtime_request_and_validates_the_verdict(
     assert request["request_timeout"] == DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
     assert request["response_format"]["type"] == "json_schema"
     probe_boundary.completion.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("model", "reasoning", "max_tokens"),
+    [
+        ("gemini/gemini-3.5-flash-lite", ReasoningConfig(mode="effort", effort="minimal"), 1024),
+        ("anthropic/claude-haiku-4-5-20251001", ReasoningConfig(mode="effort", effort="low"), 2048),
+        ("xai/grok-3", ReasoningConfig(mode="disabled"), 1024),
+    ],
+)
+async def test_structured_probe_uses_the_model_floor_and_leaves_room_for_the_verdict(
+    probe_boundary, model: str, reasoning: ReasoningConfig, max_tokens: int
+) -> None:
+    await _probe(model)
+    request = probe_boundary.completion.await_args.kwargs
+    assert (request["reasoning"], request["max_tokens"]) == (reasoning, max_tokens)
 
 
 async def test_byo_missing_key_fails_closed_before_the_model_call(probe_boundary) -> None:
