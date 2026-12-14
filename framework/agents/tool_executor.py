@@ -124,6 +124,7 @@ from framework.observability.llmobs import (
 )
 from framework.observability.tracing import start_span as _te_start_span
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import (
@@ -143,7 +144,6 @@ from framework.services.foreground_approvals import (
     scoped_foreground_approval_events,
 )
 from framework.services.foreground_continuations import foreground_join_is_eligible
-from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.tool_arguments import (
     parse_tool_input_to_args,

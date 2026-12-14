@@ -2,7 +2,7 @@
 
 ``app.lifespan._run_outbox_worker`` calls ``poll_tenant`` once per initialised tenant per tick. The logic lives
 in ``framework.services.outbox_service.drain_outbox`` (claim-apply-delete with ``FOR UPDATE SKIP LOCKED``) and the
-handler registrations in ``framework.services.outbox_handlers``.
+handler registrations in ``framework.workers.outbox_handlers``.
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ from typing import Final, NoReturn
 
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
+from framework.services.outbox_service import OutboxQueue, drain_outbox
 
 # Importing the handlers module registers the core outbox handlers. App-owned handlers, such as Slack HTTP
 # callbacks, are registered by the lifespan worker before polling begins.
-from framework.services import outbox_handlers  # noqa: F401 — side-effect import
-from framework.services.outbox_service import OutboxQueue, drain_outbox
+from framework.workers import outbox_handlers  # noqa: F401 — side-effect import
 from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 logger = get_logger()

@@ -34,10 +34,10 @@ from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root
 from framework.utils.datetime_utils import utc_now_aware
+from framework.workers.outbox_handlers import register_default_outbox_handlers
 from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 
 pytestmark = [

@@ -21,7 +21,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
+from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
 

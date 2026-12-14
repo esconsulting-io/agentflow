@@ -15,10 +15,8 @@ from typing import Any
 import pytest
 
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
-from framework.services import (
-    outbox_handlers,  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
-    outbox_service,
-)
+from framework.services import outbox_service
+from framework.workers import outbox_handlers  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
 
 
 class _FakeResult:

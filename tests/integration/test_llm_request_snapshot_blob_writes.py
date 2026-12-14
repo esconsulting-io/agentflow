@@ -39,8 +39,8 @@ from framework.services.llm_request_snapshot_service import (
     record_llm_request_snapshot,
     upsert_request_blobs,
 )
-from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
 from tests.integration import test_llm_request_snapshot_storage as storage
 

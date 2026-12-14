@@ -21,8 +21,9 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
 
     from config.settings import settings
     from framework.database import connection
-    from framework.services import outbox_handlers, outbox_service
+    from framework.services import outbox_service
     from framework.services.tenant_llm_service import TenantLLMService
+    from framework.workers import outbox_handlers
     from tests.integration.test_execution_charge_persistence_postgres import _usage_event
 
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")

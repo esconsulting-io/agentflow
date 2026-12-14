@@ -12,7 +12,7 @@ from app.authorization import authorize, machine_only_scope
 from app.endpoints.principal_guards import require_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.error_codes import ErrorCode
-from framework.services.outbox_recovery import (
+from framework.workers.outbox_recovery import (
     OutboxRecoveryConflict,
     OutboxRecoveryNotFound,
     list_parked_outbox,

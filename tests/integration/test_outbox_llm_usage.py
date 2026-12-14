@@ -29,8 +29,8 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.connection import get_current_tenant, get_database
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.services.outbox_handlers import _record_llm_usage
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
+from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [

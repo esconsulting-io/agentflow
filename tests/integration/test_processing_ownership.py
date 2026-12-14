@@ -875,8 +875,8 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     from framework.execution_contract import build_execution_response_part_id
     from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
     from framework.services.conversation_service import ConversationService
-    from framework.services.outbox_handlers import register_default_outbox_handlers
     from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
+    from framework.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
     db = await get_database()

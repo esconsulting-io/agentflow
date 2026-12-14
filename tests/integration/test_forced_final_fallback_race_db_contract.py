@@ -31,9 +31,9 @@ from framework.observability.usage_context import get_agent_id
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
 from framework.services.response_write_fences import bind_response_root
+from framework.workers.outbox_handlers import register_default_outbox_handlers
 
 pytestmark = [pytest.mark.usefixtures("requires_database", "fresh_database_instance"), pytest.mark.integration]
 

@@ -352,7 +352,7 @@ not leave the DB inconsistent with what the user saw.
   `framework/services/outbox_service.py` INSERTs into
   `persistence_outbox` and commits synchronously — once it returns,
   the intent to write is durable. Handlers are registered at import
-  time in `framework/services/outbox_handlers.py`; unknown names fail
+  time in `framework/workers/outbox_handlers.py`; unknown names fail
   loudly at enqueue. A caller that already owns a transaction uses
   `enqueue_outbox_in_session` so the source write and its follow-up
   intent commit atomically.

@@ -35,7 +35,7 @@
       "framework.models -> framework.services": 1,
       "framework.prompts -> framework.agents": 3,
       "framework.prompts -> framework.integrations": 1,
-      "framework.services -> framework.agents": 5,
+      "framework.services -> framework.agents": 4,
       "framework.services -> framework.extensions": 1,
       "framework.services -> framework.first_party": 2,
       "framework.services -> framework.integrations": 2,
@@ -206,7 +206,7 @@
       "framework/tools/tool.py": 2518
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 101
+      "framework/services/__init__.py": 98
     }
   }
 }

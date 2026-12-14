@@ -178,7 +178,7 @@ async def test_financial_receipt_exhaustion_retains_evidence_without_generic_ope
     from datetime import datetime, timezone
     import json
 
-    from framework.services.outbox_recovery import OutboxRecoveryConflict, retry_parked_outbox
+    from framework.workers.outbox_recovery import OutboxRecoveryConflict, retry_parked_outbox
 
     principal = operator(processing_tenant)
     set_full_context_fixture(None, processing_tenant, principal.user_id, auth_principal=principal)

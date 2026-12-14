@@ -836,7 +836,7 @@ def register_default_outbox_handlers() -> None:
 
 
 # Register at import time so any module that imports
-# ``framework.services.outbox_handlers`` wires the handlers before any
+# ``framework.workers.outbox_handlers`` wires the handlers before any
 # enqueue call can run. Producers import handler names from
 # ``outbox_contract`` instead, so the API entry point (``app.asgi``) and
 # the outbox worker import this module explicitly.

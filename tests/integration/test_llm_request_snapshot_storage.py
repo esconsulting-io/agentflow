@@ -47,9 +47,9 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
-from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import drain_outbox, enqueue_outbox, get_outbox_retry_policy
 from framework.vision.attachment_images import image_parts_as_references
+from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS, handle_llm_request_snapshot_reaper
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events

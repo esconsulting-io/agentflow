@@ -21,11 +21,11 @@ async def main():
     from framework.database.connection import get_async_session, tenant_context
     from framework.llm.litellm_service import LiteLLMService
     from framework.services import foreground_continuations
-    from framework.services.outbox_handlers import register_default_outbox_handlers
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
     from framework.utils.service_registry import ServiceRegistry
+    from framework.workers.outbox_handlers import register_default_outbox_handlers
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
     from tests.fixtures.principals import authenticated_principal_fixture
 

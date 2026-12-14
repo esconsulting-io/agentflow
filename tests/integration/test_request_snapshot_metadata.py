@@ -52,8 +52,8 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
-from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import drain_outbox
+from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (

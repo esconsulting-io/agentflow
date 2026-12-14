@@ -237,6 +237,7 @@ from framework.observability.llmobs import (
 )
 from framework.observability.tracing import start_span as _agent_start_span
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
@@ -277,7 +278,6 @@ from framework.services.foreground_approvals import (
     resumed_foreground_turn_budget,
 )
 from framework.services.nonblocking_questions import mark_nonblocking_question_answers_delivered
-from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root
 from framework.services.system_events import persist_built_system_event

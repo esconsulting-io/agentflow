@@ -1817,7 +1817,7 @@ class Tool:
 - Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
 - Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
-- Good example in the tree: `framework/services/outbox_handlers.py:220`
+- Good example in the tree: `framework/workers/outbox_handlers.py:215`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -2373,7 +2373,7 @@ def key(state_hash: str):
 - Waiver: `# allow[DATA-7/outbox-overload:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: One text column that is at once a diagnostic, a lease token and an operator flag cannot be constrained, and a LIKE over it is a protocol nobody can see in the schema (CQ-033).
 - Fix: Read and write persistence_outbox.state ('pending'|'claimed'|'retry_exhausted'|'terminal'), claim_token/claimed_at for the LLM-usage lease and operator_retried_at for an operator retry; keep last_error as the redacted diagnostic. Put handler-specific typed columns on persistence_outbox_llm_usage (or a sibling table).
-- Good example in the tree: `framework/services/outbox_recovery.py`
+- Good example in the tree: `framework/workers/outbox_recovery.py`
 
 Violation (`framework/rules_fixture.py`):
 

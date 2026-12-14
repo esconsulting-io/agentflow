@@ -3,7 +3,7 @@
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
-from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC
+from framework.outbox.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC
 
 logger = get_logger()
 

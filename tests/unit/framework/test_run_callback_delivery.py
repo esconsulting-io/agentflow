@@ -120,8 +120,8 @@ def test_handler_is_registered_with_the_default_set() -> None:
     delivery module through the enqueue path, so relying on that import parks
     every row as an unknown handler.
     """
-    from framework.services.outbox_handlers import register_default_outbox_handlers
     from framework.services.outbox_service import _handlers
+    from framework.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
 

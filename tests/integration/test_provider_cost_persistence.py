@@ -39,7 +39,6 @@ from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.services.outbox_handlers import _record_llm_usage
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.xai_tts_service import (
@@ -51,6 +50,7 @@ from framework.services.xai_tts_service import (
     synthesize_xai_tts_segment,
 )
 from framework.utils.async_tasks import drain_background_tasks
+from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt

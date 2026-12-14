@@ -26,7 +26,8 @@ from framework.billing.execution_charges import (
 )
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import LlmUsageEventConflict
-from framework.services import outbox_handlers, outbox_service
+from framework.services import outbox_service
+from framework.workers import outbox_handlers
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
