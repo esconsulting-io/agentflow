@@ -8,7 +8,9 @@ and the registered suites. The script accepts `--full` directly. Make consumes l
 Run only trusted code. Checks execute shell commands from the merged revision on your machine.
 Use Git with `merge-tree --write-tree`, Bash 5 on PATH (including on macOS), jq, uv 0.13.4 and
 Docker with BuildKit, Linux/amd64 support and Compose v2.24.4 or newer. Docker must be able to
-mount the system temporary directory. The first run downloads the same dependencies, sandbox
+mount the system temporary directory. On macOS install Pango with Homebrew for WeasyPrint's
+cold import. The runner supplies the Homebrew library directories to that check through uv.
+The first run downloads the same dependencies, sandbox
 source and model assets as CI. Allow substantial time and disk space for the Docker builds.
 There is no upload or receipt submission.
 

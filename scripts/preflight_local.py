@@ -114,6 +114,12 @@ class LocalRun(ExitStack):
             )
         elif name == "collect":
             env.update(TEST_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
+        elif name == "cold-imports" and platform.system() == "Darwin":
+            # macOS strips DYLD_* when launching uv. Let uv set the search
+            # path in its Python child so WeasyPrint can load Homebrew Pango.
+            libraries = self.temp / "parser-libraries"
+            libraries.write_text("DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib:/usr/lib\n")
+            env["UV_ENV_FILE"] = str(libraries)
         if name not in ("no-vendors", "health", "migration-lock", "lock") and not venv.exists():
             self.call(["uv", "sync", "--locked"])
         env["PATH"] = f"{venv}/bin:{self.env['PATH']}"
