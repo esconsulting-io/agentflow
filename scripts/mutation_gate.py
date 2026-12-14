@@ -832,7 +832,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M11-history-delete-invalidation",
         "framework/services/outbox_handlers.py",
-        "await invalidate_history_caches(conversation_id)",
+        "await history_rebuilder.invalidate_history_caches(conversation_id)",
         "pass",
         "Deleted conversations retain root and sub-agent history snapshots in Redis and worker-local caches.",
         (
