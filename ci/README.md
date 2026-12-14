@@ -36,11 +36,12 @@ Named setup commands are also used locally. Runner disk cleanup and publishing n
   check and README example. The quickstart runs in a second disposable copy to isolate its .env.
 * `runner = "amd64"` uses Linux x86-64 for Gitleaks and the SugarBun wheel check.
   `runner = "linux"` uses the native Linux architecture with the development dependencies and
-  a native build of the pinned wheel. The remaining commands run on the host.
+  a native build of the pinned wheel. It restores the merged commit inside the container to keep
+  host binaries and cached bytecode out of Linux tests. The remaining commands run on the host.
 * `make local LOCAL_STORAGE_ONLY=1` uses the local Compose storage without launching a persistent
-  API. The test overlay shares one isolated network namespace per run. Tests use up to four
-  workers, a Redis per integration worker, and a disposable pgvector PostgreSQL 16 volume with
-  smaller buffers than CI. `make test-env` provisions test assets. `make test-ci-local` forwards
+  API. The test overlay shares one isolated network namespace per run. Tests use two workers to
+  limit memory use, a Redis per integration worker, and a disposable pgvector PostgreSQL 16
+  volume with smaller buffers than CI. `make test-env` provisions test assets. `make test-ci-local` forwards
   the CI arguments to the shared test script. Stack suites use one stack at a time. The public
   site address for the fake internet is bound only on that project's loopback interface.
 

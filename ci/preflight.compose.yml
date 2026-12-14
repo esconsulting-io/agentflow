@@ -6,7 +6,7 @@ services:
     command: sleep infinity
     init: true
     extra_hosts: ["sandbox-probe.internal:10.0.0.1"]
-    volumes: [".:/app"]
+    volumes: ["./.git:/source.git:ro"]
     environment:
       RUNNER_TEMP: /tmp
       GITHUB_STEP_SUMMARY: /tmp/summary

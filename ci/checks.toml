@@ -429,7 +429,7 @@ scope = "code"
 mode = "changed"
 services = "postgres+redis"
 runner = "linux"
-command = "make test-changed BASE=origin/main ARGS=\"-n 4 -p scripts.ci_worker_isolation\""
+command = 'make test-changed BASE=origin/main ARGS="-n $WORKERS -p scripts.ci_worker_isolation"'
 
 [[checks]]
 name = "unit"
@@ -464,7 +464,7 @@ scope = "code"
 services = "postgres+redis"
 runner = "linux"
 mode = "full"
-note = "Four workers with one Redis each. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
+note = "Two workers with one Redis each. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
 command = '''
 mkdir -p "$CI_REPORT_DIR"
 start=$SECONDS

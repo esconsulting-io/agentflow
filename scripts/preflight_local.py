@@ -18,9 +18,11 @@ CI_DB = "postgresql://agentflow:agentflow@localhost:5432"
 CI_REDIS = "redis://localhost:6379"
 TEST_ENV = {
     "OPENAI_API_KEY": "dummy-openai-key-for-testing",
-    "WORKERS": "4",
+    "WORKERS": "2",
     "REDIS_PORT_BASE": "6400",
     "CI_COVERAGE_ARGS": "--cov --cov-report=",
+}
+SERVICE_ENV = {
     "DATABASE_URL": CI_DB.replace("postgresql:", "postgresql+asyncpg:") + "/postgres",
     "REDIS_URL": CI_REDIS + "/0",
     "BUDGET_TEST_REDIS_URL": CI_REDIS + "/1",
@@ -137,7 +139,7 @@ class LocalRun(ExitStack):
             )
             env["LOAD_STATSD_PORT"] = self.statsd_port()
         elif name == "collect":
-            env.update(TEST_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
+            env.update(TEST_ENV, SERVICE_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
         elif name == "cold-imports" and platform.system() == "Darwin":
             # macOS strips DYLD_* when launching uv. Let uv set the search
             # path in its Python child so WeasyPrint can load Homebrew Pango.
@@ -201,6 +203,9 @@ class LocalRun(ExitStack):
             subprocess.run, [*COMPOSE, "--profile", "stack", "down", "-v"], env=self.env, cwd=self.root, check=True
         )
         self.call(["make", "local", "LOCAL_STORAGE_ONLY=1", "LOCAL_OVERRIDE=-f ci/preflight.compose.yml"])
+        # Host checks leave platform-specific binaries and pytest bytecode behind.
+        # Restore the same detached merge into Linux with its own writable index.
+        self.linux("cp -R /source.git .git && git restore --source=HEAD --staged --worktree -- .")
         for service, program in (("postgres", "postgres"), ("redis", "redis-server")):
             self.versions[service] = self.read([*COMPOSE, "exec", "-T", service, program, "--version"])
         self.versions.update(
@@ -219,6 +224,7 @@ class LocalRun(ExitStack):
         )
         self.status["MERGE_RESULT"] = "failure" if self.linux(self.setup["merge"], check=False) else "success"
         self.linux(self.setup["coverage"])
+        self.call([*COMPOSE, "cp", "runner:/app/lcov.info", str(self.root / "lcov.info")])
         self.coverage = True
 
     def tests(self, check):
@@ -226,7 +232,11 @@ class LocalRun(ExitStack):
             self.provision()
         name = check["name"]
         command = check["command"]
-        env = {**TEST_ENV, **check.get("env", {})}
+        # Unit tests inspect unconfigured settings, including the Redis default.
+        env = TEST_ENV.copy()
+        if check["services"] != "none":
+            env.update(SERVICE_ENV)
+        env.update(check.get("env", {}))
         if name in ("migrate", "schema-drift"):
             env.update(
                 TENANT="schema_drift", DATABASE_URL=env["DATABASE_URL"].removesuffix("/postgres") + "/schema_drift"
@@ -266,6 +276,7 @@ class LocalRun(ExitStack):
                     E2E_PUBLIC_SITE_HOST="11.22.33.44",
                     E2E_APP_DIR="/app",
                     E2E_STACKS="1",
+                    E2E_BOOT_TIMEOUT="270",
                     E2E_S3_ENDPOINT_URL="http://127.0.0.1:4566",
                 )
             else:
