@@ -8,7 +8,7 @@ from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalOrphanedError, ApprovalResponse, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.executable_approval import handle_executable_approval_workflow
+from framework.tools.executable_approval import handle_executable_approval_workflow
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 
@@ -99,7 +99,7 @@ class _OrphanedRegistrationApprovalManager:
 async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
     manager = _OrphanedRegistrationApprovalManager()
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: manager,
     )
     arguments = {"path": "/tmp/example"}
@@ -133,7 +133,7 @@ async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
 
 async def test_approval_workflow_emits_escalation_when_response_completes_same_tick(monkeypatch):
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: _SimultaneousEscalationApprovalManager(),
     )
 
@@ -160,10 +160,10 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
 
 async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: _EscalatingPendingApprovalManager(),
     )
-    monkeypatch.setattr("framework.services.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr("framework.tools.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
 
     workflow = handle_executable_approval_workflow(
         tool_id="tool_1",
@@ -189,10 +189,10 @@ async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
 async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
     manager = _PendingApprovalManager()
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: manager,
     )
-    monkeypatch.setattr("framework.services.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0)
+    monkeypatch.setattr("framework.tools.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0)
     workflow = handle_executable_approval_workflow(
         tool_id="tool_1",
         tool_name="approval_tool",
@@ -264,7 +264,7 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
             lifecycle.append("exited")
 
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: _ApprovedApprovalManager(),
     )
     tool = Tool(
@@ -319,7 +319,7 @@ async def test_unmocked_eval_tool_keeps_live_approval_and_execution_guards(monke
         return {"ok": True}
 
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: _ApprovedApprovalManager(),
     )
     monkeypatch.setattr("framework.tools.tool.is_interactive_client", lambda: True)
@@ -411,7 +411,7 @@ async def test_approval_workflow_trusts_caller_resolved_config_despite_ambient_n
     ensure_request_cache()
     set_tool_approval_policies({"never": ["approval_tool"]})
     monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
+        "framework.tools.executable_approval.get_approval_manager",
         lambda: _SimultaneousEscalationApprovalManager(),
     )
 

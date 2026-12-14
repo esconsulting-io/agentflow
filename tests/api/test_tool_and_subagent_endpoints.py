@@ -2975,7 +2975,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
 async def test_tool_run_direct_honors_agent_approval_override(test_registry, monkeypatch):
     from framework.approval_config import ApprovalConfig
     from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.services import executable_approval as approval_module
+    from framework.tools import executable_approval as approval_module
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
@@ -3045,7 +3045,7 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
     from framework.approval_config import ApprovalConfig
     from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.services import executable_approval as approval_module
+    from framework.tools import executable_approval as approval_module
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
@@ -3386,7 +3386,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
     from framework.approval_config import ApprovalConfig
     from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.services import executable_approval as approval_module
+    from framework.tools import executable_approval as approval_module
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:

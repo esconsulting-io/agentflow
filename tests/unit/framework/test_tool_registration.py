@@ -661,7 +661,7 @@ class TestGlobalToolRegistry:
             await handle_timeout(request_id, 0, escalate_on_timeout)
 
         monkeypatch.setattr(manager, "_handle_request_timeout", handle_timeout_immediately)
-        monkeypatch.setattr("framework.services.executable_approval.get_approval_manager", lambda: manager)
+        monkeypatch.setattr("framework.tools.executable_approval.get_approval_manager", lambda: manager)
         instance = Tool(
             name="approval_search",
             description="Search with approval",

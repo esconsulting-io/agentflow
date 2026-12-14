@@ -134,10 +134,6 @@ from framework.observability.usage_context import get_agent_id, get_agent_name, 
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import redact_text, redact_value
-from framework.services.executable_approval import (
-    approval_terminal_event_from_event,
-    handle_executable_approval_workflow,
-)
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.foreground_approvals import (
     captured_agent_approval_continuation,
@@ -152,6 +148,10 @@ from framework.tool_auth import require_tool_runtime_policy
 from framework.tool_results.result_bounding import tool_result_budget_tokens
 from framework.tool_results.result_serialization import completed_without_output_tool_result, validate_retrieval_source
 from framework.tools.argument_locks import framework_filled_arguments
+from framework.tools.executable_approval import (
+    approval_terminal_event_from_event,
+    handle_executable_approval_workflow,
+)
 from framework.tools.result_serialization import (
     fit_kb_document_result_to_context_window,
     kb_document_context_budget_unavailable,

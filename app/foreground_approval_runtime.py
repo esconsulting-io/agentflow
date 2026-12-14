@@ -62,12 +62,12 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_name
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
-from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.json_types import JsonObject

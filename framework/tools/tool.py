@@ -99,12 +99,7 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
-from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.artifact_service import ArtifactService
-from framework.services.executable_approval import (
-    approval_terminal_payload_from_event,
-    handle_executable_approval_workflow,
-)
 from framework.skills.validation import validate_required_skill_names
 from framework.tool_arguments import (
     compact_tool_schema,
@@ -117,6 +112,7 @@ from framework.tool_arguments import (
 )
 from framework.tool_auth import ToolAuth, validate_tool_execution_policy
 from framework.tool_catalog import validate_tool_source
+from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.tools.argument_locks import (
     SystemValueBinding,
     address_locked_argument_refusal,
@@ -127,6 +123,10 @@ from framework.tools.argument_locks import (
 )
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
 from framework.tools.datasets import canonical_dataset_result
+from framework.tools.executable_approval import (
+    approval_terminal_payload_from_event,
+    handle_executable_approval_workflow,
+)
 from framework.tools.execution_safety import (
     ConfirmationOutcome,
     ToolOperation,

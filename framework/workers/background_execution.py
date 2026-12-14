@@ -106,17 +106,17 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
 from framework.services.conversation_service import ConversationService
-from framework.services.executable_approval import (
-    approval_terminal_event_from_event,
-    handle_executable_approval_workflow,
-)
 from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
+)
+from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
+from framework.tools.executable_approval import (
+    approval_terminal_event_from_event,
+    handle_executable_approval_workflow,
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope

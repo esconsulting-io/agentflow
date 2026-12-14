@@ -154,7 +154,7 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
 
 
 async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
-    from framework.services import executable_approval
+    from framework.tools import executable_approval
 
     monkeypatch.setattr(executable_approval, "APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
     t = _approval_calc_tool()
