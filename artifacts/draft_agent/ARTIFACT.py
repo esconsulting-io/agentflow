@@ -1,7 +1,7 @@
 from typing import Any
 
+from framework.agents.resource_drafts import ResourceDraftContent, ResourceDraftState
 from framework.artifacts import ContentEditAction, StateAction, artifact
-from framework.services.resource_drafts import ResourceDraftContent, ResourceDraftState
 
 
 @artifact(

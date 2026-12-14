@@ -16,12 +16,12 @@ from sqlalchemy import text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.resource_drafts import router
 from app.middleware.auth0_middleware import get_current_user
+from framework.agents import resource_drafts
 from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, Attachment, ConversationMarker
-from framework.services import resource_drafts
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

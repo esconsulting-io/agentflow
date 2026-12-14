@@ -14,12 +14,12 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJob
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.resource_draft_context import request_with_resource_draft
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.agents.resource_drafts import ResourceDraftCreation
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.attachments import fetch_attachment_bytes
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition, WebsiteSource
-from framework.services.resource_drafts import ResourceDraftCreation
 
 
 class KnowledgeBaseUpdateDefinition(UpdateKnowledgeBaseRequest):

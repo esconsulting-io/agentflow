@@ -76,6 +76,7 @@ from framework.agents.configuration_service import (
     InvalidToolAssignmentsError,
 )
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
+from framework.agents.resource_drafts import ResourceDraftCreation
 from framework.catalog.agent_catalog_access import (
     AgentCatalogAccessDenied,
     AgentNotConfigurable,
@@ -122,7 +123,6 @@ from framework.personalization import (
     validate_voice,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
 from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides

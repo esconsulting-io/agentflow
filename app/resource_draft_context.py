@@ -4,7 +4,7 @@ from typing import cast
 
 from fastapi import Request
 
-from framework.services.resource_drafts import ResourceDraftCreation
+from framework.agents.resource_drafts import ResourceDraftCreation
 
 _DRAFT_CREATION = "agentflow.resource_draft_creation"
 

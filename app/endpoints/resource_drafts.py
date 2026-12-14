@@ -10,12 +10,12 @@ from app.authorization import AGENT_RESOURCE_ADMIN, authorize
 from app.endpoints import agents, guardrails
 from app.knowledge_base_authoring import create_knowledge_base_definition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agents.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.error_codes import ErrorCode
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
 from framework.security.redaction import redact_text
 from framework.services.catalog_draft_service import CatalogDraftError, require_catalog_draft
-from framework.services.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
 
 router = APIRouter(tags=["resource-drafts"])
 ResourceAdmin = Annotated[

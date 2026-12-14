@@ -39,6 +39,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJob
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.agents.resource_drafts import ResourceDraftAlreadyCreated
 from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 from framework.database._sqlstate import constraint_name
 from framework.database.errors import ConstraintViolation
@@ -74,7 +75,6 @@ from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.catalog_draft_service import CatalogDraftError
-from framework.services.resource_drafts import ResourceDraftAlreadyCreated
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
