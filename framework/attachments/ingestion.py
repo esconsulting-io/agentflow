@@ -408,7 +408,7 @@ async def _persist_processed_metadata(
 
 async def _queue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) -> None:
     """Queue slide asset preparation for a ready PPTX; a failure is logged, never raised."""
-    from framework.services.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.slide_deck_jobs
+    from framework.attachments.slide_deck_jobs import (  # noqa: PLC0415  # LAYER-1: cycle via slide_deck_jobs
         enqueue_slide_deck,
     )
 

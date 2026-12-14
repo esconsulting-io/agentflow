@@ -583,7 +583,7 @@ async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_vi
 
 @pytest.mark.parametrize("outcome", ["completed", "deleted", "failed"])
 async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(authorized_deck, monkeypatch, outcome):
-    from framework.services import slide_deck_jobs
+    from framework.attachments import slide_deck_jobs
     from framework.workers.batch_capacity import BatchJobBackgroundCapacity
     from framework.workers.batch_worker import BatchJobWorker
     from tests.fixtures.batch_jobs import make_batch_job_ownership

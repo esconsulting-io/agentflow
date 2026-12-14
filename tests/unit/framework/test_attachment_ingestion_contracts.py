@@ -91,7 +91,7 @@ def test_build_attachment_excerpt_walks_only_the_prefix_it_can_use():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("suffix", [".txt", ".pptx"])
 async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path, suffix):
-    from framework.services import slide_deck_jobs
+    from framework.attachments import slide_deck_jobs
 
     source_path = tmp_path / f"pricing{suffix}"
     source_path.write_text("Enterprise pricing and onboarding details. " * 20)

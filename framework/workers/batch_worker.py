@@ -15,6 +15,7 @@ from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
+from framework.attachments.slide_deck_jobs import process_slide_deck_job
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
@@ -61,7 +62,6 @@ from framework.services.foreground_approvals import (
 from framework.services.foreground_continuations import foreground_continuation_processor
 from framework.services.goal_wait_setup import process_goal_wait_setup_job
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
-from framework.services.slide_deck_jobs import process_slide_deck_job
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
