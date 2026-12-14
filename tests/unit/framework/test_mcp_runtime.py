@@ -51,9 +51,9 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.models.tool_data import ToolData
 from framework.security.url_safety import UnsafeUrlError
 from framework.services.approval_manager import get_approval_manager
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.persistence import _validate_tool_runtime_contract
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -283,7 +283,7 @@ class _ToolInsertSession:
 def _install_tool_insert_session(monkeypatch: pytest.MonkeyPatch) -> _ToolInsertSession:
     session = _ToolInsertSession()
     database = SimpleNamespace(async_session_factory=lambda: session)
-    monkeypatch.setattr("framework.services.tool_service.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("framework.tools.tool_service.get_database", AsyncMock(return_value=database))
     return session
 
 

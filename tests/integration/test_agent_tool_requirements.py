@@ -24,7 +24,7 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 from tests.utils.catalog_writes import CatalogWrites
 from tools.internal.planning import planning
@@ -96,7 +96,7 @@ async def state(monkeypatch):
         return db
 
     monkeypatch.setattr("framework.agents.configuration_service.get_database", database)
-    monkeypatch.setattr("framework.services.tool_service.get_database", database)
+    monkeypatch.setattr("framework.tools.tool_service.get_database", database)
     try:
         yield db, root, child
     finally:

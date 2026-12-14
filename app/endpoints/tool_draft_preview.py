@@ -23,9 +23,9 @@ from framework.models.tool_data import ToolData
 from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.catalog_draft_service import CatalogDraftError, require_catalog_draft
 from framework.services.tool_draft_preview_service import execute_preview, latest_preview
-from framework.services.tool_service import tool_runtime_from_data
 from framework.tools.draft import ToolDraftContent
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
+from framework.tools.tool_service import tool_runtime_from_data
 
 router = APIRouter(tags=["tools"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

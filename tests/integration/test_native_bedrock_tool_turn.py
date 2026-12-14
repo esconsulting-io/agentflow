@@ -16,7 +16,7 @@ import pytest
 
 from framework.database.conversation_store import ConversationStore
 from framework.services.conversation_service import ConversationService
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401

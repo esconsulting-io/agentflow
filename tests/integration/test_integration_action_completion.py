@@ -199,8 +199,8 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
     from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
     from framework.services.tenant_llm_service import ResolvedTenantModel
-    from framework.services.tool_service import ToolService
     from framework.tenant_model_policy import TenantModelPolicy
+    from framework.tools.tool_service import ToolService
     from tests.utils.mock_services import MockLLMService
 
     async def resolve_model(_tenant_id, model, **_kwargs):

@@ -152,7 +152,7 @@ async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(
 async def test_unloadable_assignment_reports_only_its_current_revision(processing_tenant):
     from types import SimpleNamespace
 
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db = await get_database()
     tool_id = uuid4()

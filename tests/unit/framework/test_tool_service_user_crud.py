@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.models.tool_data import ToolData
-from framework.services import tool_service
-from framework.services.tool_service import ToolService
+from framework.tools import tool_service
+from framework.tools.tool_service import ToolService
 
 _JS_FUNCTION = "export function custom_lookup(query) { return { query }; }"
 

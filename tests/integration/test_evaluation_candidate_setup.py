@@ -57,7 +57,7 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import batch_worker
 from scripts.sync_system_catalog import register_runtime_catalog_modules

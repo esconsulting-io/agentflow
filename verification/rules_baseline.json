@@ -58,8 +58,8 @@
       "framework.services -> framework.agents": 7,
       "framework.services -> framework.extensions": 5,
       "framework.services -> framework.first_party": 2,
-      "framework.services -> framework.integrations": 3,
-      "framework.services -> framework.mcp": 2,
+      "framework.services -> framework.integrations": 2,
+      "framework.services -> framework.mcp": 1,
       "framework.services -> framework.slack": 1,
       "framework.services -> framework.tools": 7,
       "framework.skills -> framework.extensions": 1,
@@ -252,7 +252,7 @@
       "framework/tools/tool.py": 2582
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 106
+      "framework/services/__init__.py": 105
     }
   }
 }

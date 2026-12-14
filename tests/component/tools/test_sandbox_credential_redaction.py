@@ -15,11 +15,11 @@ from framework.context.tool_context import current_tenant_id
 from framework.database.connection import tenant_context
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import tool_runtime_from_data
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox import host_bridge
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from framework.tools.tool_service import tool_runtime_from_data
 
 # Deliberately fictional values, including URL and JSON escaping characters.
 

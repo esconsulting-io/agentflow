@@ -455,7 +455,7 @@ async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_setting
     from framework.database.migration_models import SkillModel
     from framework.database.proposed_assignments import proposed_setup_scope
     from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     saved_skill, proposed_skill, edited_skill = [str(uuid.uuid4()) for _ in range(3)]
     tenant = edit_settings_tenant
@@ -540,7 +540,7 @@ async def test_an_edit_cannot_put_another_creators_private_tool_on_the_agent(edi
     """Fails when the approved edit saves, or fails with anything but a refusal naming the tool, for a private tool
     whose creator did not create the agent."""
     from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     async with tenant_context(edit_settings_tenant.name):
         private = await ToolService.create_tool(

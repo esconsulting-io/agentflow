@@ -19,12 +19,12 @@ import pytest
 from framework.context.tool_context import current_tenant_id
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import tool_runtime_from_data
 from framework.tools.customer_toolkit_service import CustomerToolkitError, preview_customer_toolkit_source
 from framework.tools.jsdoc_tool_parser import JSDocToolParserError, parse_sandbox_tools_from_source
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.probe import probe_sandbox_runner
 from framework.tools.sandbox.sugarbun_pool import get_sugarbun_worker_pool, shutdown_sugarbun_worker_pool
+from framework.tools.tool_service import tool_runtime_from_data
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = pytest.mark.usefixtures("sugarbun_runtime")

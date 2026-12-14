@@ -18,9 +18,9 @@ from app.endpoints import manifests
 from framework.agents.agent import Agent
 from framework.database.connection import get_database, tenant_context
 from framework.integrations.availability import filter_required_integration_tools
-from framework.services.tool_service import ToolService
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

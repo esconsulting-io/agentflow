@@ -16,7 +16,7 @@ from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.execution_locks import acquire_locks, tool_lock_key
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -216,7 +216,7 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
     from app.endpoints import tools as tools_endpoint
     from framework.database.connection import get_current_tenant
     from framework.database.migration_models import Agent, AgentTools
-    from framework.services.tool_service import tool_runtime_from_data
+    from framework.tools.tool_service import tool_runtime_from_data
     from tests.fixtures.principals import authenticated_principal_fixture
 
     server = await _create_server(uuid.uuid4().hex[:12])

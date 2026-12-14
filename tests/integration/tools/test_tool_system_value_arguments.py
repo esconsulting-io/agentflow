@@ -54,7 +54,6 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root
 from framework.services.timeline_service import TimelineBuilder
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.slack.identity import slack_member_identity
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -62,6 +61,7 @@ from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.system_values import get_system_value
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import (

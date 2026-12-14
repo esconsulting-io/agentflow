@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
-from framework.services.tool_service import ToolCatalogRow, ToolService
 from framework.tools.registry import tool_registry
+from framework.tools.tool_service import ToolCatalogRow, ToolService
 
 
 class ApprovalWaiverDenied(PermissionError):

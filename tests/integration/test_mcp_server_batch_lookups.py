@@ -10,7 +10,7 @@ from sqlalchemy import event
 from app.endpoints import mcp_servers as mcp_endpoint
 from framework.database.connection import get_database
 from framework.mcp.service import McpService
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture
 

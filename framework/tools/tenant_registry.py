@@ -23,12 +23,12 @@ from framework.services.agent_resource_tool_requirements import lock_catalog_res
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.discovery import import_tool_modules
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.registry import GlobalToolRegistry, tool_registry
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from framework.utils.db_session import write_scope
 
 logger = get_logger()
@@ -285,7 +285,7 @@ class TenantToolState:
                         # persisted alongside the tool config so the
                         # tenant DB can rehydrate a Tool without the
                         # Python class. Read back via
-                        # :func:`framework.services.tool_service.tool_runtime_from_data`.
+                        # :func:`framework.tools.tool_service.tool_runtime_from_data`.
                         "display_name": getattr(tool, "label", None),
                         "tags": getattr(tool, "tags", []),
                         "group": getattr(tool, "group", None),

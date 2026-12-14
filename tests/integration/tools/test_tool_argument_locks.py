@@ -24,7 +24,7 @@ from framework.database.connection import get_database
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_chat_turn_admission import _events

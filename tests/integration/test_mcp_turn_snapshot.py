@@ -144,9 +144,9 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
 ):
     """A provider may still accept an old token: local revocation must prevent the second wire call."""
     from framework.services.execution_guard import execution_guard
-    from framework.services.tool_service import ToolService, tool_runtime_from_data
     from framework.tools.discovery import import_tool_modules
     from framework.tools.tenant_registry import TenantToolState
+    from framework.tools.tool_service import ToolService, tool_runtime_from_data
     from tests.fixtures.mcp_wire import SCHEMA, wire
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

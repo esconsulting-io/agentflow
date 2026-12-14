@@ -36,8 +36,8 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_test_config,
 )
 from framework.integrations.manifests import INTEGRATION_SPECS
-from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.reserved_parameters import reject_reserved_tool_parameters
+from framework.tools.tool_service import ToolService, validate_stored_argument_settings
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.principal_ref import PrincipalKind

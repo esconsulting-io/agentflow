@@ -182,8 +182,8 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
         default_skill_ids_for_new_agents,
     )
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
-    from framework.services.tool_service import ToolService
     from framework.tool_catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
+    from framework.tools.tool_service import ToolService
 
     db, agent, conversation_id, user_id = custom_agent
     tools = await ToolService.list_tools_by_names(sorted(NEW_AGENT_DEFAULT_TOOL_NAMES))
@@ -466,7 +466,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
 
 
 async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_agent, monkeypatch):
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     monkeypatch.setattr("framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"}))
@@ -490,8 +490,8 @@ async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_
 
 
 async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
-    from framework.services.tool_service import ToolService
     from framework.tool_catalog import GOAL_RUNTIME_TOOL_NAMES
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))
@@ -607,10 +607,10 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
 async def test_selected_tool_includes_loadable_playbooks_without_persisting_skill_roots(
     custom_agent, tool_name, playbook, expected
 ):
-    from framework.services.tool_service import ToolService
     from framework.skills.defaults import skill_id_for
     from framework.skills.runtime import list_runtime_skills
     from framework.skills.skill import get_skill_by_id
+    from framework.tools.tool_service import ToolService
 
     db, agent, conversation_id, user_id = custom_agent
     tool = (await ToolService.list_tools_by_names([tool_name]))[0]
@@ -718,10 +718,10 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
 async def test_playbook_requirement_changes_reconcile_indirect_consumers(
     custom_agent, owner, playbook, added_tool, added_playbooks
 ):
-    from framework.services.tool_service import ToolService
     from framework.skills.defaults import skill_id_for
     from framework.skills.runtime import list_runtime_skills
     from framework.skills.skill import get_skill_by_id
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     if owner == "planning":
@@ -877,7 +877,7 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
     from app.endpoints import agent_lab
     from framework.models.candidate_config_overrides import CandidateConfigOverrides
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
@@ -1020,7 +1020,7 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
 
 async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custom_agent, monkeypatch):
     from framework.models.executable import EventType
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
@@ -1062,7 +1062,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     from framework.execution.runtime_context import AgentInvocationMode
     from framework.models.executable import EventType
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planning = await ContentCatalogStore(db).get_db_skill(name="planning", include_unavailable=True)
@@ -1163,7 +1163,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
 async def test_derived_resources_cannot_bypass_catalog_ownership(custom_agent):
     """An assigned creator cannot read a playbook or output owned by another scope."""
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]

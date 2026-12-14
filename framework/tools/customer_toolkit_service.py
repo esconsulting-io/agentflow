@@ -19,7 +19,6 @@ from framework.models.tool_data import ToolData
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
-from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tool_catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
@@ -29,6 +28,7 @@ from framework.tools.jsdoc_tool_parser import (
 )
 from framework.tools.reserved_parameters import reject_reserved_tool_parameters
 from framework.tools.sandbox.module_source import load_module_source
+from framework.tools.tool_service import ToolService, validate_stored_argument_settings
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()

@@ -12,8 +12,8 @@ from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
-from framework.services.tool_service import ToolService
 from framework.tools.persistence import ToolPersistence
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -196,8 +196,8 @@ async def test_approval_edit_preserves_catalog_metadata_committed_while_waiting_
 ) -> None:
     import asyncio
 
-    from framework.services import tool_service as tool_service_module
     from framework.services.execution_locks import acquire_locks, tool_lock_key
+    from framework.tools import tool_service as tool_service_module
 
     server = await McpService.create_server(
         name=f"approval_{uuid.uuid4().hex[:12]}",

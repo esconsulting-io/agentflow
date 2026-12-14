@@ -165,10 +165,10 @@ from framework.services.prompt_config_service import (
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog, runtime_resource_catalog
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_tenant_model, resolve_vision_model
-from framework.services.tool_service import ToolService
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.assigned_catalog import resolve_assigned_tools
+from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError

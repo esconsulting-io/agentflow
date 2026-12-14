@@ -22,12 +22,12 @@ from framework.database.migration_models import AdminAuditEvent, AgentTools, Too
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox import credential_policy as policy, host_bridge
 from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, inventory_rows
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

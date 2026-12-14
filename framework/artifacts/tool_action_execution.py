@@ -23,11 +23,11 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetad
 from framework.models.memory_policy import MEMORY_TOOL_NAMES
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
-from framework.services.tool_service import ToolService
 from framework.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from framework.utils.kwargs_utils import build_call_id
 
 _MIN_LEASE_TIMEOUT_MARGIN_SECONDS = 60

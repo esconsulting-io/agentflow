@@ -29,7 +29,7 @@ from framework.services.agent_tool_assignment_service import get_active_agent_to
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

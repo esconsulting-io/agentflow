@@ -19,8 +19,8 @@ from framework.database.proposed_assignments import assignment_text
 from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import ToolService
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
+from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
 
 

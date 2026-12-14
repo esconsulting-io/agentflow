@@ -105,7 +105,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         )
     assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     if scenario == "service-sync":
-        from framework.services.tool_service import ToolService
+        from framework.tools.tool_service import ToolService
 
         bundled = await ToolService.get_tool_by_name("get_cached_result")
         assert bundled is not None

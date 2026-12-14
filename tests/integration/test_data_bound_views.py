@@ -70,11 +70,11 @@ from framework.services.markdown_render import (
     render_markdown_to_html,
 )
 from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
-from framework.services.tool_service import ToolService
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.tool_service import ToolService
 from framework.utils import pdf_pages
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.principal_ref import PrincipalRef

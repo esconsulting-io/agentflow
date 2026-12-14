@@ -12,7 +12,7 @@ from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
 from framework.mcp.user_connections import list_user_connections
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

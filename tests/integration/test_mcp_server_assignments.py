@@ -22,9 +22,9 @@ from framework.mcp.server_assignment import (
 )
 from framework.mcp.service import McpService
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.tool_service import ToolService
 from framework.tools.discovery import import_tool_modules
 from framework.tools.tenant_registry import TenantToolState
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

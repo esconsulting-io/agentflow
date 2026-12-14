@@ -176,7 +176,7 @@ async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_depende
     ],
 )
 async def test_get_tool_statement_is_fixed_per_lock_mode(for_update: bool, expected: str):
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     session = _RecordingSession(result=Mock(fetchone=Mock(return_value=None)))
     tool_id = "00000000-0000-0000-0000-000000000001"
@@ -192,7 +192,7 @@ async def test_get_tool_statement_is_fixed_per_lock_mode(for_update: bool, expec
     ],
 )
 async def test_get_tool_by_name_statement_is_fixed_per_mode(include_archived: bool, expected: str):
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     session = _RecordingSession(result=Mock(fetchone=Mock(return_value=None)))
     assert await ToolService._get_tool_by_name_in_session(session, "x", include_archived=include_archived) is None
@@ -207,7 +207,7 @@ async def test_get_tool_by_name_statement_is_fixed_per_mode(include_archived: bo
     ],
 )
 async def test_list_tools_statement_is_fixed_per_mode(include_system: bool, where: str):
-    from framework.services import tool_service
+    from framework.tools import tool_service
 
     session = _RecordingSession(result=Mock(fetchall=Mock(return_value=[])))
     with patch.object(tool_service, "get_database", AsyncMock()):

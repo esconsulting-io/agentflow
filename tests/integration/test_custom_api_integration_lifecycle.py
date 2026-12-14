@@ -15,7 +15,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import custom_api_catalog, custom_api_service
-from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [
     pytest.mark.integration,
@@ -418,7 +418,7 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
 
     from app.endpoints import tools as tool_routes
     from framework.integrations import custom_api_references
-    from framework.services import tool_service
+    from framework.tools import tool_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))

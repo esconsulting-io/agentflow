@@ -433,7 +433,7 @@ class TestTenantToolState:
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
 
-        from framework.services.tool_service import ToolService
+        from framework.tools.tool_service import ToolService
 
         monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
 
@@ -446,7 +446,7 @@ class TestTenantToolState:
 
     @pytest.mark.protected_behavior("security-0481")
     async def test_managed_catalog_loads_saved_tool_assignments_without_sync(self, tool_state, monkeypatch):
-        from framework.services.tool_service import ToolService
+        from framework.tools.tool_service import ToolService
 
         db = SimpleNamespace(async_session_factory=object())
         sync = AsyncMock(side_effect=AssertionError("a cold tool read cannot write the managed catalog"))
@@ -489,7 +489,7 @@ class TestTenantToolState:
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", unexpected_sync)
 
-        from framework.services.tool_service import ToolService
+        from framework.tools.tool_service import ToolService
 
         monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
 

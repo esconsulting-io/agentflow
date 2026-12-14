@@ -24,10 +24,10 @@ from framework.database.migration_models import AdminAuditEvent, ToolDefinitionV
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.tool_service import ToolService
 from framework.tools.history import tool_definition_document
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

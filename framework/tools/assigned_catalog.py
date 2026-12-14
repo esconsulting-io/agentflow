@@ -5,9 +5,9 @@ from framework.integrations.availability import filter_required_integration_tool
 from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData
 from framework.security.redaction import redact_text
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 
 logger = get_logger()
 

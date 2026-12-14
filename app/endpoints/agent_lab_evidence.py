@@ -44,7 +44,7 @@ from framework.services.conversation_trace_service import (
     get_public_request_snapshot,
 )
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.invariants import present
 
 

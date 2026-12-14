@@ -26,7 +26,7 @@ from framework.services.agent_lab_resource_reads import (
     get_agent_lab_resource_options,
 )
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -631,7 +631,7 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
 async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_tool_precedence(
     monkeypatch: pytest.MonkeyPatch, persisted_count: int
 ) -> None:
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     code_tool = SimpleNamespace(name="code_tool", integration_dependencies=())
     names = [f"persisted_{index}" for index in range(persisted_count)]
@@ -670,7 +670,7 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     Revoking the integration must still force reconstruction.
     """
     from framework.integrations import availability
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     names = {f"persisted_tool_{index}" for index in range(tool_count)}
     tools = {

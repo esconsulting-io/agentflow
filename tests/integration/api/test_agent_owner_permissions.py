@@ -24,8 +24,8 @@ from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.tool_service import ToolService
 from framework.skills.defaults import skill_id_for
+from framework.tools.tool_service import ToolService
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

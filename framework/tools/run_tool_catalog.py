@@ -2,9 +2,9 @@
 
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import ToolService
 from framework.tool_catalog import RUN_RESOURCE_TOOL_LABELS
 from framework.tools.registry import tool_registry
+from framework.tools.tool_service import ToolService
 
 
 def run_tool_names(context: RuntimeContext | None) -> set[str]:

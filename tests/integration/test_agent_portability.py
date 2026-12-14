@@ -30,8 +30,8 @@ from framework.database.conversation_store import ConversationStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_config_integrity import capture_configuration
-from framework.services.tool_service import ToolService
 from framework.skills.defaults import skill_id_for
+from framework.tools.tool_service import ToolService
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401

@@ -16,7 +16,7 @@ from framework.integrations.custom_api_models import (
 )
 from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.models.tool_data import ToolData
-from framework.services.tool_service import tool_runtime_from_data
+from framework.tools.tool_service import tool_runtime_from_data
 
 INTEGRATION_ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
 

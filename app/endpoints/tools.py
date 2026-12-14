@@ -108,15 +108,6 @@ from framework.services.catalog_draft_service import (
 from framework.services.execution_locks import acquire_locks, tool_lock_key
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.services.tool_service import (
-    _UNSET,
-    ToolCatalogRow,
-    ToolInUseByOtherAgents,
-    ToolRevisionConflict,
-    ToolService,
-    tool_runtime_from_data,
-    validate_stored_argument_settings,
-)
 from framework.tool_catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -152,6 +143,15 @@ from framework.tools.sandbox.registration import SandboxToolRegistrationError, r
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
+from framework.tools.tool_service import (
+    _UNSET,
+    ToolCatalogRow,
+    ToolInUseByOtherAgents,
+    ToolRevisionConflict,
+    ToolService,
+    tool_runtime_from_data,
+    validate_stored_argument_settings,
+)
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.json_types import JsonObject

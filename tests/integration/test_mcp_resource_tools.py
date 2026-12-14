@@ -38,8 +38,8 @@ from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, curr
 from framework.models.executable import Event, EventType
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -623,7 +623,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
 
     from mcp.server.mcpserver.exceptions import ToolError as RemoteToolError
 
-    from framework.services.tool_service import tool_runtime_from_data
+    from framework.tools.tool_service import tool_runtime_from_data
 
     docs = _docs_server()
     failed = True
@@ -748,7 +748,7 @@ def _memory_transport(server: Server, *, protocol: str, monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
 async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation_closes_request(monkeypatch, protocol):
-    from framework.services.tool_service import tool_runtime_from_data
+    from framework.tools.tool_service import tool_runtime_from_data
 
     release = asyncio.Event()
     finished = asyncio.Event()
@@ -837,7 +837,7 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
     from mcp.shared.subscriptions import ToolsListChanged
 
     from app.endpoints.mcp_servers import _discovery_response
-    from framework.services.tool_service import tool_runtime_from_data
+    from framework.tools.tool_service import tool_runtime_from_data
     from framework.workers.mcp_projection_refresh_worker import poll_tenant
 
     bus = InMemorySubscriptionBus()

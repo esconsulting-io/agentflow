@@ -50,11 +50,11 @@ from framework.plugins.registry import plugin_registry
 from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.delegation_events import inspect_delegation_event_target
-from framework.services.tool_service import ToolService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.tenant_registry import tenant_tools
 from framework.tools.tool import Tool
+from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     MODEL,

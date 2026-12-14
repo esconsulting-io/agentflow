@@ -30,7 +30,7 @@ from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

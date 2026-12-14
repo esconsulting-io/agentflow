@@ -50,8 +50,8 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
+from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = [

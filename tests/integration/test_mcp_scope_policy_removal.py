@@ -16,7 +16,7 @@ from framework.mcp.client import McpClientError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_wire import wire
 from tests.fixtures.principals import canonical_test_user_id

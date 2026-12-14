@@ -12,7 +12,7 @@ from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
 from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
-from framework.services.tool_service import ToolService
+from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 

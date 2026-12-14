@@ -627,7 +627,7 @@ async def test_blank_models_seat_the_workspace_default_and_the_input_records_the
 async def test_locked_models_are_hidden_refused_when_supplied_and_seated(council: _Council) -> None:
     """Fails when a workspace-locked models value is offered to the agent's model, accepted from the agent, or not
     the models the members run on and the call's input shows."""
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     locked = council.available[1:4]
     async with tenant_context(council.tenant):
@@ -687,7 +687,7 @@ async def test_a_locked_model_must_be_enabled_and_one_disabled_later_is_reported
 ) -> None:
     """Fails when a models lock naming a model the workspace has not enabled is saved, or when a locked model that
     is disabled afterwards runs, is replaced, or is refused with the agent-facing message instead of the admin's."""
-    from framework.services.tool_service import ToolService
+    from framework.tools.tool_service import ToolService
 
     later_disabled = next(model for model in reversed(council.available) if model not in _SEEDED_DEFAULT)
     locked = [council.available[0], later_disabled]

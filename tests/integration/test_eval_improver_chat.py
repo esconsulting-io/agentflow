@@ -73,9 +73,9 @@ from framework.services.evaluation_run_service import EvaluationModelConfig, Eva
 from framework.services.llm_request_snapshot_service import _redacted_canonical_bytes, _sha256
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.tool_service import ToolService
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content
+from framework.tools.tool_service import ToolService
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.admin_only_agent import declare_admin_only
