@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import errno
 import os
 from pathlib import Path
 import platform
+import secrets
 import socket
 import subprocess
 from typing import BinaryIO
@@ -71,6 +73,27 @@ class LocalRun(ExitStack):
     def read(self, args):
         return subprocess.check_output(args, cwd=self.root, env=self.env, text=True).strip()
 
+    def statsd_port(self) -> str:
+        # The harness opens its UDP listener only after seeding, then reopens it
+        # for each profile. Stay below the ephemeral range used by UDP clients.
+        # Hold the matching TCP port as a reservation among concurrent runs.
+        for _ in range(50):
+            port = 12000 + secrets.randbelow(20000)
+            address = ("127.0.0.1", port)
+            reservation = socket.socket()
+            try:
+                reservation.bind(address)
+                with socket.socket(type=socket.SOCK_DGRAM) as probe:
+                    probe.bind(address)
+            except OSError as exc:
+                reservation.close()
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+                continue
+            self.callback(reservation.close)
+            return str(port)
+        raise OSError("Could not reserve a free loopback port for StatsD")
+
     def call(self, args, *, check=True, env=None, cwd=None):
         return subprocess.run(
             args,
@@ -107,11 +130,12 @@ class LocalRun(ExitStack):
         elif name == "checkout-budget":
             env.update(
                 zip(
-                    ("LOAD_PG_PORT", "LOAD_REDIS_PORT", "LOAD_API_PORT", "LOAD_STUB_PORT", "LOAD_STATSD_PORT"),
-                    ports(5),
+                    ("LOAD_PG_PORT", "LOAD_REDIS_PORT", "LOAD_API_PORT", "LOAD_STUB_PORT"),
+                    ports(4),
                     strict=True,
                 )
             )
+            env["LOAD_STATSD_PORT"] = self.statsd_port()
         elif name == "collect":
             env.update(TEST_ENV, TENANT="agentflow", DEV_AUTH_BYPASS="true")
         elif name == "cold-imports" and platform.system() == "Darwin":
