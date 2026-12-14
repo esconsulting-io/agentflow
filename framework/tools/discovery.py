@@ -13,7 +13,10 @@ import pkgutil
 from types import ModuleType
 
 from config.settings import AGENTFLOW_TOOL_PACKAGES
+from framework.logging.enhanced_logger import get_logger
 from framework.tools.connection_providers import load_enabled_connection_providers
+
+logger = get_logger()
 
 
 @dataclass(slots=True)
@@ -52,6 +55,7 @@ def _import_module(module_name: str, result: ToolDiscoveryResult) -> ModuleType 
     try:
         module = importlib.import_module(module_name)
     except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+        logger.warning("Tool module import failed", event="tools.discovery.import_failed", exc_info=True)
         result.failed_modules[module_name] = _error_message(exc)
         return None
 

@@ -62,6 +62,7 @@ from framework.batch.background_job_steps import (
     _enqueue_unfinished_manager_subtree_stop,
     _log_background_finalize_failure,
 )
+from framework.batch.checkpoint_results import _format_checkpoint_results
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
@@ -697,36 +698,6 @@ def _completion_request_with_fallback_item(
     }
     payload.setdefault("items", [{"content": ""}])
     return CompletionRequest.model_validate(payload)
-
-
-def _format_checkpoint_results(
-    *,
-    job_id: str,
-    item_chunk: list[tuple[int, Any]],
-    results: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    original_indexes = [original_index for original_index, _item in item_chunk]
-    seen_local_indexes: set[int] = set()
-    formatted: list[dict[str, Any]] = []
-    for record in results:
-        local_index = record.get("index")
-        if not isinstance(local_index, int) or local_index < 0 or local_index >= len(original_indexes):
-            raise RuntimeError(f"Batch job {job_id} returned invalid item index {local_index!r}")
-        if local_index in seen_local_indexes:
-            raise RuntimeError(f"Batch job {job_id} returned duplicate item index {local_index}")
-        seen_local_indexes.add(local_index)
-        formatted.append(
-            {
-                "index": original_indexes[local_index],
-                "success": record["success"],
-                "result": record["result"],
-                "error": record["error"],
-            }
-        )
-    if len(seen_local_indexes) != len(original_indexes):
-        missing = sorted(set(range(len(original_indexes))) - seen_local_indexes)
-        raise RuntimeError(f"Batch job {job_id} returned incomplete chunk results; missing indexes: {missing}")
-    return formatted
 
 
 async def _execute_batch_chunk(
@@ -2431,6 +2402,7 @@ async def _persist_background_interaction_event(
             f"Failed to sync background {role} interaction marker",
             data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
             event="background_job.interaction_marker_sync_failed",
+            exc_info=True,
         )
 
 
@@ -2543,6 +2515,7 @@ async def _consume_background_runner_events(
                     f"Failed to project background {role} interaction event",
                     data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                     event="background_job.interaction_event_projection_failed",
+                    exc_info=True,
                 )
         if event.call_id not in {tool_call_id, root_call_id}:
             continue
@@ -2854,6 +2827,7 @@ async def _heartbeat_processing_lease(
     except Exception as exc:  # noqa: BLE001 - diagnosis cannot extend an expired claim
         logger.warning(
             f"Could not verify terminal status after background {role} claim loss",
+            exc_info=True,
             event="batch_job_processing_claim_status_unavailable",
             data={"job_id": ownership.job_id, "error_type": type(exc).__name__},
         )
@@ -3240,6 +3214,7 @@ async def _run_background_producer(
         outcome.claim_lost = True
         return
     except Exception as exc:  # noqa: BLE001 - actual producer/result-shaping boundary, not persistence
+        logger.warning("Background batch producer failed", event="batch.producer_failed", exc_info=True)
         outcome.background_terminal_status = "failed"
         outcome.background_result = error_payload_from_exception(exc)
         if isinstance(exc, ToolExecutionError):

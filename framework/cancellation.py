@@ -406,6 +406,7 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
             "Distributed active call scan failed",
             event="cancellation.distributed_scan_failed",
             data=exception_log_data(exc),
+            exc_info=True,
         )
     return calls
 
@@ -521,6 +522,7 @@ async def _poll_distributed_cancellations() -> None:
                 "Distributed cancellation poll failed",
                 event="cancellation.distributed_poll_failed",
                 data=exception_log_data(exc),
+                exc_info=True,
             )
         async with active_calls.lock:
             expired = [
@@ -592,6 +594,7 @@ async def register_call(
                 "Distributed active-call registration failed",
                 event="cancellation.distributed_registration_failed",
                 data={"call_id": call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
         if require_distributed and config_settings.REDIS_URL and not distributed_active:
             registration.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
@@ -619,6 +622,7 @@ async def register_call(
                     "Queued cancellation lookup failed; continuing with poller",
                     event="cancellation.queued_lookup_failed",
                     data={"call_id": call_id, **exception_log_data(exc)},
+                    exc_info=True,
                 )
             if require_distributed and time.monotonic() >= lease_deadline:
                 await _lose_activity_lease(call_id, cancellation_token, "expired during registration")
@@ -706,6 +710,7 @@ async def cancel_call(
                 "Distributed active call lookup failed",
                 event="cancellation.distributed_lookup_failed",
                 data={"call_id": call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             distributed_active = None
         if distributed_active is None:
@@ -727,6 +732,7 @@ async def cancel_call(
                 "Distributed cancellation delivery failed",
                 event="cancellation.distributed_delivery_failed",
                 data={"call_id": call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return False
         if not delivered:
@@ -771,7 +777,9 @@ async def queue_call_cancellation(
         )
     except Exception:  # noqa: BLE001 — unavailable delivery must remain unconfirmed
         logger.warning(
-            f"Queued cancellation delivery failed for {call_id}", event="cancellation.queued_delivery_failed"
+            f"Queued cancellation delivery failed for {call_id}",
+            event="cancellation.queued_delivery_failed",
+            exc_info=True,
         )
         return False
 
@@ -835,6 +843,7 @@ async def cancel_all_calls(
                 "Distributed cancellation delivery failed",
                 event="cancellation.distributed_delivery_failed",
                 data={"call_id": call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             continue
         if not delivered:
@@ -883,6 +892,7 @@ async def is_call_active(call_id: str) -> bool:
             "Distributed active call lookup failed",
             event="cancellation.distributed_lookup_failed",
             data={"call_id": call_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return False
 
@@ -901,6 +911,7 @@ async def _call_activity_state(call_id: str, *, require_visibility: bool) -> boo
             "Distributed active call lookup failed",
             event="cancellation.distributed_lookup_failed",
             data={"call_id": call_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
 

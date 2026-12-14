@@ -150,6 +150,7 @@ async def refresh_projection_candidates(
                     "reason": reason,
                     "error": redact_text(str(exc)),
                 },
+                exc_info=True,
             )
             return False
 
@@ -181,6 +182,7 @@ async def _provision_new_neutral_definitions(
             "MCP projection refreshed but neutral tool provisioning failed",
             event="mcp.projection.provision_failed",
             data={"server_id": server.id, "error": redact_text(str(exc))},
+            exc_info=True,
         )
 
         return False

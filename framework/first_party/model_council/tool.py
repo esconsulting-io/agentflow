@@ -674,6 +674,7 @@ async def _run_member_model_turn(
     except (asyncio.CancelledError, OperationCancelled):
         raise
     except Exception as e:  # noqa: BLE001 — any provider/infra failure marks the member's turn failed
+        logger.warning("Council member turn failed", event="model_council.member_failed", exc_info=True)
         return "", e
 
     if error_event is not None:

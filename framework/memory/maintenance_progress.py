@@ -438,6 +438,7 @@ async def claim_maintenance(
                         "claim_token": str(claim.token),
                         "cleanup_error": repr(cleanup_error),
                     },
+                    exc_info=True,
                 )
         raise
     return claim

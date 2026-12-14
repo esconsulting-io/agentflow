@@ -342,6 +342,7 @@ async def release_redis_lock(redis_client: Any, key: str, owner_token: str) -> N
             "OAuth refresh: Redis lock release failed",
             event="oauth.refresh_lock_release_error",
             data={"reason": redact_text(str(exc))},
+            exc_info=True,
         )
 
 

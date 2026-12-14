@@ -259,6 +259,7 @@ class BatchJobWorker:
                     "Could not expire stopped background job claim during shutdown",
                     event="batch_job_shutdown_claim_expiry_failed",
                     data={"job_id": job_id, "tenant": self.tenant, "error_type": type(exc).__name__},
+                    exc_info=True,
                 )
             raise
         except DatabaseBusyError as exc:

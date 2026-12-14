@@ -175,6 +175,7 @@ async def evict(kb_id: str, kb_name: str) -> None:
             "Failed to close evicted KB",
             event="kb.registry.evicted_close_failed",
             data={"kb_id": kb_id, "kb_name": kb_name, **exception_log_data(e)},
+            exc_info=True,
         )
 
 

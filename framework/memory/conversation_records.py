@@ -95,7 +95,7 @@ class ConversationRecord:
         return self.label == "Assistant" or self.label.startswith("User")
 
 
-def log_recall_failure(event: str, message: str, *, error: BaseException, **data: Any) -> None:
+def log_recall_failure(event: str, message: str, *, error: BaseException, exc_info: bool = False, **data: Any) -> None:
     """Log one conversation-recall failure as a structured, redacted event.
 
     Exception text can carry SQL, connection strings, or user content, so only
@@ -105,6 +105,7 @@ def log_recall_failure(event: str, message: str, *, error: BaseException, **data
         message,
         event=event,
         data={**data, "error_type": type(error).__name__, "error": redact_text(str(error))},
+        exc_info=(type(error), error, error.__traceback__) if exc_info else None,
     )
 
 
@@ -434,6 +435,7 @@ async def render_conversation_recall(
                 "conversation_recall.rebuild_failed",
                 "Failed to rebuild a recalled conversation",
                 error=e,
+                exc_info=True,
                 conversation_id=match.conversation.id,
                 anchor_seq=match.anchor_seq,
             )
@@ -744,6 +746,7 @@ async def format_conversation_recall_best_effort(
             "conversation_recall.render_failed",
             "Conversation auto-recall rendering failed",
             error=e,
+            exc_info=True,
             label=label,
             match_count=len(matches),
         )

@@ -76,6 +76,9 @@ async def run_internal_wake_job(
     try:
         cancellation_token = await register_call(call_id, tenant=tenant_id, user_id=user_id, require_distributed=True)
     except Exception as exc:  # noqa: BLE001 - registration is transient infrastructure; the job stays durable
+        logger.warning(
+            "Cancellation registration failed", event="batch.wake.cancellation_register_failed", exc_info=True
+        )
         await _defer(
             ownership,
             f"Cancellation registration failed: {type(exc).__name__}",
@@ -114,6 +117,7 @@ async def run_internal_wake_job(
             else:
                 await _fail_or_retry(ownership, exc, role=role, max_attempts=max_attempts)
         except Exception as exc:  # noqa: BLE001 - real failures follow the operation's finite attempt policy
+            logger.warning("Internal wake job failed", event="batch.wake.job_failed", exc_info=True)
             await _fail_or_retry(ownership, exc, role=role, max_attempts=max_attempts)
     finally:
         await deregister_call(call_id)

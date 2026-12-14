@@ -202,6 +202,7 @@ async def record_successful_workflow(
             "Sandbox workflow completed without a credential retirement proof",
             event="sandbox.credential_proof_unavailable",
             data={"tool_id": identity.tool_id, "runtime": runtime},
+            exc_info=True,
         )
 
 

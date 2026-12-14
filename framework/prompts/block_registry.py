@@ -511,11 +511,12 @@ class PromptBlockCacheKey:
     user_timezone: str | None = None
 
 
-def _warn_local_only_cache(*, reason: str, operation: str, detail: str) -> None:
+def _warn_local_only_cache(*, reason: str, operation: str, detail: str, exc_info: bool = False) -> None:
     logger.warning(
         f"Prompt block cache is local-only ({operation}, {reason}): {detail}",
         event="prompt_block.cache.local_only",
         data={"reason": reason, "operation": operation},
+        exc_info=exc_info,
     )
 
 
@@ -751,7 +752,9 @@ class PromptBlockRegistry:
                     pipeline.incr(key).expire(key, _DISTRIBUTED_INVALIDATION_TTL_SEC)
                     await pipeline.execute()
             except Exception as exc:  # noqa: BLE001 — local eviction already happened
-                _warn_local_only_cache(reason="redis_error", operation="invalidate", detail=f"{key}: {exc}")
+                _warn_local_only_cache(
+                    reason="redis_error", operation="invalidate", detail=f"{key}: {exc}", exc_info=True
+                )
 
         try:
             coro = _bump()
@@ -800,7 +803,7 @@ class PromptBlockRegistry:
                 return dict(cache_keys)
             values = await redis.mget(redis_keys)
         except Exception as exc:  # noqa: BLE001 — local cache still has normal TTL bounds
-            _warn_local_only_cache(reason="redis_error", operation="lookup", detail=str(exc))
+            _warn_local_only_cache(reason="redis_error", operation="lookup", detail=str(exc), exc_info=True)
             return dict(cache_keys)
 
         value_by_key = dict(zip(redis_keys, values, strict=True))
@@ -887,6 +890,7 @@ class PromptBlockRegistry:
                     "Prompt block scope_key raised; treating as no-cache for this call",
                     event="prompt.block.scope_key_failed",
                     data={"block": reg.name, **exception_log_data(e)},
+                    exc_info=True,
                 )
                 return None
         return PromptBlockCacheKey(
@@ -952,6 +956,7 @@ class PromptBlockRegistry:
                     "Prompt block stale cache refresh failed",
                     event="prompt.block.cache_refresh_failed",
                     data={"block": reg.name, **exception_log_data(exc)},
+                    exc_info=True,
                 )
             finally:
                 if self._refresh_tasks.get(cache_key) is current_task:

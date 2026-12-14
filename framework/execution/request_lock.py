@@ -180,6 +180,7 @@ async def _release_lock(tenant_id: str, conversation_id: str, message_id: str, *
                     "Request-dedup: Redis release failed",
                     event="request_lock.release_failed",
                     data={"key": key, **exception_log_data(e)},
+                    exc_info=True,
                 )
     finally:
         _local_release(key, owner_token)
@@ -268,6 +269,7 @@ async def try_acquire_request_lock(
                     "Request-dedup: cancelled acquire cleanup failed",
                     event="request_lock.cancelled_acquire_cleanup_failed",
                     data={"key": key, **exception_log_data(cleanup_error)},
+                    exc_info=True,
                 )
             raise
         except Exception as e:

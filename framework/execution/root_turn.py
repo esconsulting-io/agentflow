@@ -70,6 +70,7 @@ class _LegacyTurnKey:
                 "Legacy root-turn key unavailable; continuing under the PostgreSQL lease",
                 event="root_turn.legacy_key_unavailable",
                 data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
             return True
         if claimed:
@@ -102,6 +103,7 @@ class _LegacyTurnKey:
                 "Legacy root-turn key release failed; it expires on its own",
                 event="root_turn.legacy_key_release_failed",
                 data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
 
 
@@ -140,6 +142,7 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
                         "error_type": type(exc).__name__,
                         "retry_in_seconds": delay,
                     },
+                    exc_info=True,
                 )
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, ROOT_TURN_RENEW_RETRY_MAX_SECONDS)
@@ -261,6 +264,7 @@ async def _release(lease: RootTurnLease) -> None:
                 "generation": lease.authority.generation,
                 "error_type": type(exc).__name__,
             },
+            exc_info=True,
         )
     finally:
         if lease.lost is None:

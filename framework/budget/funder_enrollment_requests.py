@@ -29,6 +29,8 @@ from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.security.redaction import redact_text
 
+logger = get_logger()
+
 
 async def request_funder_enrollment(sessions: SessionFactory, *, context: BudgetContext, period_start: date) -> None:
     """One idempotent write per missing funder; never replay on a request."""
@@ -163,6 +165,9 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
                         sessions, authority, context=context, period_start=row["period_start"]
                     )
         except Exception as exc:  # noqa: BLE001 - isolate each context; cancellation propagates
+            logger.warning(
+                "Funder enrollment reconciliation failed", event="budget.funder_enrollment_failed", exc_info=True
+            )
             outcome = "blocked"
             error = redact_text(str(exc))[:512]
         results[outcome] = results.get(outcome, 0) + 1

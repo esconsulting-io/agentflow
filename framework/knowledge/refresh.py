@@ -562,6 +562,7 @@ async def process_kb_refresh_job(
                 "KB refresh failed after the index was committed; leaving the job recoverable",
                 event="knowledge_base_refresh_finalization_failed",
                 data={"job_id": job_id, "kb_id": kb_id, "error_type": type(exc).__name__},
+                exc_info=True,
             )
             # The atomic index is already validated and searchable. Keep the
             # marker for worker recovery, but do not block reads while the
@@ -596,11 +597,13 @@ async def process_kb_refresh_job(
                     "Could not persist failed website refresh status",
                     event="knowledge_base_refresh_failure_projection_failed",
                     data={"job_id": job_id, "kb_id": kb_id, "error_type": type(status_exc).__name__},
+                    exc_info=True,
                 )
         logger.error(
             "KB refresh failed",
             event="knowledge_base_refresh_failed",
             data={"job_id": job_id, "kb_id": kb_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 
@@ -760,12 +763,14 @@ async def process_kb_reindex_job(
                     "Could not persist failed KB reindex status",
                     event="knowledge_base_reindex_status_save_failed",
                     data={"job_id": job_id, "kb_id": kb_id, "error_type": type(status_exc).__name__},
+                    exc_info=True,
                 )
         await mark_failed(ownership, safe_error)
         logger.error(
             "KB reindex failed",
             event="knowledge_base_reindex_failed",
             data={"job_id": job_id, "kb_id": kb_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 

@@ -70,6 +70,7 @@ async def _load_recent_conversation_messages(conversation_id: str) -> list[LLMCo
             "Could not load Slack conversation history for follow-up prompts",
             event="slack_follow_up_history_load_failed",
             data={"conversation_id": conversation_id, "reason": str(exc)},
+            exc_info=True,
         )
         return []
 

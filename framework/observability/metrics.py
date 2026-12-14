@@ -125,6 +125,7 @@ def suppress_telemetry_errors(*, operation: str) -> Iterator[None]:
     """Count and sample failed optional instrumentation without recording payloads."""
     try:
         yield
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: telemetry diagnostics stay payload-free
     except Exception as exc:  # noqa: BLE001 — optional telemetry cannot interrupt the operation being measured.
         failures = next(TELEMETRY_FAILURE_COUNT)
         if failures & (failures - 1) == 0:

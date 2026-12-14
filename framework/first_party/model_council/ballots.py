@@ -10,7 +10,10 @@ from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework.cancellation import OperationCancelled
 from framework.first_party.model_council.prompts import build_vote_prompt, build_vote_response_format
 from framework.llm.reasoning import background_reasoning_for_model
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+
+logger = get_logger()
 
 
 def validate_vote_payload(payload: Any, ballot_type: str, options: list[str]) -> str | list[str]:
@@ -70,6 +73,7 @@ async def cast_vote(
     except (asyncio.CancelledError, OperationCancelled):
         raise
     except Exception as e:  # noqa: BLE001 — a provider or ballot-shape error is this member's abstention
+        logger.warning("Council member ballot failed", event="model_council.ballot_failed", exc_info=True)
         return {
             "speaker": member["name"],
             "model": model,

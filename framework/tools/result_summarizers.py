@@ -408,6 +408,7 @@ async def cache_large_result(
             f"Cache summary failed for {tool_name}, skipping cache",
             event="tool.result_cache.summary_failed",
             data={"tool_name": tool_name, "error": str(exc)},
+            exc_info=True,
         )
         return None
 
@@ -426,6 +427,7 @@ async def cache_large_result(
             f"Cache store failed for {tool_name}, leaving full result in tool history",
             event="tool.result_cache.store_failed",
             data={"tool_name": tool_name, "error": str(exc)},
+            exc_info=True,
         )
         return None
     if cache_ref is None:

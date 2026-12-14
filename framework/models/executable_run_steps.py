@@ -242,6 +242,7 @@ class RunTrace:
                 "Execution trace annotation failed",
                 event="run.trace.annotation_failed",
                 data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
         try:
             self.trace_context.__exit__(None, None, None)  # type: ignore[union-attr]
@@ -250,6 +251,7 @@ class RunTrace:
                 "Execution trace closure failed",
                 event="run.trace.close_failed",
                 data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
 
     def abort_setup(self, exc: BaseException) -> None:

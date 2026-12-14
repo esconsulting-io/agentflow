@@ -31,6 +31,7 @@ async def run_tenant_provisioning_worker() -> NoReturn:
                 "Provisioning catalog poll failed",
                 event="tenant.provisioning.poll_failed",
                 data={"error_type": type(error).__name__},
+                exc_info=True,
             )
 
     await run_periodic(

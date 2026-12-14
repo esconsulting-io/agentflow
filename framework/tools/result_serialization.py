@@ -246,6 +246,7 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
             "KB search model view failed; rendering the raw result",
             event="tool_result.kb_model_view_failed",
             data={"tool_name": tool_name, **exception_log_data(exc)},
+            exc_info=True,
         )
         return jsonable
 
@@ -340,6 +341,7 @@ def fit_kb_document_result_to_context_window(
     try:
         context_window = get_model_context_window(model)
     except Exception:  # noqa: BLE001 - never inject an unmeasured document
+        logger.warning("Model context window lookup failed", event="tools.kb_budget_unavailable", exc_info=True)
         return kb_document_context_budget_unavailable()
     if context_window is None:
         return kb_document_context_budget_unavailable()
@@ -362,6 +364,7 @@ def fit_kb_document_result_to_context_window(
     try:
         result_tokens = _tokens(result)
     except Exception:  # noqa: BLE001 - never inject an unmeasured document
+        logger.warning("Counting KB result tokens failed", event="tools.kb_budget_unavailable", exc_info=True)
         return kb_document_context_budget_unavailable()
     if result_tokens <= token_budget:
         return _ContextBoundToolResult(result)
@@ -399,6 +402,7 @@ def fit_kb_document_result_to_context_window(
             if _tokens(candidate) <= token_budget:
                 return _ContextBoundToolResult(candidate)
         except Exception:  # noqa: BLE001 - never inject an unmeasured document
+            logger.warning("Counting KB result tokens failed", event="tools.kb_budget_unavailable", exc_info=True)
             return kb_document_context_budget_unavailable()
         keep_chars //= 2
     return _ContextBoundToolResult(

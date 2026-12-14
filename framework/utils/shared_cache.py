@@ -104,6 +104,7 @@ class SharedCache:
                     "SharedCache Redis read failed",
                     event="shared_cache.read_failed",
                     data={"cache_name": self._cache_name, "key": key, **exception_log_data(e)},
+                    exc_info=True,
                 )
 
         _emit_metric(self._cache_name, hit=False, backend="none")
@@ -138,6 +139,7 @@ class SharedCache:
                 "SharedCache Redis write failed",
                 event="shared_cache.write_failed",
                 data={"cache_name": self._cache_name, "key": key, **exception_log_data(e)},
+                exc_info=True,
             )
 
     def set_local(self, key: str, value: Any) -> None:
@@ -171,6 +173,7 @@ class SharedCache:
                 "SharedCache Redis delete failed",
                 event="shared_cache.delete_failed",
                 data={"cache_name": self._cache_name, "key": key, **exception_log_data(e)},
+                exc_info=True,
             )
 
     async def delete_prefix(self, prefix: str) -> None:
@@ -199,6 +202,7 @@ class SharedCache:
                 "SharedCache Redis prefix delete failed",
                 event="shared_cache.prefix_delete_failed",
                 data={"cache_name": self._cache_name, "prefix": prefix, **exception_log_data(e)},
+                exc_info=True,
             )
 
 

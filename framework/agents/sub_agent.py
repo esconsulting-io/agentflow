@@ -639,6 +639,7 @@ class SubAgent(Agent):
             except asyncio.CancelledError as exc:
                 inner_error = exc
             except BaseException as exc:  # noqa: BLE001 - transport control flow as well as failures across the task boundary.
+                logger.debug("Sub-agent inner stream ended with an exception", exc_info=True)
                 inner_error = exc
             finally:
                 # A closing consumer no longer drains this bounded queue. Do
@@ -656,6 +657,7 @@ class SubAgent(Agent):
                     await ensure_owned_seq_capacity(context)
                     await output_queue.put(progress_delta_event(payload, context))
             except Exception as exc:  # noqa: BLE001 - forward progress failures (e.g. SeqBlockExhausted) through the wrapper stream.
+                logger.debug("Sub-agent progress forwarding failed", exc_info=True)
                 progress_error = exc
                 await output_queue.put(progress_failed)
 

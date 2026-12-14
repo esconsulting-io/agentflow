@@ -83,6 +83,7 @@ async def _run_auto_recall(
                 "error": redact_text(str(exc)),
                 "label": label,
             },
+            exc_info=True,
         )
         return AutoRecallOutcome((), failure="failed")
 

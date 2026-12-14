@@ -16,10 +16,13 @@ from typing import Any, Protocol
 from config import environment as envvars
 from config.settings import settings
 from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.logging.enhanced_logger import get_logger
 from framework.observability._noop import NOOP_SPAN
 from framework.observability.backend import observability_backend
 from framework.observability.metrics import suppress_telemetry_errors
 from framework.security.redaction import redact_text, redact_value
+
+logger = get_logger()
 
 
 class _ExecutionTags(Protocol):
@@ -109,6 +112,7 @@ def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: A
         span = cm.__enter__()
         return cm, span
     except Exception:  # noqa: BLE001 — best-effort; ddtrace raises internal types
+        logger.debug("LLMObs span could not start", exc_info=True)
         return contextlib.nullcontext(default_span), default_span
 
 

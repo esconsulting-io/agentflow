@@ -415,6 +415,7 @@ async def _enqueue_llm_usage_event_payload(
                             "Usage projection deferred to durable outbox",
                             event="llm_usage.projection_deferred",
                             data={"tenant": tenant_id, "error_type": type(exc).__name__},
+                            exc_info=True,
                         )
                 if outbox_id is not None:
                     schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)

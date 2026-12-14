@@ -411,11 +411,14 @@ def log_agent_response_empty_retry(logger: EnhancedLogger, turn: Any, empty_resp
     )
 
 
-def log_agent_llm_observation_completion_failed(logger: EnhancedLogger, agent_name: Any, error: Any) -> None:
+def log_agent_llm_observation_completion_failed(
+    logger: EnhancedLogger, agent_name: Any, error: Any, *, exc_info: bool
+) -> None:
     logger.warning(
         f"LLMObs completion annotation failed for agent '{agent_name}': {error}",
         event="agent.llm_observation.completion_failed",
         data={"agent_name": agent_name, "error": error},
+        exc_info=exc_info,
     )
 
 
@@ -439,11 +442,14 @@ def log_agent_history_rebuild_failed(logger: EnhancedLogger, conversation_id: An
     )
 
 
-def log_pending_message_check_failed(logger: EnhancedLogger, conversation_id: Any, error: Any) -> None:
+def log_pending_message_check_failed(
+    logger: EnhancedLogger, conversation_id: Any, error: Any, *, exc_info: bool
+) -> None:
     logger.warning(
         f"Pending message check failed ({conversation_id}): {error}",
         event="agent.pending_message.check_failed",
         data={"conversation_id": conversation_id, "error": error},
+        exc_info=exc_info,
     )
 
 
@@ -623,11 +629,14 @@ def log_tool_event_queue_drain_timeout(
     )
 
 
-def log_tool_result_cache_failed(logger: EnhancedLogger, tool_name: Any, tool_call_id: Any, error: Any) -> None:
+def log_tool_result_cache_failed(
+    logger: EnhancedLogger, tool_name: Any, tool_call_id: Any, error: Any, *, exc_info: bool
+) -> None:
     logger.warning(
         "Tool result caching failed after successful execution; preserving the full result",
         data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": error},
         event="tool.result_cache.failed",
+        exc_info=exc_info,
     )
 
 
@@ -666,19 +675,25 @@ def log_tool_abort_drain_timeout(logger: EnhancedLogger) -> None:
     )
 
 
-def log_tool_llm_observation_input_failed(logger: EnhancedLogger, tool_name: Any, error_type: Any) -> None:
+def log_tool_llm_observation_input_failed(
+    logger: EnhancedLogger, tool_name: Any, error_type: Any, *, exc_info: bool
+) -> None:
     logger.warning(
         f"LLMObs input annotation failed ({tool_name}): {error_type}",
         event="tool.llm_observation.input_failed",
         data={"tool_name": tool_name, "error_type": error_type},
+        exc_info=exc_info,
     )
 
 
-def log_tool_llm_observation_output_failed(logger: EnhancedLogger, tool_name: Any, error_type: Any) -> None:
+def log_tool_llm_observation_output_failed(
+    logger: EnhancedLogger, tool_name: Any, error_type: Any, *, exc_info: bool
+) -> None:
     logger.warning(
         f"LLMObs output annotation failed ({tool_name}): {error_type}",
         event="tool.llm_observation.output_failed",
         data={"tool_name": tool_name, "error_type": error_type},
+        exc_info=exc_info,
     )
 
 

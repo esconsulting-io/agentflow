@@ -193,6 +193,7 @@ async def classify_one(
                 "status": status,
                 "error_type": type(exc).__name__,
             },
+            exc_info=True,
         )
         return "uncertain" if dispatched else "retry"
 

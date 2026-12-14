@@ -113,6 +113,7 @@ async def _close_kb(kb: KnowledgeBase) -> None:
             "Failed to close KB",
             event="kb.lookup.close_failed",
             data={"kb_id": kb.id, "kb_name": kb.name, **exception_log_data(e)},
+            exc_info=True,
         )
 
 

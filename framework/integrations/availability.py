@@ -22,6 +22,7 @@ from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     IntegrationDependencySource,
@@ -34,6 +35,8 @@ from framework.tools.integration_dependencies import (
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 from framework.utils.shared_read import SharedRead
+
+logger = get_logger()
 
 if TYPE_CHECKING:
     from framework.integrations.custom_api_service import CustomApiIntegrationRecord
@@ -364,6 +367,9 @@ async def build_tool_integration_availability_snapshot(
                 include_declared_dependencies=True,
             )
         except Exception as exc:  # noqa: BLE001 - preserve per-tool lookup failure isolation in catalog callers.
+            logger.warning(
+                "Tool availability lookup failed", event="integrations.availability_lookup_failed", exc_info=True
+            )
             errors_by_tool_name[tool.name] = exc
             continue
         dependencies_by_tool_name[tool.name] = dependencies

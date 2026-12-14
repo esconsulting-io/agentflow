@@ -82,6 +82,7 @@ def _load_search_config() -> SearchConfig:
             "Failed to load search config",
             event="kb.search_config.load_failed",
             data={"config_path": str(_SEARCH_CONFIG_PATH), **exception_log_data(e)},
+            exc_info=True,
         )
         # Fallback to minimal default config
         return _create_fallback_config()

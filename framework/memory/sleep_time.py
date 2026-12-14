@@ -569,6 +569,7 @@ def _record_outcome(
     *,
     level: int = logging.INFO,
     scope_tag: str | None = None,
+    exc_info: bool = False,
     **fields: Any,
 ) -> None:
     """Log and count one named maintenance outcome; operators alert on the error and reconciliation outcomes."""
@@ -576,6 +577,7 @@ def _record_outcome(
     logger.log(
         level,
         f"Sleep-time {operation} maintenance for conversation {run.conversation_id}: {name}",
+        exc_info=exc_info,
         event=f"{metric_name}.{name}",
         data={
             "outcome": name,
@@ -605,9 +607,18 @@ class _OperationAttempt:
         self.outcome = name
         self.report(name, level=level, scope_tag=scope_tag, **fields)
 
-    def report(self, name: str, /, *, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+    def report(
+        self,
+        name: str,
+        /,
+        *,
+        level: int = logging.INFO,
+        scope_tag: str | None = None,
+        exc_info: bool = False,
+        **fields: Any,
+    ) -> None:
         """Log and count an outcome of the surrounding claim handling without changing the review's outcome."""
-        _record_outcome(self._run, self.operation, name, level=level, scope_tag=scope_tag, **fields)
+        _record_outcome(self._run, self.operation, name, level=level, scope_tag=scope_tag, exc_info=exc_info, **fields)
 
     def mark_provider_dispatched(self) -> None:
         """Note that a paid provider call started; idempotent, and counted once per claimed operation."""
@@ -792,7 +803,7 @@ async def _run_maintenance_operation(
     except Exception as error:  # noqa: BLE001 — independent operation progress must survive failure
         if not attempt.provider_dispatched:
             await abandon_maintenance_safely(claim, outcome="preparation_error")
-        attempt.report(_ERROR_OUTCOMES[operation], level=logging.WARNING, error=str(error))
+        attempt.report(_ERROR_OUTCOMES[operation], level=logging.WARNING, exc_info=True, error=str(error))
         return _OperationResult(has_more=has_more)
     finally:
         current_maintenance_claim.reset(claim_context)
@@ -802,7 +813,9 @@ async def _has_claimable_work(run: _MaintenanceRun) -> bool:
     try:
         return await has_claimable_maintenance(run.conversation_id, run.user_id)
     except Exception as error:  # noqa: BLE001 — preserve the wake-up when its durable check is unavailable
-        _record_outcome(run, "memory", "continuation_check_error", level=logging.WARNING, error=str(error))
+        _record_outcome(
+            run, "memory", "continuation_check_error", level=logging.WARNING, exc_info=True, error=str(error)
+        )
         return True
 
 
@@ -831,7 +844,9 @@ async def _run_maintenance(run: _MaintenanceRun, local_generation: int) -> None:
         db = await get_database()
     except Exception as error:  # noqa: BLE001 — report shared preparation failure
         for operation, _review in _MAINTENANCE_OPERATIONS:
-            _record_outcome(run, operation, _ERROR_OUTCOMES[operation], level=logging.WARNING, error=str(error))
+            _record_outcome(
+                run, operation, _ERROR_OUTCOMES[operation], level=logging.WARNING, exc_info=True, error=str(error)
+            )
         return
     advanced = False
     has_more = False

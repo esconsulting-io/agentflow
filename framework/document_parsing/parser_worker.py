@@ -383,6 +383,7 @@ def main() -> None:
         envelope = {"error": "bad_zip"}
     except FileNotFoundError:
         envelope = {"error": "missing_file"}
+    # allow[ERR-5/broad-catch-no-traceback:sandbox-envelope]: the parent logs the parse_failed envelope
     except Exception as exc:  # noqa: BLE001 — only fixed native error contracts cross the boundary
         envelope = _unexpected_error_envelope(request["reader"], exc)
     Path(result_path).write_text(json.dumps(envelope, allow_nan=False), encoding="utf-8")

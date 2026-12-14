@@ -22,6 +22,7 @@ from framework.agents.history_rebuilder import (
     serialize_tool_call_arguments,
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
+from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
 from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.batch.job_store import (
@@ -156,7 +157,7 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
+from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.result_preview import get_full_tool_result, is_private_artifact_read_result
 from framework.tools.result_serialization import (
@@ -371,21 +372,6 @@ def _should_persist_interaction_event(
     return context.parent_call_id is None
 
 
-def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
-    if tool_obj is None:
-        return False
-    if is_sub_agent:
-        return bool(type(tool_obj)._sub_agent_definition.progress_phrases)
-    progress_updates = getattr(tool_obj, "progress_updates", None)
-    if progress_updates is None:
-        # Lightweight test doubles or custom executable shims may stream their
-        # own live progress without exposing Tool's declarative attribute. Treat
-        # unknown non-Tool surfaces as self-managed; real Tool instances always
-        # define ``progress_updates``.
-        return True
-    return bool(progress_updates)
-
-
 def _execution_kind_for_dispatch(is_sub_agent: bool) -> str:
     return "sub_agent" if is_sub_agent else "tool"
 
@@ -425,39 +411,6 @@ def _get_effective_approval_config(tool_manager: Any, tool_obj: Any, tool_name: 
     if callable(getter):
         return getter(tool_name)
     return getattr(tool_obj, "approval_config", None)
-
-
-def _synthetic_progress_event(
-    *,
-    context: ExecutionContext,
-    tool_call_id: str,
-    tool_name: str,
-    phase: str,
-    status: str,
-    display_metadata: dict[str, Any] | None,
-) -> Event:
-    payload = ToolProgress(phase=phase, status=status)
-    metadata = EventMetadata(
-        icon=(display_metadata or {}).get("icon"),
-        icon_color=(display_metadata or {}).get("icon_color"),
-        animation_type=(display_metadata or {}).get("animation_type"),
-        display_name=(display_metadata or {}).get("display_name") or tool_name,
-        description=(display_metadata or {}).get("description"),
-        content_type=TOOL_PROGRESS_CONTENT_TYPE,
-        show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
-        show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
-        show_in_panel=False,
-        source_type=(display_metadata or {}).get("source_type"),
-        additional_data={"live_output": True, "synthetic_progress": True},
-    )
-    return Event.delta(
-        call_id=tool_call_id,
-        content=payload.model_dump(),
-        parent_call_id=context.call_id,
-        root_call_id=context.root_call_id,
-        metadata=metadata,
-        seq=context.next_seq(),
-    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -548,7 +501,7 @@ async def _cache_tool_result(
         )
     except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
         cache_phase_error = exc
-        runtime_events.log_tool_result_cache_failed(logger, tool_name, tool_call_id, str(exc))
+        runtime_events.log_tool_result_cache_failed(logger, tool_name, tool_call_id, str(exc), exc_info=True)
     except (asyncio.CancelledError, GeneratorExit) as exc:
         cache_phase_error = exc
         raise
@@ -1058,6 +1011,7 @@ async def _consume_runner_events(
             except Exception as exc:  # noqa: BLE001 — runner cleanup remains best-effort
                 # Preserve the existing best-effort close behavior, but expose
                 # the failure in the trace instead of reporting a false success.
+                logger.warning("Tool runner close failed", event="tool.runner_close_failed", exc_info=True)
                 runner_close_error = exc
             except BaseException as exc:
                 runner_close_error = exc
@@ -2206,6 +2160,7 @@ class ToolExecutor:
                                     f"KB document context budget unavailable ({type(exc).__name__})",
                                     event="tool.kb_context.budget_unavailable",
                                     data={"error_type": type(exc).__name__},
+                                    exc_info=True,
                                 )
                                 history_result = kb_document_context_budget_unavailable()
                             else:
@@ -2675,6 +2630,7 @@ class ToolExecutor:
             name = self.tool_manager.resolve_tool_name(call["function"]["name"])
             tool = self.tool_manager.get_tool(name)
         except Exception:  # noqa: BLE001 - actual dispatch reports lookup failures through its normal result path
+            logger.debug("Tool lookup failed while planning concurrency", exc_info=True)
             return "serial"
         if tool is not None and (
             tool.role == ExecutionType.SUB_AGENT or getattr(tool, "concurrency", None) == "coordination"
@@ -3145,6 +3101,7 @@ class ToolExecutor:
                 for operation, error in setup_errors:
                     _record_context_error(context, operation, error)
             except Exception as e:  # noqa: BLE001 — setup writes must not wedge queue finalization
+                logger.warning("Sub-agent deferred DB setup failed", event="tool.sub_agent_setup_failed", exc_info=True)
                 _record_context_error(context, "sub-agent deferred DB setup", e)
                 setup_errors = [("sub-agent deferred DB setup", e)]
             finally:
@@ -3425,6 +3382,9 @@ class ToolExecutor:
                         # completion and wedge execute() until its outer timeout.
                         # Settle this task, then the batch raises the failure once
                         # every sibling has settled.
+                        logger.warning(
+                            "Completing the execution part failed", event="tool.complete_part_failed", exc_info=True
+                        )
                         finalize_error = e
                         _record_context_error(context, "ExecutionService.complete_execution_part", e)
                         _record_batch_persistence_error("ExecutionService.complete_execution_part", e)
@@ -3484,7 +3444,7 @@ class ToolExecutor:
                         )
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
                         runtime_events.log_tool_llm_observation_output_failed(
-                            logger, tool_name, type(_llmobs_err).__name__
+                            logger, tool_name, type(_llmobs_err).__name__, exc_info=True
                         )
                     try:
                         tool_llmobs_handle.close()
@@ -3493,6 +3453,7 @@ class ToolExecutor:
                             f"LLMObs span close failed ({tool_name}): {type(_llmobs_err).__name__}",
                             event="tool.llm_observation.close_failed",
                             data={"tool_name": tool_name, "error_type": type(_llmobs_err).__name__},
+                            exc_info=True,
                         )
             except BaseException as exc:
                 finalize_error = exc
@@ -3572,7 +3533,9 @@ class ToolExecutor:
                     tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
                 )
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                runtime_events.log_tool_llm_observation_input_failed(logger, tool_name, type(_llmobs_err).__name__)
+                runtime_events.log_tool_llm_observation_input_failed(
+                    logger, tool_name, type(_llmobs_err).__name__, exc_info=True
+                )
 
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated
@@ -3858,6 +3821,7 @@ class ToolExecutor:
             return
 
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
+            logger.warning("Tool task failed", event="tool.task_failed", exc_info=True)
             tool_result_ready_time = time.perf_counter()
             safe_call_id = tool_call_id or context.call_id
             error_terminal_outcome = (

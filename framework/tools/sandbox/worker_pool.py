@@ -107,6 +107,7 @@ class SandboxWorker:
                 raise SandboxWorkerProtocolError(f"Sandbox worker answered the warm call with {warmed!r}")
         except BaseException as exc:  # noqa: BLE001 - reported to the caller by ensure_ready
             self._warm_error = exc
+            logger.debug("Sandbox worker warm-up failed", event="sandbox.worker_warm_failed", exc_info=True)
         finally:
             self._warmed.set()
 
@@ -189,6 +190,7 @@ class SandboxWorkerPool:
                     "Sandbox worker idle eviction sweep failed",
                     event="tool.sandbox.idle_sweep_failed",
                     data=exception_log_data(exc),
+                    exc_info=True,
                 )
 
     def _evict_idle_workers(self) -> None:

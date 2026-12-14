@@ -24,12 +24,15 @@ from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.logging.enhanced_logger import get_logger
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import get_s3_service
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = get_logger()
 
 KB_OBJECT_PURGE_OPERATION = "kb_object_purge"
 
@@ -192,6 +195,7 @@ async def process_kb_object_purge_job(*, job_id: str, request_payload: dict[str,
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001 - durable work retains cleanup failures for retry
+        logger.warning("KB object purge failed", event="kb.object_purge_failed", exc_info=True)
         code = str(error) if isinstance(error, KBPurgePending) else f"object_purge_unavailable:{type(error).__name__}"
         db = await get_database()
         async with write_scope(db, None) as session:

@@ -189,6 +189,7 @@ async def best_effort_integration_action(error: ToolError, *, runtime: ToolRunti
             "Integration action could not be prepared",
             event="integration.action.failure_card_failed",
             data={"error_type": type(exc).__name__, "tool_error_type": error.error_type},
+            exc_info=True,
         )
         return None
 
@@ -215,4 +216,5 @@ async def clear_integration_transport_failures(
             "Integration outage evidence could not be cleared",
             event="integration.action.success_record_failed",
             data={"error_type": type(exc).__name__},
+            exc_info=True,
         )

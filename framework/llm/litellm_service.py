@@ -132,6 +132,7 @@ from framework.llm._prompt_cache import (
     resolve_anthropic_cache_ttls,
 )
 from framework.llm.capacity import ProviderCapacity, bulk_provider_work
+from framework.llm.generation_params import _optional_generation_params
 from framework.llm.http_client import capture_request_timing
 from framework.llm.llm_clock import llm_clock
 from framework.llm.llm_config import validate_top_p_value
@@ -299,27 +300,6 @@ _TOOL_CALL_PROTOCOL_TARGET_RE = re.compile(
 # recipient followed by provider markup and a JSON argument object.
 _BARE_TOOL_ARGUMENTS = re.compile(r'[ \t]+(?:[^{}\r\n]{0,64}(?:json|code:|\?)[ \t]*)?\{[ \t]*(?:"|\})', re.IGNORECASE)
 _TOOL_CALL_TARGET_EXTRA_CHARS = frozenset({".", "-"})
-
-
-def _optional_generation_params(
-    *,
-    max_tokens: int | None,
-    top_p: float | None,
-    frequency_penalty: float | None,
-    presence_penalty: float | None,
-    stop: str | list[str] | None,
-    seed: int | None,
-    max_tokens_key: str = "max_tokens",
-) -> dict[str, Any]:
-    params = {
-        max_tokens_key: max_tokens,
-        "top_p": top_p,
-        "frequency_penalty": frequency_penalty,
-        "presence_penalty": presence_penalty,
-        "stop": stop,
-        "seed": seed,
-    }
-    return {key: value for key, value in params.items() if value is not None}
 
 
 def _llmobs_setup(
@@ -1329,6 +1309,7 @@ async def _close_async_resource(resource: Any) -> None:
                 "Closing LLM stream resource failed",
                 event="llm.stream.close_failed",
                 data={"resource_type": type(resource).__name__, "error_type": type(exc).__name__},
+                exc_info=True,
             )
 
     await await_cancellation_safe(finish_close())
@@ -1574,12 +1555,14 @@ def _emit_llm_histograms_async(
                 "LLM metrics emission failed",
                 event="llm.metrics.emit_failed",
                 data={"model": model, **exception_log_data(exc)},
+                exc_info=True,
             )
 
     coro = _emit()
     try:
         fire_and_forget(coro, description="llm metrics emission")
     except Exception:  # noqa: BLE001 — scheduling failure must not bubble
+        logger.warning("Scheduling LLM metrics emission failed", event="llm.metrics_schedule_failed", exc_info=True)
         coro.close()  # avoid "coroutine never awaited" RuntimeWarning
 
 
@@ -1678,6 +1661,7 @@ async def _record_dispatched_charge_unknown(
             "Could not record the unknown provider charge",
             event="llm.cost_computation.unknown_charge_record_failed",
             data={"model": error.model_name, "error_type": type(record_error).__name__},
+            exc_info=True,
         )
 
 
@@ -3020,6 +3004,7 @@ class LiteLLMService:
                     "operation": llmobs_operation,
                     "error": _redact_provider_diagnostic(observability_error),
                 },
+                exc_info=True,
             )
 
     async def _wrap_stream_with_metrics(  # pyright: ignore[reportGeneralTypeIssues]
@@ -3260,6 +3245,7 @@ class LiteLLMService:
                             "error_type": type(drain_error).__name__,
                             "provider_chunk_count": provider_chunk_count,
                         },
+                        exc_info=True,
                     )
             # Closing either provider owner must not skip the other owner or
             # the usage write. Propagate cancellation after accounting teardown.

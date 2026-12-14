@@ -655,6 +655,7 @@ def _model_context_window(model: str) -> int | None:
             "Context usage model window lookup failed",
             event="context_usage.model_window_lookup_failed",
             data={"model": model, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
 

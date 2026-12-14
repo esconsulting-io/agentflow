@@ -64,6 +64,7 @@ from framework.agents.hydration_retention import (
     evict_tool_results_for_compaction,
 )
 from framework.agents.latency_stages import build_latency_stage_summary_ms
+from framework.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
 from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
@@ -509,64 +510,6 @@ def _trace_diagnostic_phase_events(
     return events
 
 
-async def _stream_live_open_diagnostics(
-    *,
-    channel: DiagnosticPhaseChannel,
-    open_task: "asyncio.Task[Any]",
-) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """Yield open-window diagnostic phase events as the LLM client records them.
-
-    Selects between the diagnostic channel and the pending open task and returns
-    transitions as they arrive. The caller turns them into trace events so it can
-    assign sequence numbers after any phase that precedes the live span.
-    """
-    transition_task: asyncio.Task[tuple[str, dict[str, Any]]] | None = None
-    try:
-        while not open_task.done():
-            transition_task = asyncio.ensure_future(channel.next_transition())
-            try:
-                done, _pending = await asyncio.wait(
-                    {transition_task, open_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if transition_task not in done:
-                    continue
-                transition = transition_task.result()
-            finally:
-                if transition_task is not None:
-                    if not transition_task.done():
-                        transition_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await transition_task
-                    transition_task = None
-            yield transition
-        for transition in channel.drain_pending():
-            yield transition
-    finally:
-        if transition_task is not None:
-            if not transition_task.done():
-                transition_task.cancel()
-            with contextlib.suppress(BaseException):
-                await transition_task
-
-
-async def _discard_orphaned_open_stream(open_task: "asyncio.Task[Any]") -> None:
-    """Cancel a still-pending open task and close any stream it already produced.
-
-    If the agent generator is torn down while diagnostics are draining, the open
-    may have already handed back a stream that owns an LLM concurrency slot; close
-    it so the slot is released (``aclose`` is idempotent).
-    """
-    if not open_task.done():
-        open_task.cancel()
-    with contextlib.suppress(BaseException):
-        await open_task
-    if open_task.cancelled() or open_task.exception() is not None:
-        return
-    with contextlib.suppress(BaseException):
-        await open_task.result().aclose()
-
-
 def _exception_error_fields(exc: BaseException) -> tuple[str, str]:
     """Error type and message for an exception, preferring the framework's own ``error_type``/``error_message``."""
     return (
@@ -694,6 +637,7 @@ async def _record_blocking_guardrail_evaluation(
             "Blocking guardrail metadata failed",
             event="guardrail.blocking_metadata_failed",
             data={"stage": stage, "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 
@@ -2024,6 +1968,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     f"Failed to build context usage snapshot: {redact_text(str(exc), max_chars=500)}",
                     event="agent.context_usage_snapshot_failed",
                     data={"call_id": getattr(context, "call_id", None), "model": model},
+                    exc_info=True,
                 )
                 return None
 
@@ -4959,7 +4904,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 input_error = exc
             except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
                 input_error = exc
-                runtime_events.log_pending_message_check_failed(logger, context.conversation_id, redact_text(str(exc)))
+                runtime_events.log_pending_message_check_failed(
+                    logger, context.conversation_id, redact_text(str(exc)), exc_info=True
+                )
             yield (
                 await _complete_trace_phase(
                     context,
@@ -5022,6 +4969,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     "Mid-turn root user-event delivery failed",
                     event="agent.artifact_action_delivery.failed",
                     data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
+                    exc_info=True,
                 )
 
         if turn_continuation_phase is not None:
@@ -5373,6 +5321,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
         try:
             await ExecutionService.supersede_assistant_message_state(failed_part_id)
         except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the original failure
+            logger.warning(
+                "Superseding the retried attempt row failed", event="agent.supersede_retry_failed", exc_info=True
+            )
             _record_context_error(context, "Agent.supersede retried attempt row", cleanup_exc)
         context.assistant_message_state_part_id = None
         context.assistant_message_state = None
@@ -5656,11 +5607,19 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 with artifact_authoring_scope(scope):
                     await ArtifactService.supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
             except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
+                logger.warning(
+                    "Superseding rejected draft artifacts failed",
+                    event="agent.supersede_artifacts_failed",
+                    exc_info=True,
+                )
                 _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
         if turn_result.durable_text_part_id:
             try:
                 await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
             except Exception as exc:  # noqa: BLE001 - cleanup must not hide the rejection
+                logger.warning(
+                    "Superseding the rejected draft row failed", event="agent.supersede_draft_failed", exc_info=True
+                )
                 _record_context_error(context, "Agent.supersede rejected draft row", exc)
 
     async def _assess_final_candidate(
@@ -5972,11 +5931,13 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     "Background guardrail audit metadata failed",
                     event="guardrail.background_metadata_failed",
                     data={"stage": stage, "error_type": type(metadata_exc).__name__},
+                    exc_info=True,
                 )
             logger.warning(
                 "Background guardrail evaluation failed",
                 event="guardrail.background_evaluation_failed",
                 data={"stage": stage, "error_type": type(exc).__name__},
+                exc_info=True,
             )
             return None
 
@@ -6000,6 +5961,7 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 "Background guardrail audit metadata failed",
                 event="guardrail.background_metadata_failed",
                 data={"stage": stage, "error_type": type(exc).__name__},
+                exc_info=True,
             )
         return evaluation
 
@@ -6560,7 +6522,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                 },
             )
         except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
-            runtime_events.log_agent_llm_observation_completion_failed(logger, self.name, redact_text(str(e)))
+            runtime_events.log_agent_llm_observation_completion_failed(
+                logger, self.name, redact_text(str(e)), exc_info=True
+            )
         run_state.llmobs_handle.close()
 
     # --- Persistence helpers: history rebuild + segment recording ---
@@ -6753,13 +6717,10 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
             except Exception as exc:  # noqa: BLE001 — durable row exists; mark it failed_partial instead of duplicating it
                 _record_context_error(context, f"Agent.complete durable text ({phase})", exc)
                 context.assistant_message_state_part_id = durable_text_part_id
-                # The completion checkpoint failed but the durable row still
-                # exists in streaming state. Writing a fresh segment via the
-                # fallback below would orphan that row and create a duplicate.
-                # Best-effort: mark the row failed_partial so timeline
-                # reconstruction sees a coherent terminal state. If THAT also
-                # fails, the row stays in streaming and the next reload pass
-                # can compensate — but we still must not duplicate.
+                # The completion checkpoint failed but the durable row still exists in streaming state. Writing a fresh
+                # segment via the fallback below would orphan that row and create a duplicate. Best-effort: mark the row
+                # failed_partial so timeline reconstruction sees a coherent terminal state. If THAT also fails, the row
+                # stays in streaming and the next reload pass can compensate — but we still must not duplicate.
                 try:
                     await ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
@@ -6770,6 +6731,9 @@ class Agent(PromptMixin, StreamedToolCallsMixin, TurnToolsMixin, Executable):
                     )
                     context.assistant_message_state = "failed_partial"
                 except Exception as inner_exc:  # noqa: BLE001 — the row remains in streaming state; logged for ops
+                    logger.warning(
+                        "Durable text fallback failed", event="agent.durable_text_fallback_failed", exc_info=True
+                    )
                     _record_context_error(
                         context,
                         f"Agent.complete durable text fallback ({phase})",

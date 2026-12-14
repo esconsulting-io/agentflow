@@ -15,6 +15,9 @@ import pkgutil
 import sys
 
 from framework.content_paths import content_sources
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 
 @dataclass(slots=True)
@@ -39,6 +42,7 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
     try:
         package = importlib.import_module(package_name)
     except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+        logger.warning("Context package import failed", event="context.discovery.import_failed", exc_info=True)
         result.failed_modules[package_name] = _error_message(exc)
         return
 
@@ -48,6 +52,7 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
             importlib.import_module(full_name)
             result.loaded_modules.append(full_name)
         except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+            logger.warning("Context module import failed", event="context.discovery.import_failed", exc_info=True)
             result.failed_modules[full_name] = _error_message(exc)
 
 
@@ -72,6 +77,7 @@ def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
             spec.loader.exec_module(module)
             result.loaded_modules.append(str(path))
         except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+            logger.warning("Context module load failed", event="context.discovery.import_failed", exc_info=True)
             sys.modules.pop(module_name, None)
             result.failed_modules[str(path)] = _error_message(exc)
 

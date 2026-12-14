@@ -1474,6 +1474,7 @@ async def _fetch_stylesheet_text(
             "Stylesheet skipped during brand autofill after unexpected fetch error",
             event="website_to_brand.stylesheet_skipped",
             data={"url": url, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
     return response.text
@@ -1630,6 +1631,7 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
             "Brand web-search enrichment skipped",
             event="website_to_brand.search_context_skipped",
             data={"source_url": company_information.source_url, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
 

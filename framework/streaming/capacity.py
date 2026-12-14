@@ -189,6 +189,7 @@ async def _try_acquire_distributed_sse_slot(
             "Distributed SSE capacity check failed",
             event="sse.coordination_unavailable",
             data={"error_type": type(exc).__name__},
+            exc_info=True,
         )
         if production_like_environment():
             _record_sse_rejection("coordination_unavailable", tenant_id=tenant_id)
@@ -216,6 +217,7 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
             "Distributed SSE slot release failed",
             event="sse.distributed_slot_release_failed",
             data=exception_log_data(exc),
+            exc_info=True,
         )
         return False
     try:
@@ -229,6 +231,7 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
             "Distributed SSE slot cleanup failed after release",
             event="sse.distributed_slot_cleanup_failed",
             data=exception_log_data(exc),
+            exc_info=True,
         )
     return True
 

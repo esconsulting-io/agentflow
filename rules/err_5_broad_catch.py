@@ -70,7 +70,7 @@ RULES = [
     Rule(
         id="ERR-5/broad-catch-no-traceback",
         title="broad except that neither re-raises nor logs a traceback",
-        mode="ratchet",
+        mode="block",
         detector=Visitor(check_traceback),
         fix=(
             "A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or "

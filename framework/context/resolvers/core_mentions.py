@@ -131,6 +131,7 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
             f"{system} mention provider failed: {safe_error}",
             event="mention_provider.hydrate_failed",
             data={"system": system, "error": safe_error},
+            exc_info=True,
         )
         return [*unrouted, *(build_unresolved_ref(ref, reason="error") for ref in routed)]
 

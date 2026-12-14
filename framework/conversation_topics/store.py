@@ -282,6 +282,7 @@ async def claim(conversation_id: str) -> str | None:
                     "Conversation topic claim release interrupted",
                     event="conversation_topics.claim_release_failed",
                     data={"error_type": type(cleanup_error).__name__},
+                    exc_info=True,
                 )
         raise
     return token if owned else None

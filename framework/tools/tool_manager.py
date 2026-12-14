@@ -122,6 +122,7 @@ class ToolManager:
                     "Disabled tool because its catalog config is invalid",
                     event="tool.manager.catalog_config_invalid",
                     data={"tool_name": tool_name, "agent_id": agent_id, **exception_log_data(e)},
+                    exc_info=True,
                 )
 
     def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
@@ -142,6 +143,7 @@ class ToolManager:
                     "Disabled tool because its assignment config is invalid",
                     event="tool.manager.assignment_config_invalid",
                     data={"tool_name": tool_name, "agent_id": agent_id, **exception_log_data(e)},
+                    exc_info=True,
                 )
 
     def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:

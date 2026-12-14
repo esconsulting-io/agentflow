@@ -160,5 +160,6 @@ async def process_provisioning_page(provisioner: TenantProvisioner, *, after: st
                 "Provisioning operation failed",
                 event="tenant.provisioning.failed",
                 data={"tenant": tenant, "operation_id": identity, "error_type": type(error).__name__},
+                exc_info=True,
             )
     return page.next_cursor

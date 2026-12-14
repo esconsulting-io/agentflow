@@ -670,6 +670,7 @@ class Executable(ABC):
             )
             raise
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
+            logger.warning("Execution failed", event="execution.failed", exc_info=True)
             setup_end_event = self._fail_run(state, context, e)
             if setup_end_event is not None:
                 yield setup_end_event

@@ -23,9 +23,12 @@ from framework.database.connection import get_database, require_resolved_tenant_
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
+from framework.logging.enhanced_logger import get_logger
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import get_s3_service
 from framework.utils.db_session import write_scope
+
+logger = get_logger()
 
 KB_PURGE_OPERATION = "kb_purge"
 
@@ -195,6 +198,7 @@ async def process_kb_purge_job(*, job_id: str, request_payload: dict[str, Any], 
     except asyncio.CancelledError:
         raise  # The retained job and activity intent make crash/cancellation recoverable.
     except Exception as error:  # noqa: BLE001 — durable job retains cleanup failures for retry.
+        logger.warning("KB purge failed", event="kb.purge_failed", exc_info=True)
         code = str(error) if isinstance(error, KBPurgePending) else f"purge_unavailable:{type(error).__name__}"
         await _record_failure(deletion_id, code, ownership)
         await defer_processing_job(ownership, code, delay_seconds=2 ** min(ownership.generation, 10))

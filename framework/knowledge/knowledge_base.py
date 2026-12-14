@@ -678,6 +678,7 @@ class KnowledgeBase:
                     "Failed to close KB resource",
                     event="kb.close_failed",
                     data={"kb_name": self.name, **exception_log_data(e)},
+                    exc_info=True,
                 )
 
     async def build_or_load(

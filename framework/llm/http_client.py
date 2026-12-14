@@ -356,6 +356,7 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
             "Provider connection prewarm failed",
             event="llm.http.prewarm_failed",
             data={"provider": provider, "url": url, **exception_log_data(e)},
+            exc_info=True,
         )
 
 
@@ -456,6 +457,7 @@ async def close_shared_http_client() -> None:
             "Shared HTTP client close raised",
             event="llm.http.shared_client_close_failed",
             data=exception_log_data(e),
+            exc_info=True,
         )
     finally:
         # LiteLLM caches AsyncOpenAI instances constructed with
@@ -473,6 +475,7 @@ async def close_shared_http_client() -> None:
                         "Could not clear LiteLLM in-memory client cache",
                         event="llm.http.litellm_client_cache_clear_failed",
                         data=exception_log_data(e),
+                        exc_info=True,
                     )
         pool.client = None
         # The Responses handler is a wrapper over the httpx just closed;
@@ -487,6 +490,7 @@ async def close_shared_http_client() -> None:
                     "Could not clear litellm.aclient_session",
                     event="llm.http.litellm_session_clear_failed",
                     data=exception_log_data(e),
+                    exc_info=True,
                 )
             pool.litellm_module = None
 

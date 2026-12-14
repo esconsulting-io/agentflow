@@ -120,6 +120,7 @@ class BatchLLMService:
                 message_sets.append(messages)
                 message_index_map.append(index)
                 message_usage_event_keys.append(usage_event_keys[index] if usage_event_keys is not None else None)
+            # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the builder's error text can carry caller secrets
             except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
                 detail = redact_text(str(e), max_chars=500)
                 logger.error(

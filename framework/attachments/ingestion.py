@@ -234,6 +234,7 @@ async def _save_metadata_or_rollback_s3(
         try:
             persisted = await get_attachment_metadata(metadata["file_id"], tenant=tenant)
         except BaseException:  # noqa: BLE001 - unknown commit state requires preservation
+            logger.warning("Attachment commit state is unknown", event="attachment.commit_state_unknown", exc_info=True)
             persisted = True
         if persisted is None:
             try:
@@ -575,6 +576,7 @@ async def ingest_file(
         await _mark_cancelled_ingest_unavailable(base_metadata, file_id=file_id, tenant=normalized_tenant)
         raise
     except Exception:  # noqa: BLE001 - preserve the original for every parser failure
+        logger.warning("Attachment parsing failed", event="attachment.parse_failed", exc_info=True)
         metadata, response_content = _parse_unavailable_metadata(base_metadata, file_id=file_id)
 
     await _persist_processed_metadata(metadata, base_metadata, file_id=file_id, tenant=normalized_tenant)

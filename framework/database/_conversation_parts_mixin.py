@@ -244,8 +244,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         payloads: Sequence[TracePhasePayloadWrite],
     ) -> list[str]:
         """Upsert payload links/blobs inside a transaction savepoint."""
-        # Keep a trace event's sidecar rows all-or-nothing while preserving the
-        # caller's surrounding transaction.
+        # Keep a trace event's sidecar rows all-or-nothing while preserving the caller's surrounding transaction.
         changed = []
         async with session.begin_nested():
             for payload in payloads:
@@ -1465,6 +1464,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     "Response Stop wake was not confirmed; its durable job is retained",
                     event="compare_selection.stop_wake_unavailable",
                     data={"conversation_id": conversation_id, "job_id": job_id, "error_type": type(exc).__name__},
+                    exc_info=True,
                 )
         if replaced:
             await notify_conversation_stream_changed(conversation_id)

@@ -911,6 +911,7 @@ async def bootstrap_tenant(
             RESERVED_NAME_REPORT_STEP, lambda: _report_reserved_attribution_name_collisions(db, tenant)
         )
         result.reserved_name_collisions = await report()
+    # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the probe's error text stays out of bootstrap logs
     except Exception as exc:  # noqa: BLE001 - reporting must never block tenant bootstrap
         logger.warning(
             "Tenant bootstrap: reserved-name collision report unavailable",

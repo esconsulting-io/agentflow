@@ -137,6 +137,7 @@ from framework.tools.sandbox import credential_policy
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity
 from framework.tools.sandbox.module_source import load_module_source
 from framework.tools.tool_pool import get_tool_executor
+from framework.tools.type_hints import _resolve_tool_type_hints
 from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
@@ -301,19 +302,6 @@ def _bounded_live_payload_to_jsonable(value: Any, content_type: str | None) -> A
 
 def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
     return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework use")
-
-
-def _resolve_tool_type_hints(tool_name: str, func: Callable[..., Any]) -> dict[str, Any]:
-    try:
-        return get_type_hints(func, include_extras=True)
-    except NameError as exc:
-        unresolved = [
-            name
-            for name, annotation in inspect.get_annotations(func, eval_str=False).items()
-            if isinstance(annotation, str)
-        ]
-        fields = ", ".join(unresolved) or "unknown"
-        raise MalformedSchemaError(f"Tool {tool_name!r} has unresolved type annotations for {fields}: {exc}") from exc
 
 
 def reject_reserved_tool_parameters(tool_name: str, schema: dict[str, Any]) -> None:
@@ -2573,6 +2561,7 @@ class Tool(Executable):
                             with contextlib.suppress(asyncio.CancelledError, Exception):
                                 await execute_task
             except BaseException as exc:  # noqa: BLE001 - queue worker must capture cancellation before re-raising
+                logger.debug("Tool queue worker ended with an exception", exc_info=True)
                 worker_error.append(exc)
             finally:
                 await event_queue.put(None)

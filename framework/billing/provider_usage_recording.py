@@ -180,6 +180,7 @@ async def record_raw_chat_completion_usage(
                     "Could not retain completed provider accounting failure",
                     event="llm.cost_accounting.completed_receipt_unknown_failed",
                     data={"usage_event_key": usage_event_key, "error_type": type(evidence_error).__name__},
+                    exc_info=True,
                 )
         if original_error is not None:
             raise original_error from accounting_error

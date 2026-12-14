@@ -70,6 +70,7 @@ async def reconcile_daily_provider_costs(tenant: str, config: dict[str, Any]) ->
                     "day": day.isoformat(),
                     "error_type": type(exc).__name__,
                 },
+                exc_info=True,
             )
             continue
         reports.append(report)

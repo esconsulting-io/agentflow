@@ -100,6 +100,7 @@ async def _redis_generation(redis: Any, key: str) -> int | None:
             "Conversation stream wake generation read failed",
             event="conversation_stream.wake_generation_read_failed",
             data={"key": key, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
     try:
@@ -184,6 +185,7 @@ async def notify_conversation_streams_changed(
             "Conversation stream wake publish failed",
             event="conversation_stream.wake_publish_failed",
             data={"key_count": len(keys), **exception_log_data(exc)},
+            exc_info=True,
         )
 
 
@@ -269,6 +271,7 @@ async def _wait_redis(cursor: ConversationStreamWakeCursor, timeout_seconds: flo
             "Conversation stream wake subscribe failed",
             event="conversation_stream.wake_subscribe_failed",
             data={"key": cursor.key, **exception_log_data(exc)},
+            exc_info=True,
         )
         return False
     finally:

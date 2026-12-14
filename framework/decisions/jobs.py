@@ -36,6 +36,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
@@ -43,6 +44,8 @@ from framework.utils.encryption import get_encryption_service
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = get_logger()
 
 
 class DecisionConflict(ValueError):
@@ -348,6 +351,9 @@ async def process_decision_job(
                                             usage_event_key=f"decision:{job_id}:{pending_item.index}",
                                         )
                                     except Exception as exc:  # noqa: BLE001 - Per-item execution boundary preserves failures.
+                                        logger.warning(
+                                            "Decision item failed", event="decisions.item_failed", exc_info=True
+                                        )
                                         result = DecisionResult(
                                             id=item.id,
                                             status="failed",

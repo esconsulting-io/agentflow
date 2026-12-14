@@ -157,6 +157,7 @@ async def _stamp_progress(root_call_id: str) -> None:
                 "Detached-run progress stamp failed",
                 event="detached_run_state.progress_stamp_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
 
 
@@ -180,6 +181,7 @@ async def note_progress(root_call_id: str) -> None:
                 "Detached-run grace re-arm failed",
                 event="detached_run_state.grace_rearm_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
     _local.grace_refreshed.discard(root_call_id)
 
@@ -210,6 +212,7 @@ async def _refresh_idle_clock_on_last_detach(root_call_id: str) -> None:
                 "Detached-run grace claim failed",
                 event="detached_run_state.grace_claim_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
         else:
             # ``set ... nx=True`` returns truthy only when the key was absent —
@@ -246,6 +249,7 @@ async def seconds_since_progress(root_call_id: str) -> float | None:
                 "Detached-run progress read failed",
                 event="detached_run_state.progress_read_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             raw = None
         if raw is not None:
@@ -325,6 +329,7 @@ async def refresh_subscriber(root_call_id: str, token: str) -> None:
                 "Detached-run subscriber refresh failed",
                 event="detached_run_state.subscriber_refresh_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
         return
     tokens = _local.subscribers.get(root_call_id)
@@ -350,6 +355,7 @@ async def detach_subscriber(root_call_id: str, token: str) -> None:
                 "Detached-run subscriber detach failed",
                 event="detached_run_state.subscriber_detach_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return
         if await subscriber_count(root_call_id) == 0:
@@ -389,6 +395,7 @@ async def subscriber_count(root_call_id: str) -> int:
                 "Detached-run subscriber count failed",
                 event="detached_run_state.subscriber_count_failed",
                 data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return _SUBSCRIBERS_UNKNOWN
     if settings_module.REDIS_URL or production_like_environment():
@@ -424,6 +431,7 @@ async def clear_run_state(root_call_id: str) -> None:
                     "Detached-run state clear failed",
                     event="detached_run_state.clear_failed",
                     data={"root_call_id": root_call_id, **exception_log_data(exc)},
+                    exc_info=True,
                 )
                 safe_increment("detached_run_state.clear_failed")
     finally:

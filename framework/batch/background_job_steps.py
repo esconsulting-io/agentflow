@@ -53,6 +53,7 @@ async def _background_display_label(
             f"Failed to load display metadata for background {role} follow-up",
             data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
             event="background_job.display_metadata_load_failed",
+            exc_info=True,
         )
     return display_label
 

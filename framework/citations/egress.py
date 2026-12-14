@@ -277,6 +277,7 @@ async def expand_visible_citation_parts(
             "Citation evidence lookup failed for visible text",
             event="citation.handle.lookup_failed",
             data={"surface": surface, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         citations = {}
     result: list[ConversationPartData] = []

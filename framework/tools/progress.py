@@ -134,6 +134,7 @@ async def persist_live_stream_delta(
                 "conversation_id": conversation_id,
                 "error": str(exc),
             },
+            exc_info=True,
         )
         return False
 

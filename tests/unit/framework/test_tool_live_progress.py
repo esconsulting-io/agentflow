@@ -85,6 +85,7 @@ async def test_persist_live_stream_delta_pins_update_payload_and_warning_label(
             "conversation_id": "conv_1",
             "error": "database unavailable",
         },
+        exc_info=True,
     )
 
 

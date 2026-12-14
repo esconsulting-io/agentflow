@@ -473,6 +473,7 @@ class TenantDatabaseRegistry:
                     "Failed disposing tenant database",
                     event="database.registry.dispose_failed",
                     data={"reason": reason, **exception_log_data(exc)},
+                    exc_info=True,
                 )
             else:
                 safe_increment("database.registry.dispose", tags=[f"reason:{reason}"], include_tenant=False)

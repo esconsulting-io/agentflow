@@ -154,6 +154,7 @@ def _refresh_identity(identity_key: str, session: Any, region: str, frozen: Any,
                     "error": redact_text(str(exc)),
                     "stale_age_seconds": time.monotonic() - stale_confirmed_at,
                 },
+                exc_info=True,
             )
             with _lock:
                 cached = _identities.get(identity_key)

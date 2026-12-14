@@ -317,6 +317,7 @@ def render_attached_document(
 
             return token_counter(text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
         except Exception:  # noqa: BLE001 - byte bound is a safe upper bound when tokenizer lookup fails
+            logger.debug("Attachment token count failed; using the byte bound", exc_info=True)
             return len(tag.encode("utf-8")) <= MAX_ATTACHMENT_CONTEXT_TOKENS
 
     candidate_limit = max_chars if max_chars > 0 else len(text)

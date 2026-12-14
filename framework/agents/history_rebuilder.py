@@ -617,7 +617,7 @@ async def _get_conversation_snapshot_versions(conversation_id: str) -> tuple[int
     try:
         conversation = await ConversationService.get_history_cursor(conversation_id)
     except Exception:  # noqa: BLE001 — cache freshness should not break replay fallback
-        logger.debug("History cache snapshot cursor lookup failed")
+        logger.debug("History cache snapshot cursor lookup failed", exc_info=True)
         return None, None
     if conversation is None:
         return None, None

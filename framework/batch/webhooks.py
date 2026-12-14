@@ -100,6 +100,7 @@ async def deliver_batch_webhook(
                         "Batch webhook delivery failed",
                         data={"job_id": job_id, "attempt": attempt + 1, "error": str(exc)},
                         event="batch_job.webhook_delivery_failed",
+                        exc_info=True,
                     )
                     if attempt < 2:
                         await asyncio.sleep(2**attempt)

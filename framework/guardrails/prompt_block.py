@@ -312,6 +312,7 @@ async def _run_prompt_guardrails(
                     "guardrail_ids": list(active_guardrail_ids),
                     "error_type": type(exc).__name__,
                 },
+                exc_info=True,
             )
             return
 
@@ -341,6 +342,9 @@ async def _run_prompt_guardrails(
         try:
             outcome: PromptGuardrailBlockOutcome = await apply_prompt_guardrail_block(job, evaluation)
         except Exception as exc:  # noqa: BLE001 — persist a terminal apply failure for review
+            logger.warning(
+                "Applying the prompt guardrail block failed", event="guardrail.prompt_block_apply_failed", exc_info=True
+            )
             outcome = GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
             error_type = type(exc).__name__
             error_message = redact_text(str(exc), max_chars=512)
@@ -522,6 +526,7 @@ async def _notify_guardrail_block_applied(job: PromptGuardrailJob) -> None:
                 "root_call_id": job.root_call_id,
                 "error_type": type(exc).__name__,
             },
+            exc_info=True,
         )
 
 

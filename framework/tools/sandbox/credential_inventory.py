@@ -6,6 +6,10 @@ import json
 import re
 from typing import Any
 
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
+
 ModuleLoader = Callable[[dict[str, Any]], Awaitable[str]]
 _RAW_ACCESS = re.compile(r"integration\s*\.\s*credential\b|[.\[]\s*['\"]?credential\b|integration\.credential")
 _HOST_ACCESS = re.compile(r"hostCall|callHost|__agentflow_sandbox_host_rpc_sender__")
@@ -85,6 +89,11 @@ async def inventory_rows(
                         else:
                             modules[module_hash] = {"source_status": "inspected", **_source_summary(source)}
                     except Exception as exc:  # noqa: BLE001 - do not expose storage errors, paths or source snippets
+                        logger.warning(
+                            "Sandbox module source could not be read",
+                            event="sandbox.inventory.module_unreadable",
+                            exc_info=True,
+                        )
                         modules[module_hash] = {"source_status": "module_unreadable", "error_type": type(exc).__name__}
             tools.append({**item, "module_sha256": module_hash, **modules[module_hash]})
         elif isinstance(inline, str) and inline:

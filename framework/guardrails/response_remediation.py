@@ -128,6 +128,7 @@ async def remediate_published_response(
                 "Background guardrail remediation failed",
                 event="guardrail.background_remediation_failed",
                 data={"error_type": error_type},
+                exc_info=True,
             )
         else:
             if replaced:
@@ -152,6 +153,7 @@ async def remediate_published_response(
             "Background guardrail remediation metadata failed",
             event="guardrail.background_metadata_failed",
             data={"stage": "response", "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 
@@ -193,6 +195,7 @@ async def _replacement_text(
             "Background guardrail correction failed; using the configured failure message",
             event="guardrail.background_correction_failed",
             data={"error_type": type(exc).__name__},
+            exc_info=True,
         )
         return configured, True, type(exc).__name__, redact_text(str(exc), max_chars=512)
     if not checked.passed:

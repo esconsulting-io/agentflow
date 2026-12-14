@@ -210,6 +210,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
             "Initial budget reconciliation unavailable",
             event="budget_initialization_failed",
             data={"tenant": tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            exc_info=True,
         )
         enrollment = "unavailable"
     safe_increment("budget.enrollment", tags=[f"tenant:{tenant_id}", f"outcome:{enrollment}"])
@@ -225,6 +226,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
             "Scoped budget enrollment unavailable",
             event="budget.scoped_enrollment.failed",
             data={"tenant": tenant_id, "error": redact_text(str(exc))},
+            exc_info=True,
         )
         scoped_enrollment = {"unavailable": 1}
     try:
@@ -245,6 +247,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
             "Budget initialization inspection unavailable",
             event="budget_initialization_inspection_failed",
             data={"tenant": tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            exc_info=True,
         )
     return {
         "enrollment": enrollment,

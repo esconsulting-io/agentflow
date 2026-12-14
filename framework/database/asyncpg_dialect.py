@@ -20,6 +20,7 @@ class AgentFlowAsyncpgDialect(PGDialect_asyncpg):
             # Use the same asyncpg-to-DBAPI translation as the upstream ping.
             # The pool still detects disconnects and replaces stale sockets.
             dbapi_connection._handle_exception(exc)
+            raise  # _handle_exception always raises; keep the original if it ever returns
         return True
 
 

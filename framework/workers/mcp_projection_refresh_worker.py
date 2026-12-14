@@ -117,6 +117,7 @@ async def poll_tenant(
                                 "MCP notified catalog refresh failed",
                                 event="mcp.catalog.refresh_failed",
                                 data={"server_id": server.id, "error": redact_text(str(exc))},
+                                exc_info=True,
                             )
 
                 async with asyncio.TaskGroup() as tasks:

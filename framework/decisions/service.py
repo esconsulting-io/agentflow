@@ -25,6 +25,7 @@ from framework.llm.litellm_service import admit_llm_request
 from framework.llm.model_registry import get_code_model_spec, validate_decision_model_id
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.providers.openrouter import request_decision
+from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import (
@@ -34,6 +35,8 @@ from framework.services.tenant_llm_service import (
 )
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.decimal_format import canonical_decimal
+
+logger = get_logger()
 
 
 class DecisionNotDispatched(RuntimeError):
@@ -143,6 +146,7 @@ async def evaluate_decision_item(
             )
             receipt = openrouter_receipt_from_json(content, source="decision_response.usage.cost")
         except Exception as exc:  # noqa: BLE001 - uncertain dispatch retains the hold.
+            logger.warning("Decision provider request failed", event="decisions.provider_failed", exc_info=True)
             provider_error = exc
         if receipt is None or content is None:
             if attempt is not None:

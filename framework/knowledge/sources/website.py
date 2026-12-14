@@ -322,6 +322,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "Error fetching website URL",
                 event="knowledge.website.fetch_failed",
                 data={"url": url, **exception_log_data(e)},
+                exc_info=True,
             )
             return "", {
                 "url": url,

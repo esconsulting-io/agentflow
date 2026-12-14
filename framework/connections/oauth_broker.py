@@ -720,6 +720,7 @@ async def fresh_connection_secret(
                 "Connection refresh: Redis lease failed, using the per-process lock",
                 event="connections.oauth.refresh_lock_redis_error",
                 data={"reason": redact_text(str(exc))},
+                exc_info=True,
             )
         else:
             if not acquired:

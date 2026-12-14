@@ -33,11 +33,14 @@ from framework.knowledge.kb_source_objects import (
 from framework.knowledge.source_files import ExactDocumentId
 from framework.knowledge.source_text import SourceTextReference, validate_source_text
 from framework.knowledge.sources.file import extract_file_bytes
+from framework.logging.enhanced_logger import get_logger
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import get_s3_service
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = get_logger()
 
 OPERATION = "kb_legacy_extraction"
 MAX_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
@@ -488,6 +491,7 @@ async def process_legacy_extraction_job(*, job_id: str, request_payload: dict[st
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001 - preserve planned object work and expose a content-free retry reason
+        logger.warning("Legacy extraction backfill failed", event="kb.legacy_extraction_failed", exc_info=True)
         code = (
             str(error) if isinstance(error, KBPurgePending) else f"legacy_extraction_unavailable:{type(error).__name__}"
         )

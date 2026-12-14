@@ -515,6 +515,7 @@ async def _fetch_and_cache_provider_model_ids(
                 "error_type": type(exc).__name__,
                 "error": redact_text(str(exc)),
             },
+            exc_info=True,
         )
         provider_model_ids = None
     if provider_model_ids is None and refreshes_confirmed_at is not None:

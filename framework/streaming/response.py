@@ -229,6 +229,7 @@ class _SseEventStream:
                 "SSE metrics unavailable",
                 event="sse.metrics_unavailable",
                 data=exception_log_data(metrics_exc),
+                exc_info=True,
             )
 
     async def _pump_events(self, queue: asyncio.Queue[Any]) -> None:
@@ -244,6 +245,7 @@ class _SseEventStream:
             # must observe it rather than wait until connection timeout.
             await queue.put(exc)
         except BaseException as exc:  # noqa: BLE001 — surface producer failures through the stream
+            logger.debug("Stream producer ended with an exception", exc_info=True)
             await queue.put(exc)
         else:
             await queue.put(self.end_of_stream)

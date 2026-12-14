@@ -65,7 +65,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | block | visitor |
 | [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | block | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
-| [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
+| [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | block | visitor |
 | [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
 | [LAYER-1/framework-layers](#layer_1_framework_layers) | framework unit imports a higher layer | ratchet | script |
 | [LAYER-1/framework-mutual-pairs](#layer_1_framework_mutual_pairs) | two framework units import each other | ratchet | script |
@@ -3227,10 +3227,10 @@ def verify(token: str, verifier) -> dict:
 
 ## ERR-5/broad-catch-no-traceback: broad except that neither re-raises nor logs a traceback
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; allowed cases: `sandbox-envelope`: a resource-limited worker process that loads no framework logging and reports every failure to its parent as a fixed error envelope; `sensitive-message`: the exception text may carry user or secret data that must stay out of logs (a test asserts it); the handler logs the exception type and the failure event without the traceback. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; allowed cases: `sandbox-envelope`: a resource-limited worker process that loads no framework logging and reports every failure to its parent as a fixed error envelope; `sensitive-message`: the exception text may carry user or secret data that must stay out of logs (a test asserts it); the handler logs the exception type and the failure event without the traceback. A waiver without an allowed case is debt (a violation).
 - Fix: A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.
 - Good example in the tree: `framework/observability/metrics.py:78`
 
