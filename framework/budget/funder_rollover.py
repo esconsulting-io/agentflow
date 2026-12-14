@@ -18,7 +18,7 @@ from framework.budget.funder_rebuild import RebuildPending
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key_for
 from framework.database.connection import get_current_tenant
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import ScopeRef
 from framework.usage_contracts.canonical_json import canonical_json_digest

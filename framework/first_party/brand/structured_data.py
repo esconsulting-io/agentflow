@@ -10,7 +10,7 @@ from functools import cache
 from typing import Any
 
 from framework.first_party.brand import BrandUnavailableError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 
 try:

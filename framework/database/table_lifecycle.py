@@ -183,7 +183,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     # framework/services/conversation_service.py:972
     "conversations": Keep(reason="User conversations: grow with use, deleted by the owner; dependents cascade."),
     "core_memory_withdrawals": Bounded(by="one row per memory scope (revision upserted)"),
-    # framework/integrations/custom_api_service.py:295
+    # framework/tools/custom_api_service.py:295
     "custom_api_integrations": Bounded(by="authored integrations; archived rows (archived_at) are kept"),
     "evaluation_candidate_attempts": Cascade(parent="evaluation_questions"),
     "evaluation_environment_sessions": Cascade(parent="conversations"),

@@ -33,7 +33,7 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 
 from framework.exceptions import MalformedSchemaError, ToolValidationError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

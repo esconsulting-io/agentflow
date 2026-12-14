@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from framework.context.system_context import wrap_system_reminders, wrap_turn_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistry,
     prompt_block_registry,

@@ -26,7 +26,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
 from framework.database.tenant_provisioning_state import ProvisioningBusy
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 router = APIRouter(tags=["tenant"])

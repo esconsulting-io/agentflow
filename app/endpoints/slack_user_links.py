@@ -13,7 +13,7 @@ from app.authorization import HUMAN_USER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.admin_audit_store import record_audit_event
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.slack.records import SlackUserLinkRecord
 from framework.slack.user_links import (
     SlackUserLinkConfigurationError,

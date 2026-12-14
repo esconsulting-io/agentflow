@@ -25,7 +25,7 @@ from framework.llm.billing.errors import LLMUsageAccountingError
 from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.llm.billing.pricing import get_pricing_version
 from framework.llm.model_registry import get_canonical_model_id, get_model_provider
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 from framework.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name, usage_event_metadata

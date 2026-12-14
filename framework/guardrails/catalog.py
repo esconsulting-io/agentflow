@@ -45,7 +45,7 @@ from framework.guardrails.validation import (
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import chat_model_waterfall, get_available_guardrail_model_ids
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.resource_draft_creation import DraftCreation
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

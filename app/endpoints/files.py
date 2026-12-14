@@ -16,7 +16,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.batch.upload_parser import UploadFileFormat, parse_upload_file
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 router = APIRouter(
     prefix="/files",

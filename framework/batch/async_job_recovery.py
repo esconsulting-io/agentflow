@@ -48,7 +48,7 @@ from framework.job_control.settlements import (
     reclaimed_sub_agent_nested_request_settlement_in_session,
     recovered_job_settlement_in_session,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.security.redaction import exception_log_data
 from framework.utils.db_session import write_scope

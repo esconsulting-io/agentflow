@@ -8,7 +8,7 @@ from typing import Any
 
 from framework.context.attached_document import attached_document
 from framework.context.document_rendering import render_attached_document
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.vision.file_status import is_ready_vision_file
 
 logger = get_logger()

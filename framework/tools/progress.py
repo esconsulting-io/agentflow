@@ -14,7 +14,7 @@ from framework.artifacts.progress import (
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import every
 
 if TYPE_CHECKING:

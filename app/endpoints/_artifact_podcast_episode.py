@@ -20,7 +20,7 @@ from framework.database.base import ArtifactData
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.first_party import podcast_audio
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService

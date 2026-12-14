@@ -35,7 +35,7 @@ from framework.dataset_store import DatasetUnavailableError, resolve_dataset
 from framework.datasets import parse_dataset
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.tools.datasets import profile_dataset
 from framework.tools.result_summarizers import register_cached_tool
 

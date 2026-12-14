@@ -41,7 +41,7 @@ from framework.citations.keys import (
 from framework.citations.source_slots import expand_source_slots
 from framework.citations.store import ConversationHandleKey, load_admitted_citations
 from framework.database.base import ConversationPartData
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 
 logger = get_logger()

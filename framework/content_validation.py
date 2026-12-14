@@ -18,7 +18,7 @@ import difflib
 
 from framework.artifacts.defaults import load_artifact_defaults
 from framework.knowledge.kb_templates import load_kb_templates
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills.defaults import load_skill_defaults
 

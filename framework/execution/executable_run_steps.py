@@ -22,8 +22,8 @@ from framework.context.trace_tags import build_llmobs_context_tags
 from framework.exceptions import FrameworkError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_DETAIL_KEYS, ExecutionType, terminal_outcome_from_metadata
-from framework.logging.enhanced_logger import get_logger
 from framework.observability import llmobs, tracing
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llmobs import mark_llmobs_span_error
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text

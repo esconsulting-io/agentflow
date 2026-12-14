@@ -10,9 +10,9 @@ from typing import Any
 
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions import providers
 from framework.mentions.models import MentionDefinition, MentionTrigger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 _current_definition_source: ContextVar[ContentSource | None] = ContextVar("mention_definition_source", default=None)

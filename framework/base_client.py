@@ -13,7 +13,7 @@ import functools
 import threading
 from typing import Any, Generic, TypeVar, cast
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 T = TypeVar("T")
 CLIENT_DEPENDENCIES_ATTR = "__agentflow_client_dependencies__"

@@ -139,7 +139,7 @@ from framework.first_party.builtins.cached_result import read_visible_cached_too
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services import root_turn

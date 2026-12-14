@@ -27,8 +27,8 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution.runtime_context import RuntimeContext
-from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 

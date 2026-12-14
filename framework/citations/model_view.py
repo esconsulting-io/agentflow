@@ -10,8 +10,8 @@ from framework.citations.kb_search_model_view import (
 )
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.domain_errors import ToolResultContractError
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import model_facing_mcp_result, model_facing_resource_result
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.serialization import safe_json_serialize
 

@@ -35,9 +35,9 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import get_llm_service
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
 from framework.mentions.defaults import load_mention_definitions
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.blocks import discover_extension_prompts
 from framework.security.redaction import exception_log_data
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM

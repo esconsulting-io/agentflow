@@ -167,7 +167,7 @@ RULE = Rule(
         "Filter with `<Model>.live()`, or `archived_at IS NULL` in raw SQL; `archived_at` is the one lifecycle "
         "column (the legacy flag and timestamp are derived from it by a trigger until they are dropped)."
     ),
-    example="framework/integrations/custom_api_service.py:170",
+    example="framework/tools/custom_api_service.py:170",
     rationale=(
         "Two columns spell one state; readers that test one of them, or both differently, disagree about which rows "
         "are live (CQ-093)."

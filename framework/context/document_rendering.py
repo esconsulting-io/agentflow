@@ -9,7 +9,7 @@ from framework.context.system_context import (
     named_context_block,
 )
 from framework.image_formats import VISION_FILE_TYPES
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

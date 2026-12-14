@@ -38,7 +38,7 @@ from typing import Any, TypedDict
 
 import aiohttp
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import PublicNetworkResolver
 

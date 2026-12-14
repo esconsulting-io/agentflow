@@ -30,7 +30,7 @@ from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError, 
 from framework.knowledge.source_files import ExactDocumentId
 from framework.knowledge.source_text import SourceTextReference, validate_source_text
 from framework.knowledge.sources.file import extract_file_bytes
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.s3_service import get_s3_service
 from framework.storage.source_keys import validate_kb_source_object_key
 

@@ -19,7 +19,7 @@ from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.provider_catalog.directory import DirectoryEntry, get_integration_directory
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.tools.registry import tool_registry
+from framework.tool_catalog import registered_tools
 
 
 class UnknownIntegrationEntry(ValueError):
@@ -145,7 +145,8 @@ async def _agent_tool_requirements(session: AsyncSession, agent_id: str) -> tupl
     requirements: dict[str, set[str]] = {}
     assigned_servers: set[str] = set()
     for row in tools:
-        tool = tool_registry.get_tool(row["name"])
+        registry = registered_tools.value
+        tool = registry.get_tool(row["name"]) if registry is not None else None
         if tool is not None:
             for requirement in tool.connection_requirements:
                 if requirement.owner == "user" and requirement.provider is not None:

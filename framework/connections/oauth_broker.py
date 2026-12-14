@@ -53,7 +53,6 @@ from framework.connections.store import (
     save_user_oauth_connection,
 )
 from framework.database.connection import get_database, require_current_tenant
-from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
 from framework.oauth.protocol import (
     OAuthClient,
@@ -65,6 +64,7 @@ from framework.oauth.protocol import (
     safe_oauth_error_code,
 )
 from framework.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.connections import ConnectionProviderSpec, url_is_under_base
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.security.redaction import redact_text

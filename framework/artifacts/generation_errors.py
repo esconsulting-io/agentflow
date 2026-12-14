@@ -3,6 +3,10 @@
 from framework.artifacts.specs import ArtifactContentValidationError
 
 
+class ArtifactFinalizationError(RuntimeError):
+    """Raised when an in-flight artifact cannot be finalized for its active row."""
+
+
 class AuthoredArtifactValidationError(ValueError):
     """Generated artifact inputs need correction by the author."""
 

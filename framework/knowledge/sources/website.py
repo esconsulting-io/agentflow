@@ -10,7 +10,7 @@ from aiohttp import TCPConnector
 from framework.document_parsing.native_parser import run_native_parser_bytes
 from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import ChunkingConfig
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import (
     PublicNetworkResolver,

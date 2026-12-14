@@ -31,7 +31,7 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.conversation_service import ConversationService

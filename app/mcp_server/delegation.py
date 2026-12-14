@@ -33,7 +33,7 @@ from framework.agent_mcp.grant_service import (
 )
 from framework.database.connection import set_current_tenant, tenant_write_scope
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()

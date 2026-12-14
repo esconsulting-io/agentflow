@@ -41,8 +41,8 @@ from framework.knowledge.multi_kb_search import nest_context_chunks, search_mult
 from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope

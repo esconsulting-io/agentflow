@@ -21,7 +21,7 @@ from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
 from framework.knowledge.kb_identity import lock_kb_identity
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.storage.s3_service import get_s3_service
 from framework.storage.slide_asset_keys import slide_asset_original_key

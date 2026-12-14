@@ -16,7 +16,7 @@ from framework.database.connection import get_database
 from framework.database.proposed_assignments import active_proposed_setup
 from framework.exceptions import ToolError
 from framework.first_party.brand.brand_profile_service import render_runtime_brand_skill, scoped_brand_template
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.runtime_resources.artifacts import list_runtime_artifacts
 from framework.runtime_resources.skills import list_runtime_skills

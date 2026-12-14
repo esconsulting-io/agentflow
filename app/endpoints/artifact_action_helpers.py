@@ -23,7 +23,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.outbox_service import enqueue_outbox
 from framework.plugins.budget_context import BudgetContext

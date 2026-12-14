@@ -34,7 +34,7 @@ from framework.base_client import depends_on_client
 from framework.connections.requirements import Connection
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.runtime_context import ToolRuntimeContext
 from tools.youtube.client_singleton import (

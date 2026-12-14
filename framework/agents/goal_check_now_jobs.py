@@ -10,7 +10,7 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.goals.models import GoalSnapshot
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 

@@ -29,7 +29,7 @@ from framework.execution.model_policy_snapshot import (
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.settings.run_preferences import load_follow_up_memory_capabilities

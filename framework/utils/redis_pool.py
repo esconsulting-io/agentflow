@@ -21,7 +21,7 @@ from typing import Any
 import redis.asyncio as aioredis
 
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 

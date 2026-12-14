@@ -27,7 +27,7 @@ from framework.citations.handles import (
     citation_handle,
 )
 from framework.database.connection import require_canonical_tenant_session, tenant_session_scope, tenant_write_scope
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -19,8 +19,8 @@ from framework.database.conversation_stream_notifications import (
 )
 from framework.error_codes import ErrorCode
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import STALE_CONVERSATION_RUN_AFTER, ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS

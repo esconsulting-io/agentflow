@@ -14,9 +14,9 @@ from html import escape
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import mention_types_from_rows, read_mention_type_rows
 from framework.mentions.models import MentionDefinition
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache

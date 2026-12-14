@@ -2,8 +2,8 @@
 
 from framework.database.connection import get_current_tenant
 from framework.integrations.availability import filter_required_integration_tools
-from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool

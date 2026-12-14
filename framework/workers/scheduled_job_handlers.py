@@ -47,11 +47,11 @@ from framework.database.connection import get_database, tenant_write_scope
 from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
 from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
-from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import MaintenanceReconciliation
 from framework.memory import sleep_time
 from framework.memory.sleep_time import sleep_time_enabled
 from framework.oauth import flow_states as oauth_flow_states
+from framework.observability.enhanced_logger import get_logger
 from framework.request_capture import BLOB_REAP_SLACK
 from framework.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
 from framework.services.goal_service import GoalService

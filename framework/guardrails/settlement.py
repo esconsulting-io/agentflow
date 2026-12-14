@@ -17,7 +17,7 @@ from framework.cancellation import wait_for_call_inactive
 from framework.database.base import ConversationRunData
 from framework.guardrails import evaluation_store
 from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 

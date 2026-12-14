@@ -45,7 +45,7 @@ from framework.llm.tenant_resolution import (
     validate_tenant_embedding_model,
 )
 from framework.llm.usage_helpers import embedding_input_cost_per_token
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather

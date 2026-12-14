@@ -6,10 +6,10 @@ import pytest
 from framework.artifacts import result_preview
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
 from framework.exceptions import MalformedSchemaError, ToolValidationError
+from framework.integrations.dependency_metadata import ToolIntegrationDependency
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
 from framework.tools import tool as tool_module
-from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_service import tool_runtime_from_data

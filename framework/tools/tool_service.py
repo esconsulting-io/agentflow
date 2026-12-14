@@ -19,11 +19,11 @@ from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
 from framework.integrations.custom_api_references import validate_custom_api_references
-from framework.integrations.custom_api_runtime import CustomApiTool
+from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
+from framework.observability.enhanced_logger import get_logger
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     BOUND_ARGUMENTS_KEY,
@@ -40,11 +40,9 @@ from framework.tools.argument_locks import (
     validate_bound_arguments,
     validate_locked_arguments,
 )
+from framework.tools.custom_api_runtime import CustomApiTool
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
-from framework.tools.integration_dependencies import (
-    integration_dependencies_to_dicts,
-    normalize_tool_integration_dependencies,
-)
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.mcp_runtime import McpTool
 from framework.tools.persistence import (
     UnsupportedPythonToolError,

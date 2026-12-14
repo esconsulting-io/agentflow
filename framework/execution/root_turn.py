@@ -34,7 +34,7 @@ from framework.execution.root_turn_leases import (
 )
 from framework.execution.run_recovery import reap_orphaned_runs
 from framework.execution_contract import RootTurnAuthorityLost
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 from framework.utils.redis_scripts import get_redis_script
 

@@ -54,8 +54,8 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.image_formats import VISION_FILE_TYPES
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 

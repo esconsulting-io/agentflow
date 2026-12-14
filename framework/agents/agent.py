@@ -201,8 +201,6 @@ from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import get_chat_service_tier
 from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.memory_policy import MEMORY_TOOL_NAMES
 from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
@@ -235,6 +233,8 @@ from framework.models.system_events import (
     project_system_event_timeline_metadata,
 )
 from framework.models.turn_budget import parse_turn_budget_checkpoint
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,

@@ -13,7 +13,7 @@ from framework.budget.policy import exact_usd
 from framework.budget.recovery_role import require_recovery_role
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
 from framework.utils.usd import usd_units
 

@@ -13,7 +13,7 @@ from framework.goals.models import (
     GoalContinuationData,
 )
 from framework.goals.wake_types import WakeReason
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.workflow_events import (
     GoalWorkflowPrimitiveType,
     WorkflowEventWaitHandle,

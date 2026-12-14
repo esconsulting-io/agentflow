@@ -18,8 +18,8 @@ from framework.bootstrap.database_registry import (
 from framework.catalog.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.integrations.dependency_metadata import ToolIntegrationDependency
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 
 @pytest.fixture(autouse=True)

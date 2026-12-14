@@ -40,7 +40,7 @@ from framework.execution_contract import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     RootTurnAuthorityLost,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload

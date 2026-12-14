@@ -40,7 +40,7 @@ from framework.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

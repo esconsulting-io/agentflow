@@ -26,7 +26,7 @@ from framework.artifacts.plans import (
 )
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 
 logger = get_logger()

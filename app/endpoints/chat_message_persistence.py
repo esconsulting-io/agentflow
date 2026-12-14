@@ -30,7 +30,7 @@ from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
 from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import RuntimeContext
-from framework.logging import runtime_events
+from framework.observability import runtime_events
 from framework.observability.metrics import safe_increment
 from framework.prompts.runtime_blocks import (
     build_user_turn_input_with_runtime_context,

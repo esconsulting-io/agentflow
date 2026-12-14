@@ -20,7 +20,7 @@ from framework.guardrails.execution import (
 )
 from framework.guardrails.review import guardrail_replacement_metadata
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 from framework.utils.service_registry import ServiceRegistry

@@ -49,7 +49,7 @@ from framework.knowledge.processing_status import get_processing_status, with_pr
 from framework.knowledge_errors import KnowledgeBaseError
 from framework.llm.litellm_errors import litellm_exception_types
 from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.db_session import session_scope, write_scope
 

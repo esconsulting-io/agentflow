@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from config.database_pool import parse_env_int
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.tools.sandbox.pyodide_assets import require_pyodide_dir
 from framework.tools.sandbox.python_runner import python_runner_bundle_path

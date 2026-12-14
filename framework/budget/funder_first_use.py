@@ -40,7 +40,7 @@ from framework.budget.policy_initialization import (
 )
 from framework.database.connection import get_current_tenant
 from framework.database.scoped_config_lock import lock_scoped_config
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.utils.redis_scripts import get_redis_script
 from framework.utils.usd import usd_units

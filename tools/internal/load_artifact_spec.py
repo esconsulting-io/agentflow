@@ -22,7 +22,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.first_party.brand.brand_profile_service import get_artifact_brand_guidance
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.runtime_resources.artifacts import list_runtime_artifacts
 from framework.services.custom_artifact_service import build_custom_artifact_mdx_teaching_prompt

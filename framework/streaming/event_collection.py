@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.observability.enhanced_logger import get_logger
 from framework.streaming.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
 from framework.utils.serialization import safe_json_serialize

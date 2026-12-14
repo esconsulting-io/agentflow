@@ -41,7 +41,7 @@ from framework.execution_contract import (
 )
 from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
 from framework.job_control.settlements import cancelled_job_settlement_in_session
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.trace_payloads import TracePhasePayloadWrite
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope

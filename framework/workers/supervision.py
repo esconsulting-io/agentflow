@@ -27,7 +27,7 @@ import time
 from typing import Final, NoReturn
 
 from framework.database.connection import tenant_context
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 
 logger = get_logger()

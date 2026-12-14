@@ -13,7 +13,7 @@ from framework.citations.wiki import wiki_citation_locator
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.tool_arguments import AppliesWhen
 from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id

@@ -29,13 +29,12 @@ from psycopg import sql
 from sqlalchemy.engine.url import URL
 
 from config import environment as envvars
-from framework.bootstrap import tenant_bootstrap
-from framework.database import connection
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.database.migration_plan import build_migration_plan
 from framework.database.schema_readiness import current_lineages
 from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
+from framework.database.tenant_names import excluded_tenant_database_names
 from framework.database.tenant_provisioning_jobs import operation
 from framework.database.tenant_provisioning_state import (
     ProvisioningBusy,
@@ -44,13 +43,11 @@ from framework.database.tenant_provisioning_state import (
     read_receipt,
     write_receipt,
 )
+from framework.database.tenant_registration import register_migrated_tenant
 from framework.database_endpoint import DatabaseEndpoint
-from framework.extensions.loader import load_configured_extensions
-from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.s3_service import deprovision_s3_bucket, provision_s3_bucket
-from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
+from framework.tenant_scope.provisioning import tenant_setup
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
@@ -315,16 +312,7 @@ class TenantProvisioner:
 
         try:
             async with tenant_context(tenant):
-                db = await connection.get_database()
-
-                logger.info(f"Bootstrapping system data for tenant '{tenant}'...")
-                result = await tenant_bootstrap.bootstrap_tenant(db)
-
-                logger.info(
-                    f"Bootstrap result for '{tenant}': {result.agents_upserted} agents, "
-                    f"{result.relationships_synced} relationships, {result.kbs_synced} KBs"
-                )
-
+                await tenant_setup().seed(tenant)
         except ImportError as e:
             logger.warning(
                 "Bootstrap module not available for tenant",
@@ -343,12 +331,7 @@ class TenantProvisioner:
         """
 
         tenant = validate_tenant_name(tenant)
-        load_configured_extensions()
-        enabled_models = get_default_enabled_model_ids()
-        # The workspace default image model is the first image model, in catalog order, that the defaults enable.
-        default_image_generation_model = next(
-            (model for model in get_image_generation_model_ids() if model in enabled_models), None
-        )
+        enabled_models, default_image_generation_model = tenant_setup().model_defaults()
         # Provisioning may target a different server from the runtime DB registry.
         connection = await asyncpg.connect(
             self._build_connection_url(tenant, drivername="postgresql").render_as_string(hide_password=False),
@@ -382,11 +365,11 @@ class TenantProvisioner:
 
     async def provision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
         """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
-        return await provision_s3_bucket(tenant)
+        return await tenant_setup().provision_s3_bucket(tenant)
 
     async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
         """Permanently delete the tenant-scoped S3 bucket and its contents."""
-        return await deprovision_s3_bucket(tenant)
+        return await tenant_setup().deprovision_s3_bucket(tenant)
 
     async def provision_tenant(
         self,

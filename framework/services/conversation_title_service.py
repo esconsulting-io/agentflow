@@ -14,7 +14,7 @@ from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService, get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.service_tier import get_background_service_tier
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.tenant_llm_service import get_tenant_llm_service
 

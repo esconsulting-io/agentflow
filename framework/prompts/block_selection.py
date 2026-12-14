@@ -7,7 +7,7 @@ from typing import TypeVar
 
 from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.database.base import PromptBlockDefinition
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 
 logger = get_logger()

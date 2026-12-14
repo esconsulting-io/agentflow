@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from framework.database import conversation_title_store
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.services.conversation_title_service import ConversationTitleService
 

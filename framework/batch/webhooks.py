@@ -9,7 +9,7 @@ import aiohttp
 
 from framework.batch.job_store import get_status
 from framework.batch.models import CompletionRequest
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,

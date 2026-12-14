@@ -58,7 +58,6 @@ from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.notifications import McpServiceError
@@ -77,6 +76,7 @@ from framework.mcp_contract import (
     credential_scope_for_auth_type,
     index_imported_mcp_tools,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.directory import record_catalog_install
 from framework.provider_catalog.mcp_catalog import (
     McpCatalogManifest,

@@ -8,7 +8,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.knowledge.sources.slide_deck import prepare_slide_deck
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

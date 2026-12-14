@@ -49,7 +49,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import (
     INTEGRATION_MANIFESTS,
     IntegrationField,

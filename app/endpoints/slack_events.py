@@ -13,7 +13,7 @@ from app.api_errors import ApiError
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackIntegrationError,

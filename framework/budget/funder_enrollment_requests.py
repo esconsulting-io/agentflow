@@ -23,7 +23,7 @@ from framework.budget.identity import TenantShardIdentity, canonical_budget_subj
 from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
 from framework.plugins.registry import DEFAULT_PROVIDER_ID

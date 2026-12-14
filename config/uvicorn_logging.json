@@ -3,7 +3,7 @@
   "disable_existing_loggers": false,
   "formatters": {
     "structured": {
-      "()": "framework.logging.enhanced_logger.EnhancedJSONFormatter"
+      "()": "framework.observability.enhanced_logger.EnhancedJSONFormatter"
     }
   },
   "handlers": {

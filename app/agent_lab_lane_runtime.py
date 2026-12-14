@@ -43,9 +43,9 @@ from framework.execution.model_policy_snapshot import require_runtime_model_poli
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import SETUP_KEY
 from framework.models.proposed_setup import ProposedSetup
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access

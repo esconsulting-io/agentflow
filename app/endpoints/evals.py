@@ -155,8 +155,8 @@ from framework.llm.reasoning import (
     reasoning_config_label,
 )
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import request_settings
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import ConversationAccessDenied

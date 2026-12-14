@@ -35,7 +35,7 @@ from framework.execution_contract import (
     is_terminal_status,
 )
 from framework.job_control import settlements
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
 )

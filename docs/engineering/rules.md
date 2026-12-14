@@ -2150,7 +2150,7 @@ def summary(bounded: str):
 - Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
 - Fix: Filter with `<Model>.live()`, or `archived_at IS NULL` in raw SQL; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
-- Good example in the tree: `framework/integrations/custom_api_service.py:170`
+- Good example in the tree: `framework/tools/custom_api_service.py:170`
 
 Violation (`framework/services/example.py`):
 
@@ -3247,7 +3247,7 @@ def verify(token: str, verifier) -> dict:
 Violation (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3262,7 +3262,7 @@ def emit(metric) -> None:
 Compliant (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3911,7 +3911,7 @@ def downgrade() -> None:
 Violation (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3928,7 +3928,7 @@ def validate() -> None:
 Compliant (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3957,7 +3957,7 @@ def invalidate() -> None:
 Violation (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3992,7 +3992,7 @@ def save(row) -> None:
 - Detector: visitor in `rules/obs_2_stdlib_logger.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
 - Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
+- Fix: Use `get_logger()` from framework.observability.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
 - Good example in the tree: `framework/bootstrap/database_registry.py:50`
 
 Violation (`framework/rules_fixture.py`):
@@ -4006,7 +4006,7 @@ logger = logging.getLogger(__name__)
 Compliant (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 ```
@@ -4025,7 +4025,7 @@ logger = get_logger()
 Violation (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -4037,7 +4037,7 @@ def poll(tenant: str) -> None:
 Compliant (`framework/rules_fixture.py`):
 
 ```python
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

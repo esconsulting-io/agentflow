@@ -8,7 +8,7 @@ from config.settings import settings
 from framework.database import clock as database_clock
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 

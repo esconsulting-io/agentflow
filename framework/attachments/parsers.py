@@ -21,8 +21,8 @@ from framework.document_parsing.preview import (
 )
 from framework.image_formats import MAX_IMAGE_SIZE
 from framework.knowledge.sources import docx as docx_source, pptx as pptx_source, xlsx as xlsx_source
-from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
+from framework.observability.enhanced_logger import get_logger
 from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
 from framework.vision.image_utils import inspect_image_file_async
 

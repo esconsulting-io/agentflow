@@ -23,6 +23,7 @@ from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
 from framework.artifacts.writer import ArtifactContentPermissionError
+from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
 from framework.database.base import ArtifactContentConflict
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore

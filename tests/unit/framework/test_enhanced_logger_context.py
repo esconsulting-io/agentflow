@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from framework.logging.enhanced_logger import EnhancedJSONFormatter, EnhancedLogger
+from framework.observability.enhanced_logger import EnhancedJSONFormatter, EnhancedLogger
 
 _METHODS = ("debug", "info", "warning", "error", "critical", "exception", "log")
 

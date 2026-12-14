@@ -39,7 +39,7 @@ from framework.context.prompt_text import xml_attr
 from framework.context.tool_context import get_user_id
 from framework.conversation_access import verify_conversation_access
 from framework.database.base import ArtifactData
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import bounded_gather
 

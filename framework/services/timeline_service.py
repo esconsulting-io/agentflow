@@ -51,7 +51,6 @@ from framework.guardrails.review import (
     index_runs_by_message_id,
 )
 from framework.live_content import get_live_stream_content_type
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from framework.models.events import Event, is_nonblocking_question_content
 from framework.models.system_events import (
@@ -62,6 +61,7 @@ from framework.models.system_events import (
     project_system_event_timeline_metadata,
     system_event_timeline_position,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.stored_tool_results import tool_result_from_storage

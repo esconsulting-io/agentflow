@@ -18,7 +18,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import BudgetWarningDelivery
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope, write_scope

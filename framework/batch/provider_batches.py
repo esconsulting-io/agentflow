@@ -32,7 +32,7 @@ from framework.llm.providers.litellm_transport import configure_transport
 from framework.llm.task_executor import build_message_builder
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
 from framework.llm.utils import extract_provider, parse_batch_json_response
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.http_client import create_http_client
 
 logger = get_logger()

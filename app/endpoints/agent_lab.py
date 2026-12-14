@@ -159,8 +159,6 @@ from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
 )
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabRecommendationAttempt,
@@ -173,6 +171,8 @@ from framework.models.candidate_config_overrides import (
     recorded_setup,
     request_settings,
 )
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
     source_change_replay,

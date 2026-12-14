@@ -23,7 +23,7 @@ from framework.database.proposed_assignments import assignment_text
 from framework.execution_contract import ExecutionType
 from framework.integrations import availability
 from framework.integrations.availability import _required_integration_dependencies_for_tool
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
 from framework.services.agent_tool_assignment_service import active_tool_authority

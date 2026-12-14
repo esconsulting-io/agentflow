@@ -59,8 +59,8 @@ from framework.listing_cursor import (
     encode_timestamp_cursor,
     listing_context,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.conversation_service import ConversationService
 from framework.streaming.response import SSE_RESPONSE, create_sse_response

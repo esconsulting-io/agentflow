@@ -39,7 +39,6 @@ from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import ExecutionType
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import ExecutionContext
@@ -48,6 +47,7 @@ from framework.models.system_prompt_provenance import (
     prompt_sha256,
     system_prompt_provenance,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import (
     normalize_style,
     normalize_verbosity,

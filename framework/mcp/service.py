@@ -20,7 +20,6 @@ from framework.catalog_exposure import is_tool_exposed_in_catalog
 from framework.credential_binding import secret_associated_data
 from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp import initial_assignment
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
@@ -59,6 +58,7 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
 )
 from framework.models.tool_data import ToolData
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.mcp_catalog import mcp_tool_requires_approval
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation

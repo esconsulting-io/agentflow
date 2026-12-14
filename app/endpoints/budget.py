@@ -60,7 +60,7 @@ from framework.budget.user_settings import list_user_monthly_budgets, set_user_m
 from framework.database.connection import get_current_tenant, get_database
 from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,

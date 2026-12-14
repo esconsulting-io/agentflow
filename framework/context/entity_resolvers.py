@@ -24,9 +24,9 @@ import inspect
 import json
 from typing import Any, Literal, TypeVar
 
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.store import MentionTypeStore
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import bounded_gather
 

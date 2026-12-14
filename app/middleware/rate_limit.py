@@ -19,7 +19,7 @@ from app.api_errors import api_error_content, error_request_id
 from app.middleware.auth0_middleware import cached_rate_limit_subject, verified_tenant_from_token
 from config.settings import HEAVY_ROUTE_PRINCIPAL_RPM, HEAVY_ROUTE_RATE_LIMIT_RPM, production_like_environment
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.rate_limit import exceeded_request_limit, increment_window_counter
 from framework.utils.redis_pool import get_shared_redis

@@ -56,7 +56,6 @@ from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
 from framework.integrations.custom_api_connection import test_custom_api_connection
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
-from framework.integrations.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
 from framework.integrations.native_provisioning import (
     NativeIntegrationAuditUnavailable,
     NativeIntegrationInstallUnconfirmed,
@@ -65,7 +64,7 @@ from framework.integrations.native_provisioning import (
 )
 from framework.integrations.probes import run_integration_probe
 from framework.integrations.shared_actions import execute_shared_integration_action
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import (
     INTEGRATION_SPECS,
@@ -75,6 +74,7 @@ from framework.provider_catalog.integrations import (
 )
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.tools.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope

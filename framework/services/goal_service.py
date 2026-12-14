@@ -82,8 +82,8 @@ from framework.goals.store import (
 )
 from framework.goals.transition_events import GoalTransitionState, render_goal_transition
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
-from framework.logging.enhanced_logger import get_logger
 from framework.models.system_events import OpenConversationGoalSystemEventAction, SystemEventKind
+from framework.observability.enhanced_logger import get_logger
 from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 from framework.utils.datetime_utils import as_utc_aware

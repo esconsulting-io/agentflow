@@ -30,7 +30,7 @@ from config import environment as envvars
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.errors import S3PurgeIncomplete
 from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 from framework.storage.slide_asset_keys import slide_asset_original_key

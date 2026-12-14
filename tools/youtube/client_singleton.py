@@ -11,7 +11,7 @@ from framework.base_client import BaseClientSingleton, client, get_client
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import integration_error_details
 from framework.security.redaction import redact_text
 from framework.tools.result_summarizers import TTL_REALTIME

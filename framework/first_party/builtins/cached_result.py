@@ -49,8 +49,8 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_retrieval_view
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
 from framework.services.artifact_service import ArtifactService

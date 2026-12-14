@@ -56,7 +56,6 @@ from framework.knowledge.knowledge_base_assignments import (
     validate_knowledge_base_ids,
 )
 from framework.llm.llm_config import build_llm_config
-from framework.logging.enhanced_logger import get_logger
 from framework.memory_policy import MemoryPolicy
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (
@@ -67,6 +66,7 @@ from framework.models.agent_models import (
 )
 from framework.models.candidate_config_overrides import ResourceChanges
 from framework.models.prompt_chips import PromptChip
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.prompts.catalog import (
     default_prompt_block_ids,

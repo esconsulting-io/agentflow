@@ -7,7 +7,7 @@ from typing import cast
 from config.settings import settings
 from framework.context.service_tier import ServiceTier, tenant_service_tier
 from framework.llm.model_registry import get_model_provider
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.lru_cache import LruCache
 
 logger = get_logger()

@@ -36,9 +36,9 @@ from framework.database.migration_models import (
     SlackUserLink,
 )
 from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
-from framework.logging.enhanced_logger import get_logger
 from framework.models.slack_provisioning import PROVISIONING_KEY, SlackProvisioningStatus
 from framework.oauth.flow_states import consume_flow_state, new_flow_state
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.grant_requirements import (
     SharedIntegrationGrantRequirement,
     register_shared_integration_requirement,

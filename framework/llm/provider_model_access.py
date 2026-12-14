@@ -16,7 +16,7 @@ from framework.llm.model_registry import get_model_category, get_model_provider
 from framework.llm.provider_metadata_http import get_provider_metadata_client
 from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.security.redaction import redact_text
 

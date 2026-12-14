@@ -9,7 +9,6 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.notifications import McpServiceError
@@ -24,6 +23,7 @@ from framework.mcp_contract import (
     McpServerRecord,
     credential_scope_for_auth_type,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_prompt_block_cache
 from framework.security.redaction import exception_log_data, redact_text
 from framework.tools.registry import tool_registry

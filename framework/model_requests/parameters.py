@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.database.connection import get_database, tenant_context
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.response_formats import validate_response_format
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
 

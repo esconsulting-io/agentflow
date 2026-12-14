@@ -14,7 +14,7 @@ from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.response_write_fences import SelectedResponseWriter
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.access_control_service import require_conversation_access
 from framework.utils.db_session import write_scope
 

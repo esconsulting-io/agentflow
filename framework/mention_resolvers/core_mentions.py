@@ -21,11 +21,11 @@ from framework.context.entity_resolvers import (
 from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
 from framework.knowledge.kb_lookup import resolve_knowledge_base_records
 from framework.knowledge.run_access import readable_run_knowledge_bases
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionHydrationResult
 from framework.mentions.providers import get_provider, require_mention_provider_available
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.security.redaction import redact_text
 

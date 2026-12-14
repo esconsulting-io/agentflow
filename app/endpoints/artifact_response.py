@@ -13,7 +13,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.preview import compute_artifact_preview
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

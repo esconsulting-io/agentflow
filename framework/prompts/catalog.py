@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.agent_catalog.definitions import agent_definitions
 from framework.catalog_scope_policy import can_manage_catalog_owner
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,

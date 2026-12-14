@@ -23,7 +23,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.first_party.builtins.cached_result import cached_tool_result_for_export
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.services.artifact_service import ArtifactService
 

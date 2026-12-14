@@ -37,7 +37,6 @@ from framework.llm.billing.errors import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_resolution import resolve_task_model
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import (
     MAX_MAINTENANCE_REVIEW_PARTS,
     REVIEW_OUTCOMES,
@@ -71,6 +70,7 @@ from framework.memory.memory_service import (
 )
 from framework.memory.prompt_memory import MemoryScopePartition
 from framework.model_requests.response_formats import strict_json_schema
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data

@@ -20,7 +20,7 @@ from fastapi import UploadFile
 from framework.database.connection import validate_tenant_name
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.knowledge_errors import ZipExtractionError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import run_with_timeout
 

@@ -42,7 +42,6 @@ from framework.integrations.action_completion import (
     bind_integration_action_flow,
 )
 from framework.integrations.mcp_projection_refresh import activate_projected_oauth_grant
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.notifications import McpServiceError
@@ -67,6 +66,7 @@ from framework.mcp_contract import (
     validate_https_url,
 )
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 

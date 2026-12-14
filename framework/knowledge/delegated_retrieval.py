@@ -9,7 +9,7 @@ from framework.knowledge.automatic_search import search_loaded_knowledge_bases
 from framework.knowledge.kb_lookup import resolve_knowledge_base_records
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.run_access import readable_run_knowledge_bases
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
 

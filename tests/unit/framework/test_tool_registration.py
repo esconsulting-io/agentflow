@@ -19,13 +19,14 @@ from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolV
 from framework.execution.executable import Executable
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT, ExecutionType
-from framework.models.executable import EventType, ExecutionContext
-from framework.runtime_resources.dependencies import resource_dependencies
-from framework.services.approval_manager import ApprovalManager
-from framework.tools.integration_dependencies import (
+from framework.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
+from framework.models.executable import EventType, ExecutionContext
+from framework.runtime_resources.dependencies import resource_dependencies
+from framework.services.approval_manager import ApprovalManager
+from framework.tool_catalog import registered_tools, tool_resource_declarations
 from framework.tools.registry import GlobalToolRegistry, tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -321,6 +322,11 @@ class TestToolDecorator:
             return "ok"
 
         tool_instance = integration_dependency_tool.get()
+        assert registered_tools.get().get_tool("integration_dependency_tool") is tool_instance
+        assert tool_instance in tool_resource_declarations()
+        with registered_tools.override(None):
+            assert tool_resource_declarations() == ()
+        assert registered_tools.get().get_tool(tool_instance.id) is tool_instance
 
         assert tool_instance.integration_dependencies == (
             ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),

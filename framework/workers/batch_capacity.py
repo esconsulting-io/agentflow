@@ -12,7 +12,7 @@ import itertools
 import time
 
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
 
 logger = get_logger()

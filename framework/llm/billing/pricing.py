@@ -57,7 +57,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     serialize_rate_table,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.usage_contracts.cache_rates import (
     _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER,
     _CONSERVATIVE_CACHE_RATE_MULTIPLIERS,

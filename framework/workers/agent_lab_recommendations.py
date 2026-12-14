@@ -38,7 +38,6 @@ from framework.llm.reasoning import (
 )
 from framework.llm.service_tier import get_background_service_tier
 from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.response_formats import strict_json_schema
 from framework.models.agent_lab_recommendations import (
     AGENT_LAB_CHANGE_PATHS,
@@ -55,6 +54,7 @@ from framework.models.agent_lab_recommendations import (
     agent_lab_proposal_title,
 )
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
 from framework.services.conversation_service import ConversationService

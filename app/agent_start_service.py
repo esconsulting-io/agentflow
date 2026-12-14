@@ -131,8 +131,8 @@ from framework.execution.scoped_runtime import (
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.observability import runtime_events
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime

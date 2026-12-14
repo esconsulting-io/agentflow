@@ -40,7 +40,7 @@ from framework.llm.reasoning import (
 )
 from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.llm.tenant_resolution import get_available_chat_model_ids
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantProviderConfigurationSnapshot,

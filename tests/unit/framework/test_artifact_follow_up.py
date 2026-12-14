@@ -26,7 +26,7 @@ from framework.batch.artifact_follow_up import (
 from framework.budget.providers import tenant_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.goal_follow_up_context import GoalFollowUpContext

@@ -6,7 +6,7 @@ from typing import Literal
 
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.follow_up_suggestions import (
     _FOLLOW_UP_CONTEXT_MESSAGE_LIMIT,

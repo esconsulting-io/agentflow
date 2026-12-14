@@ -6,6 +6,8 @@ This module provides the core framework for building AI agents, tools, and workf
 
 from typing import TYPE_CHECKING
 
+from framework.tenant_scope import provisioning as _provisioning
+
 if TYPE_CHECKING:
     from framework.agents.agent import Agent
     from framework.agents.sub_agent import SubAgent
@@ -40,6 +42,17 @@ __all__ = [
     "ToolRuntimeContext",
     "ToolResultCacheMode",
 ]
+
+
+def _load_tenant_setup() -> _provisioning.TenantSetup:
+    from framework.bootstrap.provisioning import (  # noqa: PLC0415  # LAYER-1[registration]: only tenant setup should load the system catalog and its extension providers
+        setup,
+    )
+
+    return setup
+
+
+_provisioning.tenant_setup = _load_tenant_setup
 
 
 def __getattr__(name: str):

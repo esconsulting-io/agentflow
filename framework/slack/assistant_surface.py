@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.slack.events import SlackTurn
 from framework.slack.stream_sink import SlackStreamError, _call_slack_api, _ensure_ok
 

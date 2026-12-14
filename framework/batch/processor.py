@@ -214,7 +214,6 @@ from framework.llm.billing.usage_recording import record_provider_attempt_failur
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.logging.enhanced_logger import get_logger
 from framework.models.call_overrides import resolve_sub_agent_tool_overrides
 from framework.models.events import (
     USER_INTERACTION_EVENT_TYPES,
@@ -222,6 +221,7 @@ from framework.models.events import (
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
 )
 from framework.models.executable import Event, EventType, ExecutionContext, reserve_owned_seq_block
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name

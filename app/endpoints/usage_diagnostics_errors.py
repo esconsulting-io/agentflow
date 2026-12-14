@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from framework.budget.funder_runtime import AuthorityNotEnrolled
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

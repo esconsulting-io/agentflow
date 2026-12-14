@@ -5,7 +5,7 @@ from typing import Any
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.llm.provider_model_access import ProviderCredentialValidationError
 from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

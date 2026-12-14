@@ -16,7 +16,7 @@ from config.settings import (
     REDIS_URL,
 )
 from framework.budget.escrow import create_budget_redis_client
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.redis_pool import SharedRedis
 
 logger = get_logger()

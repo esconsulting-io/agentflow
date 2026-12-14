@@ -21,7 +21,7 @@ from framework.citations.read_pages import cited_read_page
 from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
 from framework.exceptions import ToolError
 from framework.line_pages import render_line_page, select_line_page, split_page_lines
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache

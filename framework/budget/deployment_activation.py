@@ -15,7 +15,7 @@ from framework.budget.policy import require_single_funder_policy
 from framework.budget.providers import tenant_budget_context
 from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 
 

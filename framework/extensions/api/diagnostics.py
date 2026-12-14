@@ -1,6 +1,7 @@
 """Logging, redaction and read-only execution correlation for extension diagnostics."""
 
-from framework.logging.enhanced_logger import agent_var, call_id_var, conversation_id_var, get_logger, request_id_var
+from framework.logging.enhanced_logger import agent_var, call_id_var, conversation_id_var, request_id_var
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.tracing import start_span
 from framework.security.redaction import redact_text, redact_value

@@ -16,7 +16,7 @@ from framework.first_party.builtins.attachment_reads import (
     _execution_error,
     _require_tenant,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 

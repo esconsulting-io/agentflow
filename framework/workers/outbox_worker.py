@@ -11,7 +11,7 @@ from collections.abc import Callable, Collection
 from typing import Final, NoReturn
 
 from framework.database.connection import tenant_context
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import OutboxQueue, drain_outbox
 
 # Importing the handlers module registers the core outbox handlers. App-owned handlers, such as Slack HTTP

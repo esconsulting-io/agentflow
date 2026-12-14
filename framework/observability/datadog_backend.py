@@ -18,8 +18,8 @@ from ddtrace.trace import tracer as _dd_tracer
 from config import environment as envvars
 from config.env_types import parse_bool
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
 from framework.observability.backend import MetricsSink, ObservabilityBackend, Span, Tracer
+from framework.observability.enhanced_logger import get_logger
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 

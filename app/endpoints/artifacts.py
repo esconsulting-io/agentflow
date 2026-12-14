@@ -65,8 +65,8 @@ from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockEr
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.artifact_service import (

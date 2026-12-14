@@ -10,7 +10,6 @@ from framework.database.base import MemoryContentConflict
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
@@ -29,6 +28,7 @@ from framework.memory.memory_service import (
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.recall import MemoryRecallMatch, MemorySearchUnavailable
 from framework.memory.sleep_time import suppress_memory_creation
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.content_trust import STORED_USER_DATA
 from framework.tools.runtime_context import require_runtime_user_id

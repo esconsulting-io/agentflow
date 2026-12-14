@@ -33,7 +33,7 @@ from framework.integrations import manifests
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
 from framework.integrations.web_search_providers.contract import WebSearchProvider
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import IntegrationProbeBinding, get_integration_manifest
 from framework.security.redaction import redact_text
 from framework.utils.http_client import create_http_client

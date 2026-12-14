@@ -21,7 +21,6 @@ from framework.database.migration_models import ApprovalDispatchWait, ArtifactIn
 from framework.database.queue_claim import skip_locked_select
 from framework.execution import dispatch_wait_queries
 from framework.execution.dispatch_wait_queries import active_dispatch_wait_ids
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
@@ -39,6 +38,7 @@ from framework.models.approval_models import (
     PendingApprovalPage,
     pending_approval_sort_key,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
 from framework.utils.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis

@@ -31,7 +31,7 @@ from typing import Any, cast
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     Category,
     PromptBlockRegistration,

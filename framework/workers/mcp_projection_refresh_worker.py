@@ -20,10 +20,10 @@ from config.settings import (
 from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.database.connection import tenant_context
 from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import headers_for_credential
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpServerRecord
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.registry import tool_registry
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment

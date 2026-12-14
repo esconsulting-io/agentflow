@@ -55,8 +55,8 @@ from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
 from framework.knowledge.upload_staging import resolve_path_under_root
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.s3_service import get_s3_service
 from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
 from framework.utils.file_digest import file_sha256

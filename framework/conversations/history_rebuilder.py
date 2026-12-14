@@ -35,12 +35,12 @@ from framework.execution_contract import (
     is_execution_response_part_type,
 )
 from framework.llm.model_registry import get_model_spec
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_result_images
 from framework.model_requests.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.system_events import SystemEventTriggerType
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.stored_tool_results import tool_result_from_storage
 from framework.tool_results.response_content import (
     _completed_without_output_content,

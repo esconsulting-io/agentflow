@@ -27,7 +27,6 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.file_views import append_view_images
 from framework.first_party.builtins.cached_result import get_cached_result
-from framework.integrations import custom_api_runtime
 from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import build_custom_api_operation_configuration
 from framework.integrations.failure_ledger import record_integration_failure
@@ -46,6 +45,7 @@ from framework.tool_results.result_bounding import (
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
+from framework.tools import custom_api_runtime
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool

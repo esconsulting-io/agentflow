@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from framework.artifacts.result_preview import get_full_tool_result
 from framework.datasets import CACHE_ID_TOKEN, DatasetPeriods, parse_dataset, period_coverage
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.result_cache.registry import (
     _REGISTRY,
     DEFAULT_TTL_SECONDS,

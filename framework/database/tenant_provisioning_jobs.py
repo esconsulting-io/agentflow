@@ -13,7 +13,7 @@ from framework.database.tenant_provisioning_state import (
     read_receipt,
     write_receipt,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.database.tenant_provisioning import TenantProvisioner

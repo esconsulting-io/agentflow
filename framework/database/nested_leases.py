@@ -33,7 +33,7 @@ import sys
 from types import CodeType
 from typing import Literal
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 
 logger = get_logger()

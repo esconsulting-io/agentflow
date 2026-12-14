@@ -46,3 +46,22 @@ def reject_control_database_tenants(tenants: Iterable[str], env: Mapping[str, st
     selected_tenants = {normalize_tenant_name(tenant) for tenant in tenants}
     if retired & selected_tenants:
         raise ValueError("Retired control database cannot be configured as a tenant database")
+
+
+DEFAULT_EXCLUDED_DATABASES = frozenset({"postgres", "template0", "template1", "rdsadmin"})
+
+
+def excluded_tenant_database_names(env: Mapping[str, str]) -> set[str]:
+    excluded = set(DEFAULT_EXCLUDED_DATABASES)
+    excluded.update(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
+    for env_var in ("POSTGRES_ADMIN_DB",):
+        database_name = env.get(env_var, "").strip().lower()
+        if database_name:
+            excluded.add(database_name)
+    raw_extra = env.get("TENANT_DATABASES_EXCLUDE", "").strip()
+    if raw_extra:
+        excluded.update(parse_tenant_list(raw_extra))
+    control_database = control_database_name(env)
+    if control_database is not None:
+        excluded.add(control_database)
+    return excluded

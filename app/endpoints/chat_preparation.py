@@ -87,7 +87,6 @@ from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_a
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.llm.tenant_resolution import resolve_vision_model
-from framework.logging import runtime_events
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
@@ -96,6 +95,7 @@ from framework.memory.auto_recall import (
 from framework.memory.recall import build_archival_recall_items
 from framework.memory_policy import MemoryPolicy
 from framework.model_requests.message_seq import without_input_seq
+from framework.observability import runtime_events
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.personalization import response_preferences_override_block

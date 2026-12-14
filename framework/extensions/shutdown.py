@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 
 from framework.extensions.contributions import ExtensionShutdownHook, extension_contribution_registry
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

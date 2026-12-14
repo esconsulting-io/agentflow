@@ -13,6 +13,7 @@ from framework.approval_config import ApprovalConfig
 from framework.cancellation import await_with_cancellation
 from framework.evals.context import guard_business_egress
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import ToolRuntimeContext
 from framework.integrations import custom_api_catalog
 from framework.integrations.custom_api_connection import custom_api_auth, resolve_custom_api_key
 from framework.integrations.custom_api_models import (
@@ -21,7 +22,6 @@ from framework.integrations.custom_api_models import (
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
-from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.utils.http_client import create_http_session
 

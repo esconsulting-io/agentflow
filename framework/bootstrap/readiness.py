@@ -12,7 +12,7 @@ from framework.database.schema_readiness import (
     uses_fleet_readiness,
 )
 from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants
 from framework.utils.db_session import session_scope

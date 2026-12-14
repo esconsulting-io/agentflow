@@ -8,7 +8,7 @@ from framework.execution_contract import (
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOMES,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
 

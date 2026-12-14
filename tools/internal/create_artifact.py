@@ -15,6 +15,7 @@ from framework.artifacts.generation_errors import artifact_content_error_message
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.progress import artifact_result_delta_payload, terminal_artifact_state
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN, ArtifactContentValidationError
+from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.domain_errors import ToolDraftGenerationError

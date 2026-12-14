@@ -14,7 +14,8 @@ from framework.database.migration_models import Agent
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations import custom_api_catalog, custom_api_service
+from framework.integrations import custom_api_catalog
+from framework.tools import custom_api_service
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [

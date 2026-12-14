@@ -21,7 +21,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.llm.billing.provider_receipts import ProviderCostReceipt
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.utils.http_client import create_http_client

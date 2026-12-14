@@ -35,7 +35,7 @@ from framework.knowledge.constants import (
 from framework.knowledge.document import Document
 from framework.knowledge.metadata_extractor import DocumentMetadata
 from framework.knowledge_errors import ChunkingError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens, fixed_tokenizer
 

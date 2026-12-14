@@ -25,7 +25,7 @@ from framework.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_author_agent_resources,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import get_agent_id
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache

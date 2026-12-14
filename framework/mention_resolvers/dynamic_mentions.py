@@ -11,10 +11,10 @@ from framework.context.entity_resolvers import (
     entity_resolver,
 )
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
 from framework.mentions.providers import MentionContext, hydrate_mention_context
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import bounded_gather
 

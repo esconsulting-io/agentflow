@@ -25,7 +25,7 @@ from framework.conversation_topics.population import TOPIC_POPULATION_SQL
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import visible_root_message_sql
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters

@@ -86,12 +86,15 @@ from framework.integrations.availability import (
     toolkit_integration_dependencies,
 )
 from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
-from framework.integrations.custom_api_runtime import CustomApiTool
+from framework.integrations.dependency_metadata import (
+    ToolIntegrationDependency,
+    normalize_tool_integration_dependencies,
+)
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStats
 from framework.models.tool_data import ToolData
+from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -129,12 +132,9 @@ from framework.tools.argument_locks import (
     lockable_arguments,
     resolve_workspace_models,
 )
+from framework.tools.custom_api_runtime import CustomApiTool
 from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, TOOL_DEFINITION_FIELDS, ToolDefinitionDocument
-from framework.tools.integration_dependencies import (
-    ToolIntegrationDependency,
-    integration_dependencies_to_dicts,
-    normalize_tool_integration_dependencies,
-)
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.registry import tool_registry
 from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
 from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration

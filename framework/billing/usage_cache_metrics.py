@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 UsageRange = Literal["7d", "30d", "90d", "all"]

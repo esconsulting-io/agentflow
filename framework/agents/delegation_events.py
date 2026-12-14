@@ -47,8 +47,8 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.logging.enhanced_logger import get_logger
 from framework.models.turn_budget import parse_turn_budget_checkpoint
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.utils.json_types import JsonObject
 from framework.utils.principal_ref import parse_canonical_principal_id

@@ -18,7 +18,7 @@ import time
 from typing import Any
 
 from config.database_pool import parse_env_int
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.sandbox.sugarbun_sdk import (
     agentflow_sandbox_virtual_modules,

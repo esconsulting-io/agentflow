@@ -17,12 +17,12 @@ from framework.database.base import (
     MemoryMutationData,
     validate_memory_reviewed_version,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
 from framework.memory.listing import MemoryListPosition
 from framework.memory.prompt_memory import MemoryScopePartition, _resolved_partition_kwargs, get_memory_store
 from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_aware

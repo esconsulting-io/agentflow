@@ -4,8 +4,8 @@
 import time
 import uuid
 
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
+from framework.observability.enhanced_logger import get_logger
 from tests.fixtures.principals import canonical_test_user_id
 
 logger = get_logger()

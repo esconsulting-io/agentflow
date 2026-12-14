@@ -44,7 +44,6 @@ from framework.execution_contract import (
     execution_status_for_terminal_outcome,
 )
 from framework.live_content import get_live_stream_content_type, is_live_stream_content_type
-from framework.logging.enhanced_logger import get_logger
 from framework.models.events import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
@@ -60,6 +59,7 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.display_name import resolve_tool_display_name

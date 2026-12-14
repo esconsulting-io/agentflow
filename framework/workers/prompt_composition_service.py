@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.llm_request_snapshot_service import load_request_blobs, stored_message_hashes, stored_messages
 from framework.utils.json_types import JsonObject
 

@@ -10,8 +10,8 @@ from sqlalchemy import event, text
 from framework.connections.key_provider import get_key_provider
 from framework.connections.workspace_keys import resolve_tenant_workspace_api_key
 from framework.database.connection import get_database
-from framework.integrations import custom_api_service as custom
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
+from framework.tools import custom_api_service as custom
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

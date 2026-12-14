@@ -35,7 +35,7 @@ from framework.context.system_context import (
     wrap_turn_context,
 )
 from framework.llm.model_registry import get_model_context_window
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens
 

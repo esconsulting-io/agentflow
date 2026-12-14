@@ -15,7 +15,7 @@ from framework.llm.http_client import (
 from framework.llm.model_registry import extract_provider
 from framework.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, project_chat_output
 from framework.llm.providers.gemini import normalize_litellm_gemini_output
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 logger = get_logger()

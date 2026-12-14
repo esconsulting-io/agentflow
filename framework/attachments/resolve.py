@@ -13,9 +13,9 @@ import mimetypes
 from typing import TYPE_CHECKING, Any
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.attachment_metadata import metadata_conversation_id
 from framework.attachment_policy import validate_attachment_file_id
 from framework.attachments.ingestion import get_attachment_metadata
-from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
 from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import tenant_session_scope

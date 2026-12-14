@@ -40,7 +40,6 @@ from framework.database.base import (
     shorthand_terms,
 )
 from framework.database.migration_models import Memory
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.listing import MemoryListPosition
 from framework.memory.recall import (
     ArchivalRecall,
@@ -49,6 +48,7 @@ from framework.memory.recall import (
     MemoryRecallMatch,
     fuse_archival_matches,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

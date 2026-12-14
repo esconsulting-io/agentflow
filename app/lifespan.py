@@ -38,9 +38,9 @@ from framework.knowledge import kb_registry
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.http_client import close_shared_http_client, get_shared_http_client, prewarm_provider_connections
 from framework.llm.provider_metadata_http import close_provider_metadata_client
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions
 from framework.observability.backend import start_observability
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import OutboxQueue
 from framework.security.redaction import exception_log_data
 from framework.services.approval_manager import get_approval_manager

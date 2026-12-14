@@ -47,7 +47,7 @@ from framework.goals.knowledge_base_context import (
     goal_knowledge_base_scope_payload,
 )
 from framework.goals.models import GoalSnapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_generation import generate_title_background, log_title_generation_error
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError

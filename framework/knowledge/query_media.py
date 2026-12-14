@@ -23,7 +23,7 @@ from framework.file_inputs.attachment_images import attachment_image_part, resol
 from framework.llm.model_registry import supports_vision
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import resolve_task_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.file_status import is_ready_vision_file

@@ -29,7 +29,7 @@ from framework.database.conversation_stream_notifications import (
 )
 from framework.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.result_cache.registry import DatasetDeclaration, dataset_declaration
 from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS, get_sources
 from framework.stored_tool_results import (

@@ -56,8 +56,6 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
 )
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.message_tokens import (
     _count_message_tokens,
     _encrypted_reasoning_billed_tokens,
@@ -65,6 +63,8 @@ from framework.message_tokens import (
 )
 from framework.model_requests.message_seq import message_seq, strip_seq_keys
 from framework.models.system_events import SystemEventKind
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import fit_tool_messages_to_model
 

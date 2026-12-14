@@ -22,7 +22,7 @@ from framework.catalog_ownership import CatalogOwnershipError
 from framework.error_codes import ErrorCode
 from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,

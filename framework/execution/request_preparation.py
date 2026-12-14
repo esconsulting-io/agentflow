@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.plugins.request_profiles import RequestUserProfile, request_user_profile_provider_registry
 

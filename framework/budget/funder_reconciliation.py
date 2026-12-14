@@ -16,7 +16,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderFence,
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import RebuildPending, rebuild_funder
 from framework.database.connection import get_current_tenant
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 ReconciliationResult = Literal["matched", "busy", "recovered", "checkpointed"]
 RECONCILIATION_ACTOR = "agentflow-hourly-funder-reconciliation"

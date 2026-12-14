@@ -11,9 +11,9 @@ from config.settings import settings as app_settings
 from framework.content_sources.registry import extension_registry
 from framework.database.connection import get_database, require_current_tenant
 from framework.database.user_settings_store import UserSettingsStore
-from framework.logging.enhanced_logger import get_logger
 from framework.models.settings_patch import _SettingsSectionPatch
 from framework.models.stored_settings import StoredSettings
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import (
     DETECTED_TIMEZONE_FIELD,
     validate_stored_personalization,

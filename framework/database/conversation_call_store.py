@@ -24,7 +24,7 @@ from framework.execution_contract import (
     EXECUTION_RESPONSE_PART_TYPES,
     PENDING_EXECUTION_STATUSES,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

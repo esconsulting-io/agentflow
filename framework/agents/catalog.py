@@ -22,7 +22,6 @@ from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
 from framework.execution_contract import ExecutionType
 from framework.integrations.availability import agent_available_for_integrations
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import (
@@ -31,6 +30,7 @@ from framework.models.prompt_chips import (
     effective_prompt_chips,
     prompt_chip_source,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text

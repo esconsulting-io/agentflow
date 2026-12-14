@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

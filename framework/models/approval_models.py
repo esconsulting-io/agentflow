@@ -24,7 +24,7 @@ from pydantic import (
 )
 
 from framework.approval_config import ApprovalTimeoutSeconds
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.canonical_json import canonical_json_bytes
 from framework.utils.validation import is_exact_str
 

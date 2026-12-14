@@ -29,7 +29,7 @@ from framework.llm.billing.provider_rate_cards import (
 )
 from framework.llm.billing.usage_recording import record_llm_usage_event
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.usage_contracts.execution_charges import ExecutionCharge

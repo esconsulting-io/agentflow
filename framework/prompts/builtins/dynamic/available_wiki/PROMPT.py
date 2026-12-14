@@ -13,7 +13,7 @@ from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryDat
 from framework.evals.context import active_prompt_eval_environment
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache

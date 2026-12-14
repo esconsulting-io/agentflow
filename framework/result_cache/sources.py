@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.database.migration_models import CachedResult
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

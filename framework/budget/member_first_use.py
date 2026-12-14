@@ -19,7 +19,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
 
 logger = get_logger()

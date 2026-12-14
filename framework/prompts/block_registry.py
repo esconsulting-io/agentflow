@@ -43,7 +43,7 @@ from framework.context.tool_context import (
 from framework.database.connection import resolved_tenant_name
 from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import get_agent_id
 from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_roles

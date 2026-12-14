@@ -27,7 +27,6 @@ from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import probes
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
-from framework.integrations.custom_api_service import get_custom_api_integration_service
 from framework.integrations.native_provisioners import (
     NativeAgentBindingState,
     NativeIntegrationAvailability,
@@ -47,6 +46,7 @@ from framework.provider_catalog.integrations import (
     IntegrationProbeBinding,
     IntegrationToolBinding,
 )
+from framework.tools.custom_api_service import get_custom_api_integration_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 import tools.research.search_web  # noqa: F401 - registers search_web
 import tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools
@@ -1974,7 +1974,7 @@ def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
 def test_only_true_custom_api_revision_conflicts_return_409(
     monkeypatch, method, suffix, payload, service_method, revision_conflict
 ):
-    from framework.integrations.custom_api_service import CustomApiRevisionConflict
+    from framework.tools.custom_api_service import CustomApiRevisionConflict
 
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal

@@ -84,7 +84,7 @@ def database_owner(owned_tenant):
 def test_catalog_requires_positive_membership_and_workers_exclude_readiness(
     database_owner, disposable_processing_tenant, monkeypatch
 ):
-    from framework.extensions import migrations
+    from framework.database import tenant_registration
 
     owned_tenant, owner_url = database_owner
     # Read the cluster catalog via our own session database, respecting the test connection guard.
@@ -104,10 +104,10 @@ def test_catalog_requires_positive_membership_and_workers_exclude_readiness(
                     sql.Identifier(owned_tenant)
                 )
             )
-    plan = migrations.build_migration_plan()
+    plan = tenant_registration.build_migration_plan()
     later = replace(plan, targets=(replace(plan.targets[0], head="next_release"), *plan.targets[1:]))
     with monkeypatch.context() as context:
-        context.setattr(migrations, "build_migration_plan", lambda: later)
+        context.setattr(tenant_registration, "build_migration_plan", lambda: later)
         with pytest.raises(RuntimeError, match="requires the current Core and extension migrations"):
             register_migrated_tenant(owned_tenant, env, database_url=owner_url)
     with psycopg.connect(owner_url) as owner:

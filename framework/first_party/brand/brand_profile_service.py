@@ -34,7 +34,7 @@ from framework.first_party.brand import BrandUnavailableError, require_brand_cap
 from framework.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
 from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
 from framework.first_party.brand.website import suggest_brand_profile_from_url
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.settings.tenant_config_store import (

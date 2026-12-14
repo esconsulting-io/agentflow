@@ -22,9 +22,9 @@ from framework.context_aggregation import CONNECTED_SOURCE_PROVENANCE, render_re
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

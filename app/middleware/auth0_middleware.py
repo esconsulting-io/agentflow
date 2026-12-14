@@ -63,7 +63,7 @@ from framework.identity.principal import (
 )
 from framework.llm.http_client import fetch_jwks
 from framework.llm.service_tier import set_tenant_service_tier
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
     AuthPrincipal as PluginAuthPrincipal,

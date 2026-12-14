@@ -33,7 +33,7 @@ from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.line_pages import READ_PAGE_CHARS, render_line_page, select_line_page, split_page_lines
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.storage.s3_service import get_s3_service
 from framework.utils.text_digest import source_text_sha256

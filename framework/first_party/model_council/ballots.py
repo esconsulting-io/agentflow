@@ -10,7 +10,7 @@ from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework.cancellation import OperationCancelled
 from framework.first_party.model_council.prompts import build_vote_prompt, build_vote_response_format
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

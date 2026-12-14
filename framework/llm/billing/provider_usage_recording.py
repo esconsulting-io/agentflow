@@ -51,7 +51,7 @@ from framework.llm.usage_helpers import (
     usage_field,
     usage_int,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.usage_contracts.execution_charges import (
     BillableLineItem,

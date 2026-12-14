@@ -24,7 +24,7 @@ from framework.execution.run_callback_registry import (
     read_callback_delivery,
     read_legacy_run_callback,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.outbox_service import (
     OutboxRetryPolicy,

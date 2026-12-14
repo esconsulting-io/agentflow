@@ -12,7 +12,7 @@ from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.run_callback_delivery import enqueue_run_completion_callback
 from framework.execution.run_writes import conversation_run_store
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()

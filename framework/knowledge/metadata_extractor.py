@@ -24,7 +24,7 @@ from framework.document_parsing.office_package import OfficePackageError
 from framework.knowledge.mixins.scoring import parse_chunk_timestamp
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.knowledge_errors import ChunkingError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils import pdf_pages
 
 logger = get_logger()

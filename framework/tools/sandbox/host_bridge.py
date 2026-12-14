@@ -16,7 +16,7 @@ from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_connection import CustomApiScopeDeniedError
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_error_details
 from framework.security.redaction import redact_known_secrets
 from framework.tools.sandbox import http_requests

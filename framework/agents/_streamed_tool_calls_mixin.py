@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

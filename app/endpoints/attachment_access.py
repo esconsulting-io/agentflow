@@ -14,13 +14,13 @@ from app.endpoints.principal_guards import (
     require_user_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.attachment_metadata import attachment_belongs_to_conversation, metadata_conversation_id
 from framework.attachments import (
     collect_file_ids_from_artifact_content,
     get_attachment_metadata,
     validate_attachment_file_id,
 )
 from framework.attachments.ingestion import get_attachment_metadata_by_ids
-from framework.attachments.metadata import attachment_belongs_to_conversation, metadata_conversation_id
 from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context

@@ -151,7 +151,7 @@ from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
 from framework.identity.channel_reporting import load_channel_principal_displays
 from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.listing_cursor import listing_context
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.plugins.budget_principals import has_individual_budget
 from framework.slack.reporting import SLACK_REPORTING_SOURCE

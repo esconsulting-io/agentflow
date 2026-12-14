@@ -22,7 +22,6 @@ from framework.approvals.tool_pre_authorization import approval_contract
 from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
@@ -33,6 +32,7 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalStatus,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.tools.registry import tool_registry

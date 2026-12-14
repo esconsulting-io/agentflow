@@ -54,7 +54,7 @@ from framework.guardrails.settlement import (
 )
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import bounded_gather, fire_and_forget

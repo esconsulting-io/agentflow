@@ -17,7 +17,7 @@ import httpx
 from mcp.client.auth import PKCEParameters
 from mcp.shared.auth import OAuthClientInformationFull
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.utils.http_client import create_http_client

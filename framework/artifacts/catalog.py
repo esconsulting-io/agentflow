@@ -18,7 +18,7 @@ from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, 
 from framework.catalog_ownership import catalog_owners
 from framework.catalog_scope_policy import can_read_catalog_owner
 from framework.database.proposed_assignments import assignment_text
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
 

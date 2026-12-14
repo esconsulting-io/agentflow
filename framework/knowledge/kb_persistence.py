@@ -28,7 +28,7 @@ from framework.knowledge.chunking import (
 from framework.knowledge.kb_config import CACHE_FINGERPRINT_KEY, KnowledgeBaseSettings
 from framework.knowledge.processing_status import get_processing_status, with_processing_status
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.utils.db_session import write_scope
 

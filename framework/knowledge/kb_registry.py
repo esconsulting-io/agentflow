@@ -12,7 +12,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from framework.database.connection import require_resolved_tenant_name
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
 

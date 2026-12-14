@@ -27,7 +27,7 @@ from framework.first_party.brand.brand_profile_service import (
     reset_brand_profile,
     update_brand_profile,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.security.url_safety import UnsafeUrlError
 

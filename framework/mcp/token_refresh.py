@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.catalog_locks import acquire_locks
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
@@ -28,6 +27,7 @@ from framework.oauth.protocol import (
     oauth_http_client,
     safe_oauth_error_code,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.datetime_utils import utc_now_aware

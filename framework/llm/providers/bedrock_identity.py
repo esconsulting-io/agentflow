@@ -11,7 +11,7 @@ import boto3
 from botocore.config import Config
 
 from config import environment as envvars
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 _TTL_SECONDS = 30.0

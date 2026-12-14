@@ -55,9 +55,9 @@ from framework.execution_contract import (
     build_execution_response_part_id,
     execution_status_for_terminal_outcome,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_name
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run

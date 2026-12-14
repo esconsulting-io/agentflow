@@ -29,7 +29,7 @@ from app.mcp_server.context import (
 )
 from app.mcp_server.tools import TOOL_HANDLERS, AgentMcpToolError, tool_definition, visible_tool_names
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.json_types import JsonObject
 

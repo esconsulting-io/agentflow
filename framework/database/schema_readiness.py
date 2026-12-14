@@ -12,7 +12,7 @@ from framework.database.errors import TenantSchemaNotReady
 from framework.database.lineage import lineage_query
 from framework.database.migration_plan import MigrationPlan, build_migration_plan
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 logger = get_logger()

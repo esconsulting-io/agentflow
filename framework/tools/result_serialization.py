@@ -8,7 +8,7 @@ from typing import Any
 
 from framework.llm.model_registry import get_model_context_window
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.tool_results.result_serialization import ToolResultSource, _ContextBoundToolResult
 
 logger = get_logger()

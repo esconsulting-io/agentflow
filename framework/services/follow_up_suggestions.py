@@ -12,7 +12,7 @@ from framework.context.usage import LLMUsageContext
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service

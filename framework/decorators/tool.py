@@ -31,12 +31,12 @@ from framework.base_client import get_client_dependencies
 from framework.connections.requirements import Connection
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import MalformedSchemaError
-from framework.tool_auth import ToolAuth
-from framework.tools.execution_safety import ToolOperation
-from framework.tools.integration_dependencies import (
+from framework.integrations.dependency_metadata import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
 )
+from framework.tool_auth import ToolAuth
+from framework.tools.execution_safety import ToolOperation
 from framework.tools.registry import tool_registry
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_ALWAYS,

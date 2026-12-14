@@ -45,7 +45,7 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.tools.artifact_actions import execute_artifact_tool

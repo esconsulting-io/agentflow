@@ -35,8 +35,8 @@ from framework.execution.runtime_partition import current_runtime_scope_partitio
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.logging.enhanced_logger import get_logger
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 

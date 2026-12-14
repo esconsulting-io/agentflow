@@ -32,7 +32,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     validate_terminal_outcome,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils import redis_pool
 from framework.utils.redis_pool import redis_key_segment

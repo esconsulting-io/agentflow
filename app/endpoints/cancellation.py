@@ -60,12 +60,13 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
-from framework.logging.enhanced_logger import get_logger, request_id_var
+from framework.logging.enhanced_logger import request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
 from framework.models.executable import EventType
 from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
 from framework.models.system_events import SystemEventKind
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import conversation_interaction_marker_id
 from framework.services.approval_manager import get_approval_manager

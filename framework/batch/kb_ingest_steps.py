@@ -18,7 +18,7 @@ from framework.knowledge.source_files import (
     begin_source_processing,
     fail_source_processing,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

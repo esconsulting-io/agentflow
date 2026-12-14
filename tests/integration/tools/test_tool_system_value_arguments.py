@@ -40,9 +40,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
-from framework.integrations import custom_api_runtime
 from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
-from framework.integrations.custom_api_service import get_custom_api_integration_service
 from framework.mcp import client as mcp_client
 from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStatus
@@ -55,7 +53,9 @@ from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.timeline_service import TimelineBuilder
 from framework.slack.identity import slack_member_identity
+from framework.tools import custom_api_runtime
 from framework.tools.argument_locks import configured_locked_arguments
+from framework.tools.custom_api_service import get_custom_api_integration_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.system_values import get_system_value

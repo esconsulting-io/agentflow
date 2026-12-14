@@ -16,7 +16,7 @@ import time
 from typing import Any, Literal, TypeVar, overload
 
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.loop_local import LoopLocal
 
 logger = get_logger()

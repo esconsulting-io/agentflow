@@ -23,7 +23,7 @@ from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_principals import has_individual_budget
 from framework.usage_contracts.canonical_json import canonical_json_digest
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload

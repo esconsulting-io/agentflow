@@ -142,7 +142,7 @@ from framework.guardrails.prompt_block import prepare_prompt_guardrails
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
-from framework.logging import runtime_events
+from framework.observability import runtime_events
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services.budget_warning_service import (

@@ -15,8 +15,8 @@ from time import monotonic
 from weakref import WeakKeyDictionary
 
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
 from framework.models.question_models import QuestionItem, QuestionPermissionError, QuestionRequest, QuestionResponse
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.redis_pool import get_shared_redis
 

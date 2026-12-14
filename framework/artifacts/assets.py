@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.custom_renderer import A2mdxAssetReference
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.attachments.metadata import attachment_belongs_to_conversation
+from framework.attachment_metadata import attachment_belongs_to_conversation
 from framework.database.migration_models import Attachment
 from framework.models.enums import FileType
 

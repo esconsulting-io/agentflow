@@ -34,7 +34,7 @@ from framework.conversations.conversation_records import (
 )
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 
 _MIN_LIMIT = 1

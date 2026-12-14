@@ -19,14 +19,11 @@ from typing import Any, cast as typing_cast
 
 from sqlalchemy import (
     and_,
-    cast,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 
-from framework.database import response_write_fences
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
@@ -43,11 +40,7 @@ from framework.database.base import (
     with_pgbouncer_dialect_args,
 )
 from framework.database.connection_metrics import install_connection_metrics
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.conversation_stream_notifications import (
-    notify_conversation_stream_changed,
-)
-from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
+from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import (
     ArtifactInstance,
     Conversation,
@@ -55,9 +48,8 @@ from framework.database.migration_models import (
     ConversationMarker,
     ConversationPart,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -194,35 +186,7 @@ class PostgreSQLDatabase(
         self, conversation_id: str, updates: Mapping[str, object], *, session: AsyncSession | None = None
     ) -> ConversationData | None:
         """Update a conversation. A caller-supplied session owns the commit, and with it the stream wake."""
-        try:
-            async with write_scope(self, session) as scoped:
-                await response_write_fences.fence_current_root_turn(scoped, conversation_id)
-                db_conversation = await scoped.get(Conversation, conversation_id)
-                if not db_conversation:
-                    return None
-
-                if "title" in updates:
-                    # Every ordinary title mutation is a manual rename. Generated writes use the fenced title store.
-
-                    state = TitleState(mode="manual")
-                    metadata = (
-                        cast(updates["metadata"], JSONB) if "metadata" in updates else Conversation.extra_metadata
-                    )
-                    updates = {
-                        **updates,
-                        "metadata": metadata.op("||")(cast({TITLE_STATE_KEY: state.model_dump()}, JSONB)),
-                    }
-                self._apply_updates(db_conversation, updates)
-                db_conversation.updated_at = utc_now_aware()
-                await scoped.flush()
-                await scoped.refresh(db_conversation)  # an archive writes archived_at as a SQL expression
-                has_busy = await ConversationReadStore(self).conversation_has_active_agent_run(scoped, conversation_id)
-            if session is None:
-                await notify_conversation_stream_changed(conversation_id)
-            return self._conversation_to_data(db_conversation, has_active_generation=has_busy)
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to update conversation {conversation_id}")
-            raise
+        return await ConversationStore(self).update_conversation(conversation_id, updates, session=session)
 
     async def _upsert_system_event_parts(
         self,

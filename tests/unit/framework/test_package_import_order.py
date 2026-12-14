@@ -92,7 +92,7 @@ def test_attachment_admission_imports_without_storage_or_parser_backends():
 def test_logging_does_not_bootstrap_optional_telemetry_context():
     script = (
         "import sys\n"
-        "import framework.logging.enhanced_logger\n"
+        "import framework.observability.enhanced_logger\n"
         "assert not {'framework.observability.metrics', 'framework.context.tool_context'}.intersection(sys.modules)\n"
     )
     subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)

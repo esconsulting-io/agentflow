@@ -1,8 +1,9 @@
 """Canonical tool catalog classification and new-agent defaults."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal, Protocol, cast
 
+from framework.connections.requirements import Connection
 from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.utils.startup_slot import StartupSlot
 
@@ -24,15 +25,28 @@ class ToolResources(Protocol):
     def required_artifacts(self) -> frozenset[str]: ...
 
 
-registered_tool_resources: StartupSlot[Callable[[], Sequence[ToolResources]]] = StartupSlot(
-    missing="The global tool registry has not been loaded"
-)
+class ConnectedTool(Protocol):
+    @property
+    def connection_requirements(self) -> Sequence[Connection]: ...
+
+
+class RegisteredTools(Protocol):
+    """Live view of code declarations and tenant state, installed when the registry loads."""
+
+    def list_all_tools(self) -> Sequence[ToolResources]: ...
+
+    def get_tool(self, name_or_id: str) -> ConnectedTool | None: ...
+
+    def invalidate_tenant_state(self) -> None: ...
+
+
+registered_tools: StartupSlot[RegisteredTools] = StartupSlot(missing="The global tool registry has not been loaded")
 
 
 def tool_resource_declarations() -> Sequence[ToolResources]:
     """Before the registry exists there are no code tools. Read fresh declarations after each registration."""
-    reader = registered_tool_resources.value
-    return reader() if reader is not None else ()
+    registry = registered_tools.value
+    return registry.list_all_tools() if registry is not None else ()
 
 
 ToolSource = Literal["system", "mcp_server", "toolkit", "custom"]

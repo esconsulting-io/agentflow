@@ -32,7 +32,7 @@ from framework.database.base import (
     WikiTreeEntryData,
 )
 from framework.database.migration_models import WikiPage, WikiPageVersion
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

@@ -7,8 +7,8 @@ from framework.agent_catalog.definitions import agent_definitions
 import framework.agents as agent_types
 from framework.agents.discovery import register_agent_package
 from framework.installation import loader
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentAccess
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger(__name__)
 

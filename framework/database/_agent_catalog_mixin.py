@@ -19,11 +19,11 @@ from framework.database.agent_definition_history import (
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.migration_models import Agent
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services import tenant_llm_service
 from framework.utils.datetime_utils import utc_now_aware

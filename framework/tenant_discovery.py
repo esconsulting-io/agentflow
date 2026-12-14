@@ -5,21 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 import os
-from typing import Any, LiteralString, cast
+from typing import Any
 
 import psycopg
 
-from framework.database.lineage import lineage_query
+from framework.database import tenant_names, tenant_registration
 from framework.database.tenant_catalog import (
     CATALOG_QUERY,
-    catalog_lock_key,
-    comment_statement,
     read_catalog,
-    with_membership,
 )
 from framework.database.tenant_names import (
-    control_database_name,
     dedupe_tenants,
+    excluded_tenant_database_names,
     parse_tenant_list,
     reject_control_database_tenants,
 )
@@ -27,35 +24,18 @@ from framework.database_endpoint import (
     DatabaseEndpoint,
     validate_tenant_name as normalize_tenant_name,
 )
-from framework.extensions import migrations
 from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
 DEFAULT_ADMIN_DATABASE = "postgres"
-DEFAULT_EXCLUDED_DATABASES = frozenset({"postgres", "template0", "template1", "rdsadmin"})
+DEFAULT_EXCLUDED_DATABASES = tenant_names.DEFAULT_EXCLUDED_DATABASES
 
 # Callable that opens a psycopg-style connection context manager to an admin
 # database. Tests can inject a fake without importing psycopg.
 AdminConnector = Callable[[str], AbstractContextManager[Any]]
 
 logger = get_logger()
-
-
-def excluded_tenant_database_names(env: Mapping[str, str]) -> set[str]:
-    excluded = set(DEFAULT_EXCLUDED_DATABASES)
-    excluded.update(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
-    for env_var in ("POSTGRES_ADMIN_DB",):
-        database_name = env.get(env_var, "").strip().lower()
-        if database_name:
-            excluded.add(database_name)
-    raw_extra = env.get("TENANT_DATABASES_EXCLUDE", "").strip()
-    if raw_extra:
-        excluded.update(parse_tenant_list(raw_extra))
-    control_database = control_database_name(env)
-    if control_database is not None:
-        excluded.add(control_database)
-    return excluded
 
 
 def discover_tenants_from_postgres(
@@ -199,29 +179,10 @@ def register_migrated_tenant(
 ) -> None:
     """Publish membership after explicit provisioning or adoption of a migrated database."""
 
-    tenant = normalize_tenant_name(tenant)
     env_map = os.environ if env is None else env
-    if tenant in excluded_tenant_database_names(env_map):
-        raise ValueError(f"Cannot register infrastructure database {tenant!r} as a tenant")
-    with psycopg.connect(database_url or build_tenant_database_url(tenant, env_map)) as conn:
-        if conn.info.dbname != tenant:
-            raise RuntimeError("Tenant registration connection targets a different database")
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (catalog_lock_key(tenant),))
-        # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
-        record = conn.execute(CATALOG_QUERY + " AND d.datname = %s", (tenant,)).fetchone()
-        if record is None:
-            raise RuntimeError("Tenant registration database is not available")
-        catalog = read_catalog(*record)
-        plan = migrations.build_migration_plan()
-        expected = {index: target.head for index, target in enumerate(plan.targets)}
-        # psycopg types queries as LiteralString; lineage_query quotes its validated schema identifiers (QRY-5).
-        rows = conn.execute(cast(LiteralString, lineage_query(plan))).fetchall()
-        if len(rows) != len(expected) or dict(rows) != expected:
-            raise RuntimeError(
-                f"Database {tenant!r} requires the current Core and extension migrations before adoption"
-            )
-        heads = {target.target_id: target.head for target in plan.targets}
-        conn.execute(comment_statement(with_membership(catalog, heads)))
+    tenant_registration.register_migrated_tenant(
+        tenant, env_map, database_url=database_url or (lambda name: build_tenant_database_url(name, env_map))
+    )
 
 
 def build_tenant_database_url(tenant: str, env: Mapping[str, str] | None = None) -> str:

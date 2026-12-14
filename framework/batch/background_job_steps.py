@@ -10,7 +10,7 @@ from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_jo
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()

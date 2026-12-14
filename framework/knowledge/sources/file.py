@@ -42,7 +42,7 @@ from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_f
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.knowledge_errors import ChunkingError, IndexingError
 from framework.llm.litellm_service import LLMRateLimitExceeded
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.storage.slide_asset_keys import ASSET_VERSION
 from framework.utils.async_tasks import await_cancellation_safe

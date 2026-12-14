@@ -13,6 +13,7 @@ from framework.integrations.availability import (
     get_integration_availability,
     resolve_slack_dependency_availability,
 )
+from framework.integrations.dependency_metadata import ToolIntegrationDependency
 from framework.integrations.shared_grants import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
@@ -30,7 +31,6 @@ from framework.services.slack_integration_service import (
     SlackOAuthRedirectUriError,
     _resolve_oauth_redirect_uri,
 )
-from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
 
 

@@ -16,7 +16,7 @@ from framework.database.base import (
     ConversationPartData,
     ConversationRunData,
 )
-from framework.logging import runtime_events
+from framework.observability import runtime_events
 from framework.services.agent_chat_runtime import terminal_error_response_flags
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import get_for_turn

@@ -30,7 +30,7 @@ from framework.knowledge.source_files import SourceRemoval, SourceVersion
 from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
 from framework.knowledge_errors import IndexingError, VectorDBError
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram
 from framework.storage.source_keys import validate_kb_source_object_key
 from framework.utils.lru_cache import LruCache

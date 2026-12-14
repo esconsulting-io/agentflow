@@ -75,7 +75,7 @@ from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution_contract import PENDING_EXECUTION_STATUSES
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.security.redaction import redact_text

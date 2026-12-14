@@ -7,7 +7,7 @@ the call site; helpers log synchronously while that exception is still active.
 
 from typing import Any
 
-from framework.logging.enhanced_logger import EnhancedLogger
+from framework.observability.enhanced_logger import EnhancedLogger
 
 
 def log_chat_turn_lock_release_failed(logger: EnhancedLogger, conversation_id: Any, *, exc_info: bool) -> None:

@@ -80,7 +80,7 @@ from framework.database.base import (
 from framework.database.connection import get_database, tenant_session_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.json_types import JsonObject

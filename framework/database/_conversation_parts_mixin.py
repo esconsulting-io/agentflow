@@ -26,7 +26,7 @@ from framework.exceptions import OptimisticLockError
 from framework.execution_contract import (
     ERROR_CLASSIFICATION_KEYS,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
     decode_trace_phase_payload,

@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
 from framework.utils.db_session import session_scope, write_scope

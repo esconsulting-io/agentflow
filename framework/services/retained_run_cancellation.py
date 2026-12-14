@@ -30,8 +30,8 @@ from framework.database.migration_models import BatchJob, Conversation, Conversa
 from framework.database.response_write_fences import revoke_run_writers_in_session
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
 from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.principal_ref import parse_canonical_principal_id
 
 logger = get_logger()

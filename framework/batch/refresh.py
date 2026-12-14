@@ -61,7 +61,7 @@ from framework.knowledge.source_files import (
     begin_source_processing,
     fail_source_processing,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.storage.s3_service import get_s3_service

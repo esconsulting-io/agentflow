@@ -13,7 +13,7 @@ from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()

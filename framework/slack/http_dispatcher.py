@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.database.connection import get_current_tenant, tenant_context, validate_tenant_name
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox, register_outbox_handler
 from framework.security.redaction import redact_value
 from framework.services.slack_integration_service import (

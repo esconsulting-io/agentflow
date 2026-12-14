@@ -40,7 +40,7 @@ from framework.billing.usage_report_queries import (
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 router = APIRouter()

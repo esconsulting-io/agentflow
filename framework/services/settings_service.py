@@ -10,8 +10,8 @@ from pydantic import ValidationError
 
 from config.settings import settings as app_settings
 from framework.content_sources.registry import extension_registry
-from framework.logging.enhanced_logger import get_logger
 from framework.models.settings_patch import SettingsPatch
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import (
     DETECTED_TIMEZONE_FIELD,
     validate_timezone,

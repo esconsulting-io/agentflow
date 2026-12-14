@@ -41,7 +41,7 @@ from framework.agent_mcp.grant_service import get_active_grant_for_exposure
 from framework.agent_mcp.tokens import McpAccessClaims, McpTokenError, agent_mcp_issuer, verify_access_token
 from framework.context.tool_context import set_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 
 logger = get_logger()

@@ -19,7 +19,7 @@ import uuid
 from config.settings import production_like_environment, settings
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import every
 from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis

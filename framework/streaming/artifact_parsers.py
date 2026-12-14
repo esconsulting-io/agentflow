@@ -27,7 +27,7 @@ import xmltodict
 from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contributed_resources import contributed_resources
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget

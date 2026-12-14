@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
-from typing import Any
+from typing import Any, Protocol
 
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.attachment_formats import artifact_default_export_format
@@ -16,7 +16,6 @@ from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.reader import ArtifactReader as ArtifactService
-from framework.attachments import artifact_export, search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.dataset_store import (
     DatasetSourceMismatchError,
@@ -25,9 +24,28 @@ from framework.dataset_store import (
     resolve_datasets,
 )
 from framework.datasets import DatasetColumn
+from framework.utils.startup_slot import StartupSlot
 from framework.utils.validation import is_unpadded_str
 
 MAX_ARTIFACT_ATTACHMENTS = 100
+
+
+class DraftAttachments(Protocol):
+    async def search_attachment_files(self, *, conversation_id: str, limit: int) -> list[dict[str, Any]]: ...
+
+    async def materialize_artifact_attachment(
+        self, *, artifact_id: str, fmt: str, conversation_id: str, tenant: str
+    ) -> dict[str, Any]: ...
+
+
+draft_attachments: StartupSlot[DraftAttachments] = StartupSlot(
+    missing="Draft attachments require the attachment export service."
+)
+
+
+async def search_attachment_files(*, conversation_id: str, limit: int) -> list[dict[str, Any]]:
+    """Read only the current conversation's uploads for a draft."""
+    return await draft_attachments.get().search_attachment_files(conversation_id=conversation_id, limit=limit)
 
 
 def _attachments_shape_error(carrier_type: str) -> str:
@@ -309,7 +327,7 @@ class AuthoredArtifactContent:
             if not tenant_id:
                 raise RuntimeError(f"{carrier_type} attachment auto-materialize requires tenant context")
 
-            materialized = await artifact_export.materialize_artifact_attachment(
+            materialized = await draft_attachments.get().materialize_artifact_attachment(
                 artifact_id=art_id,
                 fmt=fmt,
                 conversation_id=self.conversation_id,

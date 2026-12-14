@@ -10,7 +10,7 @@ from framework.llm.model_registry import get_model_provider
 from framework.llm.provider_model_access import PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS, ProviderModelAccess
 from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 
 if TYPE_CHECKING:

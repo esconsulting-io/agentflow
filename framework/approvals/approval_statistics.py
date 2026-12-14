@@ -9,8 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStats
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:

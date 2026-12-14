@@ -30,7 +30,7 @@ from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJob
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

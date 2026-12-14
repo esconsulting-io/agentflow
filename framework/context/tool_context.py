@@ -24,8 +24,8 @@ from framework.identity.principal import (
     current_auth_principal,
     current_is_tenant_admin,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.memory_policy import MemoryPolicy
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import current_agent_id, current_agent_name
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection

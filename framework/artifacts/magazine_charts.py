@@ -32,7 +32,7 @@ import re
 from typing import Any
 
 from framework.artifacts.markers import HTML_ATTRIBUTE_PATTERN, RESULT_CACHE_ID_PATTERN, json_for_xml
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 
 logger = get_logger()

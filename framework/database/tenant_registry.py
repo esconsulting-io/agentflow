@@ -20,7 +20,7 @@ from framework.database.errors import DatabaseBusyError
 from framework.database.lease_accounting import lease_ended, lease_started
 from framework.database.nested_leases import enter_lease, exit_lease
 from framework.database.schema_readiness import require_tenant_schema
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import await_cancellation_safe, every

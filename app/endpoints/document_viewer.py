@@ -42,7 +42,7 @@ from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.slide_deck import load_slide_deck
 from framework.knowledge.upload_staging import MAX_FILE_SIZE
 from framework.line_pages import select_line_page, split_page_lines
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.s3_service import get_s3_service
 from framework.utils.text_digest import source_text_sha256
 from framework.utils.validation import is_unpadded_str

@@ -35,7 +35,7 @@ from framework.context.entity_resolvers import EntityResolverResult, UnresolvedC
 from framework.context.tool_context import get_conversation_id, get_user_id
 from framework.database.connection import get_current_tenant, tenant_session_scope
 from framework.database.migration_models import Conversation, ConversationGrant, SlackThreadBinding
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import SlackIntegrationError, get_slack_integration_service
 from framework.slack.events import (

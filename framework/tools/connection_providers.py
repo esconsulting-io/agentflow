@@ -13,7 +13,7 @@ from framework.connections.providers import (
     connection_provider_setting_names,
 )
 from framework.integrations.manifests import register_connection_provider
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
 from framework.tools.registry import tool_registry
 

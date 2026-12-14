@@ -17,7 +17,7 @@ from framework.database import clock as database_clock
 from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.wake_types import WakeReason
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
     GoalContinuationFollowUpEnqueueError,

@@ -14,7 +14,6 @@ from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.database.connection import get_database
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.notifications import McpServiceError
@@ -23,9 +22,10 @@ from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import McpServerRecord
 from framework.oauth.flow_states import complete_grant_flows
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.directory import directory_entry_id_for_server
 from framework.security.redaction import redact_text
-from framework.tools.registry import tool_registry
+from framework.tool_catalog import registered_tools
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import write_scope
 
@@ -172,7 +172,9 @@ async def _provision_new_neutral_definitions(
         )
         if not provisioned:
             return True
-        tool_registry.invalidate_tenant_state()
+        registry = registered_tools.value
+        if registry is not None:
+            registry.invalidate_tenant_state()
         with suppress(RuntimeError):
             await get_agent_registry().invalidate_cache()
         return True

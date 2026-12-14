@@ -18,11 +18,11 @@ from framework.cancellation import OperationCancelled
 from framework.conversations import recall
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import recall_archival_matches
 from framework.memory.provenance import accessible_memory_sources
 from framework.memory.recall import MemoryRecallMatch
 from framework.memory_policy import MemoryPolicy
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()

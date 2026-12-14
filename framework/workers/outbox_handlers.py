@@ -105,7 +105,7 @@ from framework.execution_contract import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.request_capture import (

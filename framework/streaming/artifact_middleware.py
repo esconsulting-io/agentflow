@@ -42,7 +42,7 @@ from framework.artifacts.data_views import (
     validate_view_spec,
 )
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
-from framework.artifacts.generation_errors import artifact_content_error_message
+from framework.artifacts.generation_errors import ArtifactFinalizationError, artifact_content_error_message
 from framework.artifacts.magazine_charts import resolve_magazine_payload
 from framework.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
@@ -62,6 +62,7 @@ from framework.artifacts.progress import (
 )
 from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema
 from framework.artifacts.writer import ArtifactContentPermissionError, ArtifactPresentationContractError, ArtifactWriter
+from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
 from framework.cancellation import OperationCancelled
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
@@ -77,8 +78,8 @@ from framework.dataset_store import (
     resolve_public_cached_sources,
 )
 from framework.domain_errors import ToolDraftGenerationError
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
@@ -251,10 +252,6 @@ ALLOWED_STREAM_STATUS_TRANSITIONS: dict[str | None, set[str]] = {
 ARTIFACT_PERSISTENCE_FAILURE_REASON = "artifact_persistence_failed"
 ARTIFACT_CONTENT_FAILURE_REASON = "artifact_content_invalid"
 ARTIFACT_FINALIZATION_FAILURE_REASON = "artifact_finalization_failed"
-
-
-class ArtifactFinalizationError(RuntimeError):
-    """Raised when an in-flight artifact cannot be finalized for its active row."""
 
 
 class ArtifactMiddleware:

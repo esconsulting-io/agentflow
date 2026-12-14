@@ -26,13 +26,13 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
     AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
     AgentLabStoredProposal,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService

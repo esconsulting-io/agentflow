@@ -31,7 +31,7 @@ import threading
 from typing import cast
 
 from config.settings import TOOL_THREADPOOL_MAX_WORKERS
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 

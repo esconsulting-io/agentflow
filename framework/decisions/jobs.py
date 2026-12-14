@@ -37,7 +37,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, req
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_control.job_metadata import parse_metadata_dict
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import RunBudget
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope

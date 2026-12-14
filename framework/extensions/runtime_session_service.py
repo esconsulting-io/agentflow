@@ -33,7 +33,7 @@ from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
 from framework.identity.plugin_adapter import plugin_principal_type, principal_kind_from_plugin_type
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,

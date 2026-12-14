@@ -15,9 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.content_provenance import content_trust_label
+from framework.content_provenance import UNTRUSTED_WEB, content_trust_label
 
-UNTRUSTED_WEB = "untrusted_web"
 UNTRUSTED_EXTERNAL = "untrusted_external"
 STORED_USER_DATA = "stored_user_data"
 SUB_AGENT_OUTPUT = "sub_agent_output"

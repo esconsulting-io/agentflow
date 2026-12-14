@@ -14,7 +14,7 @@ from framework.execution.runtime_scope_snapshot import capture_current_runtime_s
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalSnapshot
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
 
 GOAL_PROGRESS_FOLLOW_UP_OPERATION = "goal_progress_follow_up"

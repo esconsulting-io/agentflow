@@ -28,7 +28,7 @@ from framework.agent_mcp.exposure_service import AgentMcpExposure, _row_to_expos
 from framework.agent_mcp.tokens import pkce_s256_matches
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.legacy_offset import legacy_offset_sql
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

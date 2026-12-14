@@ -13,8 +13,8 @@ import sqlalchemy as sa
 
 from framework.conversations import history_rebuilder
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.message_seq import strip_seq_keys
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 

@@ -14,7 +14,7 @@ from framework.database.base import (
     ArtifactReviewMarkerProjector,
     ConversationMarkerData,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.datetime_utils import utc_now_aware
 

@@ -17,8 +17,8 @@ from framework.llm.model_registry import (
     get_model_spec,
     is_reasoning_effort,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 logger = get_logger()

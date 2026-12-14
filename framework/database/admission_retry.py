@@ -8,7 +8,7 @@ import random
 from typing import TypeVar
 
 from framework.database.errors import DatabaseBusyError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 _Result = TypeVar("_Result")
 _retry_scope = ContextVar[str | None]("database_admission_retry_scope", default=None)

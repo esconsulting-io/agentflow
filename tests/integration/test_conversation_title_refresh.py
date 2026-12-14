@@ -23,6 +23,7 @@ from framework.database.connection import (
     get_database,
     tenant_context,
 )
+from framework.database.conversation_store import ConversationStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.services import conversation_title_generation as jobs
 from framework.services.conversation_service import ConversationService
@@ -177,7 +178,7 @@ async def test_manual_title_and_metadata_write_are_both_persisted(title_chat):
     identity, _, _, _ = title_chat
     db = await get_database()
     updates = {"title": "My saved name", "metadata": {"category": "planning"}}
-    updated = await db.update_conversation(identity, updates)
+    updated = await ConversationStore(db).update_conversation(identity, updates)
     assert updates == {"title": "My saved name", "metadata": {"category": "planning"}}
     assert updated.title == "My saved name"
     assert updated.metadata == {

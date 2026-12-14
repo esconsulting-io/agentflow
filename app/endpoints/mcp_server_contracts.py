@@ -14,7 +14,6 @@ from app.endpoints.control_plane_permissions import has_resource_scope_for_machi
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.oauth_config import validate_mcp_oauth_configuration
 from framework.mcp.service import McpService
 from framework.mcp_contract import (
@@ -30,6 +29,7 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.mcp_catalog import (
     McpCatalogNextAction,
     McpCatalogRiskTier,

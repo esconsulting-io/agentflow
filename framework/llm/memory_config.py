@@ -14,7 +14,7 @@ from config.settings import (
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
 from framework.llm.model_registry import get_model_context_window, model_max_output_tokens
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

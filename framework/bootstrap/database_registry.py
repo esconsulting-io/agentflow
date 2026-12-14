@@ -36,8 +36,8 @@ from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.proposed_assignments import active_proposed_setup
 from framework.integrations.availability import filter_required_integration_tools
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_store import AgentCatalogStore

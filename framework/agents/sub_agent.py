@@ -37,8 +37,8 @@ from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.reasoning import ReasoningConfig
-from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, ExecutionContext, ensure_owned_seq_capacity, progress_delta_event
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import (
     STYLE_OPTIONS,
     VERBOSITY_OPTIONS,

@@ -215,8 +215,6 @@ from framework.llm.usage_helpers import (
     usage_int,
 )
 from framework.llm.utils import extract_provider
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.message_metadata import (
     MESSAGE_PROVENANCE_KEYS,
     NATIVE_COMPACTION_KEY,
@@ -225,7 +223,8 @@ from framework.model_requests.message_metadata import (
 from framework.model_requests.parameters import dispatched_generation_parameters
 from framework.model_requests.provider_request import NativeRequestSnapshot, provider_reasoning_effort
 from framework.model_requests.response_formats import to_responses_text_format
-from framework.observability import llmobs, metrics, tracing
+from framework.observability import llmobs, metrics, runtime_events, tracing
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.metrics import MetricsClient as _MC
 from framework.observability.usage_context import get_agent_name, llm_metrics_context

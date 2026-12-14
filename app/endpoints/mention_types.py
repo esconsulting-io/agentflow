@@ -52,7 +52,6 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.icons.contracts import IconSelection
-from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import assigned_mention_type_keys, selection_with
 from framework.mentions.catalog import (
     find_mention_type_by_id,
@@ -91,6 +90,7 @@ from framework.mentions.providers import (
     search_mentions,
 )
 from framework.mentions.store import MentionTypeStore
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import bounded_gather

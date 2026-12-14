@@ -26,8 +26,8 @@ import threading
 from typing import TYPE_CHECKING
 
 from framework.database.connection import require_resolved_tenant_name
-from framework.logging.enhanced_logger import get_logger
-from framework.tool_catalog import registered_tool_resources
+from framework.observability.enhanced_logger import get_logger
+from framework.tool_catalog import registered_tools
 from framework.tools.retired import RETIRED_EVICTABLE_TOOLS
 
 logger = get_logger()
@@ -262,4 +262,4 @@ class GlobalToolRegistry:
 
 # Global instance
 tool_registry = GlobalToolRegistry()
-registered_tool_resources.set(tool_registry.list_all_tools)
+registered_tools.set(tool_registry)

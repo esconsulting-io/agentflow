@@ -80,7 +80,7 @@ def test_optional_telemetry_failures_continue_with_sampled_payload_free_diagnost
     monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
     monkeypatch.setattr(metrics, "TELEMETRY_FAILURE_COUNT", count(1))
     logger = MagicMock()
-    monkeypatch.setattr("framework.logging.enhanced_logger.get_logger", lambda: logger)
+    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", lambda: logger)
 
     for _ in range(5):
         if operation == "metric.histogram":

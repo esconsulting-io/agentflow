@@ -24,13 +24,13 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.response_formats import strict_json_schema
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonReceipt,
     AgentLabComparisonSide,
     AgentLabComparisonVerdict,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.budget_context import budget_context_scope
 from framework.security.redaction import redact_text

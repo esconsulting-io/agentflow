@@ -77,11 +77,13 @@ from framework.execution_contract import (
 )
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
+from framework.integrations.dependency_metadata import (
+    ToolIntegrationDependency,
+    ToolIntegrationDependencyInput,
+)
 from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.live_content import validate_live_stream_content_type
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, RequiredApproval
 from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
@@ -92,6 +94,8 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     progress_delta_event,
 )
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
@@ -133,11 +137,8 @@ from framework.tools.execution_safety import (
     validate_tool_operation,
 )
 from framework.tools.integration_dependencies import (
-    ToolIntegrationDependency,
-    ToolIntegrationDependencyInput,
     integration_dependencies_to_dicts,
-    normalize_tool_integration_dependencies,
-    workspace_connection_dependencies,
+    resolve_tool_dependencies,
 )
 from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
 from framework.tools.parameter_type_hints import build_parameter_type_hints
@@ -522,18 +523,8 @@ class Tool(Executable):
             connection_requirements,
             owner_label=f"Tool {name!r}",
         )
-        declared_dependencies = normalize_tool_integration_dependencies(
-            integration_dependencies,
-            owner_label=f"Tool {name!r}",
-        )
-        workspace_dependencies = workspace_connection_dependencies(self.connection_requirements)
-        if declared_dependencies and workspace_dependencies:
-            raise MalformedSchemaError(
-                f"Tool '{name}' declares workspace connections in requires=, which express its integration "
-                "dependencies; it must not also declare integration_dependencies"
-            )
-        self.integration_dependencies: tuple[ToolIntegrationDependency, ...] = (
-            declared_dependencies or workspace_dependencies
+        self.integration_dependencies: tuple[ToolIntegrationDependency, ...] = resolve_tool_dependencies(
+            name, integration_dependencies, self.connection_requirements
         )
         self.toolkit_integration_dependencies: tuple[IntegrationToolDependency, ...] = ()
 

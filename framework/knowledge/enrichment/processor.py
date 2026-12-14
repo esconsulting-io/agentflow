@@ -27,8 +27,8 @@ from framework.knowledge.enrichment.models import (
 )
 from framework.llm.retry_manager import RetryManager, RetryStrategy
 from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.response_formats import strict_json_schema
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -9,7 +9,7 @@ from framework.guardrails.validation import (
     validate_guardrail_on_violation,
     validate_guardrail_on_violation_for_stage,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -33,8 +33,8 @@ from framework.listing_cursor import (
     encode_timestamp_cursor,
     listing_context,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
+from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import get_outbox_queue_depth
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService

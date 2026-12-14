@@ -19,7 +19,7 @@ from framework.database.connection import require_resolved_tenant_name
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.installation import contributions
 from framework.integrations.availability import filter_required_integration_tools
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE

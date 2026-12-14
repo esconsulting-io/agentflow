@@ -421,7 +421,7 @@ Rule `TEST-2/unconditional-skip` (`make rules`, CI lint job) rejects every uncon
 ## Debugging
 ```python
 # Logging
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger(__name__)
 

@@ -30,7 +30,7 @@ from framework.knowledge.source_files import (
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import ScopeRef

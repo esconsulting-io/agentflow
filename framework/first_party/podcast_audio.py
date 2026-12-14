@@ -26,7 +26,7 @@ from framework.first_party.xai_tts_service import (
     resolve_xai_tts_execution_plan,
     synthesize_xai_tts_segment,
 )
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService

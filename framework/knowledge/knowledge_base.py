@@ -89,7 +89,7 @@ from framework.knowledge_errors import IndexingError, SearchError
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.security.redaction import exception_log_data, redact_value

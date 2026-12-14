@@ -97,8 +97,6 @@ from framework.installation.tool_runtime_policy import require_tool_runtime_enab
 from framework.job_admission import JobMetadata, background_display_config
 from framework.live_content import LIVE_STREAM_CONTENT_TYPES
 from framework.llm.model_registry import normalize_supported_model_id
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp_result_view import mcp_result_images
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -122,6 +120,8 @@ from framework.models.executable import (
     is_reasoning_content_type,
     reserve_owned_seq_block,
 )
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,

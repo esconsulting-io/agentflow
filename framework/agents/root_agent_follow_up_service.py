@@ -23,9 +23,9 @@ from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.message_seq import without_input_seq
 from framework.models.executable import reserve_owned_seq_block
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception
 from framework.services.agent_chat_runtime import (
     record_conversation_run_event_markers,

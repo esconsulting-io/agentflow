@@ -21,7 +21,7 @@ RULE = Rule(
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/logging/**", "app/asgi.py"]),
     fix=(
-        "Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction "
+        "Use `get_logger()` from framework.observability.enhanced_logger: a stdlib logger skips the JSON and redaction "
         "formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers."
     ),
     example="framework/bootstrap/database_registry.py:50",

@@ -22,6 +22,7 @@ from framework.integrations.availability import (
     get_required_integration_ids_for_agent,
     register_integration_availability_resolver,
 )
+from framework.integrations.dependency_metadata import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
@@ -32,7 +33,6 @@ from framework.integrations.shared_provider import (
 )
 from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import INTEGRATION_MANIFESTS, INTEGRATION_SPECS
-from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

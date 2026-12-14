@@ -104,7 +104,7 @@ from framework.execution_contract import (
 )
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.knowledge.search_models import ConversationHistoryMessage
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject, json_object_arg
@@ -440,7 +440,7 @@ class ConversationService(ConversationHistoryReader):
             await ConversationStore(db).merge_conversation_metadata(conversation_id, metadata)
 
         if scalar_updates:
-            return await db.update_conversation(conversation_id, scalar_updates)
+            return await ConversationStore(db).update_conversation(conversation_id, scalar_updates)
 
         if not return_updated:
             return None

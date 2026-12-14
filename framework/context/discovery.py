@@ -15,7 +15,7 @@ import pkgutil
 import sys
 
 from framework.content_paths import content_sources
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

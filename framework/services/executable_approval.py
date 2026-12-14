@@ -35,7 +35,6 @@ from framework.execution_contract import (
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalOrphanedError,
     ApprovalRequest,
@@ -44,6 +43,7 @@ from framework.models.approval_models import (
     ToolApprovalEvidence,
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_name
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services.approval_dispatch_waits import prepare_dispatch_approval

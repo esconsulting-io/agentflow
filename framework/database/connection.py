@@ -29,7 +29,7 @@ from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.identity.principal import current_auth_principal
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
 from framework.utils.db_session import require_open_transaction, session_scope

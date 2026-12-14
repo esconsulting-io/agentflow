@@ -8,6 +8,7 @@ import uuid
 from framework.connections.requirements import Connection
 from framework.connections.store import default_user_connections
 from framework.database.connection import get_database
+from framework.execution.tool_runtime import build_tool_runtime_context
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import IntegrationActionConflict
 from framework.integrations.connection_binding import bind_tool_connections
@@ -19,7 +20,6 @@ from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import credential_scope_for_auth_type
 from framework.provider_catalog.integrations import get_connection_provider
-from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.db_session import session_scope, write_scope
 
 

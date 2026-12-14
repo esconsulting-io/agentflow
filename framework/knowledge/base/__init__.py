@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.document import Document as Document
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.knowledge.chunking import ChunkingConfig

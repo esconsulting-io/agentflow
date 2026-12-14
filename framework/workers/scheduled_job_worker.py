@@ -21,7 +21,7 @@ from sqlalchemy import CursorResult, text
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import tenant_context, tenant_write_scope
 from framework.database.queue_claim import skip_locked_claim
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data
 from framework.utils.scheduled_job_time import calculate_next_run

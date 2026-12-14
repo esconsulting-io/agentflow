@@ -66,7 +66,7 @@ from framework.execution_contract import (
     EXECUTION_RESPONSE_PART_TYPES,
 )
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 

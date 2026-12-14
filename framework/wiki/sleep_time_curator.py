@@ -17,10 +17,10 @@ from framework.execution.runtime_partition import PersonalScopePartition
 from framework.llm import tenant_resolution
 from framework.llm.billing.errors import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
 from framework.model_requests.response_formats import strict_json_schema
 from framework.models.system_events import OpenWikiPageSystemEventAction, SystemEventKind
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
 from framework.utils.service_registry import ServiceRegistry

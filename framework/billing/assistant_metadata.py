@@ -7,7 +7,7 @@ from typing import Any
 
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, public_context_usage_from_metrics
 from framework.llm.model_registry import get_model_provider
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

@@ -12,8 +12,8 @@ from fastapi.responses import StreamingResponse
 
 from config.settings import settings
 from framework import cancellation
-from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient as _SSEMetrics
 from framework.security.redaction import exception_log_data
 from framework.streaming.artifact_draft_projection import LiveDraftWithholder

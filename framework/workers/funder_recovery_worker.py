@@ -39,7 +39,7 @@ from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.extensions.loader import load_configured_extensions
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker

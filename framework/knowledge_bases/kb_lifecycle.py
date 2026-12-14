@@ -17,7 +17,7 @@ from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_sc
 from framework.knowledge import kb_registry
 from framework.knowledge.kb_identity import lock_kb_identity
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.db_session import session_scope, write_scope

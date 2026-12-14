@@ -48,7 +48,7 @@ from framework.execution.completion_callback import enqueue_batch_completion
 from framework.job_admission import _INSERT_JOB_HEADER, _UNSET_MODEL_POLICY_OVERLAY, JobMetadata
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.knowledge.source_job_failure import fail_source_job_in_session
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.async_tasks import cancel_and_drain
 from framework.utils.db_session import session_scope, write_scope

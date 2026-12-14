@@ -13,7 +13,7 @@ import pkgutil
 from types import ModuleType
 
 from config.settings import AGENTFLOW_TOOL_PACKAGES
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.tools.connection_providers import load_enabled_connection_providers
 
 logger = get_logger()

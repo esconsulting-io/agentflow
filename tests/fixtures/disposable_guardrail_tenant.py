@@ -14,7 +14,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.session_database import clone_migrated_tenant
 

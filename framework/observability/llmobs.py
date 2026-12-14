@@ -15,9 +15,9 @@ from typing import Any
 
 from config import environment as envvars
 from config.settings import settings
-from framework.logging.enhanced_logger import get_logger
 from framework.observability._noop import NOOP_SPAN
 from framework.observability.backend import observability_backend
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import suppress_telemetry_errors
 from framework.security.redaction import redact_text, redact_value
 

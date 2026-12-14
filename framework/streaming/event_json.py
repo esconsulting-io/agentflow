@@ -12,9 +12,9 @@ from framework.agent_chat_error_classifier import enrich_error_info, project_pub
 from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, public_context_usage_from_metrics
-from framework.logging.enhanced_logger import get_logger
 from framework.models.events import USER_INTERACTION_EVENT_TYPES
 from framework.models.executable import Event
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_serialize

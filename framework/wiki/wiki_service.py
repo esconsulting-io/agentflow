@@ -25,8 +25,8 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.database.wiki_store import WikiStore
 from framework.execution.runtime_partition import PersonalScopePartition
-from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.text_edits import replace_exact_text

@@ -11,7 +11,7 @@ import inspect
 from typing import Any
 
 from framework.database.connection import resolved_tenant_name
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_blocking_redis, get_shared_redis, redis_key_segment

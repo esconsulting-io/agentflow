@@ -16,8 +16,8 @@ from framework.database.admin_audit_store import record_audit_event_in_session
 from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import get_logger
 from framework.models.tool_data import ToolData
+from framework.observability.enhanced_logger import get_logger
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.storage.s3_service import get_s3_service
 from framework.tool_catalog import TOOLKIT_TOOL_SOURCE

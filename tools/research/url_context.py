@@ -21,7 +21,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.public_fetch_policy import PublicFetchPolicyError
 from framework.security.redaction import redact_text
 from framework.security.url_safety import (

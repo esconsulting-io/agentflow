@@ -51,11 +51,11 @@ from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
     apply_llm_config_update,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
+from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.datetime_utils import utc_now_aware

@@ -18,16 +18,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations import custom_api_catalog
 from framework.integrations.availability_cache import resolve_request_cached_integration_availability
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.slack_availability import resolve_slack_availability_snapshot
-from framework.integrations.tool_dependencies import (
-    IntegrationDependencyMode,
-    IntegrationToolDependency,
-)
-from framework.logging.enhanced_logger import get_logger
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
-from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
-from framework.tools.integration_dependencies import (
+from framework.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     IntegrationDependencySource,
     ToolIntegrationAvailability,
@@ -36,6 +27,15 @@ from framework.tools.integration_dependencies import (
     catalog_visible_integration_dependencies,
     normalize_tool_integration_dependencies,
 )
+from framework.integrations.slack_availability import resolve_slack_availability_snapshot
+from framework.integrations.tool_dependencies import (
+    IntegrationDependencyMode,
+    IntegrationToolDependency,
+)
+from framework.observability.enhanced_logger import get_logger
+from framework.provider_catalog.availability_types import IntegrationAvailability
+from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
+from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 

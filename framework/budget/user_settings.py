@@ -9,7 +9,7 @@ from sqlalchemy import bindparam, text as sa_text
 
 from framework.budget.audit import audit_budget_change
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_unpadded_str
 

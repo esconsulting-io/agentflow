@@ -20,6 +20,7 @@ from framework.agents.agent import (
     _finish_reason_value,
     _segment_part_id,
 )
+from framework.artifacts.generation_errors import ArtifactFinalizationError
 from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -28,7 +29,7 @@ from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
+from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.event_collection import collect_events_to_json
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401

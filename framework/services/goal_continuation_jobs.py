@@ -11,7 +11,7 @@ from framework.execution.runtime_budget_snapshot import capture_current_runtime_
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.services.goal_service import GoalContinuationRequestRecord

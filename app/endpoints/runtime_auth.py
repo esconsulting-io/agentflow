@@ -26,7 +26,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.extensions import runtime_session_service as runtime_sessions
 from framework.identity.authorization import scope_values_include_scope
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
     ScopeRef,

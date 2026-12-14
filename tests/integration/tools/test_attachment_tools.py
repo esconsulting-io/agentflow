@@ -25,9 +25,9 @@ import sqlalchemy as sa
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
+from framework.attachment_metadata import metadata_conversation_id
 from framework.attachments import get_attachment_metadata
 from framework.attachments.ingestion import ingest_file
-from framework.attachments.metadata import metadata_conversation_id
 from framework.citations.authority import admitted_citation_authority
 from framework.citations.egress import prepare_citation_invocation
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY

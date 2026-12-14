@@ -48,7 +48,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.job_admission import JobMetadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.principal_ref import parse_canonical_principal_id

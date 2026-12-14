@@ -7,15 +7,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.integrations import custom_api_connection, custom_api_runtime
+from framework.integrations import custom_api_connection
 from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
 from framework.integrations.custom_api_models import (
     build_custom_api_operation_configuration,
     validate_custom_api_auth_header,
     validate_custom_api_base_url,
 )
-from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.models.tool_data import ToolData
+from framework.tools import custom_api_runtime
+from framework.tools.custom_api_runtime import CustomApiTool
 from framework.tools.tool_service import tool_runtime_from_data
 
 INTEGRATION_ID = "18d0447a-8bca-47e7-a687-bdf757b86175"

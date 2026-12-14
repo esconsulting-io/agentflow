@@ -2,7 +2,7 @@
 
 from framework.credential_binding import secret_associated_data
 from framework.llm.providers.bedrock_access import BEDROCK_PROVIDER_ID, BedrockCredentialPayload, decode_bedrock_payload
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.encryption import EncryptionService, get_encryption_service
 
 logger = get_logger()

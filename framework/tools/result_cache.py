@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.result_cache.sources import CACHED_RESULTS_TABLE, CachedResultSource, _scoped_predicate
 from framework.utils.db_session import session_scope, write_scope
 

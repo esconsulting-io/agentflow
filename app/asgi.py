@@ -75,8 +75,8 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.security.redaction import redact_text
 from framework.services.prompt_config_service import PromptConfigReadTimeout

@@ -14,7 +14,7 @@ from functools import cache
 from itertools import count
 import threading
 
-from framework.logging import enhanced_logger
+from framework.observability import enhanced_logger
 from framework.observability.backend import MetricsSink, observability_backend
 from framework.tenant_scope import current_tenant_id
 

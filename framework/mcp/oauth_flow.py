@@ -54,7 +54,6 @@ from config.master_key import master_key_bytes
 from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database, validate_tenant_name
 from framework.database.migration_models import McpCredential, McpRegisteredOauthClient
-from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import (
     McpCredentialRecord,
     decrypt_mcp_credential_payload,
@@ -88,6 +87,7 @@ from framework.oauth.protocol import (
     validate_url_in_origin_allowlist,
 )
 from framework.oauth.state import derive_signing_key, sign_state, verify_state
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.async_tasks import bounded_gather

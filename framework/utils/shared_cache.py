@@ -15,8 +15,8 @@ import asyncio
 import json
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
 from framework.observability import metrics
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.redis_pool import get_shared_redis

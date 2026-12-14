@@ -26,7 +26,7 @@ from framework.document_parsing.parser_transport import (
 from framework.document_parsing.slide_archive import SlideAssetError
 from framework.document_parsing.slide_errors import SlidePreparationError
 from framework.knowledge_errors import ChunkingError, ZipExtractionError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.loop_local import LoopLocal
 from framework.utils.subprocess_io import communicate_bounded

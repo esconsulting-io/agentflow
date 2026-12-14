@@ -17,11 +17,11 @@ from framework.artifacts import Artifact, specs as artifact_specs
 from framework.execution_contract import ExecutionType
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-import framework.prompts  # noqa: F401 — triggers content discovery
-from framework.tools.integration_dependencies import (
+from framework.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
+import framework.prompts  # noqa: F401 — triggers content discovery
 from framework.tools.tool import Tool
 
 _NO_APPROVAL = {"mode": "none", "pre_authorizable": False, "asks_when": None, "fingerprint": None}

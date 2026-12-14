@@ -38,8 +38,8 @@ from framework.connections.workspace_keys import (
     WorkspaceApiKey,
 )
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.connections import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
 from framework.provider_catalog.integrations import (
     IntegrationManifest,

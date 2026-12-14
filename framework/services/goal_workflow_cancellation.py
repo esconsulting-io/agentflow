@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.workflow_events import WorkflowEventWaitCancellation, require_workflow_event_provider
 from framework.security.redaction import redact_text
 

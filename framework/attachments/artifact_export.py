@@ -14,16 +14,17 @@ from framework.artifacts.attachment_formats import (
     artifact_source_tag,
     exportable_artifact_types,
 )
+from framework.artifacts.authored_content import draft_attachments
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_chart_export import html_canvas_export_source
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.artifacts.reader import ArtifactReader
-from framework.attachments import docx_export, get_attachment_metadata, ingest_bytes
+from framework.attachments import docx_export, get_attachment_metadata, ingest_bytes, search_attachment_files
+from framework.attachments.html_chart_export import html_canvas_export_source
 from framework.attachments.html_pdf_export import html_to_pdf
 from framework.attachments.pdf_export import markdown_to_pdf
 from framework.attachments.saved_file import SavedFileResult
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
 from framework.utils.validation import trimmed_str_or_none
@@ -414,3 +415,18 @@ def _slugify(value: str) -> str:
     """Reduce a title to a filesystem-safe slug. Always returns a non-empty string."""
     cleaned = _SLUG_RE.sub("-", value).strip("-_.")
     return cleaned or "attachment"
+
+
+class _DraftAttachments:
+    search_attachment_files = staticmethod(search_attachment_files)
+
+    @staticmethod
+    async def materialize_artifact_attachment(
+        *, artifact_id: str, fmt: str, conversation_id: str, tenant: str
+    ) -> dict[str, Any]:
+        return await materialize_artifact_attachment(
+            artifact_id=artifact_id, fmt=fmt, conversation_id=conversation_id, tenant=tenant
+        )
+
+
+draft_attachments.set(_DraftAttachments())

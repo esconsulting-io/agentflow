@@ -22,7 +22,7 @@ from framework.database.job_control.job_claim_fence import fence_active_job_clai
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.job_admission import JobMetadata
 from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
 from framework.storage.s3_service import get_s3_service
 from framework.utils.db_session import write_scope

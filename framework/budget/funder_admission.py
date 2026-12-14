@@ -44,7 +44,7 @@ from framework.budget.request_price_ceiling import (
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from framework.budget.user_redis import MemberProjectionMissing, UserCounter, UserRedisCounter
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import RunBudget
 from framework.plugins.budget_principals import has_individual_budget
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot

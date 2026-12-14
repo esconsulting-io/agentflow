@@ -47,8 +47,8 @@ from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
-from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.block_registry import (
     PromptBlockRegistration,

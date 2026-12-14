@@ -29,7 +29,7 @@ from typing import Any
 from bs4 import BeautifulSoup  # pyright: ignore[reportPrivateImportUsage]
 
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.json_types import JsonObject
 

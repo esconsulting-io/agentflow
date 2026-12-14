@@ -2,7 +2,7 @@ import importlib as _importlib
 
 from fastapi import APIRouter
 
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 
 # Primary routers
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])

@@ -29,9 +29,9 @@ from framework.database.connection import get_current_tenant
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm._prompt_cache import history_cache_ttl_seconds
 from framework.llm.model_registry import get_canonical_model_id, get_model_spec
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.message_seq import message_seq
 from framework.models.message_turns import counts_as_user_turn
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import tool_result_artifact_ids

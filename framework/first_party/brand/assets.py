@@ -21,7 +21,7 @@ from framework.first_party.brand.brand_profile_service import (
 )
 from framework.first_party.brand.overview import BRAND_PROFILE_FIELDS
 from framework.first_party.brand.website import suggest_brand_profile_from_url
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.security.url_safety import assert_url_fetch_allowed
 from framework.services.tenant_config_service import invalidate_tenant_cache

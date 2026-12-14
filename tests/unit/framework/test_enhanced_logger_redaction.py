@@ -7,8 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.logging import enhanced_logger
-from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, EnhancedLogger, _redact_for_logging
+from framework.observability import enhanced_logger
+from framework.observability.enhanced_logger import (
+    DatadogHandler,
+    EnhancedJSONFormatter,
+    EnhancedLogger,
+    _redact_for_logging,
+)
 
 
 @pytest.mark.protected_behavior("security-0304")
@@ -88,7 +93,7 @@ def test_direct_log_intake_uses_site_and_counts_rejected_batch(monkeypatch):
     monkeypatch.setenv("DD_SITE", "datadoghq.eu")
     send = Mock(return_value=Mock(status_code=429))
     metrics = Mock()
-    monkeypatch.setattr("framework.logging.enhanced_logger.requests.post", send)
+    monkeypatch.setattr("framework.observability.enhanced_logger.requests.post", send)
     monkeypatch.setattr(MetricsClient, "get", lambda: metrics)
     handler = DatadogHandler(api_key="test-key", flush_interval=60)
     try:

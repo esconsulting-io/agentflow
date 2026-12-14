@@ -31,7 +31,7 @@ from framework.llm.reasoning import (
 from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.llm.tenant_resolution import get_available_guardrail_model_ids
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text

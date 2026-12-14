@@ -9,8 +9,8 @@ from typing import Any
 import uuid
 
 from config.settings import LEGACY_MAX_SSE_CONNECTIONS, production_like_environment, settings
-from framework.logging.enhanced_logger import get_logger
 from framework.observability import metrics
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.redis_pool import get_shared_redis

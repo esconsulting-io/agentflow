@@ -11,7 +11,7 @@ from framework.agents.memory_checkpoint import (
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationData
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 
 logger = get_logger()

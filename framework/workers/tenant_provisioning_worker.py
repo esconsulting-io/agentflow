@@ -11,7 +11,7 @@ from typing import NoReturn
 
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_jobs import process_provisioning_page
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.workers.supervision import run_periodic
 
 logger = get_logger()

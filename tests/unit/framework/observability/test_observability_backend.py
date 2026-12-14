@@ -170,7 +170,7 @@ def test_unexpected_llm_observability_errors_surface(monkeypatch):
 
 def test_metric_tag_values_are_bounded_per_metric_and_key(monkeypatch):
     logger = MagicMock()
-    monkeypatch.setattr("framework.logging.enhanced_logger.get_logger", lambda: logger)
+    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", lambda: logger)
     bounds = _TagBounds(max_values=2, max_keys=100)
 
     assert bounds.bound("m", ["route:a", "kind:x"]) == ["route:a", "kind:x"]
@@ -184,7 +184,7 @@ def test_metric_tag_values_are_bounded_per_metric_and_key(monkeypatch):
 
 
 def test_tracked_tag_keys_are_bounded_too(monkeypatch):
-    monkeypatch.setattr("framework.logging.enhanced_logger.get_logger", MagicMock)
+    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", MagicMock)
     bounds = _TagBounds(max_values=10, max_keys=1)
 
     assert bounds.bound("m", ["a:1"]) == ["a:1"]

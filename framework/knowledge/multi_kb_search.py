@@ -46,7 +46,7 @@ from framework.knowledge.vectordb.pgvector_db import (
 )
 from framework.knowledge_errors import SearchError
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,

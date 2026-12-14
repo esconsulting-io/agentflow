@@ -14,8 +14,8 @@ from framework.database.connection import (
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.service_tier import ServiceTier, validate_service_tier
-from framework.logging.enhanced_logger import get_logger
 from framework.models.stored_settings import StoredSettings
+from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.web_search import validate_web_search_provider
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.settings.tenant_config_store import (

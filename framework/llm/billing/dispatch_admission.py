@@ -38,8 +38,8 @@ from framework.llm.billing.usage_recording import (
 )
 from framework.llm.model_registry import get_canonical_model_id, get_model_context_window
 from framework.llm.usage_helpers import count_local_tokens
-from framework.logging.enhanced_logger import get_logger
 from framework.model_requests.provider_request import provider_request_digest
+from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, get_current_budget_context
 from framework.usage_attribution import verified_provider_attribution
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot

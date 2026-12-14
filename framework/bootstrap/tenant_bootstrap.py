@@ -60,9 +60,9 @@ from framework.llm.reasoning import (
     configured_llm_reasoning,
     resolve_reasoning,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import queue_memory_reembed_if_needed
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
+from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache

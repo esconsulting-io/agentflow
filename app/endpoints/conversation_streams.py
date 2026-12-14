@@ -67,8 +67,8 @@ from framework.database.conversation_stream_notifications import (
 from framework.database.conversation_stream_signatures import pending_execution_signature
 from framework.error_codes import ErrorCode
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.budget_warning_service import (
     BudgetWarningPayload,

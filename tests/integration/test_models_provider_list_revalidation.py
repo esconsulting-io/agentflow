@@ -22,7 +22,7 @@ from app.endpoints import meta
 from app.middleware.auth0_middleware import get_current_user
 from framework.llm import provider_metadata_http, provider_model_access as access
 from framework.llm.model_registry import get_supported_model_ids
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

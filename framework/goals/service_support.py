@@ -19,7 +19,7 @@ from framework.database.goal_vocabulary import (
 )
 from framework.goals.errors import GoalServiceError
 from framework.goals.models import GoalContinuationData, GoalCriterionUpdate, GoalRunData, GoalSnapshot
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

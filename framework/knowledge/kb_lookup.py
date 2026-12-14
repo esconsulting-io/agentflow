@@ -24,7 +24,7 @@ from framework.database.migration_models import KnowledgeBaseModel
 from framework.database.proposed_assignments import assignment_text
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 from framework.utils.db_session import session_scope

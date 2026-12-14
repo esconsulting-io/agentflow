@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from framework.database.connection import tenant_context
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
 
 logger = get_logger()

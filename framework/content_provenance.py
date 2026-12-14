@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+UNTRUSTED_WEB = "untrusted_web"
 UNTRUSTED_REFERENCE = "untrusted_reference"
 UNTRUSTED_DOCUMENT = "untrusted_document"
 

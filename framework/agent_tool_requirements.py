@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.artifacts.defaults import get_artifact_defaults
 from framework.catalog.agent_resource_tool_requirements import require_private_tools_stay_with_their_creator
 from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import (
     ResourceGraph,
     ResourceKind,

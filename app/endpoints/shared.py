@@ -69,6 +69,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.llm.model_registry import (
     SupportedModelId,
@@ -79,8 +80,6 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.logging import runtime_events
-from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     MemoryRecallMatch,
     build_archival_memory_block,
@@ -93,15 +92,14 @@ from framework.mention_resolvers.agentflow_output import (
     parse_agentflow_artifact_ref,
 )
 from framework.models.agent_runtime_settings import AgentRuntimeSettings
+from framework.observability import runtime_events
+from framework.observability.enhanced_logger import get_logger
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
-from framework.tools.integration_dependencies import (
-    integration_dependencies_to_dicts,
-    normalize_tool_integration_dependencies,
-)
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.registry import tool_registry
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 from framework.utils.inline_prompt_block import (

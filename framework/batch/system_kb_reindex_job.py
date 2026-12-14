@@ -25,7 +25,7 @@ from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJob
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.job_admission import JobMetadata
 from framework.knowledge.system_kbs import SystemKBCatalogBusy, load_tenant_system_kb_specs, reindex_system_kb_sources
-from framework.logging.enhanced_logger import get_logger
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 

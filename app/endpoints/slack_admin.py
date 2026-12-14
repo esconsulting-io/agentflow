@@ -17,8 +17,8 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import settings
 from framework.error_codes import ErrorCode
-from framework.logging.enhanced_logger import get_logger
 from framework.models.slack_provisioning import SlackBotUsername, SlackProvisioningStatus
+from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
