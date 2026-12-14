@@ -15,6 +15,7 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
+from framework.catalog.agent_catalog_service import read_catalog_rows
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
@@ -34,7 +35,6 @@ from framework.models.prompt_chips import (
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
-from framework.services.agent_catalog_service import read_catalog_rows
 from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.json_types import JsonObject

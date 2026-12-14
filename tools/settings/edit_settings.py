@@ -22,6 +22,7 @@ from framework.agents import shared_registry
 from framework.agents.access import agent_is_accessible
 from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
+from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
 from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
@@ -55,7 +56,6 @@ from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
-from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,

@@ -18,11 +18,11 @@ from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.catalog import agent_catalog_service
 from framework.context.tool_context import current_auth_principal, set_auth_principal
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents
 from framework.decorators import agent
-from framework.services import agent_catalog_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

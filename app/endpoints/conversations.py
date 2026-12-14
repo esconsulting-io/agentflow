@@ -106,6 +106,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.conversation_stream import ConversationMetadataResponse
 from framework.cancellation import cancel_call, wait_for_call_inactive
+from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.citations.egress import expand_visible_citation_parts
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.base import (
@@ -137,7 +138,6 @@ from framework.identity.display import load_principal_displays
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
-from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_part_store import ConversationPartStore

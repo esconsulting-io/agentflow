@@ -74,6 +74,7 @@ from framework.agents.catalog import (
 from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
+from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
 from framework.context.system_context import PromptPart
@@ -156,7 +157,6 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.security.redaction import exception_log_data
-from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,

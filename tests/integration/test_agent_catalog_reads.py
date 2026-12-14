@@ -454,7 +454,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
 
 
 async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates(processing_tenant, monkeypatch):
-    from framework.services import agent_catalog_service
+    from framework.catalog import agent_catalog_service
     from framework.services.tenant_config_service import set_agent_display_name_override
 
     db = await get_database()

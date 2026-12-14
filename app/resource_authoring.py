@@ -16,12 +16,12 @@ from app.knowledge_base_authoring import (
     KnowledgeBaseUpdateDefinition,
     create_knowledge_base_definition,
 )
+from framework.catalog.resource_authoring import ResourceOperation, ResourceType, register_resource_authoring_handler
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
-from framework.services.resource_authoring import ResourceOperation, ResourceType, register_resource_authoring_handler
 from framework.utils.db_session import session_scope
 
 _MODELS: dict[ResourceType, tuple[type[BaseModel], type[BaseModel]]] = {
@@ -104,7 +104,7 @@ async def _mutate(
 ) -> BaseModel | Response:
     # These functions are the HTTP endpoints' actual implementation, not HTTP calls: their in-handler ownership,
     # revision checks, audit writes and invalidation run unchanged, but route dependencies do not, so
-    # framework.services.resource_authoring limits non-admins to the kinds whose handlers check the caller.
+    # framework.catalog.resource_authoring limits non-admins to the kinds whose handlers check the caller.
     if operation == "create":
         model = _MODELS[kind][0].model_validate(definition)
         match kind:

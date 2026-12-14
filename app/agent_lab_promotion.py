@@ -21,6 +21,7 @@ from framework.agents.configuration_service import (
     AgentConfigurationService,
     InvalidPromptCompositionError,
 )
+from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -43,7 +44,6 @@ from framework.models.evaluation_lab import (
 )
 from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
-from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_resource_reads import (
     get_agent_lab_resource_options,

@@ -20,6 +20,7 @@ from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -34,7 +35,6 @@ from framework.database.migration_models import (
     SkillFile,
     SkillModel,
 )
-from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -158,7 +158,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
     monkeypatch.setattr(registry, "ensure_tenant_ready", AsyncMock())
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     # The fixture owns its root agent; the catalog's required-root check targets it.
-    from framework.services import agent_catalog_service
+    from framework.catalog import agent_catalog_service
 
     monkeypatch.setattr(agent_catalog_service, "MAIN_AGENT_NAME", f"SettingsRead{ids[0][:8]}0")
     engine = db.engine.sync_engine

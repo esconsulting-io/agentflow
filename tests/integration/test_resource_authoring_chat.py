@@ -110,8 +110,8 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     }
     resource_id = None
     if editing:
+        from framework.catalog.resource_authoring import execute_resource_operation
         from framework.context.tool_context import set_auth_principal
-        from framework.services.resource_authoring import execute_resource_operation
 
         set_auth_principal(principal)
         original = {**definition, "files": {"references/keep.md": "Unchanged", "references/checklist.md": "Old"}}
@@ -165,7 +165,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
 
     assert all("# Resource authoring" not in text for text in llm.root_messages)
     if editing:
-        from framework.services.resource_authoring import execute_resource_operation
+        from framework.catalog.resource_authoring import execute_resource_operation
 
         saved = (await execute_resource_operation("read", "skill", resource_id))["resource"]
         assert saved["definition"]["body"] == "Read references/checklist.md."

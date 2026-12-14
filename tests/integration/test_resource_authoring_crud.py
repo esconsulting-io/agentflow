@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 
 from app.resource_authoring import register_resource_authoring_runtime
+from framework.catalog.resource_authoring import execute_resource_operation
 from framework.context.tool_context import set_auth_principal
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.exceptions import ToolError
-from framework.services.resource_authoring import execute_resource_operation
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

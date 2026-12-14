@@ -17,6 +17,11 @@ from framework.agent_configuration_errors import (
     AgentNotAssignableError,
 )
 from framework.agents.agent_factory import AgentFactory
+from framework.catalog.agent_catalog_access import (
+    require_agent_catalog_read_access,
+    require_agent_resource_visibility,
+    require_configurable_agents,
+)
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
@@ -62,11 +67,6 @@ from framework.prompts.catalog import (
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services import evaluation_config_integrity
-from framework.services.agent_catalog_access import (
-    require_agent_catalog_read_access,
-    require_agent_resource_visibility,
-    require_configurable_agents,
-)
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
 from framework.services.agent_resource_tool_requirements import (

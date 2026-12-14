@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import Field, JsonValue
 
 from framework import tool
-from framework.services.resource_authoring import ResourceType, execute_resource_operation
+from framework.catalog.resource_authoring import ResourceType, execute_resource_operation
 
 ResourceId = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S+$")]
 

@@ -75,6 +75,11 @@ from framework.agents.configuration_service import (
     InvalidToolAssignmentsError,
 )
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
+from framework.catalog.agent_catalog_access import (
+    AgentCatalogAccessDenied,
+    AgentNotConfigurable,
+    AgentResourceNotVisible,
+)
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
@@ -115,11 +120,6 @@ from framework.personalization import (
     validate_voice,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.agent_catalog_access import (
-    AgentCatalogAccessDenied,
-    AgentNotConfigurable,
-    AgentResourceNotVisible,
-)
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config

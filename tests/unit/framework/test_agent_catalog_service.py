@@ -16,9 +16,9 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+from framework.catalog import agent_catalog_service
 from framework.extensions.contributions import extension_contribution_registry
 from framework.models.agent_models import AgentConfig
-from framework.services import agent_catalog_service
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 MAIN_ID = "00000000-0000-0000-0000-000000000001"

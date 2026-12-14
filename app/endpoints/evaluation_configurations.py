@@ -19,6 +19,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.artifacts.json_contract import sorted_json_sha256
+from framework.catalog.agent_catalog_access import AgentResourceNotVisible
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.environments import EvalEnvironmentError
@@ -32,7 +33,6 @@ from framework.models.candidate_config_overrides import (
     request_settings,
 )
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
-from framework.services.agent_catalog_access import AgentResourceNotVisible
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
