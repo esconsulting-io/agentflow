@@ -152,7 +152,9 @@ def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modi
     monkeypatch.setattr(
         direct.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value={"max_tokens": 4096})
     )
-    monkeypatch.setattr(direct.evals, "evaluation_run_response", AsyncMock(return_value={"id": "new-validation"}))
+    monkeypatch.setattr(
+        direct.eval_run_responses, "evaluation_run_response", AsyncMock(return_value={"id": "new-validation"})
+    )
     # Exercise the real handler; response serialization is already owned by the common eval route tests.
     import asyncio
 
