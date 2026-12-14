@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -439,13 +439,16 @@ async def _run_follow_up_turn(
         seq_block_end=seq_block_end,
         **run_options,
     )
-    run_error = await _drain_follow_up_events(
-        event_stream,
-        conversation_id=conversation_id,
-        run_call_id=run_call_id,
-        effective_user_id=effective_user_id,
-        conversation_run_id=conversation_run_id,
-    )
+    # Cancellation can interrupt the consumer while the agent is suspended at a yield. Close its stream
+    # before settling the run and releasing the writer lease so partial text and owned work can finalize.
+    async with aclosing(event_stream):
+        run_error = await _drain_follow_up_events(
+            event_stream,
+            conversation_id=conversation_id,
+            run_call_id=run_call_id,
+            effective_user_id=effective_user_id,
+            conversation_run_id=conversation_run_id,
+        )
     return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error, root_call_id=run_call_id)
 
 

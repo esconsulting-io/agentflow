@@ -7,6 +7,7 @@ delivery's own attempt, with no wall-clock timing:
 - ``before_prepare``: the attempt holds its claim and registered ``batch_<job id>``; its prompt is not prepared.
 - ``hand_off``: the prompt is prepared (the source check passed); the model call has not started.
 - ``mid_stream``: the recipient's model response is partly streamed.
+- ``event_handler``: the delivery is handling a stream event while the producer is suspended at its yield.
 
 The Stop job that fences the rest of the subtree runs either ``late`` (only after the delivery attempt finished,
 the race behind the old ``test_background_child_update_waits_for_foreground_without_interrupting_it[True]`` flake)
@@ -30,7 +31,8 @@ from framework.batch import subtree_cancellation
 from framework.batch.job_cancellation import cancel_processing_sub_agent
 from framework.cancellation import cancel_call
 from framework.database.connection import get_async_session
-from framework.services import agent_message_service
+from framework.models.executable import EventType
+from framework.services import agent_message_service, root_agent_follow_up_service
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
@@ -88,8 +90,11 @@ async def _open_attempt_state(delivery_id: str) -> dict[str, list[Any]]:
         return {"outbox": list(outbox), "budget": list(budget)}
 
 
-@pytest.mark.parametrize("stop_job", ["late", "prompt"])
-@pytest.mark.parametrize("stop_at", ["before_prepare", "hand_off", "mid_stream"])
+@pytest.mark.parametrize(
+    ("stop_at", "stop_job"),
+    [(point, job) for point in ("before_prepare", "hand_off", "mid_stream") for job in ("late", "prompt")]
+    + [("event_handler", "prompt")],
+)
 async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery(
     children, monkeypatch: pytest.MonkeyPatch, stop_at: str, stop_job: str
 ) -> None:
@@ -177,6 +182,29 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
             await real_yield(call_id=call_id)
 
         monkeypatch.setattr(agent_module, "yield_to_foreground", yield_after_stop)
+    elif stop_at == "event_handler":
+        real_record = root_agent_follow_up_service.record_conversation_run_event_markers
+
+        async def stop_while_handling_event(**kwargs: Any) -> None:
+            event = kwargs["event"]
+            if (
+                event.call_id.startswith("agent_message")
+                and event.type == EventType.END
+                and event.metadata.additional_data.get("phase_name") == "stream_model_response"
+            ):
+                assert harness is not None
+                # Let the producer's asynchronous first checkpoint commit before stopping it. The agent is
+                # suspended at its yield throughout; cancellation must close it before releasing its writer.
+                async with asyncio.timeout(SETTLE_TIMEOUT_SECONDS):
+                    while not any(p.content == REPLY and p.status == "streaming" for p in await harness.parts()):
+                        await asyncio.sleep(0.01)
+                await stop_child()
+                await asyncio.Event().wait()  # The prompt Stop job cancels this consumer, not an agent anext().
+            await real_record(**kwargs)
+
+        monkeypatch.setattr(
+            root_agent_follow_up_service, "record_conversation_run_event_markers", stop_while_handling_event
+        )
 
     try:
         harness = await children(script)
@@ -190,19 +218,24 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         await harness.root_turn("Start a background watcher.")
         root_done.set()
 
-        await attempt_done.wait()
+        async with asyncio.timeout(SETTLE_TIMEOUT_SECONDS):
+            await attempt_done.wait()
         delivery = await _delivery()
         assert delivery["status"] == "cancelled", delivery
         assert delivery["items"] == ["cancelled"], delivery
         assert (delivery["claim_token"], delivery["lease_expires_at"], delivery["heartbeat_at"]) == (None, None, None)
 
         recipient_saw_update = any("<agent_message" in c.last_user_text() for c in harness.provider.calls)
-        assert recipient_saw_update is (stop_at == "mid_stream")
+        assert recipient_saw_update is (stop_at in {"mid_stream", "event_handler"})
         # A mid-stream stop leaves at most the already-streamed partial segment; nothing completes in the chat,
         # and no attempt run stays open.
         replies = [p for p in await harness.parts() if p.content == REPLY]
         assert all(p.status != "completed" and (p.extra_metadata or {}).get("partial") for p in replies), replies
-        assert replies == [] or stop_at == "mid_stream", replies
+        assert replies == [] or stop_at in {"mid_stream", "event_handler"}, replies
+        if stop_at == "event_handler":
+            assert [(p.status, p.extra_metadata["stream_state"]) for p in replies] == [
+                ("cancelled_partial", "cancelled_partial")
+            ]
         async with get_async_session() as session:
             open_runs = (
                 await session.execute(
