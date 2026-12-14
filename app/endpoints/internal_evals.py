@@ -28,6 +28,12 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.goals import GoalOverviewResponse, GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
+from framework.agents.goal_continuation_runner import (
+    goal_wake_follow_up_call_id,
+    run_goal_wake_follow_up,
+)
+from framework.agents.goal_start_follow_up import goal_start_follow_up_call_id
+from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
@@ -39,13 +45,7 @@ from framework.evals.context import EvalChatContext, eval_environment_scope
 from framework.goals.wake_types import WakeReason
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
-from framework.services.goal_continuation_runner import (
-    goal_wake_follow_up_call_id,
-    run_goal_wake_follow_up,
-)
 from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
-from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name

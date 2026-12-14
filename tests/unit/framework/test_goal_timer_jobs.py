@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.batch import goal_timer_jobs
+from framework.batch.goal_timer_jobs import goal_timer_job_id
 from framework.goals.models import GoalContinuationData
-from framework.services import goal_service, goal_timer_jobs
+from framework.services import goal_service
 from framework.services.goal_service import GoalService
-from framework.services.goal_timer_jobs import goal_timer_job_id
 from tests.fixtures.principals import set_full_context_fixture
 
 

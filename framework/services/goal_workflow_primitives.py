@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from framework.batch.goal_timer_jobs import enqueue_goal_timer
 from framework.database.connection import get_database
 from framework.extensions.workflow_events import (
     GoalWorkflowPrimitiveType,
@@ -20,7 +21,6 @@ from framework.goals.models import (
 from framework.goals.wake_types import WakeReason
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_timer_jobs import enqueue_goal_timer
 from framework.services.goal_wait_setup import (
     _TOOL_NAME,
     GoalWorkflowPrimitiveResult,

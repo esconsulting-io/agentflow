@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.batch.goal_start_jobs import enqueue_goal_start_follow_up
 from framework.budget.context import BudgetContext
 from framework.database.base import ConversationRunData
 from framework.execution.background_errors import BackgroundTurnDeferred
@@ -20,7 +21,6 @@ from framework.services.goal_background_run_guard import (
 )
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalCheckpoint, GoalService
-from framework.services.goal_start_jobs import enqueue_goal_start_follow_up
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.json_types import JsonObject

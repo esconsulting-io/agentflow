@@ -240,7 +240,7 @@
       "framework/agents/history_rebuilder.py": 2003,
       "framework/agents/tool_executor.py": 3904,
       "framework/batch/job_store.py": 2789,
-      "framework/batch/processor.py": 3835,
+      "framework/batch/processor.py": 3829,
       "framework/llm/litellm_service.py": 6087,
       "framework/mcp/service.py": 2384,
       "framework/services/conversation_service.py": 2249,
@@ -252,7 +252,7 @@
       "framework/tools/tool.py": 2582
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 119
+      "framework/services/__init__.py": 113
     }
   }
 }

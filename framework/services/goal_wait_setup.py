@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.json_contract import json_values_equal
+from framework.batch.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.job_store import JobMetadata, create_job_in_session, get_status
@@ -46,7 +47,6 @@ from framework.services.goal_service import (
     _GoalCheckpointMutation,
     _GoalContinuationMutation,
 )
-from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

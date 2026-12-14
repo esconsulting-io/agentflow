@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.batch.goal_timer_jobs import goal_timer_job_id
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_user_id, service_principal_context
 from framework.database.connection import get_database
@@ -18,7 +19,6 @@ from framework.goals.models import GoalContinuationCreate, GoalCreate
 from framework.services import goal_workflow_primitives
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.goal_service import GoalService
-from framework.services.goal_timer_jobs import goal_timer_job_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -265,7 +265,7 @@ async def test_relative_goal_waits_use_database_time_despite_application_clock_s
 
 async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal, monkeypatch):
 
-    from framework.services import goal_continuation_reconciliation as reconciliation
+    from framework.workers import goal_continuation_reconciliation as reconciliation
 
     db, owner, initial = timer_goal
     async with db.async_session_factory() as session:

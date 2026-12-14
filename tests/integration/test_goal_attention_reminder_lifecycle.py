@@ -15,14 +15,11 @@ from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
-from framework.services import (
-    conversation_service as conversation_service_module,
-    goal_continuation_reconciliation as reconciliation,
-    goal_service as goal_service_module,
-)
+from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalAttentionEpisodeConflictError, GoalService
 from framework.utils.datetime_utils import utc_now_naive
+from framework.workers import goal_continuation_reconciliation as reconciliation
 
 pytestmark = [
     pytest.mark.integration,

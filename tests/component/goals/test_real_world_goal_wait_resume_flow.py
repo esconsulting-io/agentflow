@@ -11,6 +11,7 @@ from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
+from framework.agents.goal_continuation_runner import goal_wake_follow_up_part_id
 from framework.batch import internal_wake_jobs
 import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
@@ -21,7 +22,6 @@ from framework.services.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
     goal_continuation_follow_up_job_id,
 )
-from framework.services.goal_continuation_runner import goal_wake_follow_up_part_id
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_wake import WakeResult
@@ -105,7 +105,7 @@ def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
 async def test_external_world_event_returns_waiting_ack_then_worker_completes_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_runner
+    from framework.agents import goal_continuation_runner
 
     record = _world_wake_record()
     captured_job: dict[str, object] = {}
@@ -296,7 +296,7 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     monkeypatch.setattr(internal_wake_jobs, "mark_failed", mark_failed)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
     monkeypatch.setattr(
-        "framework.services.goal_continuation_runner.run_goal_wake_follow_up",
+        "framework.agents.goal_continuation_runner.run_goal_wake_follow_up",
         run_follow_up,
     )
 

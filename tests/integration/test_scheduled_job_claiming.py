@@ -353,8 +353,7 @@ async def test_goal_reconciliation_is_seeded_claimed_once_and_records_failures(p
     from unittest.mock import AsyncMock
 
     from framework.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
-    from framework.services import goal_continuation_reconciliation as reconciliation
-    from framework.workers import scheduled_job_handlers
+    from framework.workers import goal_continuation_reconciliation as reconciliation, scheduled_job_handlers
 
     monkeypatch.setattr(scheduled_job_registry, "job_handlers", {})
     monkeypatch.setattr(scheduled_job_worker, "job_handlers", scheduled_job_registry.job_handlers)

@@ -28,6 +28,12 @@ from app.schemas.goals import (
     GoalUpdateRequest,
     goal_event_responses,
 )
+from framework.agents.goal_start_follow_up import (
+    create_and_enqueue_goal_start_follow_up,
+    create_goal_start_follow_up_run,
+    record_goal_start_follow_up_failure,
+    run_goal_start_follow_up,
+)
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.error_codes import ErrorCode
 from framework.evals.context import eval_environment_scope
@@ -52,12 +58,6 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
     GoalVersionConflictError,
-)
-from framework.services.goal_start_follow_up import (
-    create_and_enqueue_goal_start_follow_up,
-    create_goal_start_follow_up_run,
-    record_goal_start_follow_up_failure,
-    run_goal_start_follow_up,
 )
 from framework.utils.async_tasks import fire_and_forget
 

@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.agents.goal_continuation_runner import _winning_wait_config
 from framework.goals.models import GoalContinuationRequest, GoalRunData, GoalSnapshot
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
 from framework.services import goal_wake
-from framework.services.goal_continuation_runner import _winning_wait_config
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalServiceError
 from framework.services.goal_wake import wake_goal
 

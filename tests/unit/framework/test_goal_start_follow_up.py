@@ -6,6 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.goal_start_follow_up import (
+    create_goal_start_follow_up_run,
+    goal_start_follow_up_call_id,
+    goal_start_follow_up_part_id,
+    goal_start_follow_up_prompt,
+    run_goal_start_follow_up,
+)
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
@@ -13,19 +20,12 @@ from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_follow_up_context import GoalFollowUpContext
-from framework.services.goal_start_follow_up import (
-    create_goal_start_follow_up_run,
-    goal_start_follow_up_call_id,
-    goal_start_follow_up_part_id,
-    goal_start_follow_up_prompt,
-    run_goal_start_follow_up,
-)
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 
 @pytest.fixture(autouse=True)
 def _allow_background_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     monkeypatch.setattr(
         goal_start_follow_up,
@@ -96,7 +96,7 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch: pytest.MonkeyPatch,
     deferred: bool,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
@@ -165,7 +165,7 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
 async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     current = snapshot.model_copy(update={"goal": snapshot.goal.model_copy(update={"version": 2})})
@@ -204,7 +204,7 @@ async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
 async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_progress_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
@@ -232,7 +232,7 @@ async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_prog
 async def test_run_goal_start_follow_up_finishes_run_when_context_disappears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "settle_conversation_run", finish_run)
@@ -248,7 +248,7 @@ async def test_run_goal_start_follow_up_finishes_run_when_context_disappears(
 async def test_run_goal_start_follow_up_propagates_background_run_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     conflict = GoalBackgroundRunInFlightError(
@@ -270,7 +270,7 @@ async def test_run_goal_start_follow_up_propagates_background_run_conflict(
 
 
 async def test_create_goal_start_follow_up_run_creates_active_conversation_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     run = type(
@@ -310,7 +310,7 @@ async def test_create_goal_start_follow_up_run_creates_active_conversation_run(m
 
 
 async def test_run_goal_start_follow_up_blocks_goal_when_seed_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
@@ -337,7 +337,7 @@ async def test_run_goal_start_follow_up_blocks_goal_when_seed_is_skipped(monkeyp
 
 
 async def test_run_goal_start_follow_up_blocks_goal_without_root_call_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
@@ -365,7 +365,7 @@ async def test_run_goal_start_follow_up_blocks_goal_without_root_call_id(monkeyp
 
 
 async def test_run_goal_start_follow_up_blocks_goal_when_agent_run_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
@@ -394,7 +394,7 @@ async def test_run_goal_start_follow_up_blocks_goal_when_agent_run_fails(monkeyp
 
 
 async def test_run_goal_start_follow_up_blocks_goal_when_seed_run_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     trigger_follow_up = AsyncMock(side_effect=RuntimeError("follow-up exploded"))

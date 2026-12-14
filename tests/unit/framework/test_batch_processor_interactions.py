@@ -160,7 +160,7 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_runner
+    from framework.agents import goal_continuation_runner
     from framework.services.goal_service import GoalService
 
     defer_error = _background_run_conflict()
@@ -195,7 +195,7 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
 async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_continuation_runner
+    from framework.agents import goal_continuation_runner
     from framework.services.goal_service import GoalService
 
     record_checkpoint = AsyncMock()
@@ -232,7 +232,7 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
 async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_start_follow_up
+    from framework.agents import goal_start_follow_up
     from framework.services.goal_service import GoalService
 
     conflict = _background_run_conflict()

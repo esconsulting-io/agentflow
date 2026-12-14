@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import settings
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import shared_registry
+from framework.agents import goal_continuation_runner, goal_start_follow_up, shared_registry
 from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts import follow_up
@@ -61,6 +61,7 @@ from framework.batch.background_job_steps import (
 )
 from framework.batch.background_result import background_result_extra_metadata, background_result_output_data
 from framework.batch.checkpoint_results import _format_checkpoint_results
+from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_claim import (
     BatchJobClaimLost,
@@ -212,13 +213,7 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.observability.metrics import safe_increment
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services import (
-    goal_background_run_guard,
-    goal_continuation_runner,
-    goal_progress_follow_up,
-    goal_start_follow_up,
-    goal_wake,
-)
+from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.agent_message_service import AgentMessageDelivery, process_agent_message_job
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
@@ -240,7 +235,6 @@ from framework.services.execution_guard import execution_guard, execution_start_
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
-from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.services.goal_service import GoalService
 from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
