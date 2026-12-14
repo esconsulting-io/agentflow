@@ -3,7 +3,7 @@
   "rules": {
     "LAYER-1/framework-layers": {
       "framework.artifacts -> framework.extensions": 1,
-      "framework.artifacts -> framework.services": 8,
+      "framework.artifacts -> framework.services": 7,
       "framework.artifacts -> framework.tools": 7,
       "framework.attachments -> framework.services": 5,
       "framework.batch -> framework.agents": 1,
@@ -252,7 +252,7 @@
       "framework/tools/tool.py": 2582
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 128
+      "framework/services/__init__.py": 125
     }
   }
 }

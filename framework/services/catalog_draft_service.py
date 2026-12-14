@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
@@ -21,7 +22,6 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_catalog_access import require_configurable_agents
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import ToolGrantChanges
-from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope

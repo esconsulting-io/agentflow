@@ -23,6 +23,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.conversation_stream_projection import snapshot_or_update_event
 from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.child_drafts import (
     ArtifactAuthoringScope,
     artifact_authoring_scope,
@@ -45,7 +46,6 @@ from framework.services.artifact_service import (
     ArtifactPresentationContractError,
     ArtifactService,
 )
-from framework.services.artifact_store import ArtifactStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,

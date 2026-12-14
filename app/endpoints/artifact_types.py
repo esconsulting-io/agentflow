@@ -58,6 +58,7 @@ from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
+from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
@@ -98,7 +99,6 @@ from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
-from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.content_catalog_store import ContentCatalogStore

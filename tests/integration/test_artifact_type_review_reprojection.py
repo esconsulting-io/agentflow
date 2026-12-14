@@ -12,12 +12,12 @@ import pytest_asyncio
 from sqlalchemy import delete, event, select
 
 from framework.artifacts import Artifact
+from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
-from framework.services.artifact_review_markers import artifact_review_marker_projection
-from framework.services.artifact_store import ArtifactStore
 from tests.utils import catalog_writes
 from tests.utils.catalog_writes import CatalogWrites
 

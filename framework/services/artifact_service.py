@@ -18,6 +18,11 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, TimeoutError as SQLAlchemyTimeoutError
 
 from framework.artifacts import Artifact, derive_status, get_artifact, plans
+from framework.artifacts.artifact_review_markers import (
+    artifact_review_marker_projection,
+    build_review_marker_projection,
+)
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.catalog import get_artifact_labels
 from framework.artifacts.child_drafts import (
@@ -91,8 +96,6 @@ from framework.models.approval_models import (
     parse_approval_datetime,
     validate_approval_timeout_seconds,
 )
-from framework.services.artifact_review_markers import artifact_review_marker_projection, build_review_marker_projection
-from framework.services.artifact_store import ArtifactStore
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.json_types import JsonObject

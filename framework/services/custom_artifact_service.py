@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.a2mdx_components import MAP_COUNTRY_IDS
 from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
@@ -36,7 +37,6 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware

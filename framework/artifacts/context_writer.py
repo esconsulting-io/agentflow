@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.models.system_events import (
@@ -16,7 +17,6 @@ from framework.models.system_events import (
     SystemEventKind,
     build_system_event,
 )
-from framework.services.artifact_store import ArtifactStore
 
 ArtifactSystemEventPayload = dict[str, Any]
 

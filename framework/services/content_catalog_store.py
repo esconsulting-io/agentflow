@@ -29,6 +29,7 @@ from framework.utils.json_types import JsonObject
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
 
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.catalog_ownership import guard_owned_catalog_write
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
@@ -43,7 +44,6 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
     sync_agents_for_tool_skill,
 )
-from framework.services.artifact_store import ArtifactStore
 from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.history import archive_skill_definition
 from framework.skills.validation import validate_skill_frontmatter

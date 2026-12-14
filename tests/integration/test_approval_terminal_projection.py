@@ -7,13 +7,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
 from framework.database.connection import get_database
 from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
 from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import ArtifactService
-from framework.services.artifact_store import ArtifactStore
 from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.timeline_service import TimelineBuilder
 

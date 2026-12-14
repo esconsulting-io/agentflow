@@ -34,6 +34,7 @@ from app.endpoints.request_context import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.artifacts import get_artifact as lookup_artifact
+from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
 from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
 from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
 from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
@@ -68,7 +69,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
     ArtifactContentPermissionError,

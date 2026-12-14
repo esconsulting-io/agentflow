@@ -12,7 +12,13 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts import Artifact, specs as artifact_specs
+from framework.artifacts import (
+    Artifact,
+    artifact_review_markers as artifact_review_markers_module,
+    artifact_store as artifact_store_module,
+    specs as artifact_specs,
+)
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.plans import (
@@ -38,17 +44,12 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services import (
-    artifact_review_markers as artifact_review_markers_module,
-    artifact_service as artifact_service_module,
-    artifact_store as artifact_store_module,
-)
+from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
     ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.services.artifact_store import ArtifactStore
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -183,7 +184,7 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
 async def test_create_approval_artifact_uses_explicit_catalogless_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import artifact_review_markers as review_markers_module
+    from framework.artifacts import artifact_review_markers as review_markers_module
 
     db = SimpleNamespace()
     db.create_artifact = AsyncMock(side_effect=lambda artifact, **_kwargs: artifact)
@@ -221,7 +222,7 @@ async def test_create_approval_artifact_uses_explicit_catalogless_projection(
 async def test_non_internal_artifact_projection_still_requires_catalog_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import artifact_review_markers as review_markers_module
+    from framework.artifacts import artifact_review_markers as review_markers_module
 
     catalog_lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(review_markers_module, "get_artifact", catalog_lookup)

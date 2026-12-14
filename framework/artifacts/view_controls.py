@@ -4,6 +4,7 @@ import hashlib
 from typing import Any
 
 from framework.artifacts import ArtifactViewDefinition, list_artifacts
+from framework.artifacts.artifact_view_service import get_viewer
 from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.inspection import VisualControls
@@ -13,7 +14,6 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
-from framework.services.artifact_view_service import get_viewer
 
 VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
 

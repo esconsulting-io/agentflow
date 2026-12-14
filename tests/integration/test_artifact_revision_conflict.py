@@ -5,12 +5,12 @@ import uuid
 
 import pytest
 
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
-from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

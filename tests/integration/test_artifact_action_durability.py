@@ -8,6 +8,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.context_writer import build_artifact_action_event_payload
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
@@ -21,7 +22,6 @@ from framework.database.migration_models import (
     PersistenceOutbox,
 )
 from framework.services import outbox_service
-from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

@@ -11,11 +11,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from framework.artifacts import Artifact
+from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
-from framework.services.artifact_review_markers import artifact_review_marker_projection
-from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

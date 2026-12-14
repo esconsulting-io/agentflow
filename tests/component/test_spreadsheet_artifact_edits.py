@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock
 from openpyxl import load_workbook
 import pytest
 
+from framework.artifacts import artifact_review_markers as review_markers
 from framework.artifacts.catalog import Artifact
 from framework.artifacts.content_edits import editable_artifact_content
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
-from framework.services import artifact_review_markers as review_markers, artifact_service as service
+from framework.services import artifact_service as service
 from framework.services.artifact_service import ArtifactService
 from framework.spreadsheets.export import workbook_csv
 from framework.tools.result_bounding import tool_result_budget_tokens

@@ -6,7 +6,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from config import settings as config_settings
-from framework.services import artifact_view_service
+from framework.artifacts import artifact_view_service
 from framework.streaming import run_event_journal
 from framework.utils import redis_pool
 

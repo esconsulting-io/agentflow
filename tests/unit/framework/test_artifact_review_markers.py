@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.artifacts import artifact_review_markers
 from framework.database.base import ArtifactData, ConversationMarkerData
-from framework.services import artifact_review_markers
 
 
 def _artifact(

@@ -12,6 +12,7 @@ from typing import Any
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
+from framework.artifacts.artifact_view_service import get_viewer
 from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
@@ -81,7 +82,6 @@ from framework.prompts.user_templates import (
 )
 from framework.security.redaction import exception_log_data
 from framework.services import conversation_system_prompts
-from framework.services.artifact_view_service import get_viewer
 from framework.services.conversation_system_prompts import (
     PROMPT_CONFIGURATION_COMPONENT,
     SystemPromptScope,

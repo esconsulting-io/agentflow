@@ -8,13 +8,13 @@ from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
 from framework.artifacts import Artifact
+from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
+from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ArtifactModel, Conversation
-from framework.services.artifact_review_markers import artifact_review_marker_projection
-from framework.services.artifact_store import ArtifactStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

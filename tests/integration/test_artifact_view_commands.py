@@ -6,8 +6,8 @@ from uuid import UUID, uuid4
 import pytest
 from redis.asyncio import Redis
 
+from framework.artifacts import artifact_view_service as views
 from framework.artifacts.view_models import ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
-from framework.services import artifact_view_service as views
 from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
