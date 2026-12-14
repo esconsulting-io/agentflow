@@ -13,4 +13,4 @@ async def validate_question_tool_mocks(questions: Any) -> None:
     try:
         await validate_saved_tool_mocks([mock for question in questions for mock in question.tool_mocks])
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.EVALUATION_TOOL_MOCKS_INVALID, str(exc)) from exc

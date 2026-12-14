@@ -90,7 +90,9 @@ def budget_mutation_metadata(
 ) -> BudgetMutationMetadata:
     """Bind administrative evidence to the authenticated database context."""
     if get_current_tenant() != principal.tenant_name:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Budget mutation tenant context does not match the principal.")
+        raise ApiError(
+            403, ErrorCode.TENANT_CONTEXT_MISMATCH, "Budget mutation tenant context does not match the principal."
+        )
     request_id = getattr(http_request.state, "request_id", None)
     return {"request_id": request_id if isinstance(request_id, str) and request_id else None, "reason": reason.strip()}
 
@@ -301,9 +303,9 @@ class UserBudgetUpdateRequest(BaseModel):
 
 def _validate_user_id_for_request(user_id: str) -> str:
     if not user_id:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "user_id is required.")
+        raise ApiError(400, ErrorCode.BUDGET_USER_REQUIRED, "user_id is required.")
     if not is_unpadded_str(user_id):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "user_id must not contain leading or trailing whitespace.")
+        raise ApiError(400, ErrorCode.BUDGET_USER_INVALID, "user_id must not contain leading or trailing whitespace.")
     return user_id
 
 
@@ -315,10 +317,10 @@ def _enabled_guardrails(current_user: AuthenticatedPrincipal) -> set[str]:
 def _require_user_budget_capability(current_user: AuthenticatedPrincipal, user_ids: list[str] | None = None) -> None:
     if user_ids and all(is_chat_bot_principal(user_id) for user_id in user_ids):
         if any(not is_chat_bot_principal(user_id, tenant_id=current_user.tenant_name) for user_id in user_ids):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Bot budgets must belong to this tenant.")
+            raise ApiError(400, ErrorCode.BOT_BUDGET_TENANT_MISMATCH, "Bot budgets must belong to this tenant.")
         return
     if "user" not in _enabled_guardrails(current_user):
-        raise ApiError(404, ErrorCode.NOT_FOUND, "User budgets are not available.")
+        raise ApiError(404, ErrorCode.USER_BUDGETS_UNAVAILABLE, "User budgets are not available.")
 
 
 def _runtime_scope_path(current_user: AuthenticatedPrincipal) -> ScopePath | None:
@@ -372,7 +374,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
         except BudgetPolicyNotProvisionedError as exc:
             raise ApiError(
                 503,
-                ErrorCode.SERVICE_UNAVAILABLE,
+                ErrorCode.BUDGET_PROVISIONING_PENDING,
                 "Budget policy is awaiting provisioning; admission is unavailable.",
                 headers={"Retry-After": "30"},
             ) from exc
@@ -393,7 +395,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
         logger.warning("Budget authority not enrolled for this month", event="budget.read_not_enrolled", exc_info=True)
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.BUDGET_ACTIVATION_REQUIRED,
             "No budget authority is enrolled for the current month. Activate the budget before sending requests.",
             headers={"X-Budget-Authority-Status": "not_enrolled"},
         ) from exc
@@ -401,7 +403,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
         logger.warning("Budget authority unavailable for budget read", event="budget.read_unavailable", exc_info=True)
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.BUDGET_USAGE_UNAVAILABLE,
             "Budget usage is temporarily unavailable because the budget authority is unavailable or synchronizing. "
             "Try again shortly.",
             headers={"Retry-After": "30"},
@@ -501,7 +503,9 @@ async def prepare_budget(
     """
 
     if get_current_tenant() != current_user.tenant_name:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Budget mutation tenant context does not match the principal.")
+        raise ApiError(
+            403, ErrorCode.TENANT_CONTEXT_MISMATCH, "Budget mutation tenant context does not match the principal."
+        )
     context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
     try:
@@ -518,7 +522,7 @@ async def prepare_budget(
         logger.warning("Budget activation failed", event="budget.activation_unavailable", exc_info=True)
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.BUDGET_ACTIVATION_UNAVAILABLE,
             "The budget could not be activated because the budget authority is temporarily unavailable. "
             "Try again shortly.",
             headers={"Retry-After": "30"},
@@ -563,9 +567,9 @@ async def update_budget(
         )
     if "user_budget_enabled" in request.model_fields_set:
         if "user" not in enabled_guardrails:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "User budgets are not supported.")
+            raise ApiError(400, ErrorCode.USER_BUDGETS_UNSUPPORTED, "User budgets are not supported.")
         if request.user_budget_enabled is None:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "user_budget_enabled must be true or false.")
+            raise ApiError(400, ErrorCode.BUDGET_FLAG_INVALID, "user_budget_enabled must be true or false.")
         update_fields["user_budget_enabled"] = request.user_budget_enabled
     if update_fields:
         db = await get_database()
@@ -597,14 +601,14 @@ async def update_budget(
                         **audit,
                     )
             except BudgetPolicyConflictError as exc:
-                raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+                raise ApiError(409, ErrorCode.BUDGET_POLICY_CONFLICT, str(exc)) from exc
 
         try:
             await finish_context_policy_change(db.async_session_factory, runtime_authority(), budget_context)
         except AuthorityUnavailable as exc:
             raise ApiError(
                 503,
-                ErrorCode.SERVICE_UNAVAILABLE,
+                ErrorCode.BUDGET_SYNC_PENDING,
                 "Budget policy saved; admission synchronization is pending automatic retry.",
                 headers={"Retry-After": "30"},
             ) from exc
@@ -632,7 +636,7 @@ async def get_budget_policy_template(
         async with write_scope(db, None) as session:
             active = await _active_policy(session, policy_id)
     except ValueError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.BUDGET_POLICY_NOT_FOUND, str(exc)) from exc
     return _template_response(active)
 
 
@@ -646,11 +650,11 @@ async def put_budget_policy_template(
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
     enabled_guardrails = _enabled_guardrails(current_user)
     if "user" not in enabled_guardrails and request.document.user_budget_enabled:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "User budgets are not supported.")
+        raise ApiError(400, ErrorCode.USER_BUDGETS_UNSUPPORTED, "User budgets are not supported.")
     if "team" not in enabled_guardrails and any(
         rule.counter_kind == "team" for rule in request.document.counter_rules.values()
     ):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Team budgets are not supported.")
+        raise ApiError(400, ErrorCode.TEAM_BUDGETS_UNSUPPORTED, "Team budgets are not supported.")
     db = await get_database()
     try:
         async with write_scope(db, None) as session:
@@ -664,9 +668,9 @@ async def put_budget_policy_template(
                 **audit,
             )
     except ValueError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.BUDGET_POLICY_NOT_FOUND, str(exc)) from exc
     except BudgetPolicyConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.BUDGET_POLICY_CONFLICT, str(exc)) from exc
     return _template_response(active)
 
 
@@ -683,11 +687,11 @@ async def _reporting_entitlement(
         )
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Budget reporting authorization is temporarily unavailable."
+            503, ErrorCode.BUDGET_REPORTING_UNAVAILABLE, "Budget reporting authorization is temporarily unavailable."
         ) from exc
     except (KeyError, TypeError, ValueError) as exc:
         raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Budget reporting scope is invalid or no longer authorized."
+            403, ErrorCode.BUDGET_REPORTING_DENIED, "Budget reporting scope is invalid or no longer authorized."
         ) from exc
 
 
@@ -721,14 +725,14 @@ async def get_budget_usage(
         logger.warning("Cost reporting coverage is refreshing", event="budget.usage_report_refreshing", exc_info=True)
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.COST_COVERAGE_REFRESHING,
             "Cost reporting is refreshing its coverage. Try again shortly.",
             headers={"Retry-After": "30"},
         ) from exc
     except TimeoutError as exc:
         raise ApiError(
             504,
-            ErrorCode.SERVER_ERROR,
+            ErrorCode.COST_REPORT_TIMEOUT,
             "Cost reporting is taking too long. Please retry.",
             headers={"Retry-After": "30"},
         ) from exc

@@ -282,7 +282,7 @@ async def test_latency_stages_deadline_cancels_real_postgres_lock_wait_and_retur
             await blocker.execute(sa.text("LOCK TABLE execution_metrics IN ACCESS EXCLUSIVE MODE"))
             response = await asyncio.wait_for(authed_client.get("/api/v1/admin/usage/latency-stages"), 3)
             assert response.status_code == 504
-            assert response.json()["code"] == "server_error"
+            assert response.json()["code"] == "usage_timeout"
             assert response.json()["detail"] == "Usage reporting is taking too long. Please retry."
             assert response.headers["Retry-After"] == "30"
             assert db.engine.pool.checkedout() == 1  # Only the owned blocker.

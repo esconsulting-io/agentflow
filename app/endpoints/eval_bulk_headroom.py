@@ -23,7 +23,7 @@ def require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightRespons
         }
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.EVALUATION_BUDGET_UNAVAILABLE,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
@@ -52,7 +52,7 @@ def require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightRespons
         }
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.EVALUATION_BUDGET_EXCEEDED,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,

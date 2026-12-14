@@ -18,9 +18,13 @@ async def require_question_set_editor(
     """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
+            f"Evaluation question set '{question_set_id}' was not found",
+        )
     if cast(str, question_set.owner_user_id) != current_user.user_id:
         detail = "Only a question set's creator or a tenant admin may change it."
         if not await is_tenant_admin_principal(current_user, detail=detail):
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
+            raise ApiError(403, ErrorCode.EVALUATION_QUESTION_SET_DENIED, detail)
     return question_set

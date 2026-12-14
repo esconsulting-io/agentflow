@@ -17,7 +17,7 @@ from pydantic import (
     ValidationError,
 )
 
-from app.api_errors import ApiError, api_error_responses, default_error_code, legacy_detail_message
+from app.api_errors import ApiError, api_error_responses, legacy_detail_message
 from app.authorization import (
     CALLER_OWNED,
     TENANT_ADMIN,
@@ -223,7 +223,7 @@ def _classified_llm_api_error(
 ) -> ApiError:
     """A 500 for a failed provider call: the classified detail plus the agent, mirrored as ``detail`` verbatim."""
     detail = _classified_llm_http_detail(error, default_message, model=model) | {"agent_id": agent_id}
-    return ApiError(500, ErrorCode.SERVER_ERROR, legacy_detail_message(detail), detail, legacy_detail=detail)
+    return ApiError(500, ErrorCode.LLM_REQUEST_FAILED, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 @internal_router.post(
@@ -283,7 +283,7 @@ def _request_agent_id_or_422(value: str | None) -> str | None:
     try:
         return _validate_agent_id(value)
     except (TypeError, ValueError) as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.LLM_AGENT_ID_INVALID, str(exc)) from exc
 
 
 def _utility_usage_context(
@@ -417,18 +417,18 @@ async def llm_chat(
     try:
         max_tokens = MemoryConfig().output_token_limit_for(model, request.max_tokens)
     except ModelOutputLimitUnavailableError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.MODEL_OUTPUT_LIMIT_MISSING, str(exc)) from exc
 
     if request.top_p is not None:
         try:
             validate_top_p_value(model, request.top_p, field_name="request")
         except ValueError as exc:
-            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+            raise ApiError(422, ErrorCode.MODEL_TOP_P_INVALID, str(exc)) from exc
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM service unavailable") from e
+        raise ApiError(500, ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM service unavailable") from e
     usage_context = _utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context)
 
     # Non-streaming path
@@ -465,7 +465,7 @@ async def llm_chat(
             }
             raise ApiError(
                 422,
-                ErrorCode.REQUEST_INVALID,
+                ErrorCode.MODEL_CAPABILITY_ERROR,
                 legacy_detail_message(error_detail),
                 error_detail,
                 legacy_detail=error_detail,
@@ -563,7 +563,7 @@ async def llm_chat(
             }
             raise ApiError(
                 422,
-                ErrorCode.REQUEST_INVALID,
+                ErrorCode.MODEL_CAPABILITY_ERROR,
                 legacy_detail_message(error_detail),
                 error_detail,
                 legacy_detail=error_detail,
@@ -683,7 +683,7 @@ async def llm_recommend(
     current_user = await get_execution_principal(http_request, current_user)
     agent_id = _request_agent_id_or_422(request.agent_id)
     if not request.candidates or len(request.candidates) < 2:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "At least two candidates are required")
+        raise ApiError(400, ErrorCode.RECOMMENDATION_CANDIDATES_REQUIRED, "At least two candidates are required")
 
     resolved = await _resolve_request_model(
         tenant_id=current_user.tenant_name,
@@ -699,7 +699,7 @@ async def llm_recommend(
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM service unavailable") from e
+        raise ApiError(500, ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM service unavailable") from e
 
     # Build messages. Provide user input and enumerate candidates with indices.
     numbered = "\n\n".join(f"Candidate {index}:\n{candidate}" for index, candidate in enumerate(request.candidates))
@@ -765,22 +765,24 @@ async def llm_recommend(
         raise _classified_llm_api_error(e, "LLM recommendation request failed", model=model, agent_id=agent_id) from e
 
     if not result.choices:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned no choices for recommendation")
+        raise ApiError(500, ErrorCode.RECOMMENDATION_CHOICES_MISSING, "LLM returned no choices for recommendation")
     content = result.choices[0].message.content
     if not content:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned empty content for recommendation")
+        raise ApiError(500, ErrorCode.RECOMMENDATION_EMPTY, "LLM returned empty content for recommendation")
 
     try:
         obj = json.loads(content)
     except json.JSONDecodeError as e:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned non-JSON despite schema constraint") from e
+        raise ApiError(
+            500, ErrorCode.RECOMMENDATION_JSON_INVALID, "LLM returned non-JSON despite schema constraint"
+        ) from e
 
     try:
         choice = RecommendationChoice.model_validate(obj)
     except ValidationError as exc:
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned an invalid recommendation") from exc
+        raise ApiError(500, ErrorCode.RECOMMENDATION_INVALID, "LLM returned an invalid recommendation") from exc
     if not 0 <= choice.index < len(request.candidates):
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned an out-of-range index")
+        raise ApiError(500, ErrorCode.RECOMMENDATION_INDEX_INVALID, "LLM returned an out-of-range index")
     return LLMRecommendationResponse(index=choice.index, reason=choice.reason, model=model)
 
 
@@ -823,7 +825,7 @@ Rules:
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM service unavailable") from e
+        raise ApiError(500, ErrorCode.LLM_SERVICE_UNAVAILABLE, "LLM service unavailable") from e
     llm_start = time.perf_counter()
     try:
         result = await llm_service.create_chat_completion(
@@ -1401,7 +1403,11 @@ async def save_llm_configuration(
     try:
         request_provider = request.provider.strip().lower()
         if is_external_api_key_provider(request_provider):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "External providers are configured via /api/v1/integrations")
+            raise ApiError(
+                400,
+                ErrorCode.EXTERNAL_PROVIDER_UNSUPPORTED,
+                "External providers are configured via /api/v1/integrations",
+            )
         _require_supported_llm_provider(request_provider)
 
         tenant_service = get_tenant_llm_service()
@@ -1466,7 +1472,7 @@ async def save_llm_configuration(
             # No config exists and no API key provided - can't create without key
             raise ApiError(
                 400,
-                ErrorCode.BAD_REQUEST,
+                ErrorCode.LLM_KEY_REQUIRED,
                 "Cannot create configuration without API key. Provide api_key to create new configuration.",
             )
 
@@ -1474,7 +1480,7 @@ async def save_llm_configuration(
     except ModelAccessReferenced as e:
         raise _model_access_conflict(e) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.LLM_CONFIGURATION_INVALID, str(e)) from e
 
 
 @router.get("/model-access", response_model=LLMModelAccessSettingsResponse)
@@ -1492,7 +1498,7 @@ async def get_model_access_settings(
     ):
         raise ApiError(
             403,
-            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.MODEL_ACCESS_DENIED,
             "This endpoint requires a non-delegated user with model access permission.",
         )
     try:
@@ -1504,7 +1510,9 @@ async def get_model_access_settings(
             disabled_providers=list(saved.disabled_providers),
         )
     except (ValueError, RuntimeError, OSError, DatabaseError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Saved model access settings are unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.MODEL_SETTINGS_UNAVAILABLE, "Saved model access settings are unavailable."
+        ) from exc
 
 
 @router.get("/config", response_model=LLMConfigListResponse)
@@ -1531,7 +1539,7 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Authenticat
     except ModelAccessReferenced as e:
         raise _model_access_conflict(e) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.LLM_KEY_MODE_INVALID, str(e)) from e
     return LLMKeyModeResponse(mode=mode)
 
 
@@ -1551,7 +1559,7 @@ async def set_llm_model_availability(
     except ModelAccessReferenced as e:
         raise _model_access_conflict(e) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.MODEL_AVAILABILITY_INVALID, str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 
@@ -1568,7 +1576,7 @@ async def set_llm_embedding_model_availability(
             updated_by=current_user.user_id,
         )
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.EMBEDDING_AVAILABILITY_INVALID, str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 
@@ -1585,7 +1593,7 @@ async def set_llm_helper_models(
             updated_by=current_user.user_id,
         )
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.HELPER_MODELS_INVALID, str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 
@@ -1625,7 +1633,7 @@ async def set_llm_image_generation_default(
             updated_by=current_user.user_id,
         )
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.IMAGE_DEFAULT_INVALID, str(exc)) from exc
     return await _configuration_list_response(current_user.tenant_name)
 
 
@@ -1642,7 +1650,7 @@ async def set_llm_council_default(
             updated_by=current_user.user_id,
         )
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.COUNCIL_DEFAULT_INVALID, str(exc)) from exc
     return await _configuration_list_response(current_user.tenant_name)
 
 
@@ -1663,9 +1671,9 @@ async def get_llm_model_options(
             category=category,
         )
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
+        raise ApiError(e.status_code, ErrorCode.BEDROCK_DISCOVERY_FAILED, bedrock_discovery_copy(e)) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.MODEL_OPTIONS_INVALID, str(e)) from e
     return LLMModelOptionsResponse(
         agentflow_catalog_models=catalog_options,
         byo_credential_models=credential_options,
@@ -1682,14 +1690,16 @@ async def discover_llm_model_options(
 
     provider = request.provider.strip().lower()
     if provider != BEDROCK_PROVIDER_ID:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Model discovery is only supported for provider 'bedrock'.")
+        raise ApiError(
+            400, ErrorCode.MODEL_DISCOVERY_UNSUPPORTED, "Model discovery is only supported for provider 'bedrock'."
+        )
     try:
         payload = _bedrock_payload_from_request(request)
         credential_options = await _byo_model_options_for_bedrock_payload(payload)
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
+        raise ApiError(e.status_code, ErrorCode.BEDROCK_DISCOVERY_FAILED, bedrock_discovery_copy(e)) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.MODEL_OPTIONS_INVALID, str(e)) from e
     return LLMModelOptionsResponse(
         agentflow_catalog_models=[],
         byo_credential_models=credential_options,
@@ -1719,7 +1729,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: AuthenticatedPr
             if not api_key:
                 return {"valid": False, "error": "API key cannot be empty."}
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
+        raise ApiError(e.status_code, ErrorCode.BEDROCK_DISCOVERY_FAILED, bedrock_discovery_copy(e)) from e
     except ValueError:
         return {"valid": False, "error": "Provider credentials are invalid."}
     test_models, model_error = _model_test_plan(
@@ -1771,10 +1781,10 @@ async def delete_llm_configuration(config_uuid: str, current_user: Authenticated
     except ModelAccessReferenced as e:
         raise _model_access_conflict(e) from e
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.LLM_DELETE_INVALID, str(e)) from e
 
     if not success:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Configuration not found")
+        raise ApiError(404, ErrorCode.LLM_CONFIGURATION_NOT_FOUND, "Configuration not found")
 
     return SuccessResponse(success=True)
 
@@ -1787,7 +1797,7 @@ def _model_access_conflict(error: ModelAccessReferenced) -> ApiError:
         "agents": error.agents,
         "model_ids": error.model_ids,
     }
-    return ApiError(409, ErrorCode.CONFLICT, legacy_detail_message(detail), detail, legacy_detail=detail)
+    return ApiError(409, ErrorCode.MODEL_ACCESS_REFERENCED, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 @internal_router.get("/config/resolve-key/{provider}", response_model=ResolvedLLMKeyResponse)
@@ -1815,7 +1825,7 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
         # a structured logger and shipped to the error-tracking backend where
         # access is restricted.
         runtime_events.log_llm_api_key_resolve_failed(logger, current_user.tenant_name, provider, exc_info=True)
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to resolve API key") from e
+        raise ApiError(500, ErrorCode.LLM_KEY_RESOLUTION_FAILED, "Failed to resolve API key") from e
 
 
 @router.put("/config/decision-default", response_model=LLMConfigListResponse)
@@ -1828,7 +1838,7 @@ async def set_decision_default(
             principal.tenant_name, request.default_decision_model, updated_by=principal.user_id
         )
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.DECISION_DEFAULT_INVALID, str(exc)) from exc
     return await _configuration_list_response(principal.tenant_name)
 
 

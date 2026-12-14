@@ -544,7 +544,7 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
         monkeypatch.setattr(usage_endpoints, "USAGE_METRICS_DEADLINE_SECONDS", 15)
         timed_out = await client.get(url)
         assert timed_out.status_code == 504
-        assert timed_out.json()["code"] == "server_error"
+        assert timed_out.json()["code"] == "usage_timeout"
         assert timed_out.json()["detail"] == "Usage reporting is taking too long. Please retry."
         assert timed_out.headers["Retry-After"] == "30"
 

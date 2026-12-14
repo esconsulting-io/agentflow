@@ -42,9 +42,9 @@ async def evaluate_decisions(submission: DecisionSubmission, request: Request, c
     try:
         return await submit_decisions(submission, principal)
     except DecisionConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.DECISION_CONFLICT, str(exc)) from exc
     except (ValueError, LookupError) as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.DECISION_INVALID, str(exc)) from exc
     finally:
         current_auth_principal.reset(token)
 
@@ -55,7 +55,7 @@ async def get_decisions(job_id: UUID, request: Request, current_user: Principal)
     try:
         return await decision_status(str(job_id), principal)
     except LookupError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.get("/requests/{request_id}", response_model=DecisionResponse)
@@ -64,7 +64,7 @@ async def get_decision_request(request_id: UUID, request: Request, current_user:
     try:
         return await decision_status(decision_job_id(str(request_id), principal), principal)
     except LookupError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.post("/{job_id}/cancel", response_model=DecisionResponse)
@@ -77,7 +77,7 @@ async def cancel_decisions(job_id: UUID, request: Request, current_user: Princip
             await job_cancellation.mark_cancelled(str(job_id), "Decision operation cancelled by its owner")
         return await decision_status(str(job_id), principal)
     except LookupError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.post("/{job_id}/retry", response_model=DecisionResponse)
@@ -87,11 +87,11 @@ async def retry_decision_items(job_id: UUID, retry: DecisionRetry, request: Requ
     try:
         return await retry_decisions(str(job_id), retry, principal)
     except LookupError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
     except DecisionConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.DECISION_RETRY_CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.DECISION_RETRY_INVALID, str(exc)) from exc
     finally:
         current_auth_principal.reset(token)
 
@@ -103,6 +103,6 @@ async def stop_decision_request(request_id: UUID, request: Request, current_user
     try:
         return await cancel_decision_request(str(request_id), principal)
     except LookupError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.DECISION_NOT_FOUND, "Decision operation not found") from exc
     finally:
         current_auth_principal.reset(token)

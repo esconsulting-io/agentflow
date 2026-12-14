@@ -237,7 +237,7 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
     ):
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.MODEL_ACCESS_UNAVAILABLE,
             "Model access verification is temporarily unavailable. Please retry.",
             headers={"Retry-After": "2"},
         )

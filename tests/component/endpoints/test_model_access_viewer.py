@@ -57,7 +57,7 @@ def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(dev_au
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 403
     assert response.json() == _error_body(
-        "permission_denied", "This endpoint requires a non-delegated user with model access permission."
+        "model_access_denied", "This endpoint requires a non-delegated user with model access permission."
     )
     factory.assert_not_called()
 
@@ -71,7 +71,7 @@ def test_unavailable_saved_policy_is_a_generic_service_error(viewer_app):
     app.dependency_overrides[llm.get_current_principal] = lambda: viewer_principal()
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 503
-    assert response.json() == _error_body("service_unavailable", "Saved model access settings are unavailable.")
+    assert response.json() == _error_body("model_settings_unavailable", "Saved model access settings are unavailable.")
     service.get_model_access_settings.assert_awaited_once_with("viewer-test")
 
 
@@ -98,7 +98,7 @@ def test_saved_model_access_rejects_ineligible_credentials_before_data(viewer_ap
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 403
     assert response.json() == _error_body(
-        "permission_denied", "This endpoint requires a non-delegated user with model access permission."
+        "model_access_denied", "This endpoint requires a non-delegated user with model access permission."
     )
     factory.assert_not_called()
 

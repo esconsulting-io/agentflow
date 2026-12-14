@@ -178,7 +178,7 @@ def _decode_usage_events_cursor(
         if since.tzinfo is None or created_at.tzinfo is None:
             raise ValueError
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched usage-events cursor.") from exc
+        raise ApiError(400, ErrorCode.USAGE_CURSOR_INVALID, "Invalid or mismatched usage-events cursor.") from exc
     return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
 
 

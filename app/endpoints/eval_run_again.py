@@ -30,7 +30,7 @@ async def run_again_questions(
         return request, request.question_set_ids, None
     source = await EvaluationRunService.get_run(run_id=request.source_run_id)
     if source is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Original evaluation run was not found")
+        raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Original evaluation run was not found")
     question_set_ids = source.question_set_ids if request.question_set_ids is None else request.question_set_ids
     judge = (
         EvaluationJudgeCreateRequest(
@@ -41,13 +41,17 @@ async def run_again_questions(
     )
     request = request.model_copy(update={"question_set_ids": question_set_ids, "judge": judge})
     if source.agent_configuration is not None and source.agent_configuration.get("skill_preview") is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, "Start or recover skill previews from their draft Save panel")
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_SKILL_PREVIEW_DRAFT_REQUIRED,
+            "Start or recover skill previews from their draft Save panel",
+        )
     if request.use_current_question_sets:
         return request, question_set_ids, None
     if question_set_ids != source.question_set_ids:
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.EVALUATION_QUESTION_SETS_CHANGED,
             "Choose the original question sets or omit source_run_id to use different sets",
         )
     questions = sorted(source.questions, key=lambda question: question.position)
@@ -81,7 +85,7 @@ async def run_again_questions(
     except ValidationError as exc:
         raise ApiError(
             409,
-            ErrorCode.CONFLICT,
+            ErrorCode.EVALUATION_SNAPSHOT_INVALID,
             "Historical questions do not meet the current evaluation contract; create a new question set.",
         ) from exc
 
@@ -91,7 +95,7 @@ async def run_again_configurations(
 ) -> tuple[list[EvaluationModelConfig], JsonObject | None, JsonObject | None, JsonObject | None]:
     source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
     if request.source_run_id and source is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Original evaluation run was not found")
+        raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Original evaluation run was not found")
     if source is not None and request.source_reuse == "questions_and_judge":
         configurations = [
             EvaluationModelConfig(model_id=candidate.model_id, reasoning=candidate.reasoning, label=candidate.label)
@@ -119,7 +123,11 @@ async def run_again_configurations(
         if candidate.source_candidate_position is not None and (
             original is None or original.agent_id != request.agent_id
         ):
-            raise ApiError(422, ErrorCode.REQUEST_INVALID, "The source configuration must belong to this run and agent")
+            raise ApiError(
+                422,
+                ErrorCode.EVALUATION_SAVED_CONFIG_MISMATCH,
+                "The source configuration must belong to this run and agent",
+            )
         if original is not None:
             inherited = {
                 **(original.request_overrides if original.request_overrides is not None else {}),
@@ -135,7 +143,9 @@ async def run_again_configurations(
                 )
             except ValueError as exc:
                 raise ApiError(
-                    422, ErrorCode.REQUEST_INVALID, f"Inherited settings cannot run with {candidate.model_id}: {exc}"
+                    422,
+                    ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
+                    f"Inherited settings cannot run with {candidate.model_id}: {exc}",
                 ) from exc
         configurations.append(
             EvaluationModelConfig(
@@ -150,7 +160,9 @@ async def run_again_configurations(
                 source_link.candidate_ids
             ):
                 raise ApiError(
-                    422, ErrorCode.REQUEST_INVALID, "Select the source draft configuration for every model comparison"
+                    422,
+                    ErrorCode.EVALUATION_SOURCE_CONFIG_REQUIRED,
+                    "Select the source draft configuration for every model comparison",
                 )
             linked_candidates.append(source_link.candidate_ids[candidate.source_candidate_position])
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=source.id) if source else None
@@ -158,7 +170,9 @@ async def run_again_configurations(
     if source_link is not None and source is not None:  # a source link only exists for a loaded source
         if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
             raise ApiError(
-                422, ErrorCode.REQUEST_INVALID, "Keep the tested question snapshots when comparing Lab models"
+                422,
+                ErrorCode.EVALUATION_QUESTIONS_CHANGED,
+                "Keep the tested question snapshots when comparing Lab models",
             )
         lineage = source_link.model_copy(
             update={

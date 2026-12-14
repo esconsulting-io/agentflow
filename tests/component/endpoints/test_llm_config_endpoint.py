@@ -900,7 +900,7 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
     )
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", "Bedrock api_key is required.")
+    assert response.json() == _error_body("llm_configuration_invalid", "Bedrock api_key is required.")
     tenant_service.save_bedrock_credentials.assert_awaited_once()
     tenant_service.update_model_preferences.assert_not_awaited()
 
@@ -994,7 +994,9 @@ def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", "External providers are configured via /api/v1/integrations")
+    assert response.json() == _error_body(
+        "external_provider_unsupported", "External providers are configured via /api/v1/integrations"
+    )
     tenant_service.get_tenant_configurations.assert_not_called()
 
 
@@ -1018,7 +1020,9 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
     )
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", "External providers are configured via /api/v1/integrations")
+    assert response.json() == _error_body(
+        "external_provider_unsupported", "External providers are configured via /api/v1/integrations"
+    )
 
 
 def test_set_llm_key_mode_for_admin_user(monkeypatch):
@@ -1053,7 +1057,7 @@ def test_set_llm_key_mode_returns_validation_error(monkeypatch):
     response = client.put("/llm/config/mode", json={"mode": "byo"})
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", "Save at least one tenant LLM provider key.")
+    assert response.json() == _error_body("llm_key_mode_invalid", "Save at least one tenant LLM provider key.")
 
 
 def test_set_llm_model_availability_for_admin_user(monkeypatch):
@@ -1234,7 +1238,7 @@ def test_set_llm_embedding_model_availability_rejects_unknown_model(monkeypatch)
 
     assert response.status_code == 400
     assert response.json() == _error_body(
-        "bad_request", "Unsupported enabled embedding model id: 'openai/not-an-embedding'"
+        "embedding_availability_invalid", "Unsupported enabled embedding model id: 'openai/not-an-embedding'"
     )
 
 
@@ -1299,7 +1303,9 @@ def test_set_llm_model_availability_returns_unavailable_model_validation_error(m
     )
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", f"Unavailable enabled model id: {unavailable_model!r}")
+    assert response.json() == _error_body(
+        "model_availability_invalid", f"Unavailable enabled model id: {unavailable_model!r}"
+    )
 
 
 @pytest.mark.parametrize("operation", ["availability", "delete", "save", "mode"])
@@ -1335,7 +1341,7 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
         "model_ids": ["openai/gpt-5.4"],
     }
     assert response.json() == {
-        "code": "conflict",
+        "code": "model_access_referenced",
         "message": str(error),
         "details": conflict,
         "request_id": "unknown",
@@ -1405,7 +1411,7 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
     assert response.status_code == 400
     assert response.json() == _error_body(
-        "bad_request",
+        "llm_delete_invalid",
         (
             "BYO mode requires at least one supported embedding model so knowledge base ingestion and search "
             "continue to work."
@@ -1948,7 +1954,9 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
     response = client.get("/llm/config/model-options?refresh=true")
 
     assert response.status_code == 400
-    assert response.json() == _error_body("bad_request", "Bedrock model discovery failed for AWS credentials.")
+    assert response.json() == _error_body(
+        "model_options_invalid", "Bedrock model discovery failed for AWS credentials."
+    )
     tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
         "tenant-a", refresh=True, provider_snapshot=ANY
     )
