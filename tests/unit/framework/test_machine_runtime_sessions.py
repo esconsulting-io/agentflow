@@ -54,8 +54,11 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
     from unittest.mock import AsyncMock, Mock
 
     from framework.budget.providers import tenant_budget_context
-    from framework.extensions import RuntimeSessionError, issue_machine_runtime_session
-    from framework.services import runtime_session_service as service
+    from framework.extensions import (
+        RuntimeSessionError,
+        issue_machine_runtime_session,
+        runtime_session_service as service,
+    )
     from framework.services.scoped_config_effective_service import EffectiveScopedConfig
 
     request = machine_request()

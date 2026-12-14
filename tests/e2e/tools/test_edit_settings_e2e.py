@@ -4,7 +4,7 @@ request for an image background is refused without changing anything.
 Requires a running AgentFlow API with a real LLM. The server is ``AGENTFLOW_E2E_BASE_URL`` (default
 ``http://localhost:8000``). ``edit_settings`` is a user-auth tool, so the request must carry a user bearer token:
 ``AGENTFLOW_E2E_BEARER_TOKEN`` (the dev auth bypass carries none, and the tool is then withheld from the turn). Locally,
-a runtime session token issued by ``framework.services.runtime_session_service.issue_runtime_session`` for the server's
+a session token issued by ``framework.extensions.runtime_session_service.issue_runtime_session`` for the server's
 tenant works. The approval is granted through ``POST /api/v1/approvals/{id}/respond`` while the turn streams, exactly
 as the chat UI does. Assertions are structural: the approved ``edit_settings`` call
 succeeded, its validated arguments match the tool schema, and the user's stored settings changed; for the image

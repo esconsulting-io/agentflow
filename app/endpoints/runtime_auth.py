@@ -24,6 +24,7 @@ from config.settings import settings as config_settings
 from framework.budget import BudgetContext
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError
+from framework.extensions import runtime_session_service as runtime_sessions
 from framework.identity.authorization import scope_values_include_scope
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
@@ -32,7 +33,6 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services import runtime_session_service as runtime_sessions
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )

@@ -351,12 +351,17 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from framework.execution.request_preparation import build_request_context
     from framework.execution.runtime_partition import current_runtime_scope_partition
     from framework.execution.scoped_runtime import merge_runtime_effective_settings
-    from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+    from framework.extensions import (
+        MachineRuntimeSessionRequest,
+        PrincipalRef,
+        issue_machine_runtime_session,
+        runtime_session_service,
+    )
     from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from framework.plugins.registry import plugin_registry
     from framework.scoping import _scoped_storage_common
     from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-    from framework.services import runtime_session_service, tenant_config_service
+    from framework.services import tenant_config_service
     from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
     from tests.utils.postgresql_helpers import make_postgresql_db
 

@@ -16,9 +16,9 @@ from config.settings import settings as config_settings
 from framework.database.connection import tenant_context
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import bind_request_selected_scope
+from framework.extensions.runtime_session_service import runtime_effective_config_payload
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
-from framework.services.runtime_session_service import runtime_effective_config_payload
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
 

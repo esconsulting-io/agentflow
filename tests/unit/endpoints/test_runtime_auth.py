@@ -27,7 +27,7 @@ from framework.execution.runtime_sessions import (
     runtime_context_digest,
 )
 from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
-from framework.extensions import register_budget_primary_context_provider
+from framework.extensions import register_budget_primary_context_provider, runtime_session_service as runtime_sessions
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -38,7 +38,6 @@ from framework.plugins.contracts import (
     TenantMapping,
 )
 from framework.plugins.registry import ProviderKind, plugin_registry
-from framework.services import runtime_session_service as runtime_sessions
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,

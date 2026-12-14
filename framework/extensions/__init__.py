@@ -89,6 +89,11 @@ if TYPE_CHECKING:
         RequestUserProfileProvider,
         register_request_user_profile_provider,
     )
+    from framework.extensions.runtime_session_service import (
+        MachineRuntimeSessionRequest,
+        RuntimeSessionResult,
+        issue_machine_runtime_session,
+    )
     from framework.extensions.workflow_events import (
         DuplicateWorkflowEventProviderError,
         DurableWorkflowEventProvider,
@@ -142,11 +147,6 @@ if TYPE_CHECKING:
         IntegrationToolBinding,
     )
     from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
-    from framework.services.runtime_session_service import (
-        MachineRuntimeSessionRequest,
-        RuntimeSessionResult,
-        issue_machine_runtime_session,
-    )
     from framework.utils.principal_ref import PrincipalRef
 
 __all__ = [
@@ -450,7 +450,7 @@ _EXPORT_MODULES: dict[str, str] = {
     **dict.fromkeys(["bind_current_delegation_event_target"], "framework.agents.delegation_events"),
     **dict.fromkeys(
         ["MachineRuntimeSessionRequest", "RuntimeSessionResult", "issue_machine_runtime_session"],
-        "framework.services.runtime_session_service",
+        "framework.extensions.runtime_session_service",
     ),
 }
 
