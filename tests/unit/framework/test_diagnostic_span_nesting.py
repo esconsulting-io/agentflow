@@ -15,7 +15,7 @@ import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.execution.trace_phases import TracePhase
-from framework.llm import litellm_service as llm
+from framework.llm import model_dispatch as llm
 from framework.models.executable import ExecutionContext
 from tests.fixtures.llm_clock import fake_llm_clock
 

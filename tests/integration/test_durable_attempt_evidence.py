@@ -26,9 +26,10 @@ from framework.database.migration_models import (
     PersistenceOutbox,
     PersistenceOutboxLlmUsage,
 )
-from framework.llm import litellm_service as llm
+from framework.llm import litellm_service as llm, model_dispatch, provider_stream
 from framework.llm.billing import usage_recording
 from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
 from framework.outbox_service import enqueue_outbox_in_session
 from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
@@ -240,7 +241,7 @@ async def arm(context, *, ceiling=None, dispatchable=True):
     # dispatch admission is covered separately by test_funder_dispatch_wiring.
     funding = AttemptFundingEvidence(
         tenant_id="budget-disposable",
-        captured_at=llm.datetime.now(timezone.utc),
+        captured_at=model_dispatch.datetime.now(timezone.utc),
         context=context,
         user_id=None,
         principal_type="system",
@@ -455,7 +456,7 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
             for meter, price in [("input_tokens", "0.000003"), ("output_tokens", "0.000015")]
         ),
     )
-    plan = llm.ProviderChargePlan(
+    plan = ProviderChargePlan(
         installation_id=None,
         billing_scope_id="scope-test",
         credential_version_id="credential-test",
@@ -529,7 +530,7 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         provider = ProviderStream()
         service = llm.LiteLLMService()
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=llm._LLMSlotStream(provider, semaphore.release),
+            stream_generator=provider_stream._LLMSlotStream(provider, semaphore.release),
             messages=[],
             model=model,
             context=context,
@@ -719,9 +720,9 @@ async def test_period_capture_and_stored_funding_cannot_be_replaced_at_settlemen
             def now(cls, tz=None):
                 return real_datetime(2026, 8, 31, 23, 59, 59, tzinfo=timezone.utc).astimezone(tz)
 
-        monkeypatch.setattr(llm, "datetime", MonthEnd)
+        monkeypatch.setattr(model_dispatch, "datetime", MonthEnd)
         attempt = await arm(scope("a"))
-        monkeypatch.setattr(llm, "datetime", real_datetime)
+        monkeypatch.setattr(model_dispatch, "datetime", real_datetime)
         assert await record(attempt)
         async with sessions() as session:
             payload = await session.scalar(sa.text("SELECT payload FROM persistence_outbox"))

@@ -8,7 +8,7 @@ from sqlalchemy import event, text
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMConfigurationModel
-from framework.llm import litellm_service, tenant_resolution
+from framework.llm import model_dispatch, tenant_resolution
 from framework.services.tenant_llm_service import TenantLLMService, TenantProviderConfigurationSnapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -60,7 +60,7 @@ async def test_provider_snapshots_reuse_one_read_and_refresh_rotation(processing
         assert first.params == {"api_key": "owned-key-one"}
         assert len(statements) == 1 and len(checkouts) == 1 and engine.pool.checkedout() == 0
         with pytest.raises(RuntimeError, match="does not match the bound execution identity"):
-            await litellm_service._resolve_dispatch_credentials(
+            await model_dispatch._resolve_dispatch_credentials(
                 "different-tenant", target_model="openai/gpt-5.4-mini", credential_mode="byo"
             )
         foreign_snapshot = TenantProviderConfigurationSnapshot("different-tenant", snapshot.configurations)

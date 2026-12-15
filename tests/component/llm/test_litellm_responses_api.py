@@ -3340,7 +3340,7 @@ class TestCreateResponse:
         ],
     )
     def test_literal_routing_examples_survive_stream_boundaries(self, model, text):
-        from framework.llm.litellm_service import _PublicTextProtocolGate
+        from framework.llm.stream_protocol import _PublicTextProtocolGate
 
         gate = _PublicTextProtocolGate(enabled_tool_names={"slack_get_message"}, model=model, operation="chat")
         split = text.index("slack_get_message") + 5

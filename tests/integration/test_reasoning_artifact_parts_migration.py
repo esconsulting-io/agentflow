@@ -15,8 +15,9 @@ import sqlalchemy as sa
 
 from framework.conversations.history_rebuilder import _HistoryRebuilder
 from framework.database.base import ConversationPartData
-from framework.llm.litellm_service import _fence_reasoning_artifacts, reasoning_tools_digest
+from framework.llm.model_dispatch import _fence_reasoning_artifacts
 from framework.llm.providers.responses import messages_to_responses_input
+from framework.llm.reasoning import reasoning_tools_digest
 from tests.fixtures.session_database import record_provisioned_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

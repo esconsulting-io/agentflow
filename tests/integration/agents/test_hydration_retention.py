@@ -45,7 +45,7 @@ import framework.first_party.builtins.cached_result  # noqa: F401
 import framework.first_party.builtins.read_conversation  # noqa: F401
 import framework.first_party.builtins.search_current_conversation  # noqa: F401
 import framework.first_party.builtins.search_past_conversations  # noqa: F401
-from framework.llm import litellm_service as llm
+from framework.llm import litellm_service as llm, model_dispatch
 from framework.llm.billing import dispatch_admission, usage_recording
 from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
@@ -993,10 +993,10 @@ async def _arm_dispatch(
     )
     params = {"messages": [{"role": "user", "content": "Cache-retention fixture request"}], "max_tokens": 64}
     with monkeypatch.context() as clock:
-        clock.setattr(llm, "datetime", DispatchClock)
+        clock.setattr(model_dispatch, "datetime", DispatchClock)
         clock.setattr(provider_dispatch_attempt, "datetime", DispatchClock)
         clock.setattr(dispatch_admission, "datetime", DispatchClock)
-        plan = await llm._capture_chat_charge_plan(
+        plan = await model_dispatch._capture_chat_charge_plan(
             model=model,
             tenant_id=tenant,
             params=params,

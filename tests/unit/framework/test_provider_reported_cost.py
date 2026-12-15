@@ -7,10 +7,10 @@ import pytest
 
 from framework.llm.billing import provider_usage_pricing, provider_usage_recording
 from framework.llm.billing.errors import ModelPricingMissingError, ProviderCostReceiptMissingError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
 
 
 def _receipt_charge_plan(model: str):
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
     from framework.llm.billing.provider_receipts import provider_for_model
 
     return ProviderChargePlan(
@@ -25,7 +25,6 @@ def _receipt_charge_plan(model: str):
 
 
 def _catalog_only_rate_card_plan():
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
     from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "openai/catalog-only-runtime-model"
@@ -88,7 +87,6 @@ def test_non_stream_rate_card_accounting_canonicalizes_catalog_only_bare_served_
 
 
 def test_runtime_rate_card_accounting_rejects_ambiguous_registered_variant() -> None:
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
     from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)
@@ -557,12 +555,11 @@ def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
 
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():
-    from framework.llm import litellm_service
     from framework.llm.billing.errors import ProviderServiceTierMissingError
     from framework.llm.billing.provider_charge_plan import _code_catalog_rate_card
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
-    plan = litellm_service.ProviderChargePlan(
+    plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

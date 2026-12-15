@@ -8,7 +8,7 @@ import httpx
 from openai import AsyncOpenAI
 import pytest
 
-from framework.llm.litellm_service import _LLMSlotStream
+from framework.llm.provider_stream import _LLMSlotStream
 
 pytestmark = [pytest.mark.asyncio]
 

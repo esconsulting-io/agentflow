@@ -83,7 +83,8 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
     accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.0123456789))
     semaphore = asyncio.BoundedSemaphore(1)
     await semaphore.acquire()
-    from framework.llm.litellm_service import _LLMSlotStream, _ManagedStream
+    from framework.llm.litellm_service import _ManagedStream
+    from framework.llm.provider_stream import _LLMSlotStream
 
     slot = _LLMSlotStream(provider(), semaphore.release)
     wrapped = service._wrap_stream_with_metrics(

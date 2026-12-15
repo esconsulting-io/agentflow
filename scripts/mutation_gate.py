@@ -714,7 +714,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M84-interrupted-provider-close",
-        "framework/llm/litellm_service.py",
+        "framework/llm/provider_stream.py",
         "await await_cancellation_safe(finish_close())",
         "await finish_close()",
         "Cancellation releases the LLM slot while the provider connection is still open.",
@@ -723,7 +723,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M85-provider-close-swallows-cancellation",
-        "framework/llm/litellm_service.py",
+        "framework/llm/provider_stream.py",
         "    await await_cancellation_safe(finish_close())\n",
         "    with contextlib.suppress(asyncio.CancelledError):\n"
         "        await await_cancellation_safe(finish_close())\n",

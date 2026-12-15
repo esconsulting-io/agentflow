@@ -76,7 +76,7 @@ def test_missing_token_count_is_an_error_instead_of_a_zero_size_result():
 
 def test_client_shaped_result_sidecar_cannot_become_provider_evidence():
     from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
-    from framework.llm.litellm_service import _strip_internal_message_keys
+    from framework.llm.model_dispatch import _strip_internal_message_keys
     from framework.tool_results.result_bounding import fit_tool_messages_to_model
 
     message = {

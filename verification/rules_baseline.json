@@ -23,7 +23,9 @@
       "framework/agents/agent.py": 4,
       "framework/agents/configuration_service.py": 1,
       "framework/agents/tool_executor.py": 3,
-      "framework/llm/litellm_service.py": 5,
+      "framework/llm/litellm_service.py": 2,
+      "framework/llm/responses_adapter.py": 1,
+      "framework/llm/stream_accounting.py": 2,
       "framework/tools/tool.py": 1
     },
     "ORG-1/C901-waived": {},
@@ -55,7 +57,9 @@
       "framework/agents/conversation_memory.py": 1,
       "framework/agents/tool_executor.py": 5,
       "framework/database/prompt_store.py": 1,
-      "framework/llm/litellm_service.py": 6,
+      "framework/llm/litellm_service.py": 2,
+      "framework/llm/responses_adapter.py": 1,
+      "framework/llm/stream_accounting.py": 3,
       "framework/tools/tenant_registry.py": 1,
       "framework/tools/tool.py": 3,
       "tools/internal/retrieval.py": 1
@@ -64,7 +68,6 @@
     "ORG-1/module-size": {
       "framework/agents/agent.py": 6789,
       "framework/agents/tool_executor.py": 3881,
-      "framework/llm/litellm_service.py": 6071,
       "framework/services/tenant_llm_service.py": 3122
     },
     "ORG-2/services-files": {

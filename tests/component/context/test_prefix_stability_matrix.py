@@ -108,8 +108,9 @@ from framework.llm._prompt_cache import (
     _validate_anthropic_ordered_system_messages,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
+from framework.llm.litellm_service import _strip_runtime_context_marker
 from framework.llm.memory_config import MemoryConfig
+from framework.llm.model_dispatch import _strip_internal_message_keys
 from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.models.turn_budget import TurnBudget

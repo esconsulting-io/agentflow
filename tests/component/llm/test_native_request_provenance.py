@@ -9,7 +9,8 @@ import pytest
 
 from framework.file_inputs.attachment_images import image_parts_as_references
 from framework.llm.billing import dispatch_admission, usage_recording
-from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
+from framework.llm.litellm_service import LiteLLMService
+from framework.llm.reasoning import reasoning_provenance
 from framework.model_requests.provider_request import provider_request_snapshot
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS

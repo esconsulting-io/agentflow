@@ -363,7 +363,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
 
 
 def test_provider_request_rate_dimensions_include_reasoning_effort():
-    from framework.llm.litellm_service import _provider_request_rate_dimensions
+    from framework.llm.model_dispatch import _provider_request_rate_dimensions
 
     assert _provider_request_rate_dimensions(
         model="openai/gpt-5.4-mini",
@@ -376,7 +376,7 @@ def test_provider_request_rate_dimensions_include_reasoning_effort():
 
 
 def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
-    from framework.llm.litellm_service import _provider_request_rate_dimensions
+    from framework.llm.model_dispatch import _provider_request_rate_dimensions
 
     assert _provider_request_rate_dimensions(
         model="anthropic/claude-opus-4-6",
@@ -389,7 +389,7 @@ def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
 
 
 def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known():
-    from framework.llm.litellm_service import _provider_request_rate_dimensions
+    from framework.llm.model_dispatch import _provider_request_rate_dimensions
 
     dimensions = _provider_request_rate_dimensions(
         model="bedrock/anthropic.claude-sonnet-5-5",

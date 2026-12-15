@@ -26,7 +26,7 @@ from framework.context.tool_context import clear_context
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
-from framework.llm.litellm_service import _strip_internal_message_keys
+from framework.llm.model_dispatch import _strip_internal_message_keys
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService

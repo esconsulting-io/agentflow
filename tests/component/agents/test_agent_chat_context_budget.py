@@ -23,12 +23,10 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
 from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
 from framework.conversations.system_events import SystemEventStore
-from framework.llm.litellm_service import (
-    LiteLLMService,
-    ReasoningReplayScope,
-)
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import ReasoningReplayScope
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
@@ -846,7 +844,7 @@ async def test_every_turns_encrypted_reasoning_is_counted_at_its_billed_size() -
 )
 async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, provenance, message_key, artifact) -> None:
     """Another account's encrypted items, or Fable 5.2 thinking from another tool set, are neither sent nor counted."""
-    from framework.llm.litellm_service import _fence_reasoning_artifacts
+    from framework.llm.model_dispatch import _fence_reasoning_artifacts
 
     manager = ConversationMemoryManager()
     scope = ReasoningReplayScope(model=model, provider_account="scope-1", tools_digest="d")
@@ -876,7 +874,7 @@ async def test_replayed_native_compaction_counts_every_item_dispatch_sends() -> 
         NativeCompactionRecord,
         conversation_summary_message,
     )
-    from framework.llm.litellm_service import ReasoningReplayScope
+    from framework.llm.reasoning import ReasoningReplayScope
 
     model = "openai/gpt-5.4"
     scope = ReasoningReplayScope(model=model, provider_account="acct", tools_digest="d")

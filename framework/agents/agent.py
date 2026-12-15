@@ -187,23 +187,23 @@ from framework.knowledge.runtime_scope import runtime_principal_can_read_knowled
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
 from framework.llm.context_snapshot import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.llm.litellm_service import (
-    _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     DiagnosticPhaseChannel,
     LiteLLMService,
     LLMProtocolError,
     ResponsesPreOutputEOFError,
     StreamIdleTimeout,
-    _chunk_has_model_payload,
     get_llm_service,
     reasoning_replay_scope,
 )
 from framework.llm.memory_config import MemoryConfig
+from framework.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
 from framework.llm.model_registry import normalize_supported_model_id, supports_vision, temperature_range_error
 from framework.llm.providers.errors import interactive_retryable_errors, sdk_refuses_retry
 from framework.llm.providers.reasoning import fold_thinking_delta
 from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import get_chat_service_tier
+from framework.llm.stream_protocol import _chunk_has_model_payload
 from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
 from framework.mcp.service import McpService
 from framework.memory_policy import MEMORY_TOOL_NAMES

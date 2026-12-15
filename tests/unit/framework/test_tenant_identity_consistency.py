@@ -8,7 +8,7 @@ from config.settings import settings
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.context import tool_context
 from framework.database import connection
-from framework.llm import litellm_service as dispatch_llm
+from framework.llm import model_dispatch as dispatch_llm
 from framework.tenant_scope import CURRENT_TENANT
 from framework.tools.registry import GlobalToolRegistry
 from framework.tools.tenant_registry import TenantToolRegistry

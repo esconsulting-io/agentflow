@@ -32,12 +32,8 @@ from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.billing import provider_usage_pricing
 from framework.llm.billing.errors import ProviderCostReceiptMissingError
 from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import (
-    REASONING_PROVENANCE_KEY,
-    _fence_reasoning_artifacts,
-    _strip_internal_message_keys,
-    normalize_llm_parameters,
-)
+from framework.llm.litellm_service import normalize_llm_parameters
+from framework.llm.model_dispatch import _fence_reasoning_artifacts, _strip_internal_message_keys
 from framework.llm.model_registry import (
     ResponsesAPIRequiredError,
     get_known_model_ids,
@@ -51,6 +47,7 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
 )
 from framework.llm.tenant_model_policy import TenantModelPolicy
+from framework.model_requests.message_metadata import REASONING_PROVENANCE_KEY
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
@@ -577,7 +574,7 @@ async def test_unusable_completed_chat_records_receipt_before_protocol_error(ser
 
 @pytest.mark.parametrize("request_timeout", [True, False, 0, -1, float("nan"), float("inf")])
 def test_resolve_request_timeout_rejects_invalid_values(request_timeout):
-    from framework.llm.litellm_service import _resolve_request_timeout
+    from framework.llm.model_dispatch import _resolve_request_timeout
 
     with pytest.raises(ValueError, match="positive finite number"):
         _resolve_request_timeout(60, request_timeout)
@@ -3533,7 +3530,8 @@ async def test_non_transient_errors_not_retried_and_typed(service, make_error, e
 @pytest.mark.parametrize("drain_failure", ["timeout", "shutdown"])
 async def test_interrupted_terminal_drain_still_records_accounting(service, drain_failure):
     """Closing a visible stream must keep the dispatch's charge on record even if receipt cleanup fails."""
-    from framework.llm.litellm_service import StreamIdleTimeout, _LLMSlotStream
+    from framework.llm.litellm_service import StreamIdleTimeout
+    from framework.llm.provider_stream import _LLMSlotStream
     from framework.utils.async_tasks import drain_background_tasks
 
     draining = asyncio.Event()
@@ -3597,7 +3595,7 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
 
 @pytest.mark.asyncio
 async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service, caplog):
-    from framework.llm.litellm_service import _LLMSlotStream
+    from framework.llm.provider_stream import _LLMSlotStream
 
     class ProviderStream:
         def __init__(self):
@@ -3713,7 +3711,8 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 @pytest.mark.asyncio
 async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provider_accounting(service, caplog):
     """A background guardrail can cancel between provider dispatch and first iteration."""
-    from framework.llm.litellm_service import _LLMSlotStream, _ManagedStream
+    from framework.llm.litellm_service import _ManagedStream
+    from framework.llm.provider_stream import _LLMSlotStream
     from framework.utils.async_tasks import drain_background_tasks
 
     cancellation = asyncio.Event()

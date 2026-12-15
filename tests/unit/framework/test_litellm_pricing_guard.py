@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from framework.llm import model_dispatch, provider_stream
 from framework.llm.billing import provider_usage_pricing
 from framework.llm.billing.errors import ModelPricingMissingError
 from framework.llm.capacity import ProviderCapacity
@@ -1005,7 +1006,6 @@ async def test_create_batch_completion_forwards_usage_event_keys_to_chat_calls()
 
 
 async def test_stream_usage_diagnostic_includes_prompt_cache_tokens(stream_pricing_stub):
-    from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -1044,7 +1044,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens(stream_prici
             first_token_time=None,
         )
 
-    spans = response_metadata[litellm_service._TRACE_DIAGNOSTICS_KEY]["stream_model_response"]["spans"]
+    spans = response_metadata[model_dispatch._TRACE_DIAGNOSTICS_KEY]["stream_model_response"]["spans"]
     usage_span = next(span for span in spans if span["name"] == "usage_cost_accounting")
     assert usage_span["result"]["input_tokens"] == 1000
     assert usage_span["result"]["cache_read_tokens"] == 750
@@ -1081,7 +1081,6 @@ async def test_create_batch_completion_redacts_provider_error_details():
 def test_join_completion_text_counts_tool_call_name_once_and_arguments():
     """The token-count fallback reads the assigned slot name (counted once even
     when a bridge resent it per delta) plus the streamed argument fragments."""
-    from framework.llm import litellm_service
 
     slots = {
         0: {
@@ -1094,7 +1093,7 @@ def test_join_completion_text_counts_tool_call_name_once_and_arguments():
         }
     }
 
-    text = litellm_service._join_completion_text(["answer "], ["reasoning"], slots)
+    text = provider_stream._join_completion_text(["answer "], ["reasoning"], slots)
 
     assert text == 'answer reasoningsearch_web{"q":"hi"}'
     assert text.count("search_web") == 1

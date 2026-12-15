@@ -17,7 +17,7 @@ ARTIFACT_PLACEHOLDER = "[corrupted tool-call artifact removed]"
 # ``json {`` payload marker. Both halves are required — a lone ``to=...`` in
 # prose (e.g. an email address query param) or a lone ``json {`` (e.g. code
 # discussion) never matches. The target charset and channel prefixes mirror
-# ``framework.llm.litellm_service._TOOL_CALL_PROTOCOL_TARGET_RE`` so request-
+# ``framework.llm.stream_protocol._TOOL_CALL_PROTOCOL_TARGET_RE`` so request-
 # time detection and history sanitization agree on what a leak looks like.
 _TOOL_CALL_PROTOCOL_LEAK_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:(?:analysis|assistant|commentary|final)\s+)?"

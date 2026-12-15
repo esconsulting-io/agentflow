@@ -440,7 +440,7 @@ def test_generic_chat_path_warns_when_handler_falls_back_to_litellm(monkeypatch)
 
 
 def test_metadata_only_provider_chunk_is_not_first_token():
-    from framework.llm.litellm_service import _chunk_has_model_payload
+    from framework.llm.stream_protocol import _chunk_has_model_payload
 
     assert not _chunk_has_model_payload(
         SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(role="assistant", content=None))])

@@ -34,7 +34,7 @@ from framework.database.connection import get_database
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.llm import litellm_service
+from framework.llm import model_dispatch
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers import litellm_transport
@@ -318,7 +318,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                         fitted = await manager.fit_tool_messages_to_model(managed, model=model)
                     assert fit_reads == []
                     for message in fitted:
-                        litellm_service._strip_internal_message_keys(message)
+                        model_dispatch._strip_internal_message_keys(message)
                     assert all(CHILD_NOTICE_RESULT_KEY not in message for message in fitted)
                     wire = unescape(
                         next(

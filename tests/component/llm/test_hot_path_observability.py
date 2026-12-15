@@ -21,7 +21,8 @@ from framework.cancellation import OperationCancelled
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.llm import litellm_service
 from framework.llm.billing import usage_recording
-from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async, _LLMSlotStream
+from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
+from framework.llm.provider_stream import _LLMSlotStream
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 

@@ -16,6 +16,7 @@ from framework.budget.funder_policy_changes import deliver_funder_policy_change,
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.llm import litellm_service as llm
 from framework.llm.billing import provider_charge_plan as charge_plans
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.principal_ref import PrincipalRef
@@ -49,7 +50,7 @@ def _request() -> CompletionRequest:
     )
 
 
-async def _admit(monkeypatch, context) -> tuple[llm.ProviderChargePlan, llm.ProviderDispatchAttempt]:
+async def _admit(monkeypatch, context) -> tuple[ProviderChargePlan, llm.ProviderDispatchAttempt]:
     # The queued job as the batch API stored it: the caller's funding and no runtime scope.
     stored_job = {
         "metadata": {"budget_context": context.model_dump(mode="json"), "runtime_scope_snapshot": None},

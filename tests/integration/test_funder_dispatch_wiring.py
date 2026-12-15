@@ -16,8 +16,9 @@ from config import settings as config
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.context.usage import LLMUsageContext
-from framework.llm import litellm_service as llm
+from framework.llm import litellm_service as llm, model_dispatch
 from framework.llm.billing import dispatch_admission
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
 from framework.llm.providers import litellm_transport
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -80,12 +81,12 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(
-            llm,
+            model_dispatch,
             "resolve_tenant_model",
             AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         )
         monkeypatch.setattr(
-            llm,
+            model_dispatch,
             "resolve_tenant_litellm_credentials",
             AsyncMock(
                 return_value=_resolved_credentials(
@@ -110,7 +111,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                         )
                     )
                 )
-                return llm.ProviderChargePlan(
+                return ProviderChargePlan(
                     installation_id="qa",
                     billing_scope_id="qa",
                     credential_version_id="qa",
@@ -239,12 +240,12 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(
-            llm,
+            model_dispatch,
             "resolve_tenant_model",
             AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
         )
         monkeypatch.setattr(
-            llm,
+            model_dispatch,
             "resolve_tenant_litellm_credentials",
             AsyncMock(return_value=_resolved_credentials({"api_key": "qa-local-fixture"})),
         )

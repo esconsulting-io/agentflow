@@ -36,11 +36,12 @@ from pydantic import BaseModel, Field
 import tinycss2
 import trafilatura
 
+from framework.context.tool_context import get_tenant_id
 from framework.context.usage import LLMUsageContext
 from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
 from framework.integrations import web_search_client
 from framework.llm import tenant_resolution
-from framework.llm.litellm_service import get_llm_service, get_tenant_id
+from framework.llm.litellm_service import get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.model_requests.response_formats import strict_json_schema
 from framework.observability.enhanced_logger import get_logger

@@ -56,7 +56,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     from framework.budget.run_budget import RunCounter, RunRedisCounter
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.llm import litellm_service as llm
+    from framework.llm import model_dispatch
     from framework.plugins.budget_context import RunBudget
     from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration import test_funder_admission as admission_tests
@@ -71,7 +71,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     ):
         await upgrade(db)
         with monkeypatch.context() as clock:
-            clock.setattr(llm, "datetime", OldClock)
+            clock.setattr(model_dispatch, "datetime", OldClock)
             clock.setattr(admission_tests, "datetime", OldClock)
             budget = RunBudget(run_id=uuid.uuid4().hex, cap_usd=Decimal("5"))
             attempt = await admission_tests.prepared(context, run_budget=budget)
@@ -215,7 +215,7 @@ async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch)
     from framework.budget.run_budget import RunCounter, RunRedisCounter
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.llm import litellm_service as llm
+    from framework.llm import model_dispatch
     from framework.plugins.budget_context import RunBudget
     from tests.integration import test_funder_admission as admission_tests
 
@@ -228,7 +228,7 @@ async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch)
     ):
         await upgrade(db)
         with monkeypatch.context() as clock:
-            clock.setattr(llm, "datetime", OldClock)
+            clock.setattr(model_dispatch, "datetime", OldClock)
             clock.setattr(admission_tests, "datetime", OldClock)
             budget = RunBudget(run_id=uuid.uuid4().hex, cap_usd=Decimal("5"))
             attempt = await admission_tests.prepared(context, run_budget=budget)

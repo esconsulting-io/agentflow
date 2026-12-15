@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, update
 from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
-from framework.llm import litellm_service
+from framework.llm import model_dispatch
 from framework.services import tenant_llm_service
 from framework.utils.encryption import EncryptionService
 
@@ -41,7 +41,7 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
             await session.commit()
         try:
             kwargs = {"target_model": "openai/gpt-5.4", "credential_mode": "byo"}
-            first = await litellm_service._resolve_dispatch_credentials(tenant, **kwargs)
+            first = await model_dispatch._resolve_dispatch_credentials(tenant, **kwargs)
             # Separate transaction, no service save/invalidation call: another API process.
             async with db.async_session_factory() as writer:
                 await writer.execute(
@@ -55,13 +55,13 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                     )
                 )
                 await writer.commit()
-            second = await litellm_service._resolve_dispatch_credentials(tenant, **kwargs)
+            second = await model_dispatch._resolve_dispatch_credentials(tenant, **kwargs)
             assert first.params["api_key"] == "local-key-before"
             assert second.params["api_key"] == "local-key-after"
             assert second.billing_scope_id == first.billing_scope_id
             assert second.credential_version_id != first.credential_version_id
             second.params["api_key"] = "mutated-caller-copy"
-            assert (await litellm_service._resolve_dispatch_credentials(tenant, **kwargs)).params[
+            assert (await model_dispatch._resolve_dispatch_credentials(tenant, **kwargs)).params[
                 "api_key"
             ] == "local-key-after"
             async with db.async_session_factory() as writer:
@@ -72,7 +72,7 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                 )
                 await writer.commit()
             with pytest.raises(RuntimeError, match="no key was found"):
-                await litellm_service._resolve_dispatch_credentials(tenant, **kwargs)
+                await model_dispatch._resolve_dispatch_credentials(tenant, **kwargs)
         finally:
             async with db.async_session_factory() as session:
                 await session.execute(delete(LLMConfigurationModel).where(LLMConfigurationModel.uuid == ident))

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from framework.conversation_topics import runner, store
 from framework.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
 from framework.database.connection import get_async_session
-from framework.llm import litellm_service as llm
+from framework.llm import litellm_service as llm, model_dispatch
 from framework.llm.providers import litellm_transport
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
@@ -400,7 +400,7 @@ async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation,
     assert model is not None
     monkeypatch.setattr("framework.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_: None)
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
-    monkeypatch.setattr(llm, "resolve_tenant_litellm_credentials", admission)
+    monkeypatch.setattr(model_dispatch, "resolve_tenant_litellm_credentials", admission)
     provider = AsyncMock()
     monkeypatch.setattr(litellm_transport.litellm, "acompletion", provider)
     service = llm.LiteLLMService.__new__(llm.LiteLLMService)
