@@ -261,6 +261,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from app.endpoints import direct_runs
     from app.endpoints.shared import SubAgentCallRequest
     from framework.agent_catalog import shared_registry
+    from framework.batch.client_request_cancellation import prepare_client_request_scope
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
@@ -269,7 +270,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
     from framework.execution.runtime_partition import bound_scope_partition
     from framework.execution_contract import RootTurnAuthorityLost
-    from framework.services.client_request_cancellation import prepare_client_request_scope
     from framework.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import authenticated_principal_fixture
 

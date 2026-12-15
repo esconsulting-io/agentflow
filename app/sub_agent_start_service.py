@@ -67,6 +67,7 @@ from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
+from framework.batch.client_request_cancellation import begin_client_request_execution
 from framework.cancellation import OperationCancelled
 from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
@@ -93,7 +94,6 @@ from framework.observability.tracing import tag_span
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 from framework.services import agent_chat_runtime
-from framework.services.client_request_cancellation import begin_client_request_execution
 from framework.streaming.agent_events import AgentDelivery
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT

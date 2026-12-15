@@ -33,6 +33,7 @@ from framework.cancellation import (
 from framework.context.call_registration import register_call
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
+from framework.database.migration_models import ClientRequestCancellationFence
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils import redis_pool
@@ -212,9 +213,9 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
     """A lost Redis registration cannot bypass a live PG owner; a killed owner can eventually settle."""
     from sqlalchemy.engine import make_url
 
+    from framework.batch.client_request_cancellation import cancel_client_request_scope
     from framework.cancellation import _active_key
     from framework.execution.runtime_partition import bound_scope_partition
-    from framework.services.client_request_cancellation import cancel_client_request_scope
     from framework.services.conversation_service import ConversationService
 
     state = funded_agent_runtime
@@ -330,14 +331,14 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
 
 async def test_stop_recovers_admission_lost_before_execution_and_permanently_suppresses_it(funded_agent_runtime):
     """A crash between durable admission and registration cannot strand Stop or admit later work."""
-    from framework.execution.runtime_partition import bound_scope_partition
-    from framework.services.client_request_cancellation import (
+    from framework.batch.client_request_cancellation import (
         ClientRequestSuppressed,
         admit_client_request_root,
         begin_client_request_execution,
         cancel_client_request_scope,
         prepare_client_request_scope,
     )
+    from framework.execution.runtime_partition import bound_scope_partition
     from framework.services.conversation_service import ConversationService
 
     state = funded_agent_runtime
@@ -364,6 +365,9 @@ async def test_stop_recovers_admission_lost_before_execution_and_permanently_sup
             with pytest.raises(ClientRequestSuppressed):
                 await begin_client_request_execution(admission)
             async with get_async_session() as session:
+                fence = await session.get(ClientRequestCancellationFence, prepared.scope_id)
+                assert fence is not None
+                assert (fence.stop_requested_by_user_id, fence.stop_authority) == (state.owner, "owner")
                 row = (
                     await session.execute(
                         sa.text(

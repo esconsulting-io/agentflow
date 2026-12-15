@@ -31,6 +31,7 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework import conversation_part_store
+from framework.batch.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
 from framework.batch.job_store import get_status, validate_async_job_access
 from framework.cancellation import (
@@ -71,7 +72,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.agent_chat_runtime import conversation_interaction_marker_id
 from framework.services.approval_manager import get_approval_manager
-from framework.services.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope

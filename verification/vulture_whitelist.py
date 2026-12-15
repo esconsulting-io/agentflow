@@ -22,6 +22,8 @@ DYNAMIC = (
     _.rolled_back_by_user_id,  # SQLAlchemy flushes the actor required by the agent_lab_source_changes rollback check
     _.server_info_stamp,  # overrides the MCP SDK server property that stamps server identity
     _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
+    _.stop_authority,  # SQLAlchemy flushes the authority checked by ck_client_request_fence_stop_authority
+    _.stop_requested_by_user_id,  # the same fence constraint checks the requester against the owner on flush
     _.UNREFERENCED_TABLE_ALLOWLIST,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.YouTubeClientSingleton,  # registered by the @client decorator; resolved by name "youtube"
 )
