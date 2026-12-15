@@ -20,8 +20,8 @@ from framework.memory.provenance import accessible_memory_sources
 from framework.memory.sleep_time import _memory_learning_enabled
 from framework.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SettingsPatch
-from framework.services.settings_service import SettingsService
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
+from framework.settings.settings_service import SettingsService
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result

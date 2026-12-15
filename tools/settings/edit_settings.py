@@ -68,8 +68,8 @@ from framework.prompts.prompt_config_service import (
 )
 from framework.security.redaction import redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.settings_service import get_settings_service
 from framework.settings.reader import SettingsDocument
+from framework.settings.settings_service import get_settings_service
 from framework.tool_arguments import AppliesWhen
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope

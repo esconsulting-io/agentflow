@@ -11,10 +11,9 @@ import pytest
 
 from framework.database import connection
 from framework.models.settings_patch import SettingsPatch
-from framework.services import settings_service as settings_service_module
-from framework.services.settings_service import SettingsService
-from framework.settings import reader
+from framework.settings import reader, settings_service as settings_service_module
 from framework.settings.reader import DEFAULT_SETTINGS
+from framework.settings.settings_service import SettingsService
 from framework.utils.settings_merge import merge_settings_objects
 
 

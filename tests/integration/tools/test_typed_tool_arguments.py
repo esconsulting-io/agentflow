@@ -34,7 +34,7 @@ from framework.models.executable import Event, EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import get_settings_service
+from framework.settings.settings_service import get_settings_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_serialize

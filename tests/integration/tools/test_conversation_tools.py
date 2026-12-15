@@ -38,7 +38,7 @@ from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsService
+from framework.settings.settings_service import SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id

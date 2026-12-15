@@ -24,7 +24,7 @@ from framework.database.migration_models import ConversationPart
 from framework.llm.providers import litellm_transport
 from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import SettingsService
+from framework.settings.settings_service import SettingsService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.test_retrieval import (  # noqa: F401

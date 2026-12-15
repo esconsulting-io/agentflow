@@ -34,7 +34,7 @@ from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.settings_patch import SettingsPatch
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory
-from framework.services.settings_service import SettingsService
+from framework.settings.settings_service import SettingsService
 from framework.tools.artifact_actions import execute_artifact_tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant

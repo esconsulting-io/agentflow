@@ -124,7 +124,7 @@ from framework.prompts.user_templates import (
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_runtime import conversation_run_freshness
 from framework.services.conversation_service import ConversationService
-from framework.services.settings_service import get_settings_service
+from framework.settings.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject

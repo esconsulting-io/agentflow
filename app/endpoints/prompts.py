@@ -159,8 +159,8 @@ from framework.prompts.user_templates import (
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.security.redaction import exception_log_data
-from framework.services.settings_service import get_settings_service
 from framework.settings.run_preferences import load_user_settings
+from framework.settings.settings_service import get_settings_service
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.tools.tool_service import ToolService

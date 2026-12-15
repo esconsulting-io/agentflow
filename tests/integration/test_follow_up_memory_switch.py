@@ -22,7 +22,7 @@ from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW
 from framework.models.settings_patch import SettingsPatch
 from framework.outbox_service import enqueue_outbox
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.settings_service import SettingsService
+from framework.settings.settings_service import SettingsService
 from tests.integration.test_background_completion_follow_up_recovery import (
     poll_then_crash,
     recover_dead_claim,
