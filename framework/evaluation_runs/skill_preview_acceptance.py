@@ -9,8 +9,8 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.conversations.access_control_service import require_conversation_access
 from framework.conversations.system_events import SystemEventStore
 from framework.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
+from framework.domain_errors import CatalogDraftError
 from framework.models.skill_preview import SkillPreviewReceipt, SkillPreviewRun, skill_definition_sha256
-from framework.services.catalog_draft_service import CatalogDraftError
 from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware
 

@@ -18,9 +18,9 @@ from framework.database.migration_models import Agent, BatchJob, EvaluationRun
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -25,8 +25,8 @@ from framework.evals.evaluation_lab import AgentLabPromotionEvidence
 from framework.evals.judge_contract import capture_judge_contract
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

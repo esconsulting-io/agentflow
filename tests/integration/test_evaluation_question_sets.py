@@ -19,19 +19,15 @@ from app.middleware.auth0_middleware import get_current_principal
 from framework.content_sources.registry import LoadedExtension, extension_registry
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.environments import EvalEnvironmentError
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_run_service import (
-    EvaluationQuestionInput,
-    EvaluationQuestionSetNotFoundError,
-    EvaluationRunService,
-)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
 

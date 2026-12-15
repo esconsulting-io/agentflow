@@ -21,11 +21,11 @@ from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_current_tenant, get_database, tenant_context
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils import redis_pool
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job

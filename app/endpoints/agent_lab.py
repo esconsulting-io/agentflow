@@ -157,6 +157,7 @@ from framework.evals.tool_behavior import (
     tool_contract_hash,
     tool_output_schema,
 )
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
@@ -183,7 +184,6 @@ from framework.services.agent_lab_source_changes import (
     source_changes_for_session,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope
 from framework.utils.invariants import present

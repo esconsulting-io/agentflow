@@ -22,11 +22,11 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.reasoning import ReasoningConfig
 from framework.plugins.budget_context import BudgetSubject
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules

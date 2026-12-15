@@ -45,8 +45,9 @@ from framework.database.connection import get_async_session, get_current_tenant,
 from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
 from framework.evals.context import job_setup_scope
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution_contract import ExecutionType
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -57,7 +58,6 @@ from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import agent_jobs as processor, batch_worker

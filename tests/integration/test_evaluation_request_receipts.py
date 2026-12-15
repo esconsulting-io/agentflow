@@ -22,8 +22,8 @@ from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRequestReceipt, EvaluationRun
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

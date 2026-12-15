@@ -18,9 +18,9 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database, set_current_tenant
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.identity.principal import DelegatedActor
 from framework.job_control.job_metadata import parse_metadata_dict
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.eval import local_runner, product_queue

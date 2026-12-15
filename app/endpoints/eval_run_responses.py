@@ -34,11 +34,12 @@ from framework.evals.repetitions import RepetitionSummary, repetition_summary
 from framework.evals.run_models import EvaluationAttemptMetrics, EvaluationBulkKind, EvaluationRunListItem
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.evals.trials import EvaluationTrialSummary, trial_summary
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
+from framework.evaluation_runs.reports import run_judge
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.services.evaluation_run_service import EvaluationRunService, run_judge
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]

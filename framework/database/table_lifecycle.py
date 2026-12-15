@@ -194,7 +194,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         reason="Question-set create idempotency receipts, kept as tombstones after the set is deleted.",
     ),
     "evaluation_question_set_items": Cascade(parent="evaluation_question_sets"),
-    # framework/services/evaluation_run_service.py:1726
+    # framework/evaluation_runs/evaluation_run_service.py:863
     "evaluation_question_sets": Keep(reason="User-authored eval datasets; deleted explicitly by the owner."),
     "evaluation_questions": Cascade(parent="evaluation_runs"),
     # docs/product-evaluation-cli.md:154

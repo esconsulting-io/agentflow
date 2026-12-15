@@ -30,6 +30,7 @@ from framework.database.migration_models import (
 )
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
+from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
@@ -56,7 +57,6 @@ from framework.models.candidate_config_overrides import (
 )
 from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.evaluation_run_service import EvaluationQuestionInput
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
 from framework.utils.inline_prompt_block import InlinePromptBlock

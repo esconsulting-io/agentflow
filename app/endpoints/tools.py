@@ -73,6 +73,7 @@ from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.session import DbSession
+from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.icons.contracts import IconSelection
 from framework.identity.authorization import (
@@ -102,7 +103,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
-    CatalogDraftError,
     assign_saved_catalog_draft,
     lock_catalog_draft,
     mark_catalog_draft_created,

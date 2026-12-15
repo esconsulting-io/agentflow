@@ -16,8 +16,8 @@ from framework import conversation_part_store
 from framework.database.base import ConversationPartData
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.test_evaluation_bulk_actions import evaluation_harness

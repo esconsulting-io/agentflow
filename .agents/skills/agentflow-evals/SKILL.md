@@ -24,7 +24,8 @@ saved or extension-packaged question sets
 
 Owning code:
 - `app/endpoints/evals.py`: API, worker orchestration and the ordinary chat boundary.
-- `framework/services/evaluation_run_service.py`: durable ownership, attempts, budgets and reports.
+- `framework/evaluation_runs/evaluation_run_service.py`: durable ownership, attempts and budgets.
+- `framework/evaluation_runs/reports.py`: attempt measurements and reports.
 - `framework/evals/judge_input.py`: trace curation, blinding, tool requirements and complete evidence.
 - `framework/evals/judge_contract.py`: retained rubric, output schema, verdict parsing and serialization digest.
 - `framework/evals/work.py`, `outcomes.py`: bounded work pages, frozen setup and terminal attempt value types.

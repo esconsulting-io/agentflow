@@ -11,10 +11,11 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ConversationPart
+from framework.domain_errors import CatalogDraftError
 from framework.identity.authorization import principal_can_author_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
-from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
+from framework.services.catalog_draft_service import lock_catalog_draft, require_catalog_draft
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
 from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
 from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export

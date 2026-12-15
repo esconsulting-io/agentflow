@@ -31,6 +31,8 @@ from framework.evals.environments import EvalEnvironmentError
 from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
+from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
+from framework.evaluation_runs.reports import latest_candidate_attempts
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.candidate_config_overrides import (
@@ -39,11 +41,6 @@ from framework.models.candidate_config_overrides import (
     request_settings,
 )
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
-from framework.services.evaluation_run_service import (
-    EvaluationQuestionSetNotFoundError,
-    EvaluationRunService,
-    latest_candidate_attempts,
-)
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_unpadded_str

@@ -1158,7 +1158,7 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.tenant_session_scope", _no_created_agents_session)
     saved_runs = AsyncMock(return_value=references)
     monkeypatch.setattr(
-        "framework.services.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs
+        "framework.evaluation_runs.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs
     )
 
     session = await get_agent_lab_session("conv_lab", SimpleNamespace(user_id="auth0|user"))

@@ -32,10 +32,10 @@ from framework.evals.regression import (
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_records import latest_promotion_evaluation_run_id
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.services.agent_lab_source_changes import get_source_change
-from framework.services.evaluation_run_service import EvaluationRunService
 
 router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab evaluations"])
 

@@ -66,6 +66,7 @@ from framework.database.definition_versions import (
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
+from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
 from framework.identity.authorization import principal_can_administer_agent_resources
@@ -74,7 +75,6 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
-    CatalogDraftError,
     assign_saved_catalog_draft,
     lock_catalog_draft,
     mark_catalog_draft_created,

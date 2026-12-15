@@ -13,6 +13,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.candidate_verdicts import latest_judged_attempt
 from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.evals.judge_contract import EvaluationJudgeContract
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
@@ -21,7 +22,6 @@ from framework.models.candidate_config_overrides import (
     SETUP_KEY,
     CandidateConfigOverrides,
 )
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.invariants import present
 
 

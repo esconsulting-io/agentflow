@@ -67,14 +67,13 @@
       "framework/batch/job_store.py": 2693,
       "framework/llm/litellm_service.py": 6071,
       "framework/mcp/service.py": 2384,
-      "framework/services/evaluation_run_service.py": 2726,
       "framework/services/goal_service.py": 2415,
       "framework/services/tenant_llm_service.py": 3122,
       "framework/streaming/artifact_middleware.py": 2699,
       "framework/tools/tool.py": 2502
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 29
+      "framework/services/__init__.py": 27
     }
   }
 }

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.batch.job_store import PendingJobItem, get_pending_items
-from framework.services.evaluation_run_service import EvaluationRunService
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 
 
 @dataclass(frozen=True, slots=True)

@@ -23,15 +23,15 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.environments import EvalEnvironmentContribution
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.artifact_service import ArtifactService
-from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.utils.datetime_utils import as_utc_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

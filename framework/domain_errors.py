@@ -15,6 +15,10 @@ class ToolResultContractError(ValueError):
     """Raised when a reserved tool-result field violates its exact contract."""
 
 
+class CatalogDraftError(ValueError):
+    pass
+
+
 class ToolDraftGenerationError(ValueError):
     """Safe, user-facing explanation for a generated draft that cannot be reviewed."""
 

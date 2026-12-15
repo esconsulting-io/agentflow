@@ -44,13 +44,13 @@ from framework.batch.provider_batches import ProviderBatchError, is_provider_bat
 from framework.database.errors import DatabaseBusyError
 from framework.decisions.jobs import process_decision_job
 from framework.evals.run_job import evaluation_run_job_processor
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import approval_manager
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,

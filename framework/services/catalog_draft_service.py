@@ -21,15 +21,12 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.domain_errors import CatalogDraftError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
-
-
-class CatalogDraftError(ValueError):
-    pass
 
 
 class CatalogDraftAlreadyFinalized(Exception):  # noqa: N818 - a control-flow signal, not an error

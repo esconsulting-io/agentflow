@@ -79,14 +79,17 @@ from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals import run_job
 from framework.evals.context import EvalChatContext
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.environment_registry import EvalEnvironmentRegistry
 from framework.evals.improvement import auto_launch_spend, launch_idempotency_key
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from framework.evaluation_runs import evaluation_run_service, reports as run_reports
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm import litellm_service as llm
@@ -96,13 +99,6 @@ from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.outbox_service import drain_outbox
 from framework.plugins.budget_context import BudgetSubject
-from framework.services import evaluation_run_service
-from framework.services.evaluation_run_service import (
-    EvaluationCandidateAttemptUpdate,
-    EvaluationJudgeAttemptUpdate,
-    EvaluationQuestionInput,
-    EvaluationRunService,
-)
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils import redis_pool
@@ -2143,6 +2139,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
         return database
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(run_reports, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
@@ -2316,6 +2313,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         return database
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
+    monkeypatch.setattr(run_reports, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())

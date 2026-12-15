@@ -24,9 +24,10 @@ from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals import run_requests
 from framework.evals.context import active_eval_attempt
-from framework.evals.datasets import QuestionTurn
+from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
+from framework.evals.outcomes import EvaluationJudgeAttemptUpdate
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
 from framework.evals.run_models import (
     EvaluationAttemptMetrics,
@@ -43,7 +44,6 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.services.evaluation_run_service import EvaluationJudgeAttemptUpdate, EvaluationQuestionInput
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership

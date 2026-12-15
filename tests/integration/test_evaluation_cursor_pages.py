@@ -163,7 +163,7 @@ async def test_saved_question_set_cursor_survives_edit_insert_and_deleted_anchor
     from framework.database.migration_models import EvaluationQuestionSet
     from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
     from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-    from framework.services.evaluation_run_service import EvaluationRunService
+    from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 
     actor = authenticated_principal_fixture(
         user_id=canonical_test_user_id("saved-set-page"), tenant_name=processing_tenant

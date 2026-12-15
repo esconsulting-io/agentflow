@@ -14,8 +14,8 @@ from app.endpoints import agent_lab, agent_lab_session_state, evaluation_configu
 from app.middleware.auth0_middleware import get_current_principal
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, Conversation
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.model_registry import get_model_spec
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_evaluation_bulk_actions import _ScriptedProvider, evaluation_harness
 

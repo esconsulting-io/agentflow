@@ -12,7 +12,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun
-from framework.services.catalog_draft_service import CatalogDraftError
+from framework.domain_errors import CatalogDraftError
 from framework.services.skill_draft_preview_service import require_private_preview_access
 from framework.utils.db_session import session_scope
 

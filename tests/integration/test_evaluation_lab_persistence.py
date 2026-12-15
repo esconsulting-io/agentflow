@@ -13,9 +13,9 @@ from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs import evaluation_run_service, reports as run_reports
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
-from framework.services import evaluation_run_service
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -29,6 +29,7 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
         return database
 
     monkeypatch.setattr(evaluation_run_service, "get_database", owned_database)
+    monkeypatch.setattr(run_reports, "get_database", owned_database)
     monkeypatch.setattr(job_store, "get_database", owned_database)
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id(uuid4().hex), tenant_name="lab-test")
     reason = ReasoningConfig(mode="effort", effort="low")

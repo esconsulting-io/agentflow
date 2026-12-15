@@ -23,8 +23,8 @@ from framework.evals.run_models import (
     EvaluationRunReport,
 )
 from framework.evals.run_status import EvaluationRunStatus
+from framework.evaluation_runs.reports import latest_candidate_attempts
 from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
-from framework.services.evaluation_run_service import latest_candidate_attempts
 
 
 class EvaluationReportMetricResponse(BaseModel):

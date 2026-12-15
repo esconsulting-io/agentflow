@@ -19,11 +19,11 @@ from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
 from framework.budget.providers import tenant_budget_context
 from framework.evals import run_job as evaluation_run_job
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.observability.metrics import MetricsClient
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import (
     BatchJobWorker,

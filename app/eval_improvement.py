@@ -61,6 +61,7 @@ from framework.evals.improvement import (
 )
 from framework.evals.run_models import EvaluationRunReport
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.exceptions import ToolError
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec
@@ -69,7 +70,6 @@ from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.tools.execution_safety import conversation_untrusted_sources
 
 API_PREFIX = "/api/v1"

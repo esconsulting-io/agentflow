@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.services.evaluation_run_service import _AttemptMeasures, build_evaluation_run_report
+from framework.evaluation_runs.reports import _AttemptMeasures, build_evaluation_run_report
 
 
 def _judge(

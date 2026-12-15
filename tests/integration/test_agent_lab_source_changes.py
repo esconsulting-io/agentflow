@@ -36,10 +36,10 @@ from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.evals.judge_contract import capture_judge_contract
 from framework.evals.run_models import EvaluationModelConfig
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services import agent_lab_source_changes as source_changes
-from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run
 

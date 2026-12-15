@@ -20,12 +20,12 @@ from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import BatchJob, ConversationGrant, EvaluationRun, SkillModel, ToolModel
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm.providers import litellm_transport
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_run_service import EvaluationRunService
 from framework.skills.draft import SkillDraftContent
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker
