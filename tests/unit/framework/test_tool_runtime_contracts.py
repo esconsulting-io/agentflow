@@ -9,7 +9,7 @@ from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.integrations.dependency_metadata import ToolIntegrationDependency
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
-from framework.tools import tool as tool_module
+from framework.tools import _execution
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_service import tool_runtime_from_data
@@ -159,7 +159,7 @@ async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(
         await both_started.wait()
         return round(request["time_limit"])
 
-    monkeypatch.setattr(tool_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(_execution, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(sugarbun_executor, "import_sugarbun", lambda: SimpleNamespace(SugarbunError=RuntimeError))
     monkeypatch.setattr(sugarbun_executor, "get_sugarbun_bundle_cache", lambda: SimpleNamespace(bundle=bundle_source))
     monkeypatch.setattr(sugarbun_executor, "get_sugarbun_worker_pool", lambda: SimpleNamespace(invoke=invoke))

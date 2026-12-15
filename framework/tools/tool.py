@@ -6,9 +6,8 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
-import contextvars
 import copy
 from dataclasses import replace
 from datetime import datetime
@@ -17,13 +16,11 @@ import inspect
 import json
 import time
 from typing import (
-    TYPE_CHECKING,
     Annotated,
     Any,
     Literal,
     Optional,
     Protocol,
-    TypeGuard,
     cast,
     get_type_hints,
     runtime_checkable,
@@ -40,8 +37,7 @@ from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
 from framework.artifacts.type_names import validate_required_artifact_types
-from framework.base_client import get_client, set_client_dependencies
-from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.base_client import set_client_dependencies
 from framework.catalog.reserved_parameters import (
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     _reserved_param_error,
@@ -51,14 +47,12 @@ from framework.citations.egress import expand_citation_arguments
 from framework.connections.requirements import Connection, normalize_connection_requirements
 from framework.context.tool_context import (
     apply_tool_approval_policy,
-    get_tenant_id,
     get_tool_approval_policy,
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
 from framework.database.job_control import job_claim
 from framework.datasets import DatasetContractError
-from framework.evals import dispatcher as eval_dispatcher
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import live_tool_scope
 from framework.evals.environments import EvalEnvironmentAttemptPhase
@@ -67,7 +61,6 @@ from framework.exceptions import MalformedSchemaError, ToolError, ToolExecutionE
 from framework.execution import dispatch_wait_queries
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.executable import Executable
-from framework.execution.tool_concurrency import tool_operation_slot
 from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -92,12 +85,9 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
     ensure_owned_seq_capacity,
-    progress_delta_event,
 )
-from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.usage_context import tool_call_metrics_scope
+from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_service import ArtifactService
 from framework.skills.validation import validate_required_skill_names
@@ -107,11 +97,12 @@ from framework.tool_arguments import (
     create_model_from_signature,
     get_parameter_schema_clean,
     parse_tool_input_to_args,
-    typed_call_arguments,
     validate_parameters_clean,
 )
 from framework.tool_auth import ToolAuth, validate_tool_execution_policy
 from framework.tool_catalog import validate_tool_source
+from framework.tools import _execution
+from framework.tools._execution import _UNSET, _is_async_iterable_result, _Sentinel
 from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.tools.argument_locks import (
     SystemValueBinding,
@@ -140,22 +131,13 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     resolve_tool_dependencies,
 )
-from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
+from framework.tools.operation_receipts import ToolSideEffects, operation_key
 from framework.tools.parameter_type_hints import build_parameter_type_hints
-from framework.tools.progress import DeclarativeProgressEmitter, ToolProgress, persist_live_stream_delta
+from framework.tools.progress import persist_live_stream_delta
 from framework.tools.result_summarizers import dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.sandbox import credential_policy
-from framework.tools.sandbox.credential_policy import SandboxSourceIdentity
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.module_source import load_module_source
-from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export, sugarbun_source_name_for_tool
-from framework.tools.tool_pool import get_tool_executor
 from framework.tools.type_hints import _resolve_tool_type_hints
 from framework.utils.serialization import safe_json_serialize
-
-if TYPE_CHECKING:
-    from framework.connections.runtime import ToolConnections
 
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
@@ -187,13 +169,6 @@ RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
         "mcp_use_user_credential",
     }
 )
-
-
-class _Sentinel:
-    """Sentinel type to distinguish 'not provided' from None."""
-
-
-_UNSET = _Sentinel()
 
 
 _SAFETY_OUTCOMES: dict[str, ConfirmationOutcome] = {
@@ -269,23 +244,6 @@ def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
 @runtime_checkable
 class _AsyncCloseable(Protocol):
     def aclose(self) -> Awaitable[None]: ...
-
-
-async def _closing_connections(stream: AsyncIterator[Any], connections: Any) -> AsyncGenerator[Any, None]:
-    """Yield a streaming tool's items, closing its bound connections once the stream ends or is abandoned."""
-    try:
-        async for item in stream:
-            yield item
-    finally:
-        await connections.aclose()
-
-
-def _is_async_iterable_result(result: Any) -> TypeGuard[AsyncIterable[Any]]:
-    return hasattr(result, "__aiter__")
-
-
-async def _next_event(iterator: AsyncIterator[Event]) -> Event:
-    return await iterator.__anext__()
 
 
 class Tool(Executable):
@@ -1093,359 +1051,20 @@ class Tool(Executable):
         """Execution role for this callable. ``Tool`` instances are always TOOL."""
         return ExecutionType.TOOL
 
-    def _eval_environment_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
-        """Hydrate defaults using this tool implementation's public contract."""
-        eval_environment_arguments = dict(validated_args)
-        if self.func is not None:
-            for parameter in inspect.signature(self.func).parameters.values():
-                if (
-                    parameter.name != self._runtime_param_name
-                    and self._is_public_param_name(parameter.name)
-                    and parameter.default is not inspect.Parameter.empty
-                ):
-                    eval_environment_arguments.setdefault(parameter.name, parameter.default)
-        return eval_environment_arguments
-
-    def _is_eval_environment_mock(self, eval_environment: str | None) -> bool:
-        if eval_environment is None:
-            return False
-        return eval_dispatcher.eval_environment_includes_tool(eval_environment, self.name)
-
-    async def _execute_with_retry(
-        self,
-        validated_args: dict[str, Any],
-        context: ExecutionContext,
-        runtime: ToolRuntimeContext,
-        *,
-        call_timeout: float,
-    ) -> Any:
-        """Dispatch recorded and eval-environment data before any concrete tool implementation can perform I/O."""
-        if context.recorded_tool_call is not None:
-            return context.recorded_tool_call.replay(self.name)
-        saved_mock = find_tool_mock(runtime.client.eval_tool_mocks, self)
-        if saved_mock is not None:
-            if self.argument_validator is not None:
-                self.argument_validator(self._eval_environment_arguments(validated_args))
-            return copy.deepcopy(saved_mock.response)
-        eval_environment = runtime.client.eval_environment
-        if eval_environment is not None:
-            if not self._is_eval_environment_mock(eval_environment):
-                return await self._execute_live(
-                    validated_args,
-                    context,
-                    runtime,
-                    call_timeout=call_timeout,
-                )
-            arguments = self._eval_environment_arguments(validated_args)
-            if self.argument_validator is not None:
-                self.argument_validator(arguments)
-            return await eval_dispatcher.dispatch_eval_environment_tool(
-                eval_environment=eval_environment,
-                conversation_id=runtime.conversation.conversation_id,
-                tool_name=self.name,
-                arguments=arguments,
-            )
-        return await self._execute_live(
-            validated_args,
-            context,
-            runtime,
-            call_timeout=call_timeout,
-        )
-
-    async def _execute_live(
-        self,
-        validated_args: dict[str, Any],
-        context: ExecutionContext,
-        runtime: ToolRuntimeContext,
-        *,
-        call_timeout: float,
-    ) -> Any:
-        """Execute the concrete tool implementation under the call timeout."""
-
-        async def execute_function():
-            await self._initialize_client_dependencies()
-            # Use secure execution if configured and function code is available
-            if self.secure_execution and self.sandbox_mode == "sugarbun":
-                return await self._execute_securely(
-                    validated_args,
-                    execution_timeout=call_timeout,
-                    call_id=context.call_id,
-                )
-            elif self.func:
-                return await self._execute_function_directly(validated_args, runtime=runtime)
-            else:
-                raise ValueError("No function or function code available for execution")
-
-        async def execute_with_timeout():
-            try:
-                return await await_with_cancellation(
-                    execute_function(),
-                    cancellation_token=context.cancellation_token,
-                    call_id=context.call_id,
-                    timeout=call_timeout,
-                )
-            except asyncio.TimeoutError as e:
-                raise ToolExecutionError(
-                    message=f"Tool execution timed out after {call_timeout} seconds",
-                    tool_name=self.name,
-                    inputs=redact_value(validated_args),
-                    execution_id=f"execute_{self.name}",
-                    is_retryable=False,
-                    error_type="TIMEOUT",
-                    details={"timeout_seconds": call_timeout},
-                ) from e
-
-        try:
-            return await execute_with_timeout()
-        except (OperationCancelled, asyncio.CancelledError, ToolError):
-            raise
-        except Exception as e:
-            raise self._execution_error(e, validated_args) from e
-
-    def _execution_error(self, error: Exception, validated_args: dict[str, Any]) -> ToolExecutionError:
-        """Wrap a non-tool failure, keeping its exception type as ``error_type``.
-
-        The original exception type is the error_type the classifier maps (budget, model policy, provider
-        failures); a generic wrapper type would hide it.
-        """
-        execution_error = ToolExecutionError(
-            message=redact_text(str(error)),
-            tool_name=self.name,
-            inputs=redact_value(validated_args),
-            execution_id=f"execute_{self.name}",
-            is_retryable=False,
-            error_type="TIMEOUT" if isinstance(error, asyncio.TimeoutError) else type(error).__name__,
-        )
-        execution_error.__cause__ = error
-        return execution_error
-
-    def _effective_execution_timeout(self, execution_timeout_override: float | None | _Sentinel = _UNSET) -> float:
-        """Seconds one call may run: the agent assignment's ``execution_timeout`` when set, else ``self.timeout``."""
-        if isinstance(execution_timeout_override, _Sentinel) or execution_timeout_override is None:
-            return float(self.timeout)
-        if (
-            isinstance(execution_timeout_override, bool)
-            or not isinstance(execution_timeout_override, int | float)
-            or execution_timeout_override <= 0
-        ):
-            raise ToolExecutionError(
-                message="execution_timeout_override must be a positive number",
-                tool_name=self.name,
-                inputs={},
-                execution_id=f"execute_{self.name}",
-                is_retryable=False,
-                error_type="CONFIGURATION_ERROR",
-            )
-        return float(execution_timeout_override)
-
-    async def _execute_securely(
-        self, validated_args: dict[str, Any], *, execution_timeout: float, call_id: str | None = None
-    ) -> Any:
-        """Execute the tool's JavaScript module in the SugarBun sandbox."""
-        outer_start = time.monotonic()
-
-        configuration = self.runtime_configuration
-        export_name = configuration.get("export_name")
-        param_names = configuration.get("param_names")
-        if (
-            not isinstance(export_name, str)
-            or not export_name
-            or not isinstance(param_names, list)
-            or not all(isinstance(param_name, str) for param_name in param_names)
-        ):
-            raise ToolExecutionError(
-                message="JavaScript tool configuration requires export_name (string) and param_names (list of strings)",
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=f"secure_execute_{self.name}",
-                is_retryable=False,
-                error_type="CONFIGURATION_ERROR",
-            )
-
-        source = self.function_code or await load_module_source(self.persistent_metadata)
-        tenant_id = get_tenant_id()
-        if not tenant_id:
-            raise ToolExecutionError(
-                message="Tenant context is required for sandbox tool execution",
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=f"secure_execute_{self.name}",
-                is_retryable=False,
-                error_type="MISSING_TENANT_CONTEXT",
-            )
-
-        source_identity = SandboxSourceIdentity.capture(self.id, source, configuration, self.persistent_metadata)
-        result = await execute_sugarbun_export(
-            tenant_id=tenant_id,
-            source=source,
-            source_name=sugarbun_source_name_for_tool(self.persistent_metadata),
-            export_name=export_name,
-            args=dict(validated_args),
-            param_names=param_names,
-            time_limit=execution_timeout,
-            host_bridge=SandboxHostBridge.from_tool_configuration(
-                self.name, configuration, tenant_id=tenant_id, source_identity=source_identity
-            ),
-        )
-        duration = result.execution_time or (time.monotonic() - outer_start)
-        if result.success:
-            if call_id is not None:
-                await credential_policy.record_successful_workflow(
-                    source_identity, call_id=call_id, runtime="sugarbun", tenant_id=tenant_id
-                )
-            self._observe_custom_secure_tool_execution(
-                execution_timeout=execution_timeout, success=True, duration_seconds=duration
-            )
-            return result.result
-
-        self._observe_custom_secure_tool_execution(
-            execution_timeout=execution_timeout,
-            success=False,
-            duration_seconds=duration,
-            error_type=result.error_type,
-            error_message=result.error,
-        )
-        if result.error_type == "TIMEOUT":
-            raise ToolExecutionError(
-                message=f"Tool execution timed out after {execution_timeout} seconds",
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=f"secure_execute_{self.name}",
-                is_retryable=False,
-                error_type="TIMEOUT",
-                details={"timeout_seconds": execution_timeout},
-            )
-        message = (
-            redact_text(str(result.error))
-            if result.error_type == "CONFIGURATION_ERROR"
-            else f"Secure execution failed: {redact_text(str(result.error))}"
-        )
-        raise ToolExecutionError(
-            message=message,
-            tool_name=self.name,
-            inputs=redact_value(validated_args),
-            execution_id=f"secure_execute_{self.name}",
-            is_retryable=False,
-            error_type=result.error_type,
-        )
-
-    def _observe_custom_secure_tool_execution(
-        self,
-        *,
-        execution_timeout: float,
-        success: bool,
-        duration_seconds: float,
-        error_type: str | None = None,
-        error_message: str | None = None,
-    ) -> None:
-        """Emit redacted telemetry for tenant-owned sandboxed tools."""
-        if self.source not in {"custom", "toolkit"}:
-            return
-
-        metadata = self.persistent_metadata
-        data = {
-            "tenant": get_current_tenant(),
-            "tool_name": self.name,
-            "source": self.source,
-            "module_name": metadata.get("module_name"),
-            "sandbox_mode": self.sandbox_mode,
-            "success": success,
-            "duration_seconds": duration_seconds,
-            "timeout_seconds": execution_timeout,
-            "error_type": error_type,
-            "error_message": redact_text(error_message or "") if error_message else None,
-        }
-        logger.info(
-            "Custom secure tool execution completed" if success else "Custom secure tool execution failed",
-            event="custom_tool.execution",
-            data=data,
-        )
-
-        tags = [
-            f"source:{self.source}",
-            f"sandbox_mode:{self.sandbox_mode}",
-            f"success:{str(success).lower()}",
-            f"error_type:{error_type or 'none'}",
-        ]
-        safe_histogram("custom_tool.execution.duration_seconds", duration_seconds, tags=tags)
-        safe_increment("custom_tool.execution.count", tags=tags)
-        if not success:
-            safe_increment("custom_tool.execution.errors", tags=tags)
-
-    def _declared_call_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
-        """Rebuild the function's declared parameter types from the validated plain-data record.
-
-        Only a signature-derived schema declares the function's own types; provided JSON schemas keep plain data.
-        """
-        if self._args_schema_from_signature and self.args_schema is not None:
-            return typed_call_arguments(validated_args, self.args_schema)
-        return dict(validated_args)
-
-    async def _bind_connections(self, runtime: ToolRuntimeContext) -> "ToolConnections":
-        from framework.integrations.connection_binding import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
-            bind_tool_connections,
-        )
-
-        return await bind_tool_connections(
-            tool_name=self.name, requirements=self.connection_requirements, runtime=runtime
-        )
-
-    async def _execute_function_directly(
-        self,
-        validated_args: dict[str, Any],
-        runtime: ToolRuntimeContext,
-    ) -> Any:
-        """Execute function directly (non-secure)."""
-        func = self.func
-        if func is None:
-            raise ValueError("No function available for direct execution")
-        # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
-        # reports as the call's inputs on failure, so the runtime is injected only into the call's own copy.
-        call_args = self._declared_call_arguments(validated_args)
-        if self.connection_requirements:
-            connections = await self._bind_connections(runtime)
-            call_args[cast(str, self._runtime_param_name)] = replace(runtime, connections=connections)
-            if inspect.isasyncgenfunction(func):
-                return _closing_connections(func(**call_args), connections)
-            try:
-                return await func(**call_args)
-            finally:
-                await connections.aclose()
-        if self._runtime_param_name is not None:
-            call_args[self._runtime_param_name] = runtime
-
-        # Execute function (empty call_args is harmless for **-unpacking)
-        if self._is_async:
-            return await func(**call_args) if self._has_params else await func()
-
-        def _call_sync_tool() -> Any:
-            return func(**call_args) if self._has_params else func()
-
-        # Intentional: blocking sync tools must not pin the event loop, or
-        # cancellation/SSE heartbeats cannot complete until the function returns.
-        # Dispatched on the dedicated, app-owned tool threadpool — NOT the
-        # asyncio default executor, which is shared with run_with_timeout and
-        # every other run_in_executor(None, …); a burst of blocking sync tools
-        # there would starve all other loop-offloaded work process-wide.
-        # contextvars.copy_context().run mirrors asyncio.to_thread exactly so
-        # request ContextVars (tenant, etc.) are still readable in the worker;
-        # tools return state explicitly rather than mutating ContextVars.
-        loop = asyncio.get_running_loop()
-        ctx = contextvars.copy_context()
-        return await loop.run_in_executor(get_tool_executor(), ctx.run, _call_sync_tool)
-
-    async def _initialize_client_dependencies(self) -> None:
-        """Best-effort pre-initialization for declared client singletons."""
-        for client_name in self.client_dependencies:
-            try:
-                await get_client(client_name)
-            except ValueError:
-                logger.debug(
-                    f"Tool '{self.name}' declares client dependency '{client_name}', "
-                    "but no singleton is registered in this process"
-                )
-            except (RuntimeError, OSError, TypeError) as e:
-                runtime_events.log_tool_client_initialize_failed(logger, client_name, self.name, redact_text(str(e)))
+    _eval_environment_arguments = _execution._eval_environment_arguments
+    _is_eval_environment_mock = _execution._is_eval_environment_mock
+    _execute_with_retry = _execution._execute_with_retry
+    _execute_live = _execution._execute_live
+    _execution_error = _execution._execution_error
+    _effective_execution_timeout = _execution._effective_execution_timeout
+    _execute_securely = _execution._execute_securely
+    _observe_custom_secure_tool_execution = _execution._observe_custom_secure_tool_execution
+    _declared_call_arguments = _execution._declared_call_arguments
+    _bind_connections = _execution._bind_connections
+    _execute_function_directly = _execution._execute_function_directly
+    _initialize_client_dependencies = _execution._initialize_client_dependencies
+    _drive_with_progress_emission = _execution._drive_with_progress_emission
+    _tool_work_event_stream = _execution._tool_work_event_stream
 
     @property
     def returns_external_content(self) -> bool:
@@ -2259,216 +1878,6 @@ class Tool(Executable):
         execute_end = close_phase(execute_phase)
         if execute_end is not None:
             yield execute_end
-
-    async def _drive_with_progress_emission(
-        self,
-        validated_args: dict[str, Any],
-        context: ExecutionContext,
-        runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
-    ) -> AsyncIterator[Event]:
-        """Run the wrapped function and emit declarative progress in parallel.
-
-        Yields three kinds of events, interleaved:
-        - ``ToolProgress`` deltas from the declarative rotation (when phrases declared)
-        - ``Event``s emitted by the wrapped function (async-generator tools)
-        - The terminal result delta(s)
-
-        The emitter's lifecycle and the wrapped-work cleanup both live in a
-        single ``finally:`` so external cancellation (consumer cancel,
-        generator ``aclose()``) — which propagates as ``asyncio.CancelledError``
-        (a ``BaseException``) past every typed ``except`` block — never leaks
-        the background tasks the tool spawned.
-        """
-        emitter: DeclarativeProgressEmitter | None = None
-        if self.progress_updates:
-            emitter = DeclarativeProgressEmitter(self.progress_updates)
-            emitter.start()
-
-        work_iter = self._tool_work_event_stream(
-            validated_args,
-            context,
-            runtime,
-            execution_timeout_override=execution_timeout_override,
-        )
-        next_work_task: asyncio.Task[Event] | None = asyncio.create_task(_next_event(work_iter))
-        queue_task: asyncio.Task[ToolProgress] | None = None
-        if emitter is not None:
-            queue_task = asyncio.create_task(emitter.queue.get())
-        try:
-            while next_work_task is not None:
-                if emitter is None:
-                    # No declared progress — drive the work stream directly,
-                    # without timer churn.
-                    try:
-                        event = await next_work_task
-                    except StopAsyncIteration:
-                        next_work_task = None
-                        break
-                    yield event
-                    next_work_task = asyncio.create_task(_next_event(work_iter))
-                    continue
-
-                if queue_task is None:
-                    queue_task = asyncio.create_task(emitter.queue.get())
-                try:
-                    done, _ = await asyncio.wait(
-                        {next_work_task, queue_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                except BaseException:
-                    queue_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await queue_task
-                    raise
-
-                if queue_task is not None and queue_task in done:
-                    payload = queue_task.result()
-                    await ensure_owned_seq_capacity(context)
-                    progress_event = progress_delta_event(payload, context)
-                    await self._persist_live_output_delta(progress_event, context)
-                    yield progress_event
-                    queue_task = None
-
-                if next_work_task in done:
-                    try:
-                        event = next_work_task.result()
-                    except StopAsyncIteration:
-                        next_work_task = None
-                        # Drain any queued progress published just before the
-                        # work finished so the final rotation reaches the user.
-                        while not emitter.queue.empty():
-                            payload = emitter.queue.get_nowait()
-                            await ensure_owned_seq_capacity(context)
-                            drain_event = progress_delta_event(payload, context)
-                            await self._persist_live_output_delta(drain_event, context)
-                            yield drain_event
-                        break
-                    yield event
-                    next_work_task = asyncio.create_task(_next_event(work_iter))
-        finally:
-            if queue_task is not None and not queue_task.done():
-                queue_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await queue_task
-            if next_work_task is not None and not next_work_task.done():
-                next_work_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await next_work_task
-            with contextlib.suppress(Exception):
-                await work_iter.aclose()
-            if emitter is not None:
-                await emitter.stop()
-
-    async def _tool_work_event_stream(
-        self,
-        validated_args: dict[str, Any],
-        context: ExecutionContext,
-        runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
-    ) -> AsyncGenerator[Event, None]:
-        """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
-
-        Live-tool eval scope is managed inside a single worker task so
-        ContextVar tokens are always reset in the same task that set them.
-        ``_drive_with_progress_emission`` polls this stream via ``create_task(__anext__)``,
-        which would otherwise resume the generator in a different task context.
-        """
-        eval_environment = runtime.client.eval_environment
-        use_live_tool_scope = eval_environment is not None and not self._is_eval_environment_mock(eval_environment)
-        live_scope = live_tool_scope(self.name) if use_live_tool_scope else contextlib.nullcontext()
-        event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
-        worker_error: list[BaseException] = []
-
-        async def _worker() -> None:
-            execute_task: asyncio.Task[Any] | None = None
-            try:
-                # The long-lived worker owns the slot, including generator
-                # consumption and drain. The outer stream is resumed by
-                # different __anext__ tasks and cannot own a renewable lease.
-                capacity = (
-                    tool_operation_slot(
-                        tenant_id=runtime.identity.tenant_id,
-                        root_call_id=context.root_call_id or context.call_id,
-                        call_id=context.call_id,
-                        tool_name=self.name,
-                        cancellation_token=context.cancellation_token,
-                        parallel_safe=self.parallel_safe,
-                    )
-                    if self.concurrency == "bounded"
-                    else contextlib.nullcontext()
-                )
-                mocked = context.recorded_tool_call is not None or (
-                    find_tool_mock(runtime.client.eval_tool_mocks, self) is not None
-                    or self._is_eval_environment_mock(eval_environment)
-                )
-                receipt = (
-                    contextlib.nullcontext()
-                    if mocked
-                    else tool_operation_receipt(
-                        tool_name=self.name,
-                        side_effects=self.side_effects,
-                        arguments=validated_args,
-                        context=context,
-                        runtime=runtime,
-                    )
-                )
-                admission_started_at = time.monotonic()
-                async with capacity, receipt:
-                    try:
-                        if self.concurrency == "bounded":
-                            context.add_custom_metric(
-                                "tool_capacity_wait_ms", round((time.monotonic() - admission_started_at) * 1000, 2)
-                            )
-                        call_timeout = self._effective_execution_timeout(execution_timeout_override)
-                        operation_started_at = time.monotonic()
-                        with live_scope, tool_runtime_scope(runtime), tool_call_metrics_scope(context):
-                            execute_task = asyncio.create_task(
-                                self._execute_with_retry(
-                                    validated_args,
-                                    context,
-                                    runtime=runtime,
-                                    call_timeout=call_timeout,
-                                )
-                            )
-                            result = await execute_task
-                            stream_timeout_seconds: float | None = None
-                            if _is_async_iterable_result(result):
-                                execution_elapsed = time.monotonic() - operation_started_at
-                                stream_timeout_seconds = max(0.0, call_timeout - execution_elapsed)
-
-                            async for event in self._emit_result_events(
-                                result,
-                                context,
-                                timeout_seconds=stream_timeout_seconds,
-                            ):
-                                await event_queue.put(event)
-                    finally:
-                        if execute_task is not None and not execute_task.done():
-                            execute_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await execute_task
-            except BaseException as exc:  # noqa: BLE001 - queue worker must capture cancellation before re-raising
-                logger.debug("Tool queue worker ended with an exception", exc_info=True)
-                worker_error.append(exc)
-            finally:
-                await event_queue.put(None)
-
-        worker_task = asyncio.create_task(_worker())
-        try:
-            while True:
-                event = await event_queue.get()
-                if event is None:
-                    break
-                yield event
-            if worker_error:
-                raise worker_error[0]
-            await worker_task
-        finally:
-            if not worker_task.done():
-                worker_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await worker_task
 
     def to_dict(self) -> dict[str, Any]:
         """

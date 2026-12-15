@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from framework.tools import tool as tool_module, tool_pool
+from framework.tools import _execution, tool_pool
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 
@@ -113,7 +113,7 @@ async def test_sync_tool_execution_uses_dedicated_pool_not_default_executor(monk
         seen_executors.append(executor)
         return original_run_in_executor(executor, func, *args)
 
-    monkeypatch.setattr(tool_module, "get_tool_executor", lambda: sentinel_executor)
+    monkeypatch.setattr(_execution, "get_tool_executor", lambda: sentinel_executor)
     monkeypatch.setattr(loop, "run_in_executor", fake_run_in_executor)
     try:
         result = await tool._execute_function_directly({}, build_tool_runtime_context(call_id="call-1"))

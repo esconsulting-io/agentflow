@@ -460,9 +460,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M126-tool-capacity-uses-ambient-tenant",
-        "framework/tools/tool.py",
-        "                        tenant_id=runtime.identity.tenant_id,\n",
-        "                        tenant_id=context.tenant_id,\n",
+        "framework/tools/_execution.py",
+        "                    tenant_id=runtime.identity.tenant_id,\n",
+        "                    tenant_id=context.tenant_id,\n",
         "Tool admission ignores the explicit runtime tenant and blocks unrelated tenants behind each other.",
         (
             "tests/component/agents/test_delegation_tool_concurrency.py::"

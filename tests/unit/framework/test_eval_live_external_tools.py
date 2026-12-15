@@ -9,9 +9,10 @@ import pytest
 
 from framework.evals import dispatcher
 from framework.execution.runtime_context import RuntimeContext
+from framework.tools._execution import _next_event
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool, _next_event
+from framework.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,

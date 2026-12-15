@@ -68,8 +68,7 @@
       "framework/llm/litellm_service.py": 6071,
       "framework/mcp/service.py": 2384,
       "framework/services/tenant_llm_service.py": 3122,
-      "framework/streaming/artifact_middleware.py": 2699,
-      "framework/tools/tool.py": 2502
+      "framework/streaming/artifact_middleware.py": 2699
     },
     "ORG-2/services-files": {
       "framework/services/__init__.py": 15
