@@ -9,9 +9,10 @@ import pytest
 from framework.agents import goal_wake
 from framework.agents.goal_continuation_runner import _winning_wait_config
 from framework.agents.goal_wake import wake_goal
+from framework.goals.errors import GoalServiceError
 from framework.goals.models import GoalContinuationRequest, GoalRunData, GoalSnapshot
+from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
-from framework.services.goal_service import GoalContinuationRequestRecord, GoalServiceError
 
 
 def _snapshot(*, status: str = "waiting") -> GoalSnapshot:

@@ -7,9 +7,9 @@ import pytest
 
 from framework.batch import goal_timer_jobs
 from framework.batch.goal_timer_jobs import goal_timer_job_id
+from framework.goal_runs import goal_service
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalContinuationData
-from framework.services import goal_service
-from framework.services.goal_service import GoalService
 from tests.fixtures.principals import set_full_context_fixture
 
 

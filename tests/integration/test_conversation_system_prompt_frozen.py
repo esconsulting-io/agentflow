@@ -52,6 +52,7 @@ from framework.evals.context import EvalChatContext
 from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from framework.goal_runs.goal_service import GoalService
 from framework.goals import GOAL_SKILL_NAME
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
@@ -65,7 +66,6 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import rollback_source_change
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import GoalService
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules

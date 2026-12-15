@@ -10,18 +10,22 @@ from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS, GOAL_UN
 from framework.batch.goal_timer_jobs import enqueue_goal_timer
 from framework.database import clock as database_clock
 from framework.database.connection import get_database
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import goal_attention_marker_id
+from framework.goals.errors import GoalNotFoundError
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
 from framework.goals.wake_types import WakeReason
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import GoalNotFoundError, GoalService
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.services.goal_service import _GoalCheckpointMutation, _GoalContinuationMutation
+    from framework.goals.service_support import (
+        GoalCheckpointMutation as _GoalCheckpointMutation,
+        GoalContinuationMutation as _GoalContinuationMutation,
+    )
 
 logger = get_logger()
 

@@ -15,9 +15,9 @@ from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_user_id, service_principal_context
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalContinuationCreate, GoalCreate
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.goal_service import GoalService
 from framework.workers import goal_workflow_primitives
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

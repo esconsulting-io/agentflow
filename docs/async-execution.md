@@ -45,7 +45,7 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-A waiting goal can carry a delay, a time to wake, a set of events to wait for, or a system recheck. Its wake-up can trigger work. The worker still checks the current durable state. Terminal goals reject subsequent checkpoints. The [goal model](../framework/goals/models.py) defines checkpoint outcomes, and the [goal service](../framework/services/goal_service.py) applies user and agent transitions.
+A waiting goal can carry a delay, a time to wake, a set of events to wait for, or a system recheck. Its wake-up can trigger work. The worker still checks the current durable state. Terminal goals reject subsequent checkpoints. The [goal model](../framework/goals/models.py) defines checkpoint outcomes, and the [goal service](../framework/goal_runs/goal_service.py) applies user and agent transitions.
 
 The tenant scheduler claims the `goal_reconciliation` job once per minute. Its execution record includes sweep counts or the failure that stopped the sweep. Eligible goals are reconsidered on the next occurrence. Adjust its cadence through scheduled-job administration.
 

@@ -41,7 +41,15 @@ from framework.error_codes import ErrorCode
 from framework.evals.context import eval_environment_scope
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from framework.goals.errors import (
+    ActiveGoalConflictError,
+    GoalDeadlineNotFutureError,
+    GoalNotFoundError,
+    GoalServiceError,
+    GoalVersionConflictError,
+)
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
@@ -51,14 +59,6 @@ from framework.goals.models import GoalSnapshot
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_service import (
-    ActiveGoalConflictError,
-    GoalDeadlineNotFutureError,
-    GoalNotFoundError,
-    GoalService,
-    GoalServiceError,
-    GoalVersionConflictError,
-)
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()

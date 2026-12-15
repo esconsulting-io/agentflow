@@ -20,10 +20,10 @@ from framework.exceptions import ToolError
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_service import GoalContinuationRequestRecord
 
 
 def _now() -> datetime:

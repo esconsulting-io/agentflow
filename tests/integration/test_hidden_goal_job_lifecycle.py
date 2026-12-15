@@ -11,9 +11,9 @@ from framework.cancellation import _cancel_key, active_calls, queue_call_cancell
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
-from framework.services.goal_service import GoalService
 from framework.utils.redis_pool import get_shared_redis
 from tests.integration.test_background_completion_coalescing import make_runnable
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs

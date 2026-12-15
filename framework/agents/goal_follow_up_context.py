@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from framework.evals.context import active_eval_environment
 from framework.evals.reference import eval_environment_guidance
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.budget_context import goal_budget_context_from_metadata
 from framework.goals.knowledge_base_context import goal_knowledge_base_scope_from_metadata
 from framework.goals.models import GoalSnapshot
 from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.services.goal_service import GoalService
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 

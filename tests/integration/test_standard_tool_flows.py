@@ -24,12 +24,12 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from framework.execution.runtime_context import RuntimeContext
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import GoalService
 from framework.tools.discovery import import_tool_modules
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

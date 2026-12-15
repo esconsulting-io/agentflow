@@ -15,9 +15,9 @@ from sqlalchemy.exc import IntegrityError
 from framework.database import conversation_part_queries
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate, GoalDetailsUpdate
 from framework.goals.store import GoalStore
-from framework.services.goal_service import GoalService
 from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]

@@ -18,23 +18,23 @@ from framework.agents.goal_wake import wake_goal
 from framework.database import clock as database_clock
 from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
 from framework.database.connection import get_database
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
     goal_attention_marker_id,
     visible_goal_attention_marker,
+)
+from framework.goals.errors import (
+    GoalAttentionEpisodeConflictError,
+    GoalNotFoundError,
+    GoalServiceError,
+    GoalVersionConflictError,
 )
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
 from framework.goals.store import GoalStore
 from framework.goals.wake_types import WakeReason
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import (
-    GoalAttentionEpisodeConflictError,
-    GoalNotFoundError,
-    GoalService,
-    GoalServiceError,
-    GoalVersionConflictError,
-)
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
 

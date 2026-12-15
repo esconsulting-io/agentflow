@@ -12,7 +12,8 @@ from framework.batch.goal_start_jobs import enqueue_goal_start_follow_up
 from framework.database.base import ConversationRunData
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.goals.models import GoalSnapshot
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception, redact_value
@@ -22,7 +23,6 @@ from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.services.goal_service import GoalCheckpoint, GoalService
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

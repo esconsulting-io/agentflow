@@ -13,8 +13,10 @@ from framework.approval_config import ApprovalConfig
 from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.goal_runs.goal_service import GoalService
 from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from framework.goals.errors import GoalServiceError
 from framework.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     goal_knowledge_base_scope_payload,
@@ -29,7 +31,6 @@ from framework.goals.models import (
 from framework.models.executable import EventType
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.goal_service import GoalService, GoalServiceError
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tools.goals.lifecycle import checkpoint_goal, start_goal, update_goal
@@ -443,7 +444,7 @@ async def test_service_boundaries_reject_reserved_autonomy_metadata_before_persi
     session.begin = Mock(return_value=session)
     session.execute.side_effect = AssertionError("Rejected autonomy must not reach persistence")
     monkeypatch.setattr(
-        "framework.services.goal_service.get_database",
+        "framework.goal_runs.goal_service.get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session)),
     )
     message = "autonomy can only be set by the user from the goal panel"

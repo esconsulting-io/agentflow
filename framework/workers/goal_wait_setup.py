@@ -26,12 +26,18 @@ from framework.execution.runtime_scope_snapshot import (
     require_runtime_scope_snapshot,
 )
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.errors import GoalServiceError
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
     GoalSnapshot,
     merge_json_objects,
+)
+from framework.goals.service_support import (
+    GoalCheckpointMutation as _GoalCheckpointMutation,
+    GoalContinuationMutation as _GoalContinuationMutation,
 )
 from framework.goals.store import GoalStore
 from framework.goals.wake_types import WakeReason
@@ -41,12 +47,6 @@ from framework.plugins.workflow_events import (
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     durable_workflow_event_provider,
-)
-from framework.services.goal_service import (
-    GoalService,
-    GoalServiceError,
-    _GoalCheckpointMutation,
-    _GoalContinuationMutation,
 )
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope

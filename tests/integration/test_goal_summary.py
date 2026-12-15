@@ -11,9 +11,9 @@ from framework.database.base import CONVERSATION_OWNER_GRANT_SOURCE
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, ConversationGrant
 from framework.database.postgresql import PostgreSQLSessionPool
+from framework.goal_runs import goal_service as goal_service_module
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCheckpoint, GoalCreate
-from framework.services import goal_service as goal_service_module
-from framework.services.goal_service import GoalService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

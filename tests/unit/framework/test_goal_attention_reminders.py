@@ -9,8 +9,8 @@ import pytest
 from framework.database import clock as database_clock
 from framework.database.base import ConversationMarkerData
 from framework.goals.conversation_markers import goal_attention_marker_id
+from framework.goals.errors import GoalVersionConflictError
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.goal_service import GoalVersionConflictError
 from framework.workers import goal_continuation_reconciliation as reconciliation
 
 REMINDER_AFTER_SECONDS = 2 * 24 * 60 * 60

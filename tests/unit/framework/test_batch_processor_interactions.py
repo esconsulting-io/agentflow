@@ -16,13 +16,13 @@ from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
 from framework.database.connection import tenant_context
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_service import GoalContinuationRequestRecord
 from framework.workers import agent_jobs as processor, background_execution
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
@@ -164,7 +164,7 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.agents import goal_continuation_runner
-    from framework.services.goal_service import GoalService
+    from framework.goal_runs.goal_service import GoalService
 
     defer_error = _background_run_conflict()
     retry_processing_job = AsyncMock(return_value=True)
@@ -199,7 +199,7 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.agents import goal_continuation_runner
-    from framework.services.goal_service import GoalService
+    from framework.goal_runs.goal_service import GoalService
 
     record_checkpoint = AsyncMock()
     monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
@@ -237,7 +237,7 @@ async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.agents import goal_start_follow_up
-    from framework.services.goal_service import GoalService
+    from framework.goal_runs.goal_service import GoalService
 
     conflict = _background_run_conflict()
     retry = AsyncMock(return_value=True)
@@ -275,7 +275,7 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.agents import goal_progress_follow_up
-    from framework.services.goal_service import GoalService
+    from framework.goal_runs.goal_service import GoalService
 
     conflict = _background_run_conflict()
     retry = AsyncMock(return_value=True)
@@ -413,8 +413,8 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
 async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.agents import goal_progress_follow_up
     from framework.agents.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
+    from framework.goal_runs.goal_service import GoalService
     from framework.services import goal_background_run_guard
-    from framework.services.goal_service import GoalService
 
     snapshot = _goal_snapshot()
     updated = snapshot.model_copy(
@@ -449,7 +449,7 @@ async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.agents import goal_progress_follow_up
-    from framework.services.goal_service import GoalService
+    from framework.goal_runs.goal_service import GoalService
 
     snapshot = _goal_snapshot()
 
@@ -476,8 +476,8 @@ async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.agents import goal_progress_follow_up
+    from framework.goal_runs.goal_service import GoalService
     from framework.services import goal_background_run_guard
-    from framework.services.goal_service import GoalService
 
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
     defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)

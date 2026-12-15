@@ -5,9 +5,10 @@ from contextlib import suppress
 
 import pytest
 
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.errors import GoalServiceError
 from framework.goals.models import GoalContinuationCreate
 from framework.plugins.workflow_events import WorkflowEventWaitHandle, workflow_event_provider_registry
-from framework.services.goal_service import GoalService, GoalServiceError
 from framework.workers import goal_workflow_primitives
 from tests.integration.test_atomic_goal_timer_wait import timer_goal  # noqa: F401
 

@@ -17,8 +17,9 @@ from config.settings import (
 from framework import ToolRuntimeContext
 from framework.database import clock as database_clock
 from framework.decorators.tool import tool
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.errors import GoalServiceError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
-from framework.services.goal_service import GoalService, GoalServiceError
 from framework.tool_arguments import AppliesWhen, ToolArgumentModel
 from framework.utils.validation import validate_exact_string
 from framework.workers.goal_workflow_primitives import (

@@ -44,10 +44,10 @@ from framework.batch.job_store import get_status
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
+from framework.goal_runs.goal_service import GoalService
 from framework.goals import feature_policy
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.services.artifact_service import ArtifactService
-from framework.services.goal_service import GoalService
 from framework.utils import redis_pool
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.service_registry import ServiceRegistry

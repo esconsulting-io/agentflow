@@ -19,10 +19,10 @@ from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import EventType
 from framework.services.artifact_service import ArtifactService
-from framework.services.goal_service import GoalService
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

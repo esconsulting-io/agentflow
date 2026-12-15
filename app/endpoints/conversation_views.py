@@ -70,6 +70,7 @@ from framework.database.goal_vocabulary import GoalRunStatus
 from framework.database.response_write_fences import public_writer_metadata
 from framework.datasets import DatasetColumn
 from framework.error_codes import ErrorCode
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
@@ -87,7 +88,6 @@ from framework.models.approval_models import ApprovalTimelineState
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import GoalService
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str

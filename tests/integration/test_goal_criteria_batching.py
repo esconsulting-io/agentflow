@@ -12,6 +12,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
 from framework.database.postgresql import PostgreSQLSessionPool
+from framework.goal_runs import goal_service as goal_service_module
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import (
     GoalCheckpoint,
     GoalCreate,
@@ -21,8 +23,6 @@ from framework.goals.models import (
     GoalSnapshot,
 )
 from framework.goals.store import GoalStore
-from framework.services import goal_service as goal_service_module
-from framework.services.goal_service import GoalService
 
 pytestmark = [
     pytest.mark.integration,

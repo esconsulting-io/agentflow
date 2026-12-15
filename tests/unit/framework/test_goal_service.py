@@ -11,10 +11,18 @@ from pydantic import ValidationError
 import pytest
 
 from framework.database import clock as database_clock
+from framework.goal_runs import goal_service as goal_service_module, session_writes
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import (
     goal_attention_marker_id,
     goal_attention_marker_kind,
     goal_user_attention_marker_kind,
+)
+from framework.goals.errors import (
+    GoalContinuationFollowUpEnqueueError,
+    GoalNotFoundError,
+    GoalServiceError,
+    GoalVersionConflictError,
 )
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import (
@@ -32,6 +40,7 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
+from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.store import GoalStore
 from framework.goals.transition_events import (
     GoalTransitionState,
@@ -40,16 +49,8 @@ from framework.goals.transition_events import (
     render_goal_transition,
 )
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
-from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
+from framework.services import conversation_service as conversation_service_module
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import (
-    GoalContinuationFollowUpEnqueueError,
-    GoalContinuationRequestRecord,
-    GoalNotFoundError,
-    GoalService,
-    GoalServiceError,
-    GoalVersionConflictError,
-)
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -95,7 +96,7 @@ def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
     monkeypatch.setattr(GoalStore, "last_persisted_transition_state_digest", staticmethod(_latest_transition_part))
     monkeypatch.setattr(GoalStore, "mark_transition_projection", AsyncMock())
     monkeypatch.setattr(goal_service_module, "write_system_event", _write_system_event)
-    monkeypatch.setattr(goal_service_module, "write_system_event_in_session", _write_in_session)
+    monkeypatch.setattr(session_writes, "write_system_event_in_session", _write_in_session)
     monkeypatch.setattr(goal_service_module, "get_database", AsyncMock(return_value=_Db(_Session())))
     return recorded
 
@@ -1481,7 +1482,7 @@ async def test_write_goal_transition_event_propagates_failure_to_its_transaction
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        goal_service_module, "write_system_event_in_session", AsyncMock(side_effect=RuntimeError("history unavailable"))
+        session_writes, "write_system_event_in_session", AsyncMock(side_effect=RuntimeError("history unavailable"))
     )
     with pytest.raises(RuntimeError, match="history unavailable"):
         await GoalService._write_goal_transition_event(
@@ -2195,7 +2196,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        "framework.services.goal_service.cancel_goal_external_wait_best_effort",
+        "framework.goal_runs.goal_service.cancel_goal_external_wait_best_effort",
         _cancel_goal_external_wait_best_effort,
     )
     monkeypatch.setattr(GoalStore, "fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))

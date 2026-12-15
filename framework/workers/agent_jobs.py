@@ -86,6 +86,7 @@ from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.execution_contract import (
     ExecutionType,
 )
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.wake_types import WakeReason
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.observability.enhanced_logger import get_logger
@@ -95,7 +96,6 @@ from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, 
 from framework.services import goal_background_run_guard
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_service import GoalService
 from framework.utils.validation import require_trimmed_str
 from framework.workers.background_execution import process_sub_agent_job, process_tool_job
 

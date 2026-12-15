@@ -41,10 +41,11 @@ from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
 from framework.evals.context import EvalChatContext, eval_environment_scope
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.errors import GoalServiceError
 from framework.goals.wake_types import WakeReason
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_service import GoalService, GoalServiceError
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name

@@ -16,7 +16,9 @@ from framework.database.goal_vocabulary import (
     GoalEvidenceSourceType,
 )
 from framework.decorators.tool import tool
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from framework.goals.errors import ActiveGoalConflictError, GoalNotFoundError, GoalServiceError
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
@@ -36,7 +38,6 @@ from framework.goals.models import (
     StrictBool,
 )
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
-from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
 from framework.tool_arguments import AppliesWhen
 from framework.utils.validation import is_exact_str
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _runtime_id, _tool_error

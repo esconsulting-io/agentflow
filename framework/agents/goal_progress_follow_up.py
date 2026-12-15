@@ -9,6 +9,7 @@ from framework.agents.goal_turn_contract import enforce_goal_turn_contract
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
 from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.observability.enhanced_logger import get_logger
@@ -20,7 +21,6 @@ from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.services.goal_service import GoalService
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

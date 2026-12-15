@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from framework.batch.goal_timer_jobs import enqueue_goal_timer
 from framework.database.connection import get_database
+from framework.goal_runs.goal_service import GoalService
+from framework.goals.errors import GoalServiceError
 from framework.goals.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.goals.models import (
     GoalCheckpoint,
@@ -21,7 +23,6 @@ from framework.plugins.workflow_events import (
     durable_workflow_event_provider,
     require_workflow_event_provider,
 )
-from framework.services.goal_service import GoalService, GoalServiceError
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
@@ -40,7 +41,10 @@ from framework.workers.goal_wait_setup import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.services.goal_service import _GoalCheckpointMutation, _GoalContinuationMutation
+    from framework.goals.service_support import (
+        GoalCheckpointMutation as _GoalCheckpointMutation,
+        GoalContinuationMutation as _GoalContinuationMutation,
+    )
 
 FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS = 5.0
 logger = get_logger()

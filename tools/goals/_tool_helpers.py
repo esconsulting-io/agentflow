@@ -6,7 +6,7 @@ from typing import Any
 
 from framework import ToolRuntimeContext
 from framework.exceptions import ToolError
-from framework.services.goal_service import GoalService
+from framework.goal_runs.goal_service import GoalService
 from framework.utils.validation import is_exact_str
 
 
