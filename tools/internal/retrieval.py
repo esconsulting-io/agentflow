@@ -292,75 +292,20 @@ async def retrieval(
         # One budget covers KB resolution (including a cold KB load) and the search. It is sized for the
         # requested KBs up front and re-sized for the KBs actually searched once they are known.
         async with asyncio.timeout_at(budget_start + budget_seconds) as deadline:
-            resolution = await _resolve_searchable_knowledge_bases(requested_ids, agent_id=runtime.identity.agent_id)
-            available_kbs = resolution.knowledge_bases
-
-            if document_scope is not None and not available_kbs and not resolution.load_failures:
-                raise _source_not_found()
-            if not available_kbs and resolution.load_failures:
-                logger.error(
-                    "[Retrieval] Every knowledge base failed to load",
-                    event="retrieval.all_kbs_failed_to_load",
-                    data={
-                        "error_type": "RETRIEVAL_EXECUTION_ERROR",
-                        "failed_kb_ids": [failure.kb_id for failure in resolution.load_failures],
-                        "kb_filter_count": len(requested_ids) if requested_ids is not None else None,
-                    },
-                )
-                raise ToolError(
-                    "The knowledge bases could not be loaded ("
-                    + ", ".join(failure.kb_name for failure in resolution.load_failures)
-                    + "); try again later.",
-                    tool_name="retrieval",
-                    error_type="RETRIEVAL_EXECUTION_ERROR",
-                    is_retryable=True,
-                )
-            if not available_kbs and requested_ids is not None:
-                logger.warning(
-                    "[Retrieval] No requested knowledge base is available",
-                    event="retrieval.kbs_not_available",
-                    data={
-                        "error_type": "KNOWLEDGE_BASE_NOT_AVAILABLE",
-                        "unresolved_kb_ids": resolution.unresolved_ids,
-                    },
-                )
-                raise ToolError(
-                    KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
-                    tool_name="retrieval",
-                    error_type="KNOWLEDGE_BASE_NOT_AVAILABLE",
-                    is_retryable=False,
-                )
+            resolution, available_kbs = await _resolve_retrieval_sources(requested_ids, runtime, document_scope)
             if available_kbs:
                 budget_seconds = TIMEOUT_CONFIG.get_timeout(len(available_kbs))
                 deadline.reschedule(budget_start + budget_seconds)
-                effective_filters = metadata_filters
-                if document_scope is not None:
-                    source_filter = {"document_id": document_scope[1]}
-                    effective_filters = dict(metadata_filters or {})
-                    selected_id = document_scope[1]
-                    if "document_id" in effective_filters and not matches_metadata_filters(
-                        source_filter, {"document_id": effective_filters["document_id"]}
-                    ):
-                        effective_filters["document_id"] = {"$in": []}
-                    else:
-                        effective_filters["document_id"] = selected_id
-                params = SearchParams(
-                    query=_content_query_for_scope(query, available_kbs, explicit_scope=requested_ids is not None),
-                    top_k=limit,
+                params = await _retrieval_search_params(
+                    metadata_filters=metadata_filters,
+                    document_scope=document_scope,
+                    query=query,
+                    available_kbs=available_kbs,
+                    requested_ids=requested_ids,
+                    limit=limit,
                     search_type=search_type,
-                    metadata_filters=effective_filters,
-                    neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
-                    **query_processing_values(
-                        enable_query_rewrite=settings.enable_query_rewrite,
-                        query_count=settings.query_count,
-                        enable_query_expansion=False,
-                        enable_hyde=settings.enable_hyde,
-                        conversation_history=(
-                            await ConversationService.recent_history_for_rewrite(conversation_id)
-                            if settings.enable_query_rewrite
-                            else None
-                        ),
-                    ),
+                    settings=settings,
+                    conversation_id=conversation_id,
                 )
                 result = await search_multiple_kbs(knowledge_bases=available_kbs, params=params, limit=limit)
 
@@ -383,34 +328,13 @@ async def retrieval(
             )
             return
 
-        metadata = result["search_metadata"]
-        if resolution.load_failures:
-            metadata["errors"] = [
-                *(metadata.get("errors") or []),
-                *(
-                    {
-                        "kb_id": failure.kb_id,
-                        "kb_name": failure.kb_name,
-                        "error": "load_failed",
-                        "message": failure.message,
-                    }
-                    for failure in resolution.load_failures
-                ),
-            ]
-        if resolution.unresolved_ids:
-            metadata["unresolved_knowledge_bases"] = resolution.unresolved_ids
-
-        logger.info(
-            "[Retrieval] Completed",
-            event="retrieval.completed",
-            data={
-                "result_count": result["total_results"],
-                "elapsed_ms": round((time.monotonic() - start_time) * 1000, 2),
-                "search_type": search_type,
-                "kb_count": len(available_kbs),
-            },
+        nested = _nest_retrieval_results(
+            result=result,
+            resolution=resolution,
+            start_time=start_time,
+            search_type=search_type,
+            available_kbs=available_kbs,
         )
-        nested = nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE)
         async with asyncio.timeout_at(budget_start + budget_seconds):
             await assign_kb_search_citations(nested, conversation_id=conversation_id)
         yield RetrievalResult(**nested)
@@ -452,6 +376,124 @@ async def retrieval(
             error_type="RETRIEVAL_EXECUTION_ERROR",
             is_retryable=transient,
         ) from e
+
+
+async def _resolve_retrieval_sources(requested_ids, runtime: ToolRuntimeContext, document_scope):
+    resolution = await _resolve_searchable_knowledge_bases(requested_ids, agent_id=runtime.identity.agent_id)
+    available_kbs = resolution.knowledge_bases
+
+    if document_scope is not None and not available_kbs and not resolution.load_failures:
+        raise _source_not_found()
+    if not available_kbs and resolution.load_failures:
+        logger.error(
+            "[Retrieval] Every knowledge base failed to load",
+            event="retrieval.all_kbs_failed_to_load",
+            data={
+                "error_type": "RETRIEVAL_EXECUTION_ERROR",
+                "failed_kb_ids": [failure.kb_id for failure in resolution.load_failures],
+                "kb_filter_count": len(requested_ids) if requested_ids is not None else None,
+            },
+        )
+        raise ToolError(
+            "The knowledge bases could not be loaded ("
+            + ", ".join(failure.kb_name for failure in resolution.load_failures)
+            + "); try again later.",
+            tool_name="retrieval",
+            error_type="RETRIEVAL_EXECUTION_ERROR",
+            is_retryable=True,
+        )
+    if not available_kbs and requested_ids is not None:
+        logger.warning(
+            "[Retrieval] No requested knowledge base is available",
+            event="retrieval.kbs_not_available",
+            data={
+                "error_type": "KNOWLEDGE_BASE_NOT_AVAILABLE",
+                "unresolved_kb_ids": resolution.unresolved_ids,
+            },
+        )
+        raise ToolError(
+            KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+            tool_name="retrieval",
+            error_type="KNOWLEDGE_BASE_NOT_AVAILABLE",
+            is_retryable=False,
+        )
+    return resolution, available_kbs
+
+
+async def _retrieval_search_params(
+    *,
+    metadata_filters: dict[str, Any] | None,
+    document_scope,
+    query: RetrievalQuery,
+    available_kbs,
+    requested_ids,
+    limit: RetrievalLimit,
+    search_type: SearchType,
+    settings,
+    conversation_id,
+) -> SearchParams:
+    effective_filters = metadata_filters
+    if document_scope is not None:
+        source_filter = {"document_id": document_scope[1]}
+        effective_filters = dict(metadata_filters or {})
+        selected_id = document_scope[1]
+        if "document_id" in effective_filters and not matches_metadata_filters(
+            source_filter, {"document_id": effective_filters["document_id"]}
+        ):
+            effective_filters["document_id"] = {"$in": []}
+        else:
+            effective_filters["document_id"] = selected_id
+    params = SearchParams(
+        query=_content_query_for_scope(query, available_kbs, explicit_scope=requested_ids is not None),
+        top_k=limit,
+        search_type=search_type,
+        metadata_filters=effective_filters,
+        neighboring_chunks_count=_NEIGHBORING_CHUNKS_PER_SIDE,
+        **query_processing_values(
+            enable_query_rewrite=settings.enable_query_rewrite,
+            query_count=settings.query_count,
+            enable_query_expansion=False,
+            enable_hyde=settings.enable_hyde,
+            conversation_history=(
+                await ConversationService.recent_history_for_rewrite(conversation_id)
+                if settings.enable_query_rewrite
+                else None
+            ),
+        ),
+    )
+    return params
+
+
+def _nest_retrieval_results(*, result: dict[str, Any], resolution, start_time, search_type: SearchType, available_kbs):
+    metadata = result["search_metadata"]
+    if resolution.load_failures:
+        metadata["errors"] = [
+            *(metadata.get("errors") or []),
+            *(
+                {
+                    "kb_id": failure.kb_id,
+                    "kb_name": failure.kb_name,
+                    "error": "load_failed",
+                    "message": failure.message,
+                }
+                for failure in resolution.load_failures
+            ),
+        ]
+    if resolution.unresolved_ids:
+        metadata["unresolved_knowledge_bases"] = resolution.unresolved_ids
+
+    logger.info(
+        "[Retrieval] Completed",
+        event="retrieval.completed",
+        data={
+            "result_count": result["total_results"],
+            "elapsed_ms": round((time.monotonic() - start_time) * 1000, 2),
+            "search_type": search_type,
+            "kb_count": len(available_kbs),
+        },
+    )
+    nested = nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE)
+    return nested
 
 
 def _source_not_found() -> ToolError:

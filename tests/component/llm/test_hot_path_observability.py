@@ -19,7 +19,7 @@ import pytest
 
 from framework.cancellation import OperationCancelled
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.llm import litellm_service
+from framework.llm import litellm_service, provider_stream
 from framework.llm.billing import usage_recording
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
 from framework.llm.provider_stream import _LLMSlotStream
@@ -885,7 +885,7 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
     way the adapter drives it.
     """
 
-    async def stream_with_silent_tail(clock: FakeLLMClock, heartbeat: litellm_service._ResponsesEventHeartbeat):
+    async def stream_with_silent_tail(clock: FakeLLMClock, heartbeat: provider_stream._ResponsesEventHeartbeat):
         yield SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -914,7 +914,7 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
-        heartbeat = litellm_service._ResponsesEventHeartbeat()
+        heartbeat = provider_stream._ResponsesEventHeartbeat()
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=stream_with_silent_tail(clock, heartbeat),
             messages=[{"role": "user", "content": "hello"}],

@@ -370,107 +370,9 @@ async def run_tool_directly(
             credentials=credentials,
         )
 
-        agent = await get_agent_by_id(agent_id)
-        resource_decisions = runtime_resource_decisions(current_user)
-        if not executable_is_enabled_by_runtime_decisions(
-            resource_decisions,
-            executable=agent,
-            resource_name=agent.name,
-        ):
-            raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent with ID '{agent_id}' not found")
-        tool_owner = agent
-        if tool_owner._db_agent_id:
-            set_agent_id(tool_owner._db_agent_id)
-            set_agent_name(tool_owner.name)
-
-        # Try to look up tool by ID (UUID) first, then by name
-        tool = None
-        is_uuid = False
-        try:
-            uuid.UUID(tool_id)
-            is_uuid = True
-            tool = agent.tool_manager.get_tool_by_id(tool_id)
-        except (ValueError, TypeError):
-            # Not a valid UUID - try looking up by name
-            tool = agent.tool_manager.get_tool(tool_id)
-
-        # If tool not found on main agent, search sub-agents by the same identifier.
-        if not tool:
-            sub_agent_ids = agent.list_sub_agent_ids()
-            sub_agents = await bounded_gather(
-                *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
-                return_exceptions=True,
-            )
-            for sub_agent in sub_agents:
-                if isinstance(sub_agent, BaseException):
-                    logger.debug(f"Sub-agent load failed during tool lookup: {sub_agent}")
-                    continue
-                if not sub_agent:
-                    continue
-                if is_uuid:
-                    tool = sub_agent.tool_manager.get_tool_by_id(tool_id)
-                else:
-                    tool = sub_agent.tool_manager.get_tool(tool_id)
-                if tool:
-                    tool_owner = sub_agent
-                    logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
-                    break
-
-        if not tool:
-            raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
-        if tool_owner is not agent and not resource_is_enabled_by_runtime_decisions(
-            resource_decisions,
-            resource_type="sub_agent",
-            resource_name=tool_owner.name,
-            resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
-        ):
-            raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
-        if isinstance(tool, SubAgent):  # The only executable whose role is SUB_AGENT.
-            raise ApiError(
-                400,
-                ErrorCode.SUB_AGENT_ROUTE_REQUIRED,
-                f"'{tool.name}' is a sub-agent. Use "
-                f"/api/v1/agents/{agent_id}/sub-agents/{tool.id}/run for direct sub-agent execution.",
-            )
-        if not executable_is_enabled_by_runtime_decisions(
-            resource_decisions,
-            executable=tool,
-            resource_name=tool.name,
-        ):
-            raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
-
-        try:
-            require_tool_runtime_enabled(tool.name)
-        except ToolExecutionError as exc:
-            error_detail = {"error_type": exc.error_type, "message": exc.message, "retryable": False}
-            raise ApiError(
-                403,
-                ErrorCode.TOOL_RUNTIME_DISABLED,
-                legacy_detail_message(error_detail),
-                error_detail,
-                legacy_detail=error_detail,
-            ) from exc
-        _reject_direct_tool_non_blocking(request)
-        try:
-            require_tool_runtime_policy(
-                tool_name=tool.name,
-                auth=getattr(tool, "auth", None),
-                supports_async=getattr(tool, "supports_async", False),
-                blocking=True,
-            )
-        except (TypeError, ValueError) as exc:
-            raise ApiError(400, ErrorCode.TOOL_RUNTIME_POLICY_INVALID, str(exc)) from exc
-        memory_capabilities = await load_run_memory_capabilities(current_user.user_id, current_user)
-        # With memory off the memory tools are hidden, here as in agent runs.
-        if not memory_capabilities["memory_enabled"] and tool.name in MEMORY_TOOL_NAMES:
-            raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
-        memory_policy = effective_memory_policy(
-            tool_owner.config.memory_policy,
-            None,
-            current_user,
-            **memory_capabilities,
+        tool, tool_owner, memory_capabilities, memory_policy, agent_scope_id = await _resolve_direct_tool(
+            agent_id=agent_id, current_user=current_user, tool_id=tool_id, request=request
         )
-        agent_scope_id = _resolve_agent_db_id(agent, agent_id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
         # leak into the tool's execution context. Same applies to the
@@ -518,192 +420,29 @@ async def run_tool_directly(
         # The streaming path hands the lifecycle to the detached stream so the
         # generator's own finally doesn't double-release the request lock.
         try:
-            # Resolve the conversation now that the duplicate dedup gate has
-            # passed. With ``idempotency_key`` set we stamp ``origin_id`` so
-            # the same idempotent retry maps onto the same conversation row
-            # even across processes/restarts (the in-memory lock above only
-            # guards live concurrent requests).
-            (
-                conv_metadata,
-                origin_type,
-                origin_id,
-                origin_metadata,
-                access_grants,
-                context_refs,
-            ) = _conversation_creation_payload_from_request(
-                request,
-                default_origin_type="direct_tool_chat",
-                default_surface="direct_tool",
-                extra_metadata={
-                    "direct_tool": True,
-                    "tool_id": tool_id,
-                    "tool_name": tool.name,
-                },
-            )
-            if request.conversation_id is None and idempotency_key:
-                origin_id = f"{agent_id}:{tool_id}:{idempotency_key}"
-            conversation = (
-                await resolve_or_create_conversation(
-                    requested_conversation_id=request.conversation_id,
-                    current_user=current_user,
-                    agent_id=agent_scope_id,
-                    metadata=conv_metadata,
-                    origin_type=origin_type,
-                    origin_id=origin_id,
-                    origin_metadata=origin_metadata,
-                    access_grants=access_grants,
-                    context_refs=context_refs,
-                    managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
-                )
-            ).conversation
-            await require_agent_lab_dispatch(conversation, None, agent_id=agent_scope_id, kind="tool")
-            conversation_id = conversation.id
-            # Phase-trace rows are opt-in: only when the request explicitly asks for them.
-            persist_trace_phases = request.debug
-            lifecycle.runtime_call_id = build_call_id("tool")
-            await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
-
-            turn_lease = await adopt_direct_root(
-                lifecycle,
-                current_user,
-                conversation_id,
-                message_id=message_id,
-                agent_id=tool_owner_db_id,
-                stream=request.stream,
-                origin_type=origin_type,
-            )
-
-            try:
-                tool_assignment_agent_id = tool_owner._tool_assignment_agent_id or tool_owner_db_id
-                expected_fingerprints = (
-                    tool_owner._tool_assignment_policy_fingerprints
-                    if tool_owner._tool_assignment_policy_fingerprints is not None
-                    else tool_owner._active_tool_policy_fingerprints
-                )
-                await require_active_agent_tools(
-                    await get_database(),
-                    tool_assignment_agent_id,
-                    [tool.name],
-                    expected_fingerprints,
-                )
-            except AgentToolAuthorityError as exc:
-                raise ApiError(409, ErrorCode.TOOL_AUTHORITY_CHANGED, str(exc)) from exc
-
-            async def _revalidate_tool_assignment() -> None:
-                # Post-approval recheck: a tool disabled or policy-changed during
-                # the approval wait must not execute. Raising here aborts through
-                # the standard tool-error path.
-                await require_active_agent_tools(
-                    await get_database(),
-                    tool_assignment_agent_id,
-                    [tool.name],
-                    expected_fingerprints,
-                )
-
-            if not isinstance(tool, Tool):  # Sub-agents were refused above; every other registered callable is a Tool.
-                raise TypeError(f"Registered tool '{tool_id}' is a {type(tool).__name__}, not a Tool")
-            locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
-            filled_arguments = await framework_filled_arguments(tool, request.arguments, locked_arguments)
-            tool_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
-            execution_part_started = False
-            await ExecutionService.start_execution_part(
-                call_id=lifecycle.runtime_call_id,
-                conversation_id=conversation_id,
-                tool_name=tool.name,
-                part_type="tool_request",
-                input_data=request.arguments,
-                parent_call_id=None,
-                root_call_id=lifecycle.runtime_call_id,
-                display_metadata=tool.get_display_metadata() if hasattr(tool, "get_display_metadata") else None,
-                seq=tool_seq,
-                status="running",
-                extra_metadata={FILLED_ARGUMENTS_KEY: filled_arguments} if filled_arguments else None,
-            )
-            execution_part_started = True
-
-            request_context = _direct_tool_runtime_context(
-                request,
-                origin_type=origin_type,
-                **memory_capabilities,
-                memory_policy=memory_policy,
-            )
-            run_kwargs: dict[str, Any] = {
-                "input": request.arguments,
-                "user_id": current_user.user_id,
-                "call_id": lifecycle.runtime_call_id,
-                "root_call_id": lifecycle.runtime_call_id,
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "stream": request.stream,
-                "persist_trace_phases": persist_trace_phases,
-                "initial_seq": tool_seq + 1,
-                "seq_block_end": tool_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
-                "runtime": build_tool_runtime_context(
-                    call_id=lifecycle.runtime_call_id,
-                    root_call_id=lifecycle.runtime_call_id,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    agent_id=tool_assignment_agent_id,
-                    request_context=request_context,
-                    arguments_from_user=True,
-                ),
-            }
-            if tool_owner.tool_manager.has_approval_override(tool.name):
-                run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
-            if locked_arguments:
-                run_kwargs["locked_arguments"] = locked_arguments
-            run_kwargs["filled_arguments"] = filled_arguments
-            run_kwargs["on_approved"] = _revalidate_tool_assignment
-            run_kwargs["execution_guard"] = execution_guard(
-                agent_id=tool_assignment_agent_id,
-                tool_names={tool.name},
-                expected_tool_fingerprints=expected_fingerprints,
-            )
-            tool_events = _direct_tool_persisting_stream(
-                event_generator=tool.run(**run_kwargs),
-                conversation_id=conversation_id,
-                call_id=lifecycle.runtime_call_id,
-                execution_part_started=execution_part_started,
-            )
-            approval_scope = foreground_tool_approval_scope(
-                agent_id=tool_assignment_agent_id,
-                tool_assignment_agent_id=tool_assignment_agent_id,
+            conversation_id, origin_type = await _resolve_direct_tool_conversation(
+                request=request,
+                tool_id=tool_id,
                 tool=tool,
-                request_part_id=build_execution_part_id(conversation_id, lifecycle.runtime_call_id),
-                request_context=request_context,
-                runtime=run_kwargs["runtime"],
-                fingerprints=expected_fingerprints,
-                persist_trace_phases=persist_trace_phases,
+                idempotency_key=idempotency_key,
+                agent_id=agent_id,
+                current_user=current_user,
+                agent_scope_id=agent_scope_id,
             )
-            if approval_scope is not None:
-                tool_events = foreground_tool_approval_events(tool_events, approval_scope)
-            event_generator = _serialized_chat_run(
-                conversation_id=conversation_id,
-                event_generator=tool_events,
-                turn_lease=turn_lease,
-            )
-
-            async def _build_direct_tool_response(
-                events: list[Any], _final_status: str, _error: dict[str, Any] | None
-            ) -> dict[str, Any]:
-                return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
-
-            return await execute_prepared_run(
-                delivery=agent_turn_http_response,
+            # Phase-trace rows are opt-in: only when the request explicitly asks for them.
+            return await _execute_direct_tool(
+                request=request,
                 lifecycle=lifecycle,
+                current_user=current_user,
                 conversation_id=conversation_id,
                 message_id=message_id,
-                user_id=current_user.user_id,
-                tenant_name=current_user.tenant_name,
-                agent_id=getattr(tool_owner, "_db_agent_id", None),
-                stream=request.stream,
-                surface="direct_tool",
-                event_generator=event_generator,
-                schedule_memory=False,
-                persist_error_on_failure=False,
-                build_non_stream_response=_build_direct_tool_response,
-                detached_description=f"detached direct tool execution {conversation_id}",
-                include_trace_phases=request.debug,
+                tool_owner_db_id=tool_owner_db_id,
+                origin_type=origin_type,
+                tool_owner=tool_owner,
+                tool=tool,
+                tool_id=tool_id,
+                memory_capabilities=memory_capabilities,
+                memory_policy=memory_policy,
             )
         finally:
             await lifecycle.release_lock_if_unhanded()
@@ -725,6 +464,337 @@ async def run_tool_directly(
         )
         logger.exception("Error running tool", event="direct_run.tool.failed")
         raise ApiError(500, ErrorCode.DIRECT_TOOL_FAILED, "Internal error") from e
+
+
+async def _resolve_direct_tool(
+    *, agent_id: str, current_user: AuthenticatedPrincipal, tool_id: str, request: ToolCallRequest
+):
+    agent = await get_agent_by_id(agent_id)
+    resource_decisions = runtime_resource_decisions(current_user)
+    if not executable_is_enabled_by_runtime_decisions(
+        resource_decisions,
+        executable=agent,
+        resource_name=agent.name,
+    ):
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent with ID '{agent_id}' not found")
+    tool_owner = agent
+    if tool_owner._db_agent_id:
+        set_agent_id(tool_owner._db_agent_id)
+        set_agent_name(tool_owner.name)
+
+    # Try to look up tool by ID (UUID) first, then by name
+    tool = None
+    is_uuid = False
+    try:
+        uuid.UUID(tool_id)
+        is_uuid = True
+        tool = agent.tool_manager.get_tool_by_id(tool_id)
+    except (ValueError, TypeError):
+        # Not a valid UUID - try looking up by name
+        tool = agent.tool_manager.get_tool(tool_id)
+
+    # If tool not found on main agent, search sub-agents by the same identifier.
+    if not tool:
+        sub_agent_ids = agent.list_sub_agent_ids()
+        sub_agents = await bounded_gather(
+            *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
+            return_exceptions=True,
+        )
+        for sub_agent in sub_agents:
+            if isinstance(sub_agent, BaseException):
+                logger.debug(f"Sub-agent load failed during tool lookup: {sub_agent}")
+                continue
+            if not sub_agent:
+                continue
+            if is_uuid:
+                tool = sub_agent.tool_manager.get_tool_by_id(tool_id)
+            else:
+                tool = sub_agent.tool_manager.get_tool(tool_id)
+            if tool:
+                tool_owner = sub_agent
+                logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
+                break
+
+    if not tool:
+        raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
+    if tool_owner is not agent and not resource_is_enabled_by_runtime_decisions(
+        resource_decisions,
+        resource_type="sub_agent",
+        resource_name=tool_owner.name,
+        resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
+    ):
+        raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
+    if isinstance(tool, SubAgent):  # The only executable whose role is SUB_AGENT.
+        raise ApiError(
+            400,
+            ErrorCode.SUB_AGENT_ROUTE_REQUIRED,
+            f"'{tool.name}' is a sub-agent. Use "
+            f"/api/v1/agents/{agent_id}/sub-agents/{tool.id}/run for direct sub-agent execution.",
+        )
+    if not executable_is_enabled_by_runtime_decisions(
+        resource_decisions,
+        executable=tool,
+        resource_name=tool.name,
+    ):
+        raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
+
+    try:
+        require_tool_runtime_enabled(tool.name)
+    except ToolExecutionError as exc:
+        error_detail = {"error_type": exc.error_type, "message": exc.message, "retryable": False}
+        raise ApiError(
+            403,
+            ErrorCode.TOOL_RUNTIME_DISABLED,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
+        ) from exc
+    _reject_direct_tool_non_blocking(request)
+    try:
+        require_tool_runtime_policy(
+            tool_name=tool.name,
+            auth=getattr(tool, "auth", None),
+            supports_async=getattr(tool, "supports_async", False),
+            blocking=True,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, ErrorCode.TOOL_RUNTIME_POLICY_INVALID, str(exc)) from exc
+    memory_capabilities = await load_run_memory_capabilities(current_user.user_id, current_user)
+    # With memory off the memory tools are hidden, here as in agent runs.
+    if not memory_capabilities["memory_enabled"] and tool.name in MEMORY_TOOL_NAMES:
+        raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, f"Tool '{tool_id}' not found")
+    memory_policy = effective_memory_policy(
+        tool_owner.config.memory_policy,
+        None,
+        current_user,
+        **memory_capabilities,
+    )
+    agent_scope_id = _resolve_agent_db_id(agent, agent_id)
+    return tool, tool_owner, memory_capabilities, memory_policy, agent_scope_id
+
+
+async def _resolve_direct_tool_conversation(
+    *,
+    request: ToolCallRequest,
+    tool_id: str,
+    tool,
+    idempotency_key,
+    agent_id: str,
+    current_user: AuthenticatedPrincipal,
+    agent_scope_id,
+):
+    # Resolve the conversation now that the duplicate dedup gate has
+    # passed. With ``idempotency_key`` set we stamp ``origin_id`` so
+    # the same idempotent retry maps onto the same conversation row
+    # even across processes/restarts (the in-memory lock above only
+    # guards live concurrent requests).
+    (
+        conv_metadata,
+        origin_type,
+        origin_id,
+        origin_metadata,
+        access_grants,
+        context_refs,
+    ) = _conversation_creation_payload_from_request(
+        request,
+        default_origin_type="direct_tool_chat",
+        default_surface="direct_tool",
+        extra_metadata={
+            "direct_tool": True,
+            "tool_id": tool_id,
+            "tool_name": tool.name,
+        },
+    )
+    if request.conversation_id is None and idempotency_key:
+        origin_id = f"{agent_id}:{tool_id}:{idempotency_key}"
+    conversation = (
+        await resolve_or_create_conversation(
+            requested_conversation_id=request.conversation_id,
+            current_user=current_user,
+            agent_id=agent_scope_id,
+            metadata=conv_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        )
+    ).conversation
+    await require_agent_lab_dispatch(conversation, None, agent_id=agent_scope_id, kind="tool")
+    conversation_id = conversation.id
+    return conversation_id, origin_type
+
+
+async def _direct_tool_assignment_guard(tool_owner, tool_owner_db_id, tool):
+    try:
+        tool_assignment_agent_id = tool_owner._tool_assignment_agent_id or tool_owner_db_id
+        expected_fingerprints = (
+            tool_owner._tool_assignment_policy_fingerprints
+            if tool_owner._tool_assignment_policy_fingerprints is not None
+            else tool_owner._active_tool_policy_fingerprints
+        )
+        await require_active_agent_tools(
+            await get_database(),
+            tool_assignment_agent_id,
+            [tool.name],
+            expected_fingerprints,
+        )
+    except AgentToolAuthorityError as exc:
+        raise ApiError(409, ErrorCode.TOOL_AUTHORITY_CHANGED, str(exc)) from exc
+
+    async def _revalidate_tool_assignment() -> None:
+        # Post-approval recheck: a tool disabled or policy-changed during
+        # the approval wait must not execute. Raising here aborts through
+        # the standard tool-error path.
+        await require_active_agent_tools(
+            await get_database(),
+            tool_assignment_agent_id,
+            [tool.name],
+            expected_fingerprints,
+        )
+
+    return _revalidate_tool_assignment, tool_assignment_agent_id, expected_fingerprints
+
+
+async def _execute_direct_tool(
+    *,
+    request: ToolCallRequest,
+    lifecycle,
+    current_user: AuthenticatedPrincipal,
+    conversation_id,
+    message_id,
+    tool_owner_db_id,
+    origin_type,
+    tool_owner,
+    tool,
+    tool_id: str,
+    memory_capabilities,
+    memory_policy,
+):
+    persist_trace_phases = request.debug
+    lifecycle.runtime_call_id = build_call_id("tool")
+    await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+
+    turn_lease = await adopt_direct_root(
+        lifecycle,
+        current_user,
+        conversation_id,
+        message_id=message_id,
+        agent_id=tool_owner_db_id,
+        stream=request.stream,
+        origin_type=origin_type,
+    )
+
+    _revalidate_tool_assignment, tool_assignment_agent_id, expected_fingerprints = await _direct_tool_assignment_guard(
+        tool_owner, tool_owner_db_id, tool
+    )
+
+    if not isinstance(tool, Tool):  # Sub-agents were refused above; every other registered callable is a Tool.
+        raise TypeError(f"Registered tool '{tool_id}' is a {type(tool).__name__}, not a Tool")
+    locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
+    filled_arguments = await framework_filled_arguments(tool, request.arguments, locked_arguments)
+    tool_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id)
+    execution_part_started = False
+    await ExecutionService.start_execution_part(
+        call_id=lifecycle.runtime_call_id,
+        conversation_id=conversation_id,
+        tool_name=tool.name,
+        part_type="tool_request",
+        input_data=request.arguments,
+        parent_call_id=None,
+        root_call_id=lifecycle.runtime_call_id,
+        display_metadata=tool.get_display_metadata() if hasattr(tool, "get_display_metadata") else None,
+        seq=tool_seq,
+        status="running",
+        extra_metadata={FILLED_ARGUMENTS_KEY: filled_arguments} if filled_arguments else None,
+    )
+    execution_part_started = True
+
+    request_context = _direct_tool_runtime_context(
+        request,
+        origin_type=origin_type,
+        **memory_capabilities,
+        memory_policy=memory_policy,
+    )
+    run_kwargs: dict[str, Any] = {
+        "input": request.arguments,
+        "user_id": current_user.user_id,
+        "call_id": lifecycle.runtime_call_id,
+        "root_call_id": lifecycle.runtime_call_id,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "stream": request.stream,
+        "persist_trace_phases": persist_trace_phases,
+        "initial_seq": tool_seq + 1,
+        "seq_block_end": tool_seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
+        "runtime": build_tool_runtime_context(
+            call_id=lifecycle.runtime_call_id,
+            root_call_id=lifecycle.runtime_call_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            agent_id=tool_assignment_agent_id,
+            request_context=request_context,
+            arguments_from_user=True,
+        ),
+    }
+    if tool_owner.tool_manager.has_approval_override(tool.name):
+        run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
+    if locked_arguments:
+        run_kwargs["locked_arguments"] = locked_arguments
+    run_kwargs["filled_arguments"] = filled_arguments
+    run_kwargs["on_approved"] = _revalidate_tool_assignment
+    run_kwargs["execution_guard"] = execution_guard(
+        agent_id=tool_assignment_agent_id,
+        tool_names={tool.name},
+        expected_tool_fingerprints=expected_fingerprints,
+    )
+    tool_events = _direct_tool_persisting_stream(
+        event_generator=tool.run(**run_kwargs),
+        conversation_id=conversation_id,
+        call_id=lifecycle.runtime_call_id,
+        execution_part_started=execution_part_started,
+    )
+    approval_scope = foreground_tool_approval_scope(
+        agent_id=tool_assignment_agent_id,
+        tool_assignment_agent_id=tool_assignment_agent_id,
+        tool=tool,
+        request_part_id=build_execution_part_id(conversation_id, lifecycle.runtime_call_id),
+        request_context=request_context,
+        runtime=run_kwargs["runtime"],
+        fingerprints=expected_fingerprints,
+        persist_trace_phases=persist_trace_phases,
+    )
+    if approval_scope is not None:
+        tool_events = foreground_tool_approval_events(tool_events, approval_scope)
+    event_generator = _serialized_chat_run(
+        conversation_id=conversation_id,
+        event_generator=tool_events,
+        turn_lease=turn_lease,
+    )
+
+    async def _build_direct_tool_response(
+        events: list[Any], _final_status: str, _error: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+
+    return await execute_prepared_run(
+        delivery=agent_turn_http_response,
+        lifecycle=lifecycle,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        user_id=current_user.user_id,
+        tenant_name=current_user.tenant_name,
+        agent_id=getattr(tool_owner, "_db_agent_id", None),
+        stream=request.stream,
+        surface="direct_tool",
+        event_generator=event_generator,
+        schedule_memory=False,
+        persist_error_on_failure=False,
+        build_non_stream_response=_build_direct_tool_response,
+        detached_description=f"detached direct tool execution {conversation_id}",
+        include_trace_phases=request.debug,
+    )
 
 
 @router.post(

@@ -2945,7 +2945,7 @@ async def _counter_calls(recorded_metrics, counter_name):
 @pytest.mark.asyncio
 async def test_streamed_tool_arguments_keep_idle_budget_without_silent_rescue(service, recorded_metrics):
     """Healthy argument chunks reset the adapted idle budget without heartbeat rescue."""
-    from framework.llm.litellm_service import _ResponsesEventHeartbeat
+    from framework.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Running the query.")
@@ -3030,7 +3030,7 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service, reco
     adapter consumes without yielding (here: ignored lifecycle events). Even
     past the first-chunk budget, those raw events prove the provider is alive
     and the wait must continue."""
-    from framework.llm.litellm_service import _ResponsesEventHeartbeat
+    from framework.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         for _ in range(50):
@@ -3083,7 +3083,8 @@ async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service, re
     """When raw Responses events themselves stop, the event heartbeat must not
     weaken the guard: the stall raises StreamIdleTimeout on the tight
     inter-chunk budget and emits the true-stall counter."""
-    from framework.llm.litellm_service import StreamIdleTimeout, _ResponsesEventHeartbeat
+    from framework.llm.litellm_service import StreamIdleTimeout
+    from framework.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="hi")
@@ -3126,7 +3127,8 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
     """With zero raw Responses events ever arriving, the event heartbeat changes nothing:
     the pre-first-chunk wait is still bounded by the generous first-chunk
     budget and raises with the first_chunk stage."""
-    from framework.llm.litellm_service import StreamIdleTimeout, _ResponsesEventHeartbeat
+    from framework.llm.litellm_service import StreamIdleTimeout
+    from framework.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         await asyncio.Event().wait()  # never emits a single event

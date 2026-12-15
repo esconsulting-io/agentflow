@@ -314,103 +314,105 @@ async def lifespan(app: FastAPI):
         async with _agent_mcp_server_lifespan():
             yield
     finally:
-        logger.info("Starting application shutdown cleanup...")
+        await _shutdown_application(app, application)
 
-        # Reject new SSE streams immediately so the load balancer routes
-        # them to a healthy replica. In-flight streams continue through the
-        # drain window below — this flag only gates ``try_acquire_sse_slot``.
 
-        mark_sse_shutting_down()
+async def _shutdown_application(app: FastAPI, application) -> None:
+    logger.info("Starting application shutdown cleanup...")
 
-        SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
-        # Every worker loop is cancelled at once and they stop together under one deadline (C27/CQ-026).
-        if app.state.worker_tasks:
-            still_running = await stop_supervised(
-                app.state.worker_tasks, timeout_seconds=_WORKER_SHUTDOWN_TIMEOUT_SECONDS
-            )
-            logger.info(
-                "Worker loops stopped",
-                event="worker.shutdown.stopped",
-                data={"loops": len(app.state.worker_tasks), "still_running": list(still_running)},
-            )
+    # Reject new SSE streams immediately so the load balancer routes
+    # them to a healthy replica. In-flight streams continue through the
+    # drain window below — this flag only gates ``try_acquire_sse_slot``.
 
-        prewarm_task = getattr(app.state, "prewarm_task", None)
-        if prewarm_task is not None and not prewarm_task.done():
-            prewarm_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
-                await asyncio.wait_for(prewarm_task, timeout=SHUTDOWN_TASK_TIMEOUT)
+    mark_sse_shutting_down()
 
-        # Stop accepting queued tool work before service/database teardown.
-        # Blocking sync tools cannot be force-cancelled, so give running work
-        # a bounded drain window without pinning the event loop forever.
-        shutdown_executors()
-        try:
-            await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
-        except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                "Error shutting down tool threadpools",
-                event="lifespan.shutdown.tool_threadpools_failed",
-                data=exception_log_data(tool_pool_error),
-                exc_info=True,
-            )
+    SHUTDOWN_TASK_TIMEOUT = 5  # seconds per task
+    # Every worker loop is cancelled at once and they stop together under one deadline (C27/CQ-026).
+    if app.state.worker_tasks:
+        still_running = await stop_supervised(app.state.worker_tasks, timeout_seconds=_WORKER_SHUTDOWN_TIMEOUT_SECONDS)
+        logger.info(
+            "Worker loops stopped",
+            event="worker.shutdown.stopped",
+            data={"loops": len(app.state.worker_tasks), "still_running": list(still_running)},
+        )
 
-        # Drain any in-flight fire_and_forget background tasks before we
-        # tear down database/service registries — otherwise a rolling
-        # deploy can lose persistence writes (assistant text segments,
-        # tool-result rows, attachment links, conversation titles) that
-        # were scheduled while the worker was still draining requests.
-        # 20s (up from 10s) gives those tasks enough headroom when the
-        # DB is slow; in-flight SSE stream generators are closed by
-        # uvicorn's graceful-shutdown path separately — the new
-        # ``mark_sse_shutting_down`` gate rejects *new* stream acquires
-        # so nothing fresh lands in ``_background_tasks`` past this
-        # point.
-        await drain_background_tasks(timeout=20.0)
+    prewarm_task = getattr(app.state, "prewarm_task", None)
+    if prewarm_task is not None and not prewarm_task.done():
+        prewarm_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+            await asyncio.wait_for(prewarm_task, timeout=SHUTDOWN_TASK_TIMEOUT)
 
-        try:
-            await application.shutdown()
-            await _cleanup_knowledge_bases()
-            # Note: application.shutdown() already invalidates the registry cache
-            # and closes the database connection, so we don't repeat those here.
-            await _cleanup_services()
-        except Exception as cleanup_error:
-            logger.error(
-                "Error during shutdown cleanup",
-                event="lifespan.shutdown.cleanup_failed",
-                data=exception_log_data(cleanup_error),
-                exc_info=True,
-            )
+    # Stop accepting queued tool work before service/database teardown.
+    # Blocking sync tools cannot be force-cancelled, so give running work
+    # a bounded drain window without pinning the event loop forever.
+    shutdown_executors()
+    try:
+        await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
+    except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
+        logger.error(
+            "Error shutting down tool threadpools",
+            event="lifespan.shutdown.tool_threadpools_failed",
+            data=exception_log_data(tool_pool_error),
+            exc_info=True,
+        )
 
-        try:
-            await close_funder_runtime()
-            await close_llm_counter_redis()
-        except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                "Error closing LiteLLM Redis clients",
-                event="lifespan.shutdown.litellm_redis_close_failed",
-                data=exception_log_data(redis_close_error),
-                exc_info=True,
-            )
+    # Drain any in-flight fire_and_forget background tasks before we
+    # tear down database/service registries — otherwise a rolling
+    # deploy can lose persistence writes (assistant text segments,
+    # tool-result rows, attachment links, conversation titles) that
+    # were scheduled while the worker was still draining requests.
+    # 20s (up from 10s) gives those tasks enough headroom when the
+    # DB is slow; in-flight SSE stream generators are closed by
+    # uvicorn's graceful-shutdown path separately — the new
+    # ``mark_sse_shutting_down`` gate rejects *new* stream acquires
+    # so nothing fresh lands in ``_background_tasks`` past this
+    # point.
+    await drain_background_tasks(timeout=20.0)
 
-        # Close the shared HTTP client in its own try block so it always
-        # runs even if an earlier shutdown step (application.shutdown,
-        # _cleanup_knowledge_bases, _cleanup_services) threw. ``h2``
-        # connections left dangling can hold TCP sockets open past the
-        # worker's exit and trigger provider-side "too many connections"
-        # alerts during rolling deploys.
-        try:
-            await _close_shared_http_client()
-        except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                "Error closing shared HTTP client",
-                event="lifespan.shutdown.http_client_close_failed",
-                data=exception_log_data(http_close_error),
-                exc_info=True,
-            )
+    try:
+        await application.shutdown()
+        await _cleanup_knowledge_bases()
+        # Note: application.shutdown() already invalidates the registry cache
+        # and closes the database connection, so we don't repeat those here.
+        await _cleanup_services()
+    except Exception as cleanup_error:
+        logger.error(
+            "Error during shutdown cleanup",
+            event="lifespan.shutdown.cleanup_failed",
+            data=exception_log_data(cleanup_error),
+            exc_info=True,
+        )
 
-        await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
+    try:
+        await close_funder_runtime()
+        await close_llm_counter_redis()
+    except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
+        logger.error(
+            "Error closing LiteLLM Redis clients",
+            event="lifespan.shutdown.litellm_redis_close_failed",
+            data=exception_log_data(redis_close_error),
+            exc_info=True,
+        )
 
-        logger.info("Application shutdown cleanup complete.")
+    # Close the shared HTTP client in its own try block so it always
+    # runs even if an earlier shutdown step (application.shutdown,
+    # _cleanup_knowledge_bases, _cleanup_services) threw. ``h2``
+    # connections left dangling can hold TCP sockets open past the
+    # worker's exit and trigger provider-side "too many connections"
+    # alerts during rolling deploys.
+    try:
+        await _close_shared_http_client()
+    except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
+        logger.error(
+            "Error closing shared HTTP client",
+            event="lifespan.shutdown.http_client_close_failed",
+            data=exception_log_data(http_close_error),
+            exc_info=True,
+        )
+
+    await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
+
+    logger.info("Application shutdown cleanup complete.")
 
 
 def _check_customer_toolkit_sandbox(app: FastAPI) -> None:

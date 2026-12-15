@@ -580,6 +580,90 @@ class PromptMixin:
         # it again here would discard that child memory.
         # A prompt built with no request context has no resolved memory consent, so memory is off.
         ctx = request_context.copy() if request_context is not None else RuntimeContext(memory_enabled=False)
+        blocks, prepared_runtime_prompt_block_names, cache_hit = await self._prepare_prompt_identity(ctx, context)
+        prompt_config = self._get_runtime_prompt_configuration(ctx)
+        prompt_block_overrides = ctx.prompt_block_overrides
+        agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+            ctx.db_prompt_block_rows,
+            self.name,
+            owner_agent_id=self._db_agent_id,
+            include_unavailable=True,
+            include_all_dynamic_overrides=False,
+        )
+        # Root chat preparation has already rendered and merged the exact
+        # configured runtime groups before persisting the turn input. Keep
+        # those groups as the single source for the ensuing LLM call; building
+        # them again here would duplicate user prefixes/reminders and could
+        # reorder registered and DB-only blocks. ToolExecutor strips a
+        # parent's prepared state before dispatching a sub-agent, which then
+        # builds its own scoped composition below.
+        if context.conversation_id and ctx.core_memory_withdrawal_revision is None:
+            ctx.core_memory_withdrawal_revision = await conversation_system_prompts.core_memory_withdrawal_revision(
+                user_id=context.user_id, agent_id=self._db_agent_id, policy=ctx.require_memory_policy()
+            )
+        if ctx.prepared_runtime_prompt_block_names:
+            await self._append_catalog_updates(ctx)
+            ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
+            return ctx
+        if context.parent_call_id and (
+            override_block := response_preferences_override_block(
+                voice=self.config.voice,
+                style=self.config.style,
+                verbosity=self.config.verbosity,
+                overrides=ctx.agent_response_preferences,
+            )
+        ):
+            # A root turn's override block is rendered by chat preparation, which persists it with the turn.
+            ctx.add_runtime_prompt_block("response_preferences_override", override_block)
+            blocks["response_preferences_override"] = override_block
+        if ctx.stored_system_prompt is None and context.conversation_id and ctx.stores_system_prompt:
+            ctx.stored_system_prompt = await conversation_system_prompts.load_conversation_system_prompt(
+                context.conversation_id, self._conversation_scope(context, ctx)
+            )
+        elif ctx.stored_system_prompt is None and context.conversation_id and not context.parent_call_id:
+            # A root run without the chat request's scope (wake, follow-up, background completion) sends the
+            # conversation's newest root prompt for its user; with none stored it renders its own and stores nothing.
+            ctx.stored_system_prompt = await conversation_system_prompts.load_latest_root_system_prompt(
+                context.conversation_id,
+                user_id=context.user_id,
+                agent=self,
+                memory_policy=ctx.require_memory_policy(),
+                withdrawal_revision=ctx.core_memory_withdrawal_revision,
+                configuration_digest=ctx.system_prompt_configuration_sha256,
+            )
+        # Only a request without a stored prompt builds system-placed blocks. When that request stores the prompt,
+        # a block that fails fails the request: a degraded system prompt would be stored for the whole conversation.
+        builds_system_blocks = ctx.stored_system_prompt is None
+        renders_system_prompt = builds_system_blocks and ctx.stores_system_prompt and bool(context.conversation_id)
+        blocks, prepared_runtime_prompt_block_names, cache_hit = await self._prepare_registry_blocks(
+            ctx=ctx,
+            prompt_block_overrides=prompt_block_overrides,
+            prompt_config=prompt_config,
+            renders_system_prompt=renders_system_prompt,
+            builds_system_blocks=builds_system_blocks,
+            request_context=request_context,
+            context=context,
+            blocks=blocks,
+            prepared_runtime_prompt_block_names=prepared_runtime_prompt_block_names,
+            cache_hit=cache_hit,
+            agent_db_prompt_blocks=agent_db_prompt_blocks,
+        )
+
+        ctx.replace_runtime_prompt_blocks(blocks)
+        ctx.set_prepared_runtime_prompt_block_names(prepared_runtime_prompt_block_names)
+        await self._append_catalog_updates(ctx)
+
+        # Surface which dynamic blocks were injected — useful for debugging
+        # "why doesn't the agent know about X?" Persisted via execution metrics.
+        ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
+
+        total_ms = (time.perf_counter() - prepare_start) * 1000
+        logger.debug(
+            f"prepare_request_context({self.name}): {total_ms:.0f}ms total [registry={'hit' if cache_hit else 'miss'}]"
+        )
+        return ctx
+
+    async def _prepare_prompt_identity(self, ctx, context: ExecutionContext):
         if (
             ctx.agent_invocation_mode == AgentInvocationMode.DIRECT
             and ctx.interactive_client
@@ -645,60 +729,107 @@ class PromptMixin:
                 prompt_config=self._get_runtime_prompt_configuration(ctx),
                 db_prompt_blocks=ctx.db_prompt_block_rows,
             )
-        prompt_config = self._get_runtime_prompt_configuration(ctx)
-        prompt_block_overrides = ctx.prompt_block_overrides
-        agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
-            ctx.db_prompt_block_rows,
+        return blocks, prepared_runtime_prompt_block_names, cache_hit
+
+    async def _render_uncached_prompt_blocks(
+        self,
+        *,
+        all_snapshots,
+        registry_block_names: list[str] | None,
+        agent_prompt_block_overrides,
+        ctx,
+        renders_system_prompt,
+        builds_system_blocks,
+        snapshot_key,
+        request_context: RuntimeContext | None,
+        context: ExecutionContext,
+    ):
+        if all_snapshots and self.role != ExecutionType.SUB_AGENT:
+            logger.warning(
+                f"Context block snapshot cache miss for root agent '{self.name}' "
+                f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path",
+                event="agent.prompt_snapshot.cache_miss",
+            )
+        build_blocks_coro = _build_prompt_blocks_for_request(
             self.name,
-            owner_agent_id=self._db_agent_id,
-            include_unavailable=True,
-            include_all_dynamic_overrides=False,
+            names=registry_block_names,
+            metadata_overrides=agent_prompt_block_overrides,
+            eval_environment=ctx.eval_environment,
+            is_evaluation=ctx.origin_type == "experiment",
+            memory_policy=ctx.require_memory_policy(),
+            memory_enabled=ctx.memory_enabled,
+            user_timezone=ctx.user_timezone,
+            raise_on_error=renders_system_prompt,
+            message=None if builds_system_blocks else "user",
         )
-        # Root chat preparation has already rendered and merged the exact
-        # configured runtime groups before persisting the turn input. Keep
-        # those groups as the single source for the ensuing LLM call; building
-        # them again here would duplicate user prefixes/reminders and could
-        # reorder registered and DB-only blocks. ToolExecutor strips a
-        # parent's prepared state before dispatching a sub-agent, which then
-        # builds its own scoped composition below.
-        if context.conversation_id and ctx.core_memory_withdrawal_revision is None:
-            ctx.core_memory_withdrawal_revision = await conversation_system_prompts.core_memory_withdrawal_revision(
-                user_id=context.user_id, agent_id=self._db_agent_id, policy=ctx.require_memory_policy()
-            )
-        if ctx.prepared_runtime_prompt_block_names:
-            await self._append_catalog_updates(ctx)
-            ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
-            return ctx
-        if context.parent_call_id and (
-            override_block := response_preferences_override_block(
-                voice=self.config.voice,
-                style=self.config.style,
-                verbosity=self.config.verbosity,
-                overrides=ctx.agent_response_preferences,
-            )
-        ):
-            # A root turn's override block is rendered by chat preparation, which persists it with the turn.
-            ctx.add_runtime_prompt_block("response_preferences_override", override_block)
-            blocks["response_preferences_override"] = override_block
-        if ctx.stored_system_prompt is None and context.conversation_id and ctx.stores_system_prompt:
-            ctx.stored_system_prompt = await conversation_system_prompts.load_conversation_system_prompt(
-                context.conversation_id, self._conversation_scope(context, ctx)
-            )
-        elif ctx.stored_system_prompt is None and context.conversation_id and not context.parent_call_id:
-            # A root run without the chat request's scope (wake, follow-up, background completion) sends the
-            # conversation's newest root prompt for its user; with none stored it renders its own and stores nothing.
-            ctx.stored_system_prompt = await conversation_system_prompts.load_latest_root_system_prompt(
-                context.conversation_id,
-                user_id=context.user_id,
-                agent=self,
-                memory_policy=ctx.require_memory_policy(),
-                withdrawal_revision=ctx.core_memory_withdrawal_revision,
-                configuration_digest=ctx.system_prompt_configuration_sha256,
-            )
-        # Only a request without a stored prompt builds system-placed blocks. When that request stores the prompt,
-        # a block that fails fails the request: a degraded system prompt would be stored for the whole conversation.
-        builds_system_blocks = ctx.stored_system_prompt is None
-        renders_system_prompt = builds_system_blocks and ctx.stores_system_prompt and bool(context.conversation_id)
+        if renders_system_prompt:
+            try:
+                registry_blocks = await asyncio.wait_for(build_blocks_coro, timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"Prompt blocks for agent {self.name!r} did not render within {CONTEXT_BLOCKS_TIMEOUT_SECONDS:.1f}s"
+                ) from exc
+            all_snapshots[snapshot_key] = registry_blocks
+            if request_context is not None:
+                request_context.set_context_snapshots(all_snapshots)
+        elif self.role == ExecutionType.SUB_AGENT:
+            try:
+                registry_blocks = await asyncio.wait_for(
+                    build_blocks_coro,
+                    timeout=SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"Prompt block registry timed out for sub-agent '{self.name}' after "
+                    f"{SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                    event="agent.prompt_block_registry.sub_agent_timeout",
+                )
+                context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
+                registry_blocks = {}
+                all_snapshots[snapshot_key] = None
+                if request_context is not None:
+                    request_context.set_context_snapshots(all_snapshots)
+            else:
+                all_snapshots[snapshot_key] = registry_blocks
+                if request_context is not None:
+                    request_context.set_context_snapshots(all_snapshots)
+        else:
+            try:
+                registry_blocks = await asyncio.wait_for(
+                    build_blocks_coro,
+                    timeout=ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"Prompt block registry timed out for root agent '{self.name}' after "
+                    f"{ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                    event="agent.prompt_block_registry.root_agent_timeout",
+                )
+                context.add_custom_metric("root_agent_prompt_block_build_timeout", True)
+                context.add_custom_metric("prompt_block_registry_failed", True)
+                registry_blocks = {}
+                all_snapshots[snapshot_key] = None
+            else:
+                all_snapshots[snapshot_key] = registry_blocks
+            if request_context is not None:
+                request_context.set_context_snapshots(all_snapshots)
+        return registry_blocks
+
+    async def _prepare_registry_blocks(
+        self,
+        *,
+        ctx,
+        prompt_block_overrides,
+        prompt_config,
+        renders_system_prompt,
+        builds_system_blocks,
+        request_context: RuntimeContext | None,
+        context: ExecutionContext,
+        blocks,
+        prepared_runtime_prompt_block_names: list[str],
+        cache_hit,
+        agent_db_prompt_blocks,
+    ):
         try:
             all_snapshots = ctx.context_snapshots
 
@@ -764,78 +895,17 @@ class PromptMixin:
                 registry_blocks = {}
                 cache_hit = True
             else:
-                if all_snapshots and self.role != ExecutionType.SUB_AGENT:
-                    logger.warning(
-                        f"Context block snapshot cache miss for root agent '{self.name}' "
-                        f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path",
-                        event="agent.prompt_snapshot.cache_miss",
-                    )
-                build_blocks_coro = _build_prompt_blocks_for_request(
-                    self.name,
-                    names=registry_block_names,
-                    metadata_overrides=agent_prompt_block_overrides,
-                    eval_environment=ctx.eval_environment,
-                    is_evaluation=ctx.origin_type == "experiment",
-                    memory_policy=ctx.require_memory_policy(),
-                    memory_enabled=ctx.memory_enabled,
-                    user_timezone=ctx.user_timezone,
-                    raise_on_error=renders_system_prompt,
-                    message=None if builds_system_blocks else "user",
+                registry_blocks = await self._render_uncached_prompt_blocks(
+                    all_snapshots=all_snapshots,
+                    registry_block_names=registry_block_names,
+                    agent_prompt_block_overrides=agent_prompt_block_overrides,
+                    ctx=ctx,
+                    renders_system_prompt=renders_system_prompt,
+                    builds_system_blocks=builds_system_blocks,
+                    snapshot_key=snapshot_key,
+                    request_context=request_context,
+                    context=context,
                 )
-                if renders_system_prompt:
-                    try:
-                        registry_blocks = await asyncio.wait_for(
-                            build_blocks_coro, timeout=CONTEXT_BLOCKS_TIMEOUT_SECONDS
-                        )
-                    except asyncio.TimeoutError as exc:
-                        raise TimeoutError(
-                            f"Prompt blocks for agent {self.name!r} did not render within "
-                            f"{CONTEXT_BLOCKS_TIMEOUT_SECONDS:.1f}s"
-                        ) from exc
-                    all_snapshots[snapshot_key] = registry_blocks
-                    if request_context is not None:
-                        request_context.set_context_snapshots(all_snapshots)
-                elif self.role == ExecutionType.SUB_AGENT:
-                    try:
-                        registry_blocks = await asyncio.wait_for(
-                            build_blocks_coro,
-                            timeout=SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(
-                            f"Prompt block registry timed out for sub-agent '{self.name}' after "
-                            f"{SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
-                            event="agent.prompt_block_registry.sub_agent_timeout",
-                        )
-                        context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
-                        registry_blocks = {}
-                        all_snapshots[snapshot_key] = None
-                        if request_context is not None:
-                            request_context.set_context_snapshots(all_snapshots)
-                    else:
-                        all_snapshots[snapshot_key] = registry_blocks
-                        if request_context is not None:
-                            request_context.set_context_snapshots(all_snapshots)
-                else:
-                    try:
-                        registry_blocks = await asyncio.wait_for(
-                            build_blocks_coro,
-                            timeout=ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(
-                            f"Prompt block registry timed out for root agent '{self.name}' after "
-                            f"{ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
-                            event="agent.prompt_block_registry.root_agent_timeout",
-                        )
-                        context.add_custom_metric("root_agent_prompt_block_build_timeout", True)
-                        context.add_custom_metric("prompt_block_registry_failed", True)
-                        registry_blocks = {}
-                        all_snapshots[snapshot_key] = None
-                    else:
-                        all_snapshots[snapshot_key] = registry_blocks
-                    if request_context is not None:
-                        request_context.set_context_snapshots(all_snapshots)
 
             if registry_block_names is not None:
                 allowed_dynamic_block_names = set(registry_block_names)
@@ -882,20 +952,7 @@ class PromptMixin:
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.
             context.add_custom_metric("prompt_block_registry_failed", True)
-
-        ctx.replace_runtime_prompt_blocks(blocks)
-        ctx.set_prepared_runtime_prompt_block_names(prepared_runtime_prompt_block_names)
-        await self._append_catalog_updates(ctx)
-
-        # Surface which dynamic blocks were injected — useful for debugging
-        # "why doesn't the agent know about X?" Persisted via execution metrics.
-        ctx.set_context_blocks_injected(_sent_runtime_block_names(ctx))
-
-        total_ms = (time.perf_counter() - prepare_start) * 1000
-        logger.debug(
-            f"prepare_request_context({self.name}): {total_ms:.0f}ms total [registry={'hit' if cache_hit else 'miss'}]"
-        )
-        return ctx
+        return blocks, prepared_runtime_prompt_block_names, cache_hit
 
     # Runtime prompt blocks whose content varies within a single conversation
     # (e.g. the user navigates to a different page) and therefore should NOT

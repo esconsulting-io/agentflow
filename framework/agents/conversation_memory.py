@@ -11,6 +11,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import re
@@ -625,254 +626,19 @@ class ConversationMemoryManager:
         trace_recorder: Any | None,
         trace_parent_call_id: str | None,
     ) -> list[dict[str, Any]]:
-        # Anchor the FIRST system message (the agent's role/instructions) at
-        # index 0. A leading prior-compaction summary is NOT an anchor: it is
-        # body that this compaction replaces (folded into ``prior_summary``).
-        first_system, body_msgs = self._split_body_messages(history)
-        body_seqs: list[int] = []
-        body_seq_is_real: list[bool] = []
-
-        last_seq = 0
-        for index, msg in enumerate(history):
-            seq = message_seq(msg)
-            if isinstance(seq, int) and seq > last_seq:
-                last_seq = seq
-            if index == 0 and first_system is not None:
-                continue
-            if seq is None:
-                # Missing seq values still need a stable, positive ordering key
-                # so coverage counting preserves chronological order. They must
-                # never become durable checkpoint coverage.
-                last_seq += 1
-                body_seqs.append(last_seq)
-                body_seq_is_real.append(False)
-                continue
-            body_seqs.append(seq)
-            body_seq_is_real.append(True)
-
-        front: list[dict[str, Any]] = [first_system] if first_system is not None else []
-        boundary = self._current_turn_start(body_msgs)
-        if boundary <= 0:
-            return history
-
-        # Root child-notice receipts no successful root run has consumed stay
-        # verbatim, in original order, between the handoff and the current
-        # turn; consumed receipts compact like any message.
-        pinned_seqs = (
-            pinned_receipt_seqs(conversation_id)
-            if checkpoint_scope_key is None and parent_call_id is None
-            else frozenset()
-        )
-        pinned_before = [
-            body_msgs[index] for index in range(boundary) if body_seq_is_real[index] and body_seqs[index] in pinned_seqs
-        ]
-        if pinned_before:
-            # Pinned receipts share the window with the request prefix and the handoff.
-            pinned_tokens = await self.count_history_tokens(pinned_before, model=request.model)
-            pinned_room = (
-                self.config.context_window_for(request.model) - request.prefix_tokens - self.config.summary_max_tokens
-            )
-            if pinned_tokens > pinned_room:
-                raise HistoryBudgetExceeded(
-                    message_tokens=pinned_tokens, budget_tokens=max(0, pinned_room), model=request.model
-                )
-        if not self.llm_service:
-            raise RuntimeError("Conversation history compaction requires a summarizer")
-        current_turn = body_msgs[boundary:]
-        old_msgs = body_msgs[:boundary]
-        target_covered_count = boundary
-        target_covered_seq = body_seqs[boundary - 1]
-        target_covered_seq_is_real = body_seq_is_real[boundary - 1]
-        # Reads only need a conversation plus at least one message carrying a
-        # real DB part seq (``_seq`` on the dict); a synthetic boundary seq must
-        # not suppress loading an existing checkpoint (otherwise every pass
-        # re-summarizes from scratch). Only the durable WRITE is gated on the
-        # boundary seq being real.
-        can_load = bool(conversation_id and any(body_seq_is_real) and persist_checkpoint)
-        can_persist = bool(can_load and target_covered_seq_is_real)
-
-        existing_checkpoint = None
-        if can_load:
-            load_checkpoint_result: dict[str, Any] = {"checkpoint_scope": checkpoint_scope_key or "root"}
-            with self._trace_capture(
-                trace_recorder,
-                "load_memory_checkpoint",
-                "Load memory checkpoint",
-                result=load_checkpoint_result,
-                parent_call_id=trace_parent_call_id,
-            ):
-                existing_checkpoint = await self._load_checkpoint(
-                    conversation_id,
-                    checkpoint_scope_key=checkpoint_scope_key,
-                )
-                load_checkpoint_result["hit"] = existing_checkpoint is not None
-                if existing_checkpoint is not None:
-                    load_checkpoint_result["covered_until_seq"] = existing_checkpoint.covered_until_seq
-                    load_checkpoint_result["summary_chars"] = len(existing_checkpoint.summary_text)
-
-        existing_covered_count = (
-            self._count_messages_covered_by_seq(body_seqs, body_seq_is_real, existing_checkpoint.covered_until_seq)
-            if existing_checkpoint is not None
-            else 0
-        )
-        if (
-            existing_checkpoint
-            and existing_checkpoint.summary_text.strip()
-            and existing_covered_count >= target_covered_count
-        ):
-            return front + [conversation_summary_message(existing_checkpoint)] + pinned_before + current_turn
-
-        root_source = None
-        covered_prefix = copy.deepcopy(old_msgs)
-        summary_material: dict[str, Any] = {}
-        if can_persist and checkpoint_scope_key is None and current_root_turn() is not None:
-            async with tenant_session_scope(None) as session:  # boundary: commits before summarization I/O
-                issuer = await response_write_fences.capture_current_writer_in_session(
-                    session,
-                    WriterIntentTarget(kind="scope", conversation_id=conversation_id, root_call_id=root_call_id),
-                )
-                partition = (
-                    await session.execute(
-                        text("SELECT scope_partition_key FROM conversations WHERE id = :id FOR SHARE"),
-                        {"id": conversation_id},
-                    )
-                ).scalar_one()
-                await session.commit()
-            root_source = (issuer.to_payload(), partition)
-
-        summary_result: dict[str, Any] = {
-            "old_message_count": len(old_msgs),
-            "has_checkpoint": existing_checkpoint is not None,
-        }
-        with self._trace_capture(
-            trace_recorder,
-            "summarize_conversation_history",
-            "Summarize conversation history",
-            result=summary_result,
-            parent_call_id=trace_parent_call_id,
-        ):
-            native_compaction: NativeCompactionRecord | None = None
-            spec = get_model_spec(request.model)
-            if spec is not None and spec.native_compaction == "responses_compact":
-                native_compaction = await self._native_compaction(
-                    request=request,
-                    old_msgs=old_msgs,
-                    material_sink=summary_material if root_source is not None else None,
-                )
-                summary_text = (
-                    f"{request.model} compacted the earlier conversation natively; another model receives only "
-                    "the references and recent user messages below."
-                )
-                summary_result["native_compaction"] = True
-            else:
-                summary_text = await self._resolve_summary_text(
-                    request=request,
-                    old_msgs=old_msgs,
-                    existing_covered_count=existing_covered_count,
-                    target_covered_count=target_covered_count,
-                    target_covered_seq=target_covered_seq,
-                    existing_checkpoint=existing_checkpoint,
-                    material_sink=summary_material if root_source is not None else None,
-                )
-            summary_result["summary_chars"] = len(summary_text)
-        if not summary_text.strip():
-            raise RuntimeError("Conversation history compaction produced an empty summary")
-
-        # A checkpoint past the target belongs to a superseded branch; only a
-        # checkpoint inside the target contributes what it already carries.
-        carried = existing_checkpoint if existing_covered_count <= target_covered_count else None
-        newly_summarized = old_msgs[existing_covered_count if carried is not None else 0 :]
-        checkpoint = self._build_checkpoint(
-            summary_text=summary_text,
-            covered_until_seq=target_covered_seq,
-            summary_model=request.model,
-            summarized_images=summarized_images_after(carried, old_msgs),
-            references=summary_references_after(carried, newly_summarized),
-            recent_user_messages=await self._recent_user_messages(carried, newly_summarized, model=request.model),
-            native_compaction=native_compaction,
-        )
-        pruned_history = front + [conversation_summary_message(checkpoint)] + pinned_before + current_turn
-        compacted_count = max(0, target_covered_count - existing_covered_count)
-
-        checkpoint_written = False
-        if can_persist:
-            persist_result: dict[str, Any] = {
-                "checkpoint_scope": checkpoint_scope_key or "root",
-                "covered_until_seq": target_covered_seq,
-            }
-            with self._trace_capture(
-                trace_recorder,
-                "persist_memory_checkpoint",
-                "Persist memory checkpoint",
-                result=persist_result,
-                parent_call_id=trace_parent_call_id,
-            ):
-                if root_source is not None:
-                    outcome = await checkpoint_source.compare_and_set_root_memory_checkpoint_source(
-                        manager_type=ConversationMemoryManager,
-                        conversation_id=conversation_id,
-                        checkpoint=checkpoint.model_dump(),
-                        expected_checkpoint=existing_checkpoint.model_dump() if existing_checkpoint else None,
-                        issuer=root_source[0],
-                        scope_partition_key=root_source[1],
-                        covered_prefix=covered_prefix,
-                        summary_material=summary_material,
-                        compacted_count=compacted_count,
-                        parent_call_id=parent_call_id,
-                        root_call_id=root_call_id,
-                        trigger_reason=trigger_reason,
-                    )
-                    if outcome != "checkpoint_written":
-                        raise RuntimeError(f"Conversation history changed during compaction: {outcome}")
-                    checkpoint_written = True
-                else:
-                    checkpoint_written = await self._persist_checkpoint(
-                        conversation_id=conversation_id,
-                        checkpoint=checkpoint,
-                        previous=existing_checkpoint,
-                        compacted_count=compacted_count,
-                        checkpoint_scope_key=checkpoint_scope_key,
-                    )
-                persist_result["written"] = checkpoint_written
-
-        # Surface the compaction event on the timeline. Root compactions also
-        # update the conversation-level lookup context; scoped sub-agent
-        # compactions keep that state isolated but still produce a nested
-        # visibility event. A source-verified root write records its events in
-        # the same transaction.
-        #
-        # When this pass owns durable checkpoint state (``can_persist``), only
-        # emit when it WON the checkpoint CAS: two concurrent turns can reach
-        # this point with the same boundary, but only the writer that advanced
-        # coverage should surface a "Compacted N messages" event — the loser
-        # would otherwise duplicate it. Passes that persist nothing (sub-agents
-        # with ``persist_checkpoint=False``) are not racing on a checkpoint, so
-        # they emit whenever the boundary seq is real.
-        emit_event = (checkpoint_written if can_persist else True) and root_source is None
-        if conversation_id and compacted_count > 0 and emit_event and target_covered_seq_is_real:
-            event_result: dict[str, Any] = {
-                "compacted_count": compacted_count,
-                "covered_until_seq": target_covered_seq,
-            }
-            with self._trace_capture(
-                trace_recorder,
-                "record_memory_compaction_event",
-                "Record memory compaction event",
-                result=event_result,
-                parent_call_id=trace_parent_call_id,
-            ):
-                await self._record_compaction_event(
-                    conversation_id=conversation_id,
-                    compacted_count=compacted_count,
-                    covered_until_seq=target_covered_seq,
-                    summary_text=summary_text,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    trigger_reason=trigger_reason,
-                )
-                event_result["recorded"] = True
-
-        return pruned_history
+        return await _HistoryCompaction(
+            manager=self,
+            history=history,
+            request=request,
+            conversation_id=conversation_id,
+            persist_checkpoint=persist_checkpoint,
+            checkpoint_scope_key=checkpoint_scope_key,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            trigger_reason=trigger_reason,
+            trace_recorder=trace_recorder,
+            trace_parent_call_id=trace_parent_call_id,
+        ).execute()
 
     @staticmethod
     def _current_turn_start(body_msgs: list[dict[str, Any]]) -> int:
@@ -1747,6 +1513,298 @@ class ConversationMemoryManager:
         content = getattr(message, "content", "")
         text = content.strip() if isinstance(content, str) else str(content).strip()
         return expand_citation_arguments(sanitize_assistant_artifacts(text), None)
+
+
+@dataclass(eq=False, repr=False)
+class _HistoryCompaction:
+    """Compact one history prefix under the conversation lock and publish its checkpoint."""
+
+    manager: ConversationMemoryManager
+    history: list[dict[str, Any]]
+    request: SummaryRequest
+    conversation_id: str | None
+    persist_checkpoint: bool
+    checkpoint_scope_key: str | None
+    parent_call_id: str | None
+    root_call_id: str | None
+    trigger_reason: str
+    trace_recorder: Any | None
+    trace_parent_call_id: str | None
+
+    async def execute(self) -> list[dict[str, Any]]:
+        self._index_messages()
+
+        front: list[dict[str, Any]] = [self.first_system] if self.first_system is not None else []
+        boundary = self.manager._current_turn_start(self.body_msgs)
+        if boundary <= 0:
+            return self.history
+
+        # Root child-notice receipts no successful root run has consumed stay
+        # verbatim, in original order, between the handoff and the current
+        # turn; consumed receipts compact like any message.
+        pinned_seqs = (
+            pinned_receipt_seqs(self.conversation_id)
+            if self.checkpoint_scope_key is None and self.parent_call_id is None
+            else frozenset()
+        )
+        pinned_before = [
+            self.body_msgs[index]
+            for index in range(boundary)
+            if self.body_seq_is_real[index] and self.body_seqs[index] in pinned_seqs
+        ]
+        if pinned_before:
+            # Pinned receipts share the window with the request prefix and the handoff.
+            pinned_tokens = await self.manager.count_history_tokens(pinned_before, model=self.request.model)
+            pinned_room = (
+                self.manager.config.context_window_for(self.request.model)
+                - self.request.prefix_tokens
+                - self.manager.config.summary_max_tokens
+            )
+            if pinned_tokens > pinned_room:
+                raise HistoryBudgetExceeded(
+                    message_tokens=pinned_tokens, budget_tokens=max(0, pinned_room), model=self.request.model
+                )
+        if not self.manager.llm_service:
+            raise RuntimeError("Conversation history compaction requires a summarizer")
+        current_turn = self.body_msgs[boundary:]
+        self.old_msgs = self.body_msgs[:boundary]
+        self.target_covered_count = boundary
+        self.target_covered_seq = self.body_seqs[boundary - 1]
+        self.target_covered_seq_is_real = self.body_seq_is_real[boundary - 1]
+        # Reads only need a conversation plus at least one message carrying a
+        # real DB part seq (``_seq`` on the dict); a synthetic boundary seq must
+        # not suppress loading an existing checkpoint (otherwise every pass
+        # re-summarizes from scratch). Only the durable WRITE is gated on the
+        # boundary seq being real.
+        can_load = bool(self.conversation_id and any(self.body_seq_is_real) and self.persist_checkpoint)
+        self.can_persist = bool(can_load and self.target_covered_seq_is_real)
+
+        self.existing_checkpoint = None
+        if can_load:
+            load_checkpoint_result: dict[str, Any] = {"checkpoint_scope": self.checkpoint_scope_key or "root"}
+            with self.manager._trace_capture(
+                self.trace_recorder,
+                "load_memory_checkpoint",
+                "Load memory checkpoint",
+                result=load_checkpoint_result,
+                parent_call_id=self.trace_parent_call_id,
+            ):
+                self.existing_checkpoint = await self.manager._load_checkpoint(
+                    self.conversation_id,
+                    checkpoint_scope_key=self.checkpoint_scope_key,
+                )
+                load_checkpoint_result["hit"] = self.existing_checkpoint is not None
+                if self.existing_checkpoint is not None:
+                    load_checkpoint_result["covered_until_seq"] = self.existing_checkpoint.covered_until_seq
+                    load_checkpoint_result["summary_chars"] = len(self.existing_checkpoint.summary_text)
+
+        self.existing_covered_count = (
+            self.manager._count_messages_covered_by_seq(
+                self.body_seqs, self.body_seq_is_real, self.existing_checkpoint.covered_until_seq
+            )
+            if self.existing_checkpoint is not None
+            else 0
+        )
+        if (
+            self.existing_checkpoint
+            and self.existing_checkpoint.summary_text.strip()
+            and self.existing_covered_count >= self.target_covered_count
+        ):
+            return front + [conversation_summary_message(self.existing_checkpoint)] + pinned_before + current_turn
+
+        await self._capture_source()
+
+        await self._summarize()
+
+        # A checkpoint past the target belongs to a superseded branch; only a
+        # checkpoint inside the target contributes what it already carries.
+        carried = self.existing_checkpoint if self.existing_covered_count <= self.target_covered_count else None
+        newly_summarized = self.old_msgs[self.existing_covered_count if carried is not None else 0 :]
+        self.checkpoint = self.manager._build_checkpoint(
+            summary_text=self.summary_text,
+            covered_until_seq=self.target_covered_seq,
+            summary_model=self.request.model,
+            summarized_images=summarized_images_after(carried, self.old_msgs),
+            references=summary_references_after(carried, newly_summarized),
+            recent_user_messages=await self.manager._recent_user_messages(
+                carried, newly_summarized, model=self.request.model
+            ),
+            native_compaction=self.native_compaction,
+        )
+        pruned_history = front + [conversation_summary_message(self.checkpoint)] + pinned_before + current_turn
+        self.compacted_count = max(0, self.target_covered_count - self.existing_covered_count)
+
+        await self._write_checkpoint()
+
+        await self._emit_compaction_event()
+
+        return pruned_history
+
+    def _index_messages(self) -> None:
+        # Anchor the FIRST system message (the agent's role/instructions) at
+        # index 0. A leading prior-compaction summary is NOT an anchor: it is
+        # body that this compaction replaces (folded into ``prior_summary``).
+        self.first_system, self.body_msgs = self.manager._split_body_messages(self.history)
+        self.body_seqs: list[int] = []
+        self.body_seq_is_real: list[bool] = []
+
+        last_seq = 0
+        for index, msg in enumerate(self.history):
+            seq = message_seq(msg)
+            if isinstance(seq, int) and seq > last_seq:
+                last_seq = seq
+            if index == 0 and self.first_system is not None:
+                continue
+            if seq is None:
+                # Missing seq values still need a stable, positive ordering key
+                # so coverage counting preserves chronological order. They must
+                # never become durable checkpoint coverage.
+                last_seq += 1
+                self.body_seqs.append(last_seq)
+                self.body_seq_is_real.append(False)
+                continue
+            self.body_seqs.append(seq)
+            self.body_seq_is_real.append(True)
+
+    async def _capture_source(self) -> None:
+        self.root_source = None
+        self.covered_prefix = copy.deepcopy(self.old_msgs)
+        self.summary_material: dict[str, Any] = {}
+        if self.can_persist and self.checkpoint_scope_key is None and current_root_turn() is not None:
+            async with tenant_session_scope(None) as session:  # boundary: commits before summarization I/O
+                issuer = await response_write_fences.capture_current_writer_in_session(
+                    session,
+                    WriterIntentTarget(
+                        kind="scope", conversation_id=self.conversation_id, root_call_id=self.root_call_id
+                    ),
+                )
+                partition = (
+                    await session.execute(
+                        text("SELECT scope_partition_key FROM conversations WHERE id = :id FOR SHARE"),
+                        {"id": self.conversation_id},
+                    )
+                ).scalar_one()
+                await session.commit()
+            self.root_source = (issuer.to_payload(), partition)
+
+    async def _summarize(self) -> None:
+        summary_result: dict[str, Any] = {
+            "old_message_count": len(self.old_msgs),
+            "has_checkpoint": self.existing_checkpoint is not None,
+        }
+        with self.manager._trace_capture(
+            self.trace_recorder,
+            "summarize_conversation_history",
+            "Summarize conversation history",
+            result=summary_result,
+            parent_call_id=self.trace_parent_call_id,
+        ):
+            self.native_compaction: NativeCompactionRecord | None = None
+            spec = get_model_spec(self.request.model)
+            if spec is not None and spec.native_compaction == "responses_compact":
+                self.native_compaction = await self.manager._native_compaction(
+                    request=self.request,
+                    old_msgs=self.old_msgs,
+                    material_sink=self.summary_material if self.root_source is not None else None,
+                )
+                self.summary_text = (
+                    f"{self.request.model} compacted the earlier conversation natively; another model receives only "
+                    "the references and recent user messages below."
+                )
+                summary_result["native_compaction"] = True
+            else:
+                self.summary_text = await self.manager._resolve_summary_text(
+                    request=self.request,
+                    old_msgs=self.old_msgs,
+                    existing_covered_count=self.existing_covered_count,
+                    target_covered_count=self.target_covered_count,
+                    target_covered_seq=self.target_covered_seq,
+                    existing_checkpoint=self.existing_checkpoint,
+                    material_sink=self.summary_material if self.root_source is not None else None,
+                )
+            summary_result["summary_chars"] = len(self.summary_text)
+        if not self.summary_text.strip():
+            raise RuntimeError("Conversation history compaction produced an empty summary")
+
+    async def _write_checkpoint(self) -> None:
+        self.checkpoint_written = False
+        if self.can_persist:
+            persist_result: dict[str, Any] = {
+                "checkpoint_scope": self.checkpoint_scope_key or "root",
+                "covered_until_seq": self.target_covered_seq,
+            }
+            with self.manager._trace_capture(
+                self.trace_recorder,
+                "persist_memory_checkpoint",
+                "Persist memory checkpoint",
+                result=persist_result,
+                parent_call_id=self.trace_parent_call_id,
+            ):
+                if self.root_source is not None:
+                    outcome = await checkpoint_source.compare_and_set_root_memory_checkpoint_source(
+                        manager_type=ConversationMemoryManager,
+                        conversation_id=self.conversation_id,
+                        checkpoint=self.checkpoint.model_dump(),
+                        expected_checkpoint=self.existing_checkpoint.model_dump() if self.existing_checkpoint else None,
+                        issuer=self.root_source[0],
+                        scope_partition_key=self.root_source[1],
+                        covered_prefix=self.covered_prefix,
+                        summary_material=self.summary_material,
+                        compacted_count=self.compacted_count,
+                        parent_call_id=self.parent_call_id,
+                        root_call_id=self.root_call_id,
+                        trigger_reason=self.trigger_reason,
+                    )
+                    if outcome != "checkpoint_written":
+                        raise RuntimeError(f"Conversation history changed during compaction: {outcome}")
+                    self.checkpoint_written = True
+                else:
+                    self.checkpoint_written = await self.manager._persist_checkpoint(
+                        conversation_id=self.conversation_id,
+                        checkpoint=self.checkpoint,
+                        previous=self.existing_checkpoint,
+                        compacted_count=self.compacted_count,
+                        checkpoint_scope_key=self.checkpoint_scope_key,
+                    )
+                persist_result["written"] = self.checkpoint_written
+
+    async def _emit_compaction_event(self) -> None:
+        # Surface the compaction event on the timeline. Root compactions also
+        # update the conversation-level lookup context; scoped sub-agent
+        # compactions keep that state isolated but still produce a nested
+        # visibility event. A source-verified root write records its events in
+        # the same transaction.
+        #
+        # When this pass owns durable checkpoint state (``can_persist``), only
+        # emit when it WON the checkpoint CAS: two concurrent turns can reach
+        # this point with the same boundary, but only the writer that advanced
+        # coverage should surface a "Compacted N messages" event — the loser
+        # would otherwise duplicate it. Passes that persist nothing (sub-agents
+        # with ``persist_checkpoint=False``) are not racing on a checkpoint, so
+        # they emit whenever the boundary seq is real.
+        emit_event = (self.checkpoint_written if self.can_persist else True) and self.root_source is None
+        if self.conversation_id and self.compacted_count > 0 and emit_event and self.target_covered_seq_is_real:
+            event_result: dict[str, Any] = {
+                "compacted_count": self.compacted_count,
+                "covered_until_seq": self.target_covered_seq,
+            }
+            with self.manager._trace_capture(
+                self.trace_recorder,
+                "record_memory_compaction_event",
+                "Record memory compaction event",
+                result=event_result,
+                parent_call_id=self.trace_parent_call_id,
+            ):
+                await self.manager._record_compaction_event(
+                    conversation_id=self.conversation_id,
+                    compacted_count=self.compacted_count,
+                    covered_until_seq=self.target_covered_seq,
+                    summary_text=self.summary_text,
+                    parent_call_id=self.parent_call_id,
+                    root_call_id=self.root_call_id,
+                    trigger_reason=self.trigger_reason,
+                )
+                event_result["recorded"] = True
 
 
 _HANDOFF_PREAMBLE = """You are writing a handoff for another AI agent that will continue this conversation

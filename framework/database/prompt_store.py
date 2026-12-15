@@ -408,123 +408,14 @@ class PromptStore:
                     if audit is not None
                     else None
                 )
-                audit_rows = dict(owned_by_name)
-                upserts = [mutation for mutation in block_mutations if mutation["action"] != "reset"]
-                upsert_names = {mutation["block_id"] for mutation in upserts}
-                await validate_prompt_block_owners_in_session(
-                    session,
-                    [
-                        *[mutation.get("owner_scope") for mutation in upserts],
-                        *[row.owner_scope for name, row in owned_by_name.items() if name in upsert_names],
-                    ],
+                audit_rows, now, changed = await self._apply_block_mutations(
+                    owned_by_name=owned_by_name,
+                    block_mutations=block_mutations,
+                    session=session,
+                    history=history,
+                    actor_user_id=actor_user_id,
+                    agent_id=agent_id,
                 )
-                shared_revision_names = [
-                    mutation["block_id"]
-                    for mutation in upserts
-                    if mutation["block_id"] not in owned_by_name and mutation.get("expected_revision") is not None
-                ]
-                shared_revisions = {}
-                if shared_revision_names:
-                    shared_result = await session.execute(
-                        select(PromptBlock.name, PromptBlock.revision).where(
-                            PromptBlock.name.in_(shared_revision_names),
-                            PromptBlock.owner_agent_id.is_(None),
-                            PromptBlock.live(),
-                        )
-                    )
-                    shared_revisions = dict(typing_cast(Sequence[tuple[str, int]], shared_result.all()))
-                now = utc_now_aware()
-                changed = False
-                for mutation in block_mutations:
-                    block_id = mutation["block_id"]
-                    row = owned_by_name.get(block_id)
-                    mutation_revision = mutation.get("expected_revision")
-                    if mutation["action"] == "reset":
-                        if row is None or mutation_revision is None or row.revision != mutation_revision:
-                            raise PromptRevisionConflict(
-                                resource_id=block_id,
-                                current_revision=row.revision if row is not None else None,
-                                last_updated=row.updated_at if row is not None else None,
-                                updated_by=row.created_by_user_id if row is not None else None,
-                            )
-                        history.append(capture_prompt_block_history(row, actor_user_id))
-                        row.archived_at = now
-                        row.available = False
-                        row.revision += 1
-                        row.updated_at = now
-                        changed = True
-                        continue
-
-                    if row is None:
-                        # First-time shadow creation: a client that CASes on the catalog sees the shared
-                        # row's revision, so that revision is as valid as no expectation at all.
-                        if mutation_revision is not None:
-                            shared_revision = shared_revisions.get(block_id)
-                            if mutation_revision != shared_revision:
-                                raise PromptRevisionConflict(resource_id=block_id, current_revision=shared_revision)
-                        row = PromptBlock(
-                            id=uuid.uuid4(),
-                            name=block_id,
-                            owner_agent_id=agent_id,
-                            owner_scope=mutation.get("owner_scope"),
-                            description=mutation["description"],
-                            message=mutation["message"],
-                            block_type=mutation["type"],
-                            mode=mutation["mode"],
-                            scope=mutation["scope"],
-                            tags=mutation["tags"],
-                            order_index=mutation["order"],
-                            ttl=mutation["ttl"],
-                            agents=[],
-                            body=mutation["body"],
-                            previous=None,
-                            available=mutation["available"],
-                            revision=1,
-                            created_by_user_id=actor_user_id,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        session.add(row)
-                        audit_rows[block_id] = row
-                        changed = True
-                    else:
-                        if mutation_revision is None or row.revision != mutation_revision:
-                            raise PromptRevisionConflict(
-                                resource_id=block_id,
-                                current_revision=row.revision,
-                                last_updated=row.updated_at,
-                                updated_by=row.created_by_user_id,
-                            )
-                        next_values = {
-                            "description": mutation["description"],
-                            "message": mutation["message"],
-                            "block_type": mutation["type"],
-                            "mode": mutation["mode"],
-                            "scope": mutation["scope"],
-                            "tags": mutation["tags"],
-                            "order_index": mutation["order"],
-                            "ttl": mutation["ttl"],
-                            "body": mutation["body"],
-                            "available": mutation["available"],
-                        }
-                        if all(getattr(row, field) == value for field, value in next_values.items()):
-                            continue
-                        history.append(capture_prompt_block_history(row, actor_user_id))
-                        row.previous = self._prompt_block_previous_payload(row)
-                        row.description = mutation["description"]
-                        row.message = mutation["message"]
-                        row.block_type = mutation["type"]
-                        row.mode = mutation["mode"]
-                        row.scope = mutation["scope"]
-                        row.tags = mutation["tags"]
-                        row.order_index = mutation["order"]
-                        row.ttl = mutation["ttl"]
-                        row.body = mutation["body"]
-                        row.available = mutation["available"]
-                        row.created_by_user_id = actor_user_id
-                        row.updated_at = now
-                        row.revision += 1
-                        changed = True
 
                 if db_backed_block_ids:
                     resolved_result = await session.execute(
@@ -587,6 +478,135 @@ class PromptStore:
         except SQLAlchemyError as exc:
             exc.add_note(f"Failed to atomically publish prompt config for agent_id={agent_id}")
             raise
+
+    async def _apply_block_mutations(
+        self,
+        *,
+        owned_by_name,
+        block_mutations: list[PromptBlockShadowMutation],
+        session: AsyncSession,
+        history,
+        actor_user_id: str,
+        agent_id: str,
+    ):
+        audit_rows = dict(owned_by_name)
+        upserts = [mutation for mutation in block_mutations if mutation["action"] != "reset"]
+        upsert_names = {mutation["block_id"] for mutation in upserts}
+        await validate_prompt_block_owners_in_session(
+            session,
+            [
+                *[mutation.get("owner_scope") for mutation in upserts],
+                *[row.owner_scope for name, row in owned_by_name.items() if name in upsert_names],
+            ],
+        )
+        shared_revision_names = [
+            mutation["block_id"]
+            for mutation in upserts
+            if mutation["block_id"] not in owned_by_name and mutation.get("expected_revision") is not None
+        ]
+        shared_revisions = {}
+        if shared_revision_names:
+            shared_result = await session.execute(
+                select(PromptBlock.name, PromptBlock.revision).where(
+                    PromptBlock.name.in_(shared_revision_names),
+                    PromptBlock.owner_agent_id.is_(None),
+                    PromptBlock.live(),
+                )
+            )
+            shared_revisions = dict(typing_cast(Sequence[tuple[str, int]], shared_result.all()))
+        now = utc_now_aware()
+        changed = False
+        for mutation in block_mutations:
+            block_id = mutation["block_id"]
+            row = owned_by_name.get(block_id)
+            mutation_revision = mutation.get("expected_revision")
+            if mutation["action"] == "reset":
+                if row is None or mutation_revision is None or row.revision != mutation_revision:
+                    raise PromptRevisionConflict(
+                        resource_id=block_id,
+                        current_revision=row.revision if row is not None else None,
+                        last_updated=row.updated_at if row is not None else None,
+                        updated_by=row.created_by_user_id if row is not None else None,
+                    )
+                history.append(capture_prompt_block_history(row, actor_user_id))
+                row.archived_at = now
+                row.available = False
+                row.revision += 1
+                row.updated_at = now
+                changed = True
+                continue
+
+            if row is None:
+                # First-time shadow creation: a client that CASes on the catalog sees the shared
+                # row's revision, so that revision is as valid as no expectation at all.
+                if mutation_revision is not None:
+                    shared_revision = shared_revisions.get(block_id)
+                    if mutation_revision != shared_revision:
+                        raise PromptRevisionConflict(resource_id=block_id, current_revision=shared_revision)
+                row = PromptBlock(
+                    id=uuid.uuid4(),
+                    name=block_id,
+                    owner_agent_id=agent_id,
+                    owner_scope=mutation.get("owner_scope"),
+                    description=mutation["description"],
+                    message=mutation["message"],
+                    block_type=mutation["type"],
+                    mode=mutation["mode"],
+                    scope=mutation["scope"],
+                    tags=mutation["tags"],
+                    order_index=mutation["order"],
+                    ttl=mutation["ttl"],
+                    agents=[],
+                    body=mutation["body"],
+                    previous=None,
+                    available=mutation["available"],
+                    revision=1,
+                    created_by_user_id=actor_user_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+                audit_rows[block_id] = row
+                changed = True
+            else:
+                if mutation_revision is None or row.revision != mutation_revision:
+                    raise PromptRevisionConflict(
+                        resource_id=block_id,
+                        current_revision=row.revision,
+                        last_updated=row.updated_at,
+                        updated_by=row.created_by_user_id,
+                    )
+                next_values = {
+                    "description": mutation["description"],
+                    "message": mutation["message"],
+                    "block_type": mutation["type"],
+                    "mode": mutation["mode"],
+                    "scope": mutation["scope"],
+                    "tags": mutation["tags"],
+                    "order_index": mutation["order"],
+                    "ttl": mutation["ttl"],
+                    "body": mutation["body"],
+                    "available": mutation["available"],
+                }
+                if all(getattr(row, field) == value for field, value in next_values.items()):
+                    continue
+                history.append(capture_prompt_block_history(row, actor_user_id))
+                row.previous = self._prompt_block_previous_payload(row)
+                row.description = mutation["description"]
+                row.message = mutation["message"]
+                row.block_type = mutation["type"]
+                row.mode = mutation["mode"]
+                row.scope = mutation["scope"]
+                row.tags = mutation["tags"]
+                row.order_index = mutation["order"]
+                row.ttl = mutation["ttl"]
+                row.body = mutation["body"]
+                row.available = mutation["available"]
+                row.created_by_user_id = actor_user_id
+                row.updated_at = now
+                row.revision += 1
+                changed = True
+        return audit_rows, now, changed
 
     # Prompt block operations
     async def read_prompt_block_impact(

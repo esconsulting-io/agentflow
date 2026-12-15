@@ -267,6 +267,43 @@ async def get_conversation_context_usage_detail(
                 privacy_call_ids.extend(assistant_call_ids)
     privacy = await load_artifact_privacy_context(conversation_id, call_ids=list(dict.fromkeys(privacy_call_ids)))
     private_call_ids = privacy.private_result_call_ids | frozenset(privacy.producer_types)
+    redactions = _redact_context_items(
+        detail=detail,
+        assistant_tool_call_ids_by_item=assistant_tool_call_ids_by_item,
+        private_call_ids=private_call_ids,
+        privacy=privacy,
+        call_id=call_id,
+    )
+
+    # The stored detail includes separate item copies; never return an unprojected ordered view.
+    detail["ordered_items"] = sorted(
+        (item for category in detail["categories"] for item in category["items"]),
+        key=lambda item: item["render_order"],
+    )
+    if redactions:
+        logger.info(
+            "Redacted captured response context",
+            event="context_usage_items_redacted",
+            data={"conversation_id": conversation_id, "call_id": call_id, "categories": redactions},
+        )
+
+    return ConversationContextUsageDetailResponse(
+        conversation_id=conversation_id,
+        call_id=call_id,
+        source="execution_metrics.custom_metrics",
+        summary=ConversationContextUsageSummaryResponse(**summary),
+        detail=ConversationContextUsageDetailPayloadResponse(**detail),
+    )
+
+
+def _redact_context_items(
+    *,
+    detail,
+    assistant_tool_call_ids_by_item: dict[int, tuple[list[str], bool]],
+    private_call_ids,
+    privacy,
+    call_id: str,
+) -> dict[str, dict[str, int]]:
     redactions: dict[str, dict[str, int]] = {}
     for category in detail["categories"]:
         for item in category["items"]:
@@ -394,23 +431,4 @@ async def get_conversation_context_usage_detail(
             item["metadata"] = {"redaction_reason": reason}
             category_redactions = redactions.setdefault(category["id"], {})
             category_redactions[reason] = category_redactions.get(reason, 0) + 1
-
-    # The stored detail includes separate item copies; never return an unprojected ordered view.
-    detail["ordered_items"] = sorted(
-        (item for category in detail["categories"] for item in category["items"]),
-        key=lambda item: item["render_order"],
-    )
-    if redactions:
-        logger.info(
-            "Redacted captured response context",
-            event="context_usage_items_redacted",
-            data={"conversation_id": conversation_id, "call_id": call_id, "categories": redactions},
-        )
-
-    return ConversationContextUsageDetailResponse(
-        conversation_id=conversation_id,
-        call_id=call_id,
-        source="execution_metrics.custom_metrics",
-        summary=ConversationContextUsageSummaryResponse(**summary),
-        detail=ConversationContextUsageDetailPayloadResponse(**detail),
-    )
+    return redactions

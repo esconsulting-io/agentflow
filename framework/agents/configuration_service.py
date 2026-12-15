@@ -1,5 +1,6 @@
 """Sub-agent relationships, configuration, and resource assignments."""
 
+from dataclasses import dataclass
 import json
 from typing import Any, cast
 import uuid
@@ -591,399 +592,52 @@ class AgentConfigurationService:
         view was tested. ``clone_resource_changes``, prepared against the source, are then saved on the clone, as
         ``audit_principal``, in its transaction.
         """
-        _require_agent_audit_actor(audit_principal, user_id=user_id)
-        tenant_name = require_prompt_cache_tenant_name()
-        db = await get_database()
-        source_agent = (
-            await AgentDefinitionStore(db).get_agent(clone_source_agent_id)
-            if clone_source_agent_id is not None
-            else None
-        )
-        if clone_source_agent_id is not None and (source_agent is None or not source_agent.is_active):
-            raise AgentConfigurationTargetMissing(f"Clone source agent '{clone_source_agent_id}' not found or inactive")
-        if (clone_source_agent_id is None) != (clone_source_user_id is None):
-            raise ValueError("A clone names both its source agent and the user whose view of it was tested")
-        if clone_resource_changes is not None and clone_source_agent_id is None:
-            raise ValueError("Resource changes are saved only on a clone")
-
-        if not name:
-            raise AgentConfigurationConflict("Sub-agent name is required")
-        if name != name.strip():
-            raise AgentConfigurationConflict("Sub-agent name cannot include leading or trailing whitespace")
-        # Catalog targeting is name-based, so user agents cannot shadow code agents.
-        AgentFactory.ensure_implementations_registered()
-        if source_agent is not None:
-            _require_supported_clone_implementation(source_agent)
-        if AgentFactory.is_registered(name):
-            raise AgentConfigurationConflict(
-                f"Sub-agent name {name!r} collides with a built-in agent; choose a different name"
-            )
-        if block_mutations is not None and block_ids is None:
-            raise InvalidPromptCompositionError("block_mutations require block_ids")
-        if not isinstance(require_approval, bool):
-            raise AgentConfigurationConflict("require_approval must be a boolean")
-
-        agent_id = str(uuid.uuid4())
-        _created_at = utc_now_aware()
-        agent_label = label if label else None
-        selected_tool_ids = await validate_tool_ids(db, tool_ids, clone_source_agent_id=clone_source_agent_id)
-        validated_kb_ids = await validate_knowledge_base_ids(
-            db,
-            kb_ids,
-            authorize_assignment=authorize_kb_assignment,
-        )
-        validated_skill_ids = await validate_skill_ids(db, skill_ids)
-        validated_artifact_ids = await validate_artifact_ids(
-            db,
-            artifact_ids,
-            clone_source_agent_id=clone_source_agent_id,
-        )
-        validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
-        validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
-        prior_disabled = (
-            validate_tool_assignment_ids(prior_disabled_tool_ids) if prior_disabled_tool_ids is not None else []
-        )
-        if prior_disabled and (
-            expected_tool_ids is None
-            or set(prior_disabled) & set(selected_tool_ids)
-            or not set(prior_disabled) <= set(expected_tool_ids)
-        ):
-            raise AgentConfigurationConflict("Prior tool choices require an exact required-tool binding")
-
-        metadata = {
-            **(
-                {
-                    key: value
-                    for key, value in source_agent.metadata.items()
-                    if key
-                    not in {
-                        "label",
-                        "agent_lab_origin",
-                        "evaluation_origin",
-                        "initial_configuration",
-                        "candidate_setup",
-                        TENANT_CONFIGURABLE_LLM_METADATA_KEY,
-                    }
-                }
-                if source_agent is not None and source_agent.metadata is not None
-                else {}
-            ),
-            **(creation_metadata if creation_metadata is not None else {}),
-            "require_approval": source_agent.metadata.get("require_approval", False)
-            if source_agent is not None and source_agent.metadata is not None
-            else require_approval,
-            "ui_created": True,
-            "created_via": "api",
-        }
-        if agent_label is not None:
-            metadata["label"] = agent_label
-        if icon_color is not None:
-            metadata["icon_color"] = icon_color
-        if animation_type is not None:
-            metadata["animation_type"] = animation_type
-        if mention_type_keys is not None:
-            metadata[AGENT_MENTION_TYPE_KEYS_METADATA_KEY] = mention_type_keys
-        try:
-            model_config = build_llm_config(llm_config or {})
-        except ValueError as exc:
-            raise AgentConfigurationConflict(str(exc)) from exc
-        agent_config = AgentConfig(
-            id=agent_id,
+        return await _AgentCreation(
+            user_id=user_id,
             name=name,
-            label=agent_label,
             description=description,
-            icon=icon or "group",
-            icon_color=icon_color,
-            created_by_user_id=user_id,
-            is_system_agent=False,
-            available=available,
-            sub_agent_count=0,
-            llm_config=model_config,
-            memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
+            parent_ids=parent_ids,
+            tool_ids=tool_ids,
+            kb_ids=kb_ids,
+            skill_ids=skill_ids,
+            artifact_ids=artifact_ids,
+            guardrail_ids=guardrail_ids,
+            mention_type_keys=mention_type_keys,
+            label=label,
+            llm_config=llm_config,
+            memory_policy=memory_policy,
             retrieval_mode=retrieval_mode,
-            additional_context=additional_context,
-            max_turns=max_turns
-            if max_turns is not None
-            else source_agent.max_turns
-            if source_agent is not None
-            else DEFAULT_MAX_TURNS,
-            voice=voice if voice is not None else source_agent.voice if source_agent is not None else "default",
-            style=style if style is not None else source_agent.style if source_agent is not None else "default",
-            verbosity=verbosity
-            if verbosity is not None
-            else source_agent.verbosity
-            if source_agent is not None
-            else DEFAULT_SUB_AGENT_VERBOSITY,
-            prompt_chips=prompt_chips,
-            kb_retrieval_options=kb_retrieval_options if kb_retrieval_options is not None else KBRetrievalOptions(),
-            knowledge_bases=validated_kb_ids,
+            icon=icon,
+            icon_color=icon_color,
+            animation_type=animation_type,
+            kb_retrieval_options=kb_retrieval_options,
+            require_approval=require_approval,
+            available=available,
+            voice=voice,
+            style=style,
+            verbosity=verbosity,
+            max_turns=max_turns,
             keep_messages=keep_messages,
-            metadata=metadata,
-            created_at=_created_at,
-            updated_at=_created_at,
-            is_active=True,
-        )
-        if source_agent is not None:
-            agent_config = agent_config.model_copy(
-                update={
-                    field: getattr(source_agent, field)
-                    for field in (
-                        "keep_messages",
-                        "additional_context",
-                        "prompt_chips",
-                        "icon",
-                        "icon_color",
-                    )
-                }
-            )
-        prompt_snapshot = None
-        if source_agent is not None and block_ids is None:
-            raise InvalidPromptCompositionError("Cloning requires the tested prompt composition")
-        if block_ids is None:
-            prompt_catalog = await load_agent_prompt_block_catalog(
-                name,
-                owner_agent_id=agent_id,
-                role=CREATED_AGENT_PROMPT_ROLE.value,
-                rows=[*await PromptStore(db).list_prompt_blocks()],
-            )
-            block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
-            prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
-        # Boundary (QRY-1): caches are invalidated only after this transaction commits.
-        async with session_scope(db, None) as session:
-            origin_draft = None
-            if draft_creation is not None:
-                origin_draft = await draft_creation.lock(session)
-            await lock_catalog_resource_assignments(
-                session,
-                knowledge_base_ids=validated_kb_ids,
-                skill_ids=validated_skill_ids,
-                artifact_ids=validated_artifact_ids,
-                tool_ids=[*selected_tool_ids, *prior_disabled],
-            )
-            await lock_agent_model_policy_in_session(session)
-            if audit_principal is not None:
-                await require_agent_catalog_read_access(
-                    session, audit_principal, skill_ids=validated_skill_ids, artifact_type_ids=validated_artifact_ids
-                )
-                await require_agent_resource_visibility(
-                    session,
-                    audit_principal,
-                    tool_ids=[*selected_tool_ids, *prior_disabled],
-                    knowledge_base_ids=validated_kb_ids,
-                )
-                await require_configurable_agents(session, audit_principal, parent_ids)
-                await require_approval_overrides_within_policy(
-                    session,
-                    audit_principal,
-                    {
-                        **(validated_tool_approval_overrides or {}),
-                        **{
-                            tool_id: ToolAssignmentOverrides.model_validate(value).require_approval
-                            for tool_id, value in (tool_assignment_overrides or {}).items()
-                        },
-                    },
-                )
-            if source_agent is not None:
-                await _require_unchanged_clone_source(
-                    session,
-                    source_agent,
-                    present(clone_source_user_id, "a clone names its tested user"),
-                    clone_source_config_fingerprint,
-                    clone_source_definition,
-                )
-            validated_kb_ids = await validate_knowledge_base_ids(
-                db,
-                validated_kb_ids,
-                session=session,
-                lock_for_assignment=True,
-                authorize_assignment=authorize_kb_assignment,
-            )
-            await AgentCatalogStore(db).create_agent_in_session(session, agent_config)
-            try:
-                await session.flush()
-            except IntegrityError as exc:
-                if constraint_name(exc) != "uq_agents_name_ci":
-                    raise
-                raise AgentConfigurationConflict(f"Agent name '{name}' is already in use") from exc
-            if prior_disabled:
-                seeded = (
-                    (
-                        await session.execute(
-                            text("""
-                    INSERT INTO agent_tools (agent_id,tool_id,archived_at,assignment_source,config)
-                    SELECT :agent_id,id,CURRENT_TIMESTAMP,'user','{}'::jsonb FROM tools
-                    WHERE id=ANY(CAST(:ids AS uuid[])) AND available AND archived_at IS NULL
-                    RETURNING tool_id::text
-                """),
-                            {"agent_id": agent_id, "ids": prior_disabled},
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                if set(seeded) != set(prior_disabled):
-                    raise AgentConfigurationTargetMissing("A prior tool choice references an unavailable tool")
-            await AgentConfigurationService._set_parent_agent_ids_in_session(session, agent_id, parent_ids)
-            await AgentCatalogStore(db).replace_agent_assignments_in_session(
-                session,
-                agent_id,
-                tool_ids=selected_tool_ids,
-                kb_ids=validated_kb_ids,
-                skill_ids=validated_skill_ids,
-                artifact_ids=validated_artifact_ids,
-                artifact_assignment_source=USER_ASSIGNMENT_SOURCE,
-                tool_approval_overrides=validated_tool_approval_overrides,
-            )
-            if sub_agent_ids:
-                await AgentConfigurationService._add_children_in_session(session, agent_id, sub_agent_ids)
-                agent_config.sub_agent_count = len(sub_agent_ids)
-            # The selected guardrail instances commit with the agent row (the flush above satisfies the
-            # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.
-            await GuardrailAssignmentStore(db).validate_guardrail_assignments_in_session(
-                session, agent_id, validated_guardrail_ids
-            )
-            await GuardrailAssignmentStore(db).assign_guardrails_in_session(
-                session, agent_id, validated_guardrail_ids, assigned_by=user_id
-            )
-            if prompt_snapshot is not None:
-                await PromptStore(db).seed_agent_prompt_snapshot_in_session(
-                    session,
-                    agent_id=agent_id,
-                    block_ids=block_ids,
-                    snapshot_blocks=prompt_snapshot,
-                    actor_user_id=user_id,
-                )
-                invalidated_block_ids = {block["block_id"] for block in prompt_snapshot}
-            else:
-                invalidated_block_ids = await _apply_prompt_composition_in_session(
-                    session,
-                    agent_id=agent_id,
-                    agent_name=name,
-                    actor_user_id=user_id,
-                    block_ids=block_ids,
-                    block_mutations=block_mutations or [],
-                    source_agent=source_agent,
-                )
-            if source_agent is not None:
-                agent_config.sub_agent_count = await _copy_source_configuration_in_session(
-                    session, source_agent_id=present(source_agent.id, "a stored agent has an ID"), agent_id=agent_id
-                )
-                await _require_unchanged_clone_source(
-                    session,
-                    source_agent,
-                    present(clone_source_user_id, "a clone names its tested user"),
-                    clone_source_config_fingerprint,
-                    clone_source_definition,
-                )
-                if clone_resource_changes is not None:
-                    try:
-                        await save_promoted_changes(
-                            db,
-                            session,
-                            agent_id,
-                            clone_resource_changes,
-                            present(audit_principal, "an audited creation names its principal"),
-                        )
-                    except ValueError as exc:
-                        raise AgentConfigurationConflict(str(exc)) from exc
-            if expected_tool_ids is not None or tool_assignment_overrides:
-                if expected_tool_ids is not None and prompt_chips is not None:
-                    target_names = {
-                        chip.target_agent_name for chip in prompt_chips if chip.target_agent_name is not None
-                    }
-                    targets = (
-                        (await session.execute(select(AgentModel.id).where(AgentModel.name.in_(target_names))))
-                        .scalars()
-                        .all()
-                    )
-                    await acquire_locks(session, [agent_lock_key(target) for target in targets])
-                    available_target_names = set(
-                        (
-                            await session.execute(
-                                select(AgentModel.name).where(
-                                    AgentModel.name.in_(target_names),
-                                    AgentModel.live(),
-                                    AgentModel.available.is_(True),
-                                )
-                            )
-                        ).scalars()
-                    )
-                    if target_names != available_target_names:
-                        raise AgentConfigurationTargetMissing(
-                            "A prompt chip's destination agent is not active or does not exist"
-                        )
-                assigned_tools = set(
-                    (
-                        await session.execute(
-                            text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL"),
-                            {"id": agent_id},
-                        )
-                    ).scalars()
-                )
-                if expected_tool_ids is not None and set(expected_tool_ids) != assigned_tools:
-                    raise AgentConfigurationConflict(
-                        "Destination resource requirements do not match the portable agent"
-                    )
-                if tool_assignment_overrides:
-                    if validated_tool_approval_overrides:
-                        raise AgentConfigurationConflict("Use one tool assignment override field, not both")
-                    if set(tool_assignment_overrides) - assigned_tools:
-                        raise AgentConfigurationConflict("Tool overrides must reference assigned tools")
-                    await session.execute(
-                        text("""
-                        UPDATE agent_tools AS target SET config=target.config || source.value
-                        FROM jsonb_each(CAST(:overrides AS jsonb)) AS source
-                        WHERE target.agent_id=:agent_id AND target.tool_id=CAST(source.key AS uuid)
-                          AND target.archived_at IS NULL
-                    """),
-                        {
-                            "agent_id": agent_id,
-                            "overrides": json.dumps(
-                                {
-                                    key: ToolAssignmentOverrides.model_validate(value).model_dump(exclude_none=True)
-                                    for key, value in tool_assignment_overrides.items()
-                                }
-                            ),
-                        },
-                    )
-            if record_initial_configuration:
-                await session.flush()
-                initial = await capture_configuration(agent_id, user_id, session=session)
-                agent_config.metadata = {
-                    **metadata,
-                    "initial_configuration": {
-                        "fingerprint": initial.fingerprint,
-                        "captured_at": initial.captured_at.isoformat(),
-                        "user_id": user_id,
-                    },
-                }
-                await session.execute(
-                    sa.update(AgentModel)
-                    .where(AgentModel.id == agent_id)
-                    .values(extra_metadata=agent_config.metadata, updated_at=agent_config.updated_at)
-                )
-            if audit_principal is not None:
-                stored = await AgentDefinitionStore(db).get_agent(agent_id, session=session)
-                if stored is None:
-                    raise RuntimeError("Created agent unavailable before catalog audit")
-                await record_catalog_mutation(
-                    session,
-                    audit_principal,
-                    action="agent.create",
-                    kind="agent",
-                    resource_id=agent_id,
-                    before=None,
-                    after=stored.model_dump(mode="json"),
-                    origin_draft=origin_draft,
-                )
-            if draft_creation is not None:
-                await draft_creation.finish(session, agent_id)
-            await session.commit()
-            created = agent_config
-
-        await invalidate_prompt_block_caches(invalidated_block_ids, tenant_name=tenant_name)
-        logger.info(f"Created agent '{name}' (ID: {agent_id})")
-        return created
+            additional_context=additional_context,
+            sub_agent_ids=sub_agent_ids,
+            tool_assignment_overrides=tool_assignment_overrides,
+            expected_tool_ids=expected_tool_ids,
+            prior_disabled_tool_ids=prior_disabled_tool_ids,
+            prompt_chips=prompt_chips,
+            tool_approval_overrides=tool_approval_overrides,
+            block_ids=block_ids,
+            block_mutations=block_mutations,
+            authorize_kb_assignment=authorize_kb_assignment,
+            creation_metadata=creation_metadata,
+            clone_source_agent_id=clone_source_agent_id,
+            clone_source_config_fingerprint=clone_source_config_fingerprint,
+            clone_source_definition=clone_source_definition,
+            clone_source_user_id=clone_source_user_id,
+            clone_resource_changes=clone_resource_changes,
+            record_initial_configuration=record_initial_configuration,
+            audit_principal=audit_principal,
+            draft_creation=draft_creation,
+        ).execute()
 
     @staticmethod
     async def update_agent(
@@ -1359,3 +1013,485 @@ class AgentConfigurationService:
             ),
             {"parent_ids": parent_ids},
         )
+
+
+@dataclass(eq=False, repr=False)
+class _AgentCreation:
+    """Create one agent with its assignments, optional clone and audit in a single transaction."""
+
+    user_id: str
+    name: str
+    description: str
+    parent_ids: list[str]
+    tool_ids: list[str]
+    kb_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
+    guardrail_ids: list[str]
+    mention_type_keys: list[str] | None
+    label: str | None
+    llm_config: dict[str, Any] | None
+    memory_policy: MemoryPolicy | None
+    retrieval_mode: RetrievalMode
+    icon: str | None
+    icon_color: str | None
+    animation_type: str | None
+    kb_retrieval_options: KBRetrievalOptions | None
+    require_approval: bool
+    available: bool
+    voice: str | None
+    style: str | None
+    verbosity: str | None
+    max_turns: int | None
+    keep_messages: int
+    additional_context: dict[str, Any] | None
+    sub_agent_ids: list[str] | None
+    tool_assignment_overrides: dict[str, ToolAssignmentOverrides] | None
+    expected_tool_ids: list[str] | None
+    prior_disabled_tool_ids: list[str] | None
+    prompt_chips: list[PromptChip] | None
+    tool_approval_overrides: dict[str, bool] | None
+    block_ids: list[str] | None
+    block_mutations: list[dict[str, Any]] | None
+    authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None
+    creation_metadata: dict[str, Any] | None
+    clone_source_agent_id: str | None
+    clone_source_config_fingerprint: str | None
+    clone_source_definition: JsonObject | None
+    clone_source_user_id: str | None
+    clone_resource_changes: PreparedChanges | None
+    record_initial_configuration: bool
+    audit_principal: AuthenticatedPrincipal | None
+    draft_creation: ResourceDraftCreation | None
+
+    async def execute(self) -> AgentConfig:
+        await self._validate_creation()
+
+        self._build_config()
+        self.prompt_snapshot = None
+        if self.source_agent is not None and self.block_ids is None:
+            raise InvalidPromptCompositionError("Cloning requires the tested prompt composition")
+        if self.block_ids is None:
+            prompt_catalog = await load_agent_prompt_block_catalog(
+                self.name,
+                owner_agent_id=self.agent_id,
+                role=CREATED_AGENT_PROMPT_ROLE.value,
+                rows=[*await PromptStore(self.db).list_prompt_blocks()],
+            )
+            self.block_ids = default_prompt_block_ids(prompt_catalog, agent_name=self.name)
+            self.prompt_snapshot = prompt_block_snapshots(prompt_catalog, self.block_ids)
+        # Boundary (QRY-1): caches are invalidated only after this transaction commits.
+        async with session_scope(self.db, None) as session:
+            await self._lock_and_validate_assignments(session)
+            await self._insert_agent(session, self.block_ids)
+            await self._copy_configuration(session)
+            await self._check_and_apply_tool_overrides(session)
+            if self.record_initial_configuration:
+                await session.flush()
+                initial = await capture_configuration(self.agent_id, self.user_id, session=session)
+                self.agent_config.metadata = {
+                    **self.metadata,
+                    "initial_configuration": {
+                        "fingerprint": initial.fingerprint,
+                        "captured_at": initial.captured_at.isoformat(),
+                        "user_id": self.user_id,
+                    },
+                }
+                await session.execute(
+                    sa.update(AgentModel)
+                    .where(AgentModel.id == self.agent_id)
+                    .values(extra_metadata=self.agent_config.metadata, updated_at=self.agent_config.updated_at)
+                )
+            if self.audit_principal is not None:
+                stored = await AgentDefinitionStore(self.db).get_agent(self.agent_id, session=session)
+                if stored is None:
+                    raise RuntimeError("Created agent unavailable before catalog audit")
+                await record_catalog_mutation(
+                    session,
+                    self.audit_principal,
+                    action="agent.create",
+                    kind="agent",
+                    resource_id=self.agent_id,
+                    before=None,
+                    after=stored.model_dump(mode="json"),
+                    origin_draft=self.origin_draft,
+                )
+            if self.draft_creation is not None:
+                await self.draft_creation.finish(session, self.agent_id)
+            await session.commit()
+            created = self.agent_config
+
+        await invalidate_prompt_block_caches(self.invalidated_block_ids, tenant_name=self.tenant_name)
+        logger.info(f"Created agent '{self.name}' (ID: {self.agent_id})")
+        return created
+
+    async def _validate_creation(self) -> None:
+        _require_agent_audit_actor(self.audit_principal, user_id=self.user_id)
+        self.tenant_name = require_prompt_cache_tenant_name()
+        self.db = await get_database()
+        self.source_agent = (
+            await AgentDefinitionStore(self.db).get_agent(self.clone_source_agent_id)
+            if self.clone_source_agent_id is not None
+            else None
+        )
+        if self.clone_source_agent_id is not None and (self.source_agent is None or not self.source_agent.is_active):
+            raise AgentConfigurationTargetMissing(
+                f"Clone source agent '{self.clone_source_agent_id}' not found or inactive"
+            )
+        if (self.clone_source_agent_id is None) != (self.clone_source_user_id is None):
+            raise ValueError("A clone names both its source agent and the user whose view of it was tested")
+        if self.clone_resource_changes is not None and self.clone_source_agent_id is None:
+            raise ValueError("Resource changes are saved only on a clone")
+
+        if not self.name:
+            raise AgentConfigurationConflict("Sub-agent name is required")
+        if self.name != self.name.strip():
+            raise AgentConfigurationConflict("Sub-agent name cannot include leading or trailing whitespace")
+        # Catalog targeting is name-based, so user agents cannot shadow code agents.
+        AgentFactory.ensure_implementations_registered()
+        if self.source_agent is not None:
+            _require_supported_clone_implementation(self.source_agent)
+        if AgentFactory.is_registered(self.name):
+            raise AgentConfigurationConflict(
+                f"Sub-agent name {self.name!r} collides with a built-in agent; choose a different name"
+            )
+        if self.block_mutations is not None and self.block_ids is None:
+            raise InvalidPromptCompositionError("block_mutations require block_ids")
+        if not isinstance(self.require_approval, bool):
+            raise AgentConfigurationConflict("require_approval must be a boolean")
+
+        self.agent_id = str(uuid.uuid4())
+        self._created_at = utc_now_aware()
+        self.agent_label = self.label if self.label else None
+        self.selected_tool_ids = await validate_tool_ids(
+            self.db, self.tool_ids, clone_source_agent_id=self.clone_source_agent_id
+        )
+        self.validated_kb_ids = await validate_knowledge_base_ids(
+            self.db,
+            self.kb_ids,
+            authorize_assignment=self.authorize_kb_assignment,
+        )
+        self.validated_skill_ids = await validate_skill_ids(self.db, self.skill_ids)
+        self.validated_artifact_ids = await validate_artifact_ids(
+            self.db,
+            self.artifact_ids,
+            clone_source_agent_id=self.clone_source_agent_id,
+        )
+        self.validated_guardrail_ids = await validate_guardrail_ids(self.db, self.guardrail_ids)
+        self.validated_tool_approval_overrides = validate_tool_approval_overrides(self.tool_approval_overrides)
+        self.prior_disabled = (
+            validate_tool_assignment_ids(self.prior_disabled_tool_ids)
+            if self.prior_disabled_tool_ids is not None
+            else []
+        )
+        if self.prior_disabled and (
+            self.expected_tool_ids is None
+            or set(self.prior_disabled) & set(self.selected_tool_ids)
+            or not set(self.prior_disabled) <= set(self.expected_tool_ids)
+        ):
+            raise AgentConfigurationConflict("Prior tool choices require an exact required-tool binding")
+
+    def _build_config(self) -> None:
+        self.metadata = {
+            **(
+                {
+                    key: value
+                    for key, value in self.source_agent.metadata.items()
+                    if key
+                    not in {
+                        "label",
+                        "agent_lab_origin",
+                        "evaluation_origin",
+                        "initial_configuration",
+                        "candidate_setup",
+                        TENANT_CONFIGURABLE_LLM_METADATA_KEY,
+                    }
+                }
+                if self.source_agent is not None and self.source_agent.metadata is not None
+                else {}
+            ),
+            **(self.creation_metadata if self.creation_metadata is not None else {}),
+            "require_approval": self.source_agent.metadata.get("require_approval", False)
+            if self.source_agent is not None and self.source_agent.metadata is not None
+            else self.require_approval,
+            "ui_created": True,
+            "created_via": "api",
+        }
+        if self.agent_label is not None:
+            self.metadata["label"] = self.agent_label
+        if self.icon_color is not None:
+            self.metadata["icon_color"] = self.icon_color
+        if self.animation_type is not None:
+            self.metadata["animation_type"] = self.animation_type
+        if self.mention_type_keys is not None:
+            self.metadata[AGENT_MENTION_TYPE_KEYS_METADATA_KEY] = self.mention_type_keys
+        try:
+            model_config = build_llm_config(self.llm_config or {})
+        except ValueError as exc:
+            raise AgentConfigurationConflict(str(exc)) from exc
+        self.agent_config = AgentConfig(
+            id=self.agent_id,
+            name=self.name,
+            label=self.agent_label,
+            description=self.description,
+            icon=self.icon or "group",
+            icon_color=self.icon_color,
+            created_by_user_id=self.user_id,
+            is_system_agent=False,
+            available=self.available,
+            sub_agent_count=0,
+            llm_config=model_config,
+            memory_policy=self.memory_policy if self.memory_policy is not None else MemoryPolicy(),
+            retrieval_mode=self.retrieval_mode,
+            additional_context=self.additional_context,
+            max_turns=self.max_turns
+            if self.max_turns is not None
+            else self.source_agent.max_turns
+            if self.source_agent is not None
+            else DEFAULT_MAX_TURNS,
+            voice=self.voice
+            if self.voice is not None
+            else self.source_agent.voice
+            if self.source_agent is not None
+            else "default",
+            style=self.style
+            if self.style is not None
+            else self.source_agent.style
+            if self.source_agent is not None
+            else "default",
+            verbosity=self.verbosity
+            if self.verbosity is not None
+            else self.source_agent.verbosity
+            if self.source_agent is not None
+            else DEFAULT_SUB_AGENT_VERBOSITY,
+            prompt_chips=self.prompt_chips,
+            kb_retrieval_options=self.kb_retrieval_options
+            if self.kb_retrieval_options is not None
+            else KBRetrievalOptions(),
+            knowledge_bases=self.validated_kb_ids,
+            keep_messages=self.keep_messages,
+            metadata=self.metadata,
+            created_at=self._created_at,
+            updated_at=self._created_at,
+            is_active=True,
+        )
+        if self.source_agent is not None:
+            self.agent_config = self.agent_config.model_copy(
+                update={
+                    field: getattr(self.source_agent, field)
+                    for field in (
+                        "keep_messages",
+                        "additional_context",
+                        "prompt_chips",
+                        "icon",
+                        "icon_color",
+                    )
+                }
+            )
+
+    async def _lock_and_validate_assignments(self, session: AsyncSession) -> None:
+        self.origin_draft = None
+        if self.draft_creation is not None:
+            self.origin_draft = await self.draft_creation.lock(session)
+        await lock_catalog_resource_assignments(
+            session,
+            knowledge_base_ids=self.validated_kb_ids,
+            skill_ids=self.validated_skill_ids,
+            artifact_ids=self.validated_artifact_ids,
+            tool_ids=[*self.selected_tool_ids, *self.prior_disabled],
+        )
+        await lock_agent_model_policy_in_session(session)
+        if self.audit_principal is not None:
+            await require_agent_catalog_read_access(
+                session,
+                self.audit_principal,
+                skill_ids=self.validated_skill_ids,
+                artifact_type_ids=self.validated_artifact_ids,
+            )
+            await require_agent_resource_visibility(
+                session,
+                self.audit_principal,
+                tool_ids=[*self.selected_tool_ids, *self.prior_disabled],
+                knowledge_base_ids=self.validated_kb_ids,
+            )
+            await require_configurable_agents(session, self.audit_principal, self.parent_ids)
+            await require_approval_overrides_within_policy(
+                session,
+                self.audit_principal,
+                {
+                    **(self.validated_tool_approval_overrides or {}),
+                    **{
+                        tool_id: ToolAssignmentOverrides.model_validate(value).require_approval
+                        for tool_id, value in (self.tool_assignment_overrides or {}).items()
+                    },
+                },
+            )
+        if self.source_agent is not None:
+            await _require_unchanged_clone_source(
+                session,
+                self.source_agent,
+                present(self.clone_source_user_id, "a clone names its tested user"),
+                self.clone_source_config_fingerprint,
+                self.clone_source_definition,
+            )
+        self.validated_kb_ids = await validate_knowledge_base_ids(
+            self.db,
+            self.validated_kb_ids,
+            session=session,
+            lock_for_assignment=True,
+            authorize_assignment=self.authorize_kb_assignment,
+        )
+
+    async def _insert_agent(self, session: AsyncSession, block_ids: list[str]) -> None:
+        await AgentCatalogStore(self.db).create_agent_in_session(session, self.agent_config)
+        try:
+            await session.flush()
+        except IntegrityError as exc:
+            if constraint_name(exc) != "uq_agents_name_ci":
+                raise
+            raise AgentConfigurationConflict(f"Agent name '{self.name}' is already in use") from exc
+        if self.prior_disabled:
+            seeded = (
+                (
+                    await session.execute(
+                        text("""
+                    INSERT INTO agent_tools (agent_id,tool_id,archived_at,assignment_source,config)
+                    SELECT :agent_id,id,CURRENT_TIMESTAMP,'user','{}'::jsonb FROM tools
+                    WHERE id=ANY(CAST(:ids AS uuid[])) AND available AND archived_at IS NULL
+                    RETURNING tool_id::text
+                """),
+                        {"agent_id": self.agent_id, "ids": self.prior_disabled},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if set(seeded) != set(self.prior_disabled):
+                raise AgentConfigurationTargetMissing("A prior tool choice references an unavailable tool")
+        await AgentConfigurationService._set_parent_agent_ids_in_session(session, self.agent_id, self.parent_ids)
+        await AgentCatalogStore(self.db).replace_agent_assignments_in_session(
+            session,
+            self.agent_id,
+            tool_ids=self.selected_tool_ids,
+            kb_ids=self.validated_kb_ids,
+            skill_ids=self.validated_skill_ids,
+            artifact_ids=self.validated_artifact_ids,
+            artifact_assignment_source=USER_ASSIGNMENT_SOURCE,
+            tool_approval_overrides=self.validated_tool_approval_overrides,
+        )
+        if self.sub_agent_ids:
+            await AgentConfigurationService._add_children_in_session(session, self.agent_id, self.sub_agent_ids)
+            self.agent_config.sub_agent_count = len(self.sub_agent_ids)
+        # The selected guardrail instances commit with the agent row (the flush above satisfies the
+        # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.
+        await GuardrailAssignmentStore(self.db).validate_guardrail_assignments_in_session(
+            session, self.agent_id, self.validated_guardrail_ids
+        )
+        await GuardrailAssignmentStore(self.db).assign_guardrails_in_session(
+            session, self.agent_id, self.validated_guardrail_ids, assigned_by=self.user_id
+        )
+        if self.prompt_snapshot is not None:
+            await PromptStore(self.db).seed_agent_prompt_snapshot_in_session(
+                session,
+                agent_id=self.agent_id,
+                block_ids=block_ids,
+                snapshot_blocks=self.prompt_snapshot,
+                actor_user_id=self.user_id,
+            )
+            self.invalidated_block_ids = {block["block_id"] for block in self.prompt_snapshot}
+        else:
+            self.invalidated_block_ids = await _apply_prompt_composition_in_session(
+                session,
+                agent_id=self.agent_id,
+                agent_name=self.name,
+                actor_user_id=self.user_id,
+                block_ids=block_ids,
+                block_mutations=self.block_mutations or [],
+                source_agent=self.source_agent,
+            )
+
+    async def _copy_configuration(self, session: AsyncSession) -> None:
+        if self.source_agent is not None:
+            self.agent_config.sub_agent_count = await _copy_source_configuration_in_session(
+                session,
+                source_agent_id=present(self.source_agent.id, "a stored agent has an ID"),
+                agent_id=self.agent_id,
+            )
+            await _require_unchanged_clone_source(
+                session,
+                self.source_agent,
+                present(self.clone_source_user_id, "a clone names its tested user"),
+                self.clone_source_config_fingerprint,
+                self.clone_source_definition,
+            )
+            if self.clone_resource_changes is not None:
+                try:
+                    await save_promoted_changes(
+                        self.db,
+                        session,
+                        self.agent_id,
+                        self.clone_resource_changes,
+                        present(self.audit_principal, "an audited creation names its principal"),
+                    )
+                except ValueError as exc:
+                    raise AgentConfigurationConflict(str(exc)) from exc
+
+    async def _check_and_apply_tool_overrides(self, session: AsyncSession) -> None:
+        if self.expected_tool_ids is not None or self.tool_assignment_overrides:
+            if self.expected_tool_ids is not None and self.prompt_chips is not None:
+                target_names = {
+                    chip.target_agent_name for chip in self.prompt_chips if chip.target_agent_name is not None
+                }
+                targets = (
+                    (await session.execute(select(AgentModel.id).where(AgentModel.name.in_(target_names))))
+                    .scalars()
+                    .all()
+                )
+                await acquire_locks(session, [agent_lock_key(target) for target in targets])
+                available_target_names = set(
+                    (
+                        await session.execute(
+                            select(AgentModel.name).where(
+                                AgentModel.name.in_(target_names),
+                                AgentModel.live(),
+                                AgentModel.available.is_(True),
+                            )
+                        )
+                    ).scalars()
+                )
+                if target_names != available_target_names:
+                    raise AgentConfigurationTargetMissing(
+                        "A prompt chip's destination agent is not active or does not exist"
+                    )
+            assigned_tools = set(
+                (
+                    await session.execute(
+                        text("SELECT tool_id::text FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL"),
+                        {"id": self.agent_id},
+                    )
+                ).scalars()
+            )
+            if self.expected_tool_ids is not None and set(self.expected_tool_ids) != assigned_tools:
+                raise AgentConfigurationConflict("Destination resource requirements do not match the portable agent")
+            if self.tool_assignment_overrides:
+                if self.validated_tool_approval_overrides:
+                    raise AgentConfigurationConflict("Use one tool assignment override field, not both")
+                if set(self.tool_assignment_overrides) - assigned_tools:
+                    raise AgentConfigurationConflict("Tool overrides must reference assigned tools")
+                await session.execute(
+                    text("""
+                        UPDATE agent_tools AS target SET config=target.config || source.value
+                        FROM jsonb_each(CAST(:overrides AS jsonb)) AS source
+                        WHERE target.agent_id=:agent_id AND target.tool_id=CAST(source.key AS uuid)
+                          AND target.archived_at IS NULL
+                    """),
+                    {
+                        "agent_id": self.agent_id,
+                        "overrides": json.dumps(
+                            {
+                                key: ToolAssignmentOverrides.model_validate(value).model_dump(exclude_none=True)
+                                for key, value in self.tool_assignment_overrides.items()
+                            }
+                        ),
+                    },
+                )

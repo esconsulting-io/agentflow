@@ -475,39 +475,7 @@ async def record_artifact_action(
     and replay ledger update atomically. ``summary`` is JSON-serialized into
     the ``<artifact_action>`` body the agent sees on the next turn.
     """
-    artifact = await require_artifact(artifact_id)
-    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
-
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.user_id,
-        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
-    )
-
-    db = await get_database()
-    spec = await lookup_artifact(
-        db,
-        artifact.artifact_type,
-        include_unavailable=True,
-        include_archived=True,
-    )
-    if not spec:
-        raise ApiError(
-            500,
-            ErrorCode.ARTIFACT_TYPE_UNREGISTERED,
-            f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
-        )
-    declared_events = get_event_actions(artifact.artifact_type)
-    form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
-    if form_source is None and body.action_name not in declared_events:
-        declared = ", ".join(sorted(declared_events)) or "(none)"
-        raise ApiError(
-            400,
-            ErrorCode.ARTIFACT_ACTION_UNDECLARED,
-            f"Event action '{body.action_name}' is not declared on artifact type "
-            f"'{artifact.artifact_type}'. Declared event actions: {declared}",
-        )
+    artifact, db, spec, form_source = await _require_action_target(artifact_id, current_user, body)
 
     summary = body.summary
     _serialize_action_summary(summary)
@@ -645,6 +613,43 @@ async def record_artifact_action(
         triggers_follow_up=triggers_follow_up,
         follow_up_part_id=follow_up_part_id,
     )
+
+
+async def _require_action_target(artifact_id: str, current_user: AuthenticatedPrincipal, body: ArtifactActionRequest):
+    artifact = await require_artifact(artifact_id)
+    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+        raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+
+    db = await get_database()
+    spec = await lookup_artifact(
+        db,
+        artifact.artifact_type,
+        include_unavailable=True,
+        include_archived=True,
+    )
+    if not spec:
+        raise ApiError(
+            500,
+            ErrorCode.ARTIFACT_TYPE_UNREGISTERED,
+            f"Artifact type '{artifact.artifact_type}' is not registered in this tenant.",
+        )
+    declared_events = get_event_actions(artifact.artifact_type)
+    form_source = spec.mdx_source if body.action_name in {FORM_SUBMITTED_ACTION, BUTTON_CLICKED_ACTION} else None
+    if form_source is None and body.action_name not in declared_events:
+        declared = ", ".join(sorted(declared_events)) or "(none)"
+        raise ApiError(
+            400,
+            ErrorCode.ARTIFACT_ACTION_UNDECLARED,
+            f"Event action '{body.action_name}' is not declared on artifact type "
+            f"'{artifact.artifact_type}'. Declared event actions: {declared}",
+        )
+    return artifact, db, spec, form_source
 
 
 async def _apply_plan_ops(

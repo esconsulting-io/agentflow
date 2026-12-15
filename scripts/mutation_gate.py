@@ -414,8 +414,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
         "framework/agents/tool_executor.py",
-        "                    + settings.TOOL_CONCURRENCY_WAIT_SECONDS\n",
-        "                    + (0 if is_sub_agent else settings.TOOL_CONCURRENCY_WAIT_SECONDS)\n",
+        "                + settings.TOOL_CONCURRENCY_WAIT_SECONDS\n",
+        "                + (0 if self.is_sub_agent else settings.TOOL_CONCURRENCY_WAIT_SECONDS)\n",
         "A parent sub-agent times out while its descendant is legitimately waiting for operation capacity.",
         (
             "tests/component/agents/test_delegation_tool_concurrency.py::"
@@ -810,7 +810,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M9-stale-summary-hides-uncovered-history",
         "framework/agents/conversation_memory.py",
-        "existing_covered_count >= target_covered_count",
+        "self.existing_covered_count >= self.target_covered_count",
         "True",
         "A stale checkpoint resumes the turn before the summary covers its missing history.",
         (
@@ -904,11 +904,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M18-guard-skips-remeasure",
         "framework/agents/model_stream.py",
-        "history_compacted = True\n                await _compact_history()\n"
-        "                projected_tokens = await _fit_attachments()\n"
-        "                if projected_tokens <= available_tokens:",
-        "history_compacted = True\n                await _compact_history()\n"
-        "                projected_tokens = await _fit_attachments()\n                if True:",
+        "self.history_compacted = True\n            await self._compact_history()\n"
+        "            projected_tokens = await _fit_attachments()\n"
+        "            if projected_tokens <= available_tokens:",
+        "self.history_compacted = True\n            await self._compact_history()\n"
+        "            projected_tokens = await _fit_attachments()\n            if True:",
         "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
         "the provider window is dispatched anyway and fails at the provider.",
         (

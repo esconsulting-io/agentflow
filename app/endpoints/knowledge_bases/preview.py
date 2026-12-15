@@ -255,100 +255,19 @@ async def preview_knowledge_base(
         metadata_keys = set()
         supported_strategies = get_supported_chunking_strategies()
         strategy_override = _parse_strategy_or_400(chunking_strategy)
-        warnings: list[str] = []
-
-        # Simple server-side guidance (size-relative checks need an explicit size)
-        if overlap_percentage > 0.5:
-            warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
-        if chunk_size is not None:
-            if chunk_size > 4000:
-                warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
-            if chunk_size < 200 and chunking_strategy not in (None, "token"):
-                warnings.append("Chunk size is very small; may fragment content excessively.")
+        warnings = _chunking_warnings(overlap_percentage, chunk_size, chunking_strategy)
 
         async def _process_file(file_item: dict[str, str]) -> dict[str, Any]:
-            file_path = file_item.get("path")
-            original_name = file_item.get("original_name")
-            document_type = get_document_type_from_extension(file_path)
-
-            # Same per-file resolution as ingestion: extension-derived document
-            # type, overlap fraction always applied, size/strategy only when set.
-            src = FileKnowledgeSource(
-                paths=[file_path],
-                chunking_overrides=ChunkingOverrides(
-                    chunk_size=chunk_size,
-                    overlap=overlap_percentage,
-                    strategy=strategy_override,
-                ),
-                kb_metadata=default_metadata,
+            return await _preview_file(
+                file_item=file_item,
+                chunk_size=chunk_size,
+                overlap_percentage=overlap_percentage,
+                strategy_override=strategy_override,
+                default_metadata=default_metadata,
+                metadata_keys=metadata_keys,
+                chunk_limit=MAX_CHUNKS_PER_FILE,
+                warnings=warnings,
             )
-
-            # Load up to MAX_CHUNKS_PER_FILE chunks and collect metrics
-            chunks: list[dict[str, Any]] = []
-            per_file_token_total = 0
-            per_file_word_total = 0
-            per_file_char_total = 0
-            per_file_estimated_total_chunks = None
-            load_error: str | None = None
-            try:
-                gen = src.load()
-                count = 0
-                async for doc in gen:
-                    if isinstance(doc.metadata, dict):
-                        metadata_keys.update(doc.metadata)
-
-                    qm = (doc.metadata or {}).get("chunk_quality") or {}
-                    token_count = qm.get("token_count") or (doc.metadata or {}).get("token_count") or 0
-                    character_count = qm.get("character_count") or (doc.metadata or {}).get("character_count") or 0
-                    word_count = qm.get("word_count") or 0
-                    per_file_token_total += int(token_count or 0)
-                    per_file_char_total += int(character_count or 0)
-                    per_file_word_total += int(word_count or 0)
-                    if per_file_estimated_total_chunks is None:
-                        try:
-                            per_file_estimated_total_chunks = int((doc.metadata or {}).get("total_chunks"))
-                        except (ValueError, TypeError):
-                            per_file_estimated_total_chunks = None
-
-                    chunks.append(
-                        {
-                            "id": getattr(doc, "id", None),
-                            "chunk_index": getattr(doc, "chunk_index", None),
-                            "content_preview": (doc.content or "")[:400],
-                            "metadata": doc.metadata,
-                            "quality": {
-                                "token_count": token_count,
-                                "character_count": character_count,
-                                "word_count": word_count,
-                            },
-                        }
-                    )
-                    count += 1
-                    if count >= MAX_CHUNKS_PER_FILE:
-                        break
-            except (IndexingError, RuntimeError, OSError) as e:
-                logger.warning(
-                    "Preview loading failed",
-                    event="kb_preview.file.load_failed",
-                    data={"file_path": str(file_path), **exception_log_data(e)},
-                )
-                load_error = redact_text(str(e))
-                warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
-
-            return {
-                "filename": Path(file_path).name,
-                "original_name": original_name or Path(file_path).name,
-                "source_type": document_type,
-                "error": load_error,
-                "chunks": chunks,
-                "metrics": {
-                    "sampled_chunks": len(chunks),
-                    "approx_word_count": per_file_word_total,
-                    "approx_token_count": per_file_token_total,
-                    "approx_character_count": per_file_char_total,
-                    "estimated_total_chunks": per_file_estimated_total_chunks,
-                },
-            }
 
         if stream:
 
@@ -434,6 +353,115 @@ async def preview_knowledge_base(
     finally:
         if not cleanup_deferred:
             _cleanup_preview_materialized(temp_files, temp_dirs)
+
+
+def _chunking_warnings(overlap_percentage: float, chunk_size: int | None, chunking_strategy: str | None) -> list[str]:
+    warnings: list[str] = []
+
+    # Simple server-side guidance (size-relative checks need an explicit size)
+    if overlap_percentage > 0.5:
+        warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
+    if chunk_size is not None:
+        if chunk_size > 4000:
+            warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
+        if chunk_size < 200 and chunking_strategy not in (None, "token"):
+            warnings.append("Chunk size is very small; may fragment content excessively.")
+    return warnings
+
+
+async def _preview_file(
+    *,
+    file_item: dict[str, str],
+    chunk_size: int | None,
+    overlap_percentage: float,
+    strategy_override,
+    default_metadata,
+    metadata_keys,
+    chunk_limit: int,
+    warnings: list[str],
+) -> dict[str, Any]:
+    file_path = file_item.get("path")
+    original_name = file_item.get("original_name")
+    document_type = get_document_type_from_extension(file_path)
+
+    # Same per-file resolution as ingestion: extension-derived document
+    # type, overlap fraction always applied, size/strategy only when set.
+    src = FileKnowledgeSource(
+        paths=[file_path],
+        chunking_overrides=ChunkingOverrides(
+            chunk_size=chunk_size,
+            overlap=overlap_percentage,
+            strategy=strategy_override,
+        ),
+        kb_metadata=default_metadata,
+    )
+
+    # Collect metrics for the bounded preview.
+    chunks: list[dict[str, Any]] = []
+    per_file_token_total = 0
+    per_file_word_total = 0
+    per_file_char_total = 0
+    per_file_estimated_total_chunks = None
+    load_error: str | None = None
+    try:
+        gen = src.load()
+        count = 0
+        async for doc in gen:
+            if isinstance(doc.metadata, dict):
+                metadata_keys.update(doc.metadata)
+
+            qm = (doc.metadata or {}).get("chunk_quality") or {}
+            token_count = qm.get("token_count") or (doc.metadata or {}).get("token_count") or 0
+            character_count = qm.get("character_count") or (doc.metadata or {}).get("character_count") or 0
+            word_count = qm.get("word_count") or 0
+            per_file_token_total += int(token_count or 0)
+            per_file_char_total += int(character_count or 0)
+            per_file_word_total += int(word_count or 0)
+            if per_file_estimated_total_chunks is None:
+                try:
+                    per_file_estimated_total_chunks = int((doc.metadata or {}).get("total_chunks"))
+                except (ValueError, TypeError):
+                    per_file_estimated_total_chunks = None
+
+            chunks.append(
+                {
+                    "id": getattr(doc, "id", None),
+                    "chunk_index": getattr(doc, "chunk_index", None),
+                    "content_preview": (doc.content or "")[:400],
+                    "metadata": doc.metadata,
+                    "quality": {
+                        "token_count": token_count,
+                        "character_count": character_count,
+                        "word_count": word_count,
+                    },
+                }
+            )
+            count += 1
+            if count >= chunk_limit:
+                break
+    except (IndexingError, RuntimeError, OSError) as e:
+        logger.warning(
+            "Preview loading failed",
+            event="kb_preview.file.load_failed",
+            data={"file_path": str(file_path), **exception_log_data(e)},
+        )
+        load_error = redact_text(str(e))
+        warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
+
+    return {
+        "filename": Path(file_path).name,
+        "original_name": original_name or Path(file_path).name,
+        "source_type": document_type,
+        "error": load_error,
+        "chunks": chunks,
+        "metrics": {
+            "sampled_chunks": len(chunks),
+            "approx_word_count": per_file_word_total,
+            "approx_token_count": per_file_token_total,
+            "approx_character_count": per_file_char_total,
+            "estimated_total_chunks": per_file_estimated_total_chunks,
+        },
+    }
 
 
 @router.post(
@@ -525,6 +553,48 @@ async def preview_website_knowledge_base(
         kb_metadata=default_metadata,
     )
 
+    page_map, metadata_keys = await _collect_preview_pages(source, website_url, max_chunks_per_page)
+
+    pages = list(page_map.values())
+    warnings: list[str] = []
+    if crawl_delay > preview_crawl_delay:
+        warnings.append("Preview crawl delay capped at 1 second per request.")
+    if absolute_overlap > chunking_config.chunk_size * 0.5:
+        warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
+    if source.crawl_errors:
+        warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
+
+    return {
+        "preview": {
+            "files": pages,
+            "chunking": {
+                "chunk_size": chunking_config.chunk_size,
+                "chunk_overlap": absolute_overlap,
+                "chunking_strategy": chunking_config.strategy.value,
+            },
+            "metrics": {
+                "total_files_sampled": len(pages),
+                "total_sampled_chunks": sum(len(page.get("chunks", [])) for page in pages),
+            },
+            "supported_strategies": get_supported_chunking_strategies(),
+            "warnings": warnings,
+            "crawl_errors": [
+                {
+                    "url": str(error.get("url") or ""),
+                    "status": error.get("status", "error"),
+                    "error": "Page could not be crawled",
+                }
+                for error in source.crawl_errors[:10]
+            ],
+        },
+        "suggestions": _base_preview_suggestions(
+            metadata_keys,
+            enable_llm_enrichment=enable_llm_enrichment,
+        ),
+    }
+
+
+async def _collect_preview_pages(source, website_url: str, max_chunks_per_page: int):
     page_map: OrderedDict[str, dict[str, Any]] = OrderedDict()
     metadata_keys: set[str] = set()
 
@@ -588,41 +658,4 @@ async def preview_website_knowledge_base(
             "The website could not be crawled. Its robots.txt may disallow crawling or be unreachable, "
             "or the site returned no readable HTML pages.",
         ) from e
-
-    pages = list(page_map.values())
-    warnings: list[str] = []
-    if crawl_delay > preview_crawl_delay:
-        warnings.append("Preview crawl delay capped at 1 second per request.")
-    if absolute_overlap > chunking_config.chunk_size * 0.5:
-        warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
-    if source.crawl_errors:
-        warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
-
-    return {
-        "preview": {
-            "files": pages,
-            "chunking": {
-                "chunk_size": chunking_config.chunk_size,
-                "chunk_overlap": absolute_overlap,
-                "chunking_strategy": chunking_config.strategy.value,
-            },
-            "metrics": {
-                "total_files_sampled": len(pages),
-                "total_sampled_chunks": sum(len(page.get("chunks", [])) for page in pages),
-            },
-            "supported_strategies": get_supported_chunking_strategies(),
-            "warnings": warnings,
-            "crawl_errors": [
-                {
-                    "url": str(error.get("url") or ""),
-                    "status": error.get("status", "error"),
-                    "error": "Page could not be crawled",
-                }
-                for error in source.crawl_errors[:10]
-            ],
-        },
-        "suggestions": _base_preview_suggestions(
-            metadata_keys,
-            enable_llm_enrichment=enable_llm_enrichment,
-        ),
-    }
+    return page_map, metadata_keys

@@ -37,7 +37,7 @@ from decimal import Decimal
 from functools import wraps
 from itertools import islice
 import json
-from typing import Annotated, Any, Literal, ParamSpec, TypeVar
+from typing import Annotated, Any, Literal, LiteralString, ParamSpec, TypeVar
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, Query
@@ -533,6 +533,136 @@ async def get_usage_summary(
     previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if range_ != "all" else since
     previous_month_since = _month_start(month_since - timedelta(days=1))
     previous_month_until = min(previous_month_since + timedelta(days=now.day), month_since)
+    queries = _summary_queries()
+    async with session_scope(db, None) as session:
+        with start_span("usage.summary.ledger"):
+            row = await fetch_report_rows(
+                session,
+                usage_summary_query(queries, scope_sql=scope_sql),
+                {
+                    "tenant": tenant,
+                    "since": since,
+                    "month_since": month_since,
+                    "earliest": min(since, previous_since, previous_month_since),
+                    "previous_since": previous_since,
+                    "previous_month_since": previous_month_since,
+                    "previous_month_until": previous_month_until,
+                    "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
+                    "hour": now.replace(minute=0, second=0, microsecond=0),
+                    "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
+                    **scope_params,
+                },
+                "one",
+            )
+    # Cast JSON to text in SQL so the driver cannot round NUMERIC through
+    # binary floats before exact money reaches the response serializer.
+    if not row["ready"]:
+        message = "Historical cost summaries are refreshing. Please retry."
+        raise ApiError(503, ErrorCode.USAGE_SUMMARY_REFRESHING, message, headers={"Retry-After": "30"})
+    sections = {name: json.loads(value, parse_float=Decimal) for name, value in row.items() if name != "ready"}
+    totals_row = sections["totals"][0]
+    by_day_rows = sections["by_day"]
+    by_day_model_rows = sections["by_day_model"]
+    by_model_rows = sections["by_model"]
+    by_user_rows = sections["by_user"]
+    by_agent_rows = sections["by_agent"]
+    monthly_spend_row = sections["monthly_spend"][0]
+    monthly_user_spend_rows = sections["monthly_user_spend"]
+
+    embedding_requests = int(totals_row["embedding_requests"])
+    embedding_cost_usd = _money(totals_row["embedding_cost_usd"])
+    totals = UsageTotals(
+        cost_usd=_money(totals_row["cost_usd"]),
+        input_tokens=int(totals_row["input_tokens"]),
+        output_tokens=int(totals_row["output_tokens"]),
+        **_cache_usage_row_fields(totals_row),
+        reasoning_tokens=int(totals_row["reasoning_tokens"]),
+        # cached/cache_write are subsets of input_tokens; reasoning is a
+        # subset of output_tokens. Match the litellm_service convention
+        # (see lines 1182, 1621): total = input + output only.
+        total_tokens=int(totals_row["input_tokens"]) + int(totals_row["output_tokens"]),
+        requests=int(totals_row["requests"]),
+        failed_requests=int(totals_row["failed_requests"]),
+        embedding_requests=embedding_requests,
+        embedding_cost_usd=embedding_cost_usd,
+    )
+
+    by_day, by_day_model, by_model = _summary_breakdowns(
+        range_=range_,
+        now=now,
+        by_day_rows=by_day_rows,
+        by_day_model_rows=by_day_model_rows,
+        by_model_rows=by_model_rows,
+    )
+    by_user, cap = await _summary_users(
+        monthly_user_spend_rows=monthly_user_spend_rows,
+        by_user_rows=by_user_rows,
+        db=db,
+        tenant=tenant,
+        entitlement=entitlement,
+        context=context,
+    )
+    by_agent = [
+        UsageByAgent(
+            agent_id=row["agent_id"],
+            agent_name=row["agent_name"],
+            cost_usd=_money(row["cost_usd"]),
+            requests=int(row["requests"]),
+        )
+        for row in by_agent_rows
+    ]
+
+    durable_spend = _money(monthly_spend_row["cost_usd"])
+    # Financial history uses recorded charges. Live reservations are served by enforcement diagnostics.
+    budget = UsageBudget(
+        tenant_cap_usd=cap,
+        tenant_cap_usd_exact=cap,
+        recorded_monthly_cost_usd=durable_spend,
+        recorded_monthly_cost_usd_exact=durable_spend,
+        remaining_usd=max(cap - durable_spend, Decimal(0)),
+        remaining_usd_exact=max(cap - durable_spend, Decimal(0)),
+        percent_used=float(durable_spend / cap * Decimal(100)) if cap > 0 else 0.0,
+    )
+
+    comparison = _summary_comparison(
+        sections=sections,
+        by_model=by_model,
+        range_=range_,
+        previous_since=previous_since,
+        since=since,
+        previous_month_since=previous_month_since,
+        previous_month_until=previous_month_until,
+        totals=totals,
+        durable_spend=durable_spend,
+    )
+
+    logger.info(
+        f"Usage summary served for tenant={tenant} range={range_}",
+        event="usage.summary.served",
+        data={
+            "tenant": tenant,
+            "range": range_,
+            "requests": totals.requests,
+            "cost_usd": canonical_decimal(totals.cost_usd),
+            "models": len(by_model),
+        },
+    )
+
+    return UsageSummaryResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        totals=totals,
+        budget=budget,
+        comparison=comparison,
+        by_day=by_day,
+        by_day_model=by_day_model,
+        by_model=by_model,
+        by_user=by_user,
+        by_agent=by_agent,
+    )
+
+
+def _summary_queries() -> dict[str, str]:
     totals_sql = """
         SELECT
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
@@ -668,59 +798,10 @@ async def get_usage_summary(
         "monthly_spend": monthly_spend_sql,
         "monthly_user_spend": monthly_user_spend_sql,
     }
-    async with session_scope(db, None) as session:
-        with start_span("usage.summary.ledger"):
-            row = await fetch_report_rows(
-                session,
-                usage_summary_query(queries, scope_sql=scope_sql),
-                {
-                    "tenant": tenant,
-                    "since": since,
-                    "month_since": month_since,
-                    "earliest": min(since, previous_since, previous_month_since),
-                    "previous_since": previous_since,
-                    "previous_month_since": previous_month_since,
-                    "previous_month_until": previous_month_until,
-                    "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
-                    "hour": now.replace(minute=0, second=0, microsecond=0),
-                    "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
-                    **scope_params,
-                },
-                "one",
-            )
-    # Cast JSON to text in SQL so the driver cannot round NUMERIC through
-    # binary floats before exact money reaches the response serializer.
-    if not row["ready"]:
-        message = "Historical cost summaries are refreshing. Please retry."
-        raise ApiError(503, ErrorCode.USAGE_SUMMARY_REFRESHING, message, headers={"Retry-After": "30"})
-    sections = {name: json.loads(value, parse_float=Decimal) for name, value in row.items() if name != "ready"}
-    totals_row = sections["totals"][0]
-    by_day_rows = sections["by_day"]
-    by_day_model_rows = sections["by_day_model"]
-    by_model_rows = sections["by_model"]
-    by_user_rows = sections["by_user"]
-    by_agent_rows = sections["by_agent"]
-    monthly_spend_row = sections["monthly_spend"][0]
-    monthly_user_spend_rows = sections["monthly_user_spend"]
+    return queries
 
-    embedding_requests = int(totals_row["embedding_requests"])
-    embedding_cost_usd = _money(totals_row["embedding_cost_usd"])
-    totals = UsageTotals(
-        cost_usd=_money(totals_row["cost_usd"]),
-        input_tokens=int(totals_row["input_tokens"]),
-        output_tokens=int(totals_row["output_tokens"]),
-        **_cache_usage_row_fields(totals_row),
-        reasoning_tokens=int(totals_row["reasoning_tokens"]),
-        # cached/cache_write are subsets of input_tokens; reasoning is a
-        # subset of output_tokens. Match the litellm_service convention
-        # (see lines 1182, 1621): total = input + output only.
-        total_tokens=int(totals_row["input_tokens"]) + int(totals_row["output_tokens"]),
-        requests=int(totals_row["requests"]),
-        failed_requests=int(totals_row["failed_requests"]),
-        embedding_requests=embedding_requests,
-        embedding_cost_usd=embedding_cost_usd,
-    )
 
+def _summary_breakdowns(*, range_: RangeLiteral, now, by_day_rows, by_day_model_rows, by_model_rows):
     # Seed every day in the window with zeros, then overlay actual rows.
     # Keeps the chart gap-free without hauling a generate_series CTE around.
     by_day_index = {row.date: row for row in _empty_by_day(range_, now)}
@@ -765,6 +846,10 @@ async def get_usage_summary(
         )
         for row in by_model_rows
     ]
+    return by_day, by_day_model, by_model
+
+
+async def _summary_users(*, monthly_user_spend_rows, by_user_rows, db, tenant, entitlement, context):
     monthly_user_spend_by_id = {
         user_id: row for row in monthly_user_spend_rows if (user_id := _usage_user_id(row["user_id"]))
     }
@@ -852,28 +937,21 @@ async def get_usage_summary(
             range_cost_usd=Decimal(0),
             range_requests=0,
         )
-    by_agent = [
-        UsageByAgent(
-            agent_id=row["agent_id"],
-            agent_name=row["agent_name"],
-            cost_usd=_money(row["cost_usd"]),
-            requests=int(row["requests"]),
-        )
-        for row in by_agent_rows
-    ]
+    return by_user, cap
 
-    durable_spend = _money(monthly_spend_row["cost_usd"])
-    # Financial history uses recorded charges. Live reservations are served by enforcement diagnostics.
-    budget = UsageBudget(
-        tenant_cap_usd=cap,
-        tenant_cap_usd_exact=cap,
-        recorded_monthly_cost_usd=durable_spend,
-        recorded_monthly_cost_usd_exact=durable_spend,
-        remaining_usd=max(cap - durable_spend, Decimal(0)),
-        remaining_usd_exact=max(cap - durable_spend, Decimal(0)),
-        percent_used=float(durable_spend / cap * Decimal(100)) if cap > 0 else 0.0,
-    )
 
+def _summary_comparison(
+    *,
+    sections,
+    by_model,
+    range_: RangeLiteral,
+    previous_since,
+    since,
+    previous_month_since,
+    previous_month_until,
+    totals,
+    durable_spend,
+) -> UsageComparison:
     previous = sections["comparison"][0]
 
     llm_rows = [row for row in by_model if not row.is_embedding]
@@ -903,31 +981,7 @@ async def get_usage_summary(
         cache_hit_rate_change_pp=rate_change if range_ != "all" else None,
         monthly_cost_percent_change=_percent_change(durable_spend, _money(previous["monthly_cost_usd"])),
     )
-
-    logger.info(
-        f"Usage summary served for tenant={tenant} range={range_}",
-        event="usage.summary.served",
-        data={
-            "tenant": tenant,
-            "range": range_,
-            "requests": totals.requests,
-            "cost_usd": canonical_decimal(totals.cost_usd),
-            "models": len(by_model),
-        },
-    )
-
-    return UsageSummaryResponse(
-        range=range_,
-        since=since.isoformat().replace("+00:00", "Z"),
-        totals=totals,
-        budget=budget,
-        comparison=comparison,
-        by_day=by_day,
-        by_day_model=by_day_model,
-        by_model=by_model,
-        by_user=by_user,
-        by_agent=by_agent,
-    )
+    return comparison
 
 
 def _usage_comparison_values(rows: Mapping[str, Any], window: str) -> dict[str, int | float | None]:
@@ -1106,8 +1160,116 @@ async def get_usage_metrics(
     entitlement = await _reporting_entitlement(current_user, context)
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
-    params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
-    summary_scope, _ = reporting_scope_predicate(entitlement, context)
+    metric_rows, previous_since, db = await _load_usage_metrics(
+        tenant=tenant,
+        since=since,
+        top_limit=top_limit,
+        entitlement=entitlement,
+        context=context,
+        include_comparison=include_comparison,
+        range_=range_,
+    )
+    usage_totals_row, *by_model_rows = metric_rows["request_metrics"]
+    conversation_activity_row = metric_rows["conversation_activity"]
+    tool_totals_row = metric_rows["tool_totals"]
+    latency_totals_row = metric_rows["latency_totals"]
+    feedback_totals_row = metric_rows["feedback_totals"]
+    usage_by_day_rows = metric_rows["usage_by_day"]
+    active_users_by_day_rows = metric_rows["active_users_by_day"]
+    sub_agents_by_day_rows = metric_rows["sub_agents_by_day"]
+    by_tool_rows = metric_rows["by_tool"]
+    by_sub_agent_rows = metric_rows["by_sub_agent"]
+    usage_by_user_rows = metric_rows["usage_by_user"]
+    usage_by_agent_rows = metric_rows["usage_by_agent"]
+    usage_heatmap_rows = metric_rows["usage_heatmap"]
+
+    totals = _metrics_totals(
+        usage_totals_row=usage_totals_row,
+        conversation_activity_row=conversation_activity_row,
+        tool_totals_row=tool_totals_row,
+        latency_totals_row=latency_totals_row,
+        feedback_totals_row=feedback_totals_row,
+    )
+
+    by_day = _daily_metrics(
+        range_=range_,
+        now=now,
+        usage_by_day_rows=usage_by_day_rows,
+        metric_rows=metric_rows,
+        active_users_by_day_rows=active_users_by_day_rows,
+        sub_agents_by_day_rows=sub_agents_by_day_rows,
+    )
+
+    by_model, by_tool, by_sub_agent = _metrics_breakdowns(by_model_rows, by_tool_rows, by_sub_agent_rows)
+
+    by_user = await _metrics_by_user(
+        usage_by_user_rows=usage_by_user_rows,
+        metric_rows=metric_rows,
+        top_limit=top_limit,
+        db=db,
+        tenant=tenant,
+        entitlement=entitlement,
+    )
+
+    by_agent = _metrics_by_agent(usage_by_agent_rows, metric_rows, top_limit)
+
+    heatmap_index = _heatmap_seed()
+    for row in usage_heatmap_rows:
+        key = (int(row["day_of_week"]), int(row["hour_utc"]))
+        item = heatmap_index[key]
+        item.requests = int(row["requests"])
+        item.active_users = int(row["active_users"])
+    for row in metric_rows["execution_activity"]:
+        if row["dimension"] != "heatmap":
+            continue
+        key = (int(row["day_of_week"]), int(row["hour_utc"]))
+        heatmap_index[key].tool_calls = int(row["tool_calls"])
+        heatmap_index[key].sub_agent_calls = int(row["sub_agent_calls"])
+    heatmap = [heatmap_index[(day, hour)] for day in range(7) for hour in range(24)]
+
+    logger.info(
+        f"Usage metrics served for tenant={tenant} range={range_}",
+        event="usage.metrics.served",
+        data={
+            "tenant": tenant,
+            "range": range_,
+            "requests": totals.requests,
+            "tool_calls": totals.tool_calls,
+            "sub_agent_calls": totals.sub_agent_calls,
+            "feedback_total": totals.feedback_total,
+        },
+    )
+
+    comparison = None
+    if previous_since is not None:
+        previous = metric_rows["previous_headlines"]
+        comparison = UsageMetricsComparison(
+            previous_since=previous_since.isoformat(),
+            previous_until=since.isoformat(),
+            requests_percent_change=_percent_change(totals.requests, previous["requests"]),
+            active_users_percent_change=_percent_change(totals.active_users, previous["active_users"]),
+            conversations_percent_change=_percent_change(totals.conversations, previous["conversations"]),
+            p95_request_duration_ms_percent_change=_percent_change(
+                totals.p95_request_duration_ms, previous["p95_request_duration_ms"]
+            ),
+        )
+
+    return UsageMetricsResponse(
+        range=range_,
+        comparison=comparison,
+        since=since.isoformat().replace("+00:00", "Z"),
+        totals=totals,
+        by_day=by_day,
+        by_model=by_model,
+        by_tool=by_tool,
+        by_sub_agent=by_sub_agent,
+        by_user=by_user,
+        by_agent=by_agent,
+        heatmap=heatmap,
+    )
+
+
+def _request_metrics_query(summary_scope: LiteralString) -> ReportQuery:
     # GROUPING distinguishes the total even when a provider has a null dimension.
     # Keep it first so LIMIT applies only to the model breakdown.
     request_metrics_sql = usage_rows_query(
@@ -1151,6 +1313,10 @@ async def get_usage_metrics(
         LIMIT (:top_limit + 1)
         """  # noqa: S608  # QRY-5[sql-builder]: only the module constant USAGE_ENTITY_TREND_LIMIT is interpolated
     )
+    return request_metrics_sql
+
+
+def _feedback_metrics_query() -> ReportQuery:
     feedback_totals_sql = report_query(
         """
         SELECT
@@ -1180,24 +1346,10 @@ async def get_usage_metrics(
           )
         """
     )
-    usage_by_day_sql = duration_breakdown("total", summary_scope)
-    active_users_by_day_sql = active_users_by_day(summary_scope)
-    sub_agents_by_day_sql = report_query(
-        f"""
-        WITH {_sub_agent_calls_cte()},
-{_sub_agent_tool_counts_cte()}
-        SELECT
-            to_char(date_trunc('day', sa.started_at), 'YYYY-MM-DD') AS day,
-            COUNT(*) AS sub_agent_calls,
-            COALESCE(SUM(sa.is_failed), 0) AS failed_sub_agent_calls,
-            AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
-            AVG(stc.tool_calls::float) AS avg_tool_calls_per_sub_agent_call
-        FROM sub_agent_calls sa
-        LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
-        GROUP BY 1
-        ORDER BY 1 ASC
-        """  # noqa: S608  # QRY-5[sql-builder]: only the fixed _sub_agent_calls_cte()/_sub_agent_tool_counts_cte() CTE texts are interpolated
-    )
+    return feedback_totals_sql
+
+
+def _tool_metrics_queries() -> tuple[ReportQuery, ReportQuery]:
     by_tool_sql = usage_entity_query(
         f"WITH {_tool_call_rows_cte()}",
         """
@@ -1256,27 +1408,10 @@ async def get_usage_metrics(
         identities={"sub_agent_name": sub_agent_name.format(alias="src")},
         volume="calls",
     )
-    usage_by_user_sql = duration_breakdown("user", summary_scope)
-    usage_by_agent_sql = duration_breakdown("agent", summary_scope)
-    usage_heatmap_sql = usage_rows_query(
-        """
-        , hour_users AS (
-            SELECT EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
-                   EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC')::int AS hour_utc,
-                   user_id, principal_type, COUNT(*) AS requests
-            FROM usage_rows
-            GROUP BY 1, 2, user_id, principal_type
-        )
-        SELECT
-            day_of_week, hour_utc, SUM(requests) AS requests,
-            COUNT(DISTINCT user_id) FILTER (
-                WHERE user_id IS NOT NULL
-                  AND principal_type = 'human'
-            ) AS active_users
-        FROM hour_users
-        GROUP BY 1, 2
-        """
-    )
+    return by_tool_sql, by_sub_agent_sql
+
+
+def _comparison_queries(*, include_comparison: bool, range_: RangeLiteral, since, tenant):
     comparison_queries: list[_UsageMetricQuerySpec] = []
     previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if include_comparison and range_ != "all" else None
     if previous_since is not None:
@@ -1318,6 +1453,59 @@ async def get_usage_metrics(
                 "one",
             )
         )
+    return previous_since, comparison_queries
+
+
+async def _load_usage_metrics(
+    *, tenant, since, top_limit: int, entitlement, context, include_comparison: bool, range_: RangeLiteral
+):
+    params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
+    summary_scope, _ = reporting_scope_predicate(entitlement, context)
+    request_metrics_sql = _request_metrics_query(summary_scope)
+    feedback_totals_sql = _feedback_metrics_query()
+    usage_by_day_sql = duration_breakdown("total", summary_scope)
+    active_users_by_day_sql = active_users_by_day(summary_scope)
+    sub_agents_by_day_sql = report_query(
+        f"""
+        WITH {_sub_agent_calls_cte()},
+{_sub_agent_tool_counts_cte()}
+        SELECT
+            to_char(date_trunc('day', sa.started_at), 'YYYY-MM-DD') AS day,
+            COUNT(*) AS sub_agent_calls,
+            COALESCE(SUM(sa.is_failed), 0) AS failed_sub_agent_calls,
+            AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
+            AVG(stc.tool_calls::float) AS avg_tool_calls_per_sub_agent_call
+        FROM sub_agent_calls sa
+        LEFT JOIN sub_agent_tool_counts stc ON stc.sub_agent_part_id = sa.id
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """  # noqa: S608  # QRY-5[sql-builder]: only the fixed _sub_agent_calls_cte()/_sub_agent_tool_counts_cte() CTE texts are interpolated
+    )
+    by_tool_sql, by_sub_agent_sql = _tool_metrics_queries()
+    usage_by_user_sql = duration_breakdown("user", summary_scope)
+    usage_by_agent_sql = duration_breakdown("agent", summary_scope)
+    usage_heatmap_sql = usage_rows_query(
+        """
+        , hour_users AS (
+            SELECT EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
+                   EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC')::int AS hour_utc,
+                   user_id, principal_type, COUNT(*) AS requests
+            FROM usage_rows
+            GROUP BY 1, 2, user_id, principal_type
+        )
+        SELECT
+            day_of_week, hour_utc, SUM(requests) AS requests,
+            COUNT(DISTINCT user_id) FILTER (
+                WHERE user_id IS NOT NULL
+                  AND principal_type = 'human'
+            ) AS active_users
+        FROM hour_users
+        GROUP BY 1, 2
+        """
+    )
+    previous_since, comparison_queries = _comparison_queries(
+        include_comparison=include_comparison, range_=range_, since=since, tenant=tenant
+    )
 
     db = await get_database()
     try:
@@ -1354,20 +1542,12 @@ async def get_usage_metrics(
             data={"error": str(exc)},
         )
         raise ApiError(500, ErrorCode.USAGE_METRICS_FAILED, "Failed to load usage metrics") from exc
-    usage_totals_row, *by_model_rows = metric_rows["request_metrics"]
-    conversation_activity_row = metric_rows["conversation_activity"]
-    tool_totals_row = metric_rows["tool_totals"]
-    latency_totals_row = metric_rows["latency_totals"]
-    feedback_totals_row = metric_rows["feedback_totals"]
-    usage_by_day_rows = metric_rows["usage_by_day"]
-    active_users_by_day_rows = metric_rows["active_users_by_day"]
-    sub_agents_by_day_rows = metric_rows["sub_agents_by_day"]
-    by_tool_rows = metric_rows["by_tool"]
-    by_sub_agent_rows = metric_rows["by_sub_agent"]
-    usage_by_user_rows = metric_rows["usage_by_user"]
-    usage_by_agent_rows = metric_rows["usage_by_agent"]
-    usage_heatmap_rows = metric_rows["usage_heatmap"]
+    return metric_rows, previous_since, db
 
+
+def _metrics_totals(
+    *, usage_totals_row, conversation_activity_row, tool_totals_row, latency_totals_row, feedback_totals_row
+) -> UsageMetricsTotals:
     requests = int(usage_totals_row["requests"])
     failed_requests = int(usage_totals_row["failed_requests"])
     input_tokens = int(usage_totals_row["input_tokens"])
@@ -1458,7 +1638,12 @@ async def get_usage_metrics(
         avg_tokens_per_request=(total_tokens / requests) if requests > 0 else None,
         requests_per_active_user=(requests / active_users) if active_users > 0 else None,
     )
+    return totals
 
+
+def _daily_metrics(
+    *, range_: RangeLiteral, now, usage_by_day_rows, metric_rows, active_users_by_day_rows, sub_agents_by_day_rows
+) -> list[UsageMetricsByDay]:
     by_day_index = {row.date: row for row in _empty_metrics_by_day(range_, now)}
     for row in usage_by_day_rows:
         day = row["day"]
@@ -1503,7 +1688,10 @@ async def get_usage_metrics(
         item.feedback_thumbs_up = int(row["feedback_thumbs_up"])
         item.feedback_thumbs_down = int(row["feedback_thumbs_down"])
     by_day = sorted(by_day_index.values(), key=lambda item: item.date)
+    return by_day
 
+
+def _metrics_breakdowns(by_model_rows, by_tool_rows, by_sub_agent_rows):
     by_model = [
         UsageMetricsByModel(
             daily_counts=row["daily_counts"],
@@ -1562,7 +1750,12 @@ async def get_usage_metrics(
         )
         for row in by_sub_agent_rows
     ]
+    return by_model, by_tool, by_sub_agent
 
+
+async def _metrics_by_user(
+    *, usage_by_user_rows, metric_rows, top_limit: int, db, tenant, entitlement
+) -> list[UsageMetricsByUser]:
     by_user_index: dict[str, UsageMetricsByUser] = {}
 
     def user_metrics_key(user_id: str | None, principal_type: str) -> str:
@@ -1643,7 +1836,10 @@ async def get_usage_metrics(
             item.principal_type = profile.kind
         if profile.kind == item.principal_type:
             item.principal = profile
+    return by_user
 
+
+def _metrics_by_agent(usage_by_agent_rows, metric_rows, top_limit: int) -> list[UsageMetricsByAgent]:
     by_agent_index: dict[str, UsageMetricsByAgent] = {}
 
     def agent_metrics_key(agent_id: object, agent_name: object) -> str:
@@ -1698,61 +1894,7 @@ async def get_usage_metrics(
             item.agent_name or item.agent_id or "",
         ),
     )[:top_limit]
-
-    heatmap_index = _heatmap_seed()
-    for row in usage_heatmap_rows:
-        key = (int(row["day_of_week"]), int(row["hour_utc"]))
-        item = heatmap_index[key]
-        item.requests = int(row["requests"])
-        item.active_users = int(row["active_users"])
-    for row in metric_rows["execution_activity"]:
-        if row["dimension"] != "heatmap":
-            continue
-        key = (int(row["day_of_week"]), int(row["hour_utc"]))
-        heatmap_index[key].tool_calls = int(row["tool_calls"])
-        heatmap_index[key].sub_agent_calls = int(row["sub_agent_calls"])
-    heatmap = [heatmap_index[(day, hour)] for day in range(7) for hour in range(24)]
-
-    logger.info(
-        f"Usage metrics served for tenant={tenant} range={range_}",
-        event="usage.metrics.served",
-        data={
-            "tenant": tenant,
-            "range": range_,
-            "requests": totals.requests,
-            "tool_calls": totals.tool_calls,
-            "sub_agent_calls": totals.sub_agent_calls,
-            "feedback_total": totals.feedback_total,
-        },
-    )
-
-    comparison = None
-    if previous_since is not None:
-        previous = metric_rows["previous_headlines"]
-        comparison = UsageMetricsComparison(
-            previous_since=previous_since.isoformat(),
-            previous_until=since.isoformat(),
-            requests_percent_change=_percent_change(totals.requests, previous["requests"]),
-            active_users_percent_change=_percent_change(totals.active_users, previous["active_users"]),
-            conversations_percent_change=_percent_change(totals.conversations, previous["conversations"]),
-            p95_request_duration_ms_percent_change=_percent_change(
-                totals.p95_request_duration_ms, previous["p95_request_duration_ms"]
-            ),
-        )
-
-    return UsageMetricsResponse(
-        range=range_,
-        comparison=comparison,
-        since=since.isoformat().replace("+00:00", "Z"),
-        totals=totals,
-        by_day=by_day,
-        by_model=by_model,
-        by_tool=by_tool,
-        by_sub_agent=by_sub_agent,
-        by_user=by_user,
-        by_agent=by_agent,
-        heatmap=heatmap,
-    )
+    return by_agent
 
 
 @router.get("/latency-stages", response_model=UsageLatencyStagesResponse)

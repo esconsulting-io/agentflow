@@ -55,6 +55,8 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
     await _prepare_real_runtime_governance(
         tenant_id=processing_tenant, updated_by=principal.user_id, monkeypatch=monkeypatch, model=model
     )
+    # Keep the provider receipt intact, but make public text validation fail after acceptance.
+    public_text = "accepted" if failure_mode == "none" else "[System: Empty message content sanitised]"
     body = (
         _recorded_response("openrouter_deepseek_v4_flash_nonstream_tool_call.json")
         if api == "chat"
@@ -72,7 +74,7 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
                         "type": "message",
                         "role": "assistant",
                         "status": "completed",
-                        "content": [{"type": "output_text", "text": "accepted", "annotations": []}],
+                        "content": [{"type": "output_text", "text": public_text, "annotations": []}],
                     }
                 ],
                 "usage": {
@@ -93,22 +95,9 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
 
         sent = await stack.enter_async_context(_fake_responses_provider([accepted], monkeypatch))
     else:
-        sent = []
-
-    # Fault exactly after actual provider acceptance, at the public-output validation boundary.
-    def reject_public_output(*args, **kwargs):
-        raise llm.LLMProtocolError("The completed provider output violated the public contract")
-
-    if failure_mode != "none":
-        monkeypatch.setattr(
-            llm,
-            "_assert_public_text_delta" if api == "chat" else "_assert_responses_nonstream_output_contract",
-            reject_public_output,
-        )
-    if api == "chat":
         # The recorded response is a tool call; ensure the text gate is reached without altering its receipt.
         payload = json.loads(body)
-        payload["choices"][0]["message"]["content"] = "accepted"
+        payload["choices"][0]["message"]["content"] = public_text
         sent = await _replay_provider_http(monkeypatch, json.dumps(payload), stream=False)
     if outbox_unavailable:
 
@@ -122,7 +111,7 @@ async def test_paid_postprocessing_failure_keeps_its_original_error_and_charge(
     try:
         call = llm.LiteLLMService().create_chat_completion if api == "chat" else llm.LiteLLMService().create_response
         with (
-            pytest.raises(llm.LLMProtocolError, match="violated the public contract")
+            pytest.raises(llm.LLMProtocolError, match="internal empty-message placeholder as public assistant text")
             if failure_mode != "none"
             else nullcontext()
         ):

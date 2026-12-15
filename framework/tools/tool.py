@@ -9,7 +9,7 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
 import copy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cached_property
 import inspect
@@ -491,25 +491,7 @@ class Tool(Executable):
         self.progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"Tool {name!r}")
         self.argument_validator = argument_validator
 
-        # Validate function or code
-        if self.func is None and self.function_code is None and self.sandbox_mode != "sugarbun":
-            raise ValueError("Tool requires either a function or function_code")
-        if self.function_code and self.sandbox_mode != "sugarbun":
-            raise ValueError(
-                f"Tool {name!r} function_code runs only in the SugarBun sandbox; set sandbox_mode='sugarbun'"
-            )
-
-        if self.secure_execution and self.sandbox_mode == "sugarbun":
-            # A sandboxed tool's call budget is its sandbox execution_timeout.
-            self.timeout = float(self.execution_timeout)
-
-        # Analyze function if provided
-        if self.func:
-            self._is_async = inspect.iscoroutinefunction(self.func)
-        else:
-            self._is_async = False
-
-        self._analyze_function_signature()
+        self._initialize_implementation(name)
         streams = self.func is not None and inspect.isasyncgenfunction(self.func)
         if self.connection_requirements and (not (self._is_async or streams) or self._runtime_param_name is None):
             raise MalformedSchemaError(
@@ -559,6 +541,27 @@ class Tool(Executable):
 
         # Infer content type from return type annotation
         self.inferred_content_type = self._infer_content_type()
+
+    def _initialize_implementation(self, name: str) -> None:
+        # Validate function or code
+        if self.func is None and self.function_code is None and self.sandbox_mode != "sugarbun":
+            raise ValueError("Tool requires either a function or function_code")
+        if self.function_code and self.sandbox_mode != "sugarbun":
+            raise ValueError(
+                f"Tool {name!r} function_code runs only in the SugarBun sandbox; set sandbox_mode='sugarbun'"
+            )
+
+        if self.secure_execution and self.sandbox_mode == "sugarbun":
+            # A sandboxed tool's call budget is its sandbox execution_timeout.
+            self.timeout = float(self.execution_timeout)
+
+        # Analyze function if provided
+        if self.func:
+            self._is_async = inspect.iscoroutinefunction(self.func)
+        else:
+            self._is_async = False
+
+        self._analyze_function_signature()
 
     def _invalidate_openai_schema_cache(self) -> None:
         cache = cast(dict[str, Any], self.__dict__)
@@ -1325,89 +1328,33 @@ class Tool(Executable):
                             # output and then another END from Executable.run().
                             continue
 
-                        # Forward tool-emitted Event chunks as first-class events.
-                        # Normalize sequencing and context linkage so downstream timeline
-                        # consumers can order and render them consistently.
-                        normalized_parent_call_id = (
-                            chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
-                        )
-                        normalized_metadata = chunk.metadata or context.metadata
-                        chunk = replace(chunk, content=child_scope_live_payload(chunk.content))
-                        live_content_type = validate_live_stream_content_type(chunk.content)
-                        if chunk_type == EventType.DELTA and live_content_type:
-                            saw_live_output = True
-                            normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(
-                                live_content_type
-                            )
-                        is_terminal_delta = (
-                            chunk_type == EventType.DELTA
-                            and chunk.call_id == context.call_id
-                            and chunk.content is not None
-                            and not live_content_type
-                        )
-                        if is_terminal_delta:
-                            _mark_terminal_result()
-                        normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
-                        normalized_event = replace(
-                            chunk,
-                            content=(
-                                self._terminal_result_to_jsonable(chunk.content, context)
-                                if is_terminal_delta
-                                else _bounded_live_payload_to_jsonable(chunk.content, live_content_type)
-                            ),
-                            parent_call_id=normalized_parent_call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=normalized_metadata,
-                            seq=normalized_seq,
+                        normalized_event, is_terminal_delta, saw_live_output = self._normalize_stream_event(
+                            context=context,
+                            chunk_type=chunk_type,
+                            mark_terminal_result=_mark_terminal_result,
+                            chunk=chunk,
+                            saw_live_output=saw_live_output,
                         )
                         await self._persist_live_output_delta(normalized_event, context)
                         yield normalized_event
                         if is_terminal_delta:
                             emitted_result_delta = True
                     else:
-                        # Otherwise, wrap raw content in Event.delta
-                        chunk = child_scope_live_payload(chunk)
-                        live_content_type = validate_live_stream_content_type(chunk)
-                        normalized_chunk = (
-                            _bounded_live_payload_to_jsonable(chunk, live_content_type)
-                            if live_content_type
-                            else self._terminal_result_to_jsonable(chunk, context)
+                        event, saw_live_output, emitted_result_delta = self._normalize_raw_result(
+                            context=context,
+                            mark_terminal_result=_mark_terminal_result,
+                            chunk=chunk,
+                            saw_live_output=saw_live_output,
+                            emitted_result_delta=emitted_result_delta,
                         )
-                        if normalized_chunk is None:
+                        if event is None:
                             continue
-                        if live_content_type:
-                            saw_live_output = True
-                        event_metadata = (
-                            (context.metadata or EventMetadata()).with_live_output(live_content_type)
-                            if live_content_type
-                            else context.metadata
-                        )
-                        if not live_content_type:
-                            _mark_terminal_result()
-                            emitted_result_delta = True
-                        event = Event.delta(
-                            call_id=context.call_id,
-                            content=normalized_chunk,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=event_metadata,
-                            seq=context.next_seq(),
-                        )
                         await self._persist_live_output_delta(event, context)
                         yield event
 
-                if saw_live_output and not terminal_result_seen:
-                    raise ToolExecutionError(
-                        message=(
-                            f"Tool '{self.name}' streamed live progress/result deltas but did not produce "
-                            "a terminal result. Yield a final non-live value or Event.end(..., result=...)."
-                        ),
-                        tool_name=self.name,
-                        inputs={},
-                        execution_id=context.call_id,
-                        is_retryable=False,
-                        error_type="MISSING_TERMINAL_RESULT",
-                    )
+                self._require_terminal_result(
+                    saw_live_output=saw_live_output, terminal_result_seen=terminal_result_seen, context=context
+                )
 
                 if not emitted_result_delta and terminal_result_seen:
                     event = Event.delta(
@@ -1443,6 +1390,103 @@ class Tool(Executable):
                 root_call_id=context.root_call_id,
                 metadata=context.metadata,
                 seq=context.next_seq(),
+            )
+
+    def _normalize_stream_event(
+        self,
+        *,
+        context: ExecutionContext,
+        chunk_type: EventType,
+        mark_terminal_result: Callable[[], None],
+        chunk: Event,
+        saw_live_output: bool,
+    ) -> tuple[Event, bool, bool]:
+        # Forward tool-emitted Event chunks as first-class events.
+        # Normalize sequencing and context linkage so downstream timeline
+        # consumers can order and render them consistently.
+        normalized_parent_call_id = chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
+        normalized_metadata = chunk.metadata or context.metadata
+        chunk = replace(chunk, content=child_scope_live_payload(chunk.content))
+        live_content_type = validate_live_stream_content_type(chunk.content)
+        if chunk_type == EventType.DELTA and live_content_type:
+            saw_live_output = True
+            normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(live_content_type)
+        is_terminal_delta = (
+            chunk_type == EventType.DELTA
+            and chunk.call_id == context.call_id
+            and chunk.content is not None
+            and not live_content_type
+        )
+        if is_terminal_delta:
+            mark_terminal_result()
+        normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
+        normalized_event = replace(
+            chunk,
+            content=(
+                self._terminal_result_to_jsonable(chunk.content, context)
+                if is_terminal_delta
+                else _bounded_live_payload_to_jsonable(chunk.content, live_content_type)
+            ),
+            parent_call_id=normalized_parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=normalized_metadata,
+            seq=normalized_seq,
+        )
+        return normalized_event, is_terminal_delta, saw_live_output
+
+    def _normalize_raw_result(
+        self,
+        *,
+        context: ExecutionContext,
+        mark_terminal_result: Callable[[], None],
+        chunk: Any,
+        saw_live_output: bool,
+        emitted_result_delta: bool,
+    ) -> tuple[Event | None, bool, bool]:
+        # Otherwise, wrap raw content in Event.delta
+        chunk = child_scope_live_payload(chunk)
+        live_content_type = validate_live_stream_content_type(chunk)
+        normalized_chunk = (
+            _bounded_live_payload_to_jsonable(chunk, live_content_type)
+            if live_content_type
+            else self._terminal_result_to_jsonable(chunk, context)
+        )
+        if normalized_chunk is None:
+            return None, saw_live_output, emitted_result_delta
+        if live_content_type:
+            saw_live_output = True
+        event_metadata = (
+            (context.metadata or EventMetadata()).with_live_output(live_content_type)
+            if live_content_type
+            else context.metadata
+        )
+        if not live_content_type:
+            mark_terminal_result()
+            emitted_result_delta = True
+        event = Event.delta(
+            call_id=context.call_id,
+            content=normalized_chunk,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=event_metadata,
+            seq=context.next_seq(),
+        )
+        return event, saw_live_output, emitted_result_delta
+
+    def _require_terminal_result(
+        self, *, saw_live_output: bool, terminal_result_seen: bool, context: ExecutionContext
+    ) -> None:
+        if saw_live_output and not terminal_result_seen:
+            raise ToolExecutionError(
+                message=(
+                    f"Tool '{self.name}' streamed live progress/result deltas but did not produce "
+                    "a terminal result. Yield a final non-live value or Event.end(..., result=...)."
+                ),
+                tool_name=self.name,
+                inputs={},
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="MISSING_TERMINAL_RESULT",
             )
 
     def _terminal_result_to_jsonable(self, value: Any, context: ExecutionContext) -> Any:
@@ -1552,53 +1596,8 @@ class Tool(Executable):
         Yields:
             Event.delta with progress updates and final result
         """
-        # 1. Parse and validate input
-        approval_override = kwargs.pop("approval_config_override", _UNSET)
-        execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
-        locked_arguments = kwargs.pop("locked_arguments", None)
-        filled_arguments = kwargs.pop("filled_arguments", None)
-        on_approved = kwargs.pop("on_approved", None)
-        execution_guard = cast(contextlib.AbstractAsyncContextManager[Any] | None, kwargs.pop("execution_guard", None))
-        runtime = kwargs.pop("runtime", None)
-        if not isinstance(runtime, ToolRuntimeContext):
-            raise ValueError("Tool.run requires a ToolRuntimeContext")
-        # A reused runtime cannot carry an earlier invocation's approval grant.
-        # Only this call's verified persisted approval may populate this field.
-        runtime = replace(
-            runtime,
-            execution=replace(
-                runtime.execution,
-                approved_evidence=None,
-                user_approved=False,
-                idempotency_key=operation_key(runtime),
-                operation=self.operation,
-            ),
-        )
-        if runtime.cancellation_token is None:
-            runtime = replace(runtime, cancellation_token=context.cancellation_token)
-        elif runtime.cancellation_token is not context.cancellation_token:
-            raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
-
-        prepare_phase = None
-        eval_environment = runtime.client.eval_environment
-
-        if recorded_tool_replay_active():
-            context.recorded_tool_call = take_recorded_tool_call(
-                self.name, dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-            )
-        is_eval_environment_mock = context.recorded_tool_call is not None or (
-            find_tool_mock(runtime.client.eval_tool_mocks, self) is not None
-            or self._is_eval_environment_mock(eval_environment)
-        )
-
-        if not is_eval_environment_mock and blocks_live_tool(runtime.client.tool_effects_mode, self):
-            raise ToolError(
-                f"Isolated mode requires a saved response for {self.name!r}. "
-                "Add a mock or explicitly choose live tools.",
-                tool_name=self.name,
-                is_retryable=False,
-                error_type="TOOL_MOCK_REQUIRED",
-            )
+        invocation = _ToolInvocation(tool=self, input=input, context=context, kwargs=kwargs)
+        invocation.prepare_runtime()
 
         def close_phase(
             phase: TracePhase | None,
@@ -1620,103 +1619,34 @@ class Tool(Executable):
 
         try:
             if context.persist_trace_phases:
-                prepare_phase = TracePhase.start(
+                invocation.prepare_phase = TracePhase.start(
                     context,
                     "prepare_tool_execution",
                     "Prepare tool execution",
                     input_data={"tool_name": self.name},
                 )
-                yield prepare_phase.start_event()
+                yield invocation.prepare_phase.start_event()
 
-            validated_args = self._parse_and_validate_input(
-                input, runtime=runtime, locked_arguments=locked_arguments, filled_arguments=filled_arguments
-            )
-
-            if runtime.client.automated and not self.automated_runs:
-                raise ToolError(
-                    f"{self.name} is not available in automated runs; it can only be used in a chat with the user.",
-                    tool_name=self.name,
-                    is_retryable=False,
-                    error_type="TOOL_UNAVAILABLE_IN_AUTOMATED_RUN",
-                )
-
-            enforce_unattended_goal_outbound_policy(
-                tool_name=self.name,
-                tool_args=validated_args,
-                goal_mode_active=runtime.client.goal_mode_active,
-                goal_unattended=runtime.client.goal_unattended,
-                goal_autonomy_value=runtime.client.goal_autonomy,
-            )
-
-            # Optional pre-approval gate (e.g. Linear OAuth) and approval preview. Runs under a
-            # short runtime bind, then exits before any approval wait.
-            approval_preview = None
-            approval_required = False
-            approval_server_evidence = None
-            pre_approval_check = self.pre_approval_check
-            if callable(pre_approval_check) and not is_eval_environment_mock:
-                with tool_runtime_scope(runtime):
-                    if eval_environment is not None:
-                        with live_tool_scope(self.name):
-                            check_result = await pre_approval_check(
-                                self._declared_call_arguments(validated_args), runtime
-                            )
-                    else:
-                        check_result = await pre_approval_check(self._declared_call_arguments(validated_args), runtime)
-                if isinstance(check_result, RequiredApproval):
-                    approval_preview, approval_required = check_result.preview, True
-                    approval_server_evidence = check_result.server_evidence
-                else:
-                    approval_preview = check_result
-
-            # A call that may wait on a card first checks its connections, so a missing one returns the connect
-            # prompt instead of an approval the call could never use.
-            if self.connection_requirements and not is_eval_environment_mock:
-                with tool_runtime_scope(runtime):
-                    configured_approval = self._effective_approval_config(approval_override)
-                if (
-                    approval_required
-                    or self.operation != "read"
-                    or (configured_approval is not None and configured_approval.enabled)
-                ):
-                    connections = await self._bind_connections(runtime)
-                    await connections.aclose()
-
-            # Writes and egress after untrusted content wait for the user (see execution_safety).
-            safety_confirmation = None
-            if not is_eval_environment_mock:
-                safety_confirmation = await require_execution_safety(
-                    tool_name=self.name,
-                    operation=self.operation,
-                    targets=self.targets,
-                    arguments=validated_args,
-                    fixed_arguments=frozenset(locked_arguments or {}),
-                    runtime=runtime,
-                )
-                if safety_confirmation is not None:
-                    approval_required = True
-
-            # 2. Handle approval if required (per-agent override takes priority)
-            approval_terminal_payload = None
+            await invocation.prepare_approval()
             approval_terminal_metadata = None
-            approval_requested = False
-            approval_request_id = None
-            if not is_eval_environment_mock:
+            if not invocation.is_eval_environment_mock:
                 async for event in self._handle_approval_workflow(
-                    validated_args,
+                    invocation.validated_args,
                     context,
-                    runtime,
-                    approval_config_override=approval_override,
-                    on_approved=on_approved,
-                    approval_preview=approval_preview,
-                    approval_required=approval_required,
-                    approval_server_evidence=approval_server_evidence,
-                    execution_safety=safety_confirmation.to_dict() if safety_confirmation is not None else None,
-                    locked_arguments=locked_arguments,
+                    invocation.runtime,
+                    approval_config_override=invocation.approval_override,
+                    on_approved=invocation.on_approved,
+                    approval_preview=invocation.approval_preview,
+                    approval_required=invocation.approval_required,
+                    approval_server_evidence=invocation.approval_server_evidence,
+                    execution_safety=invocation.safety_confirmation.to_dict()
+                    if invocation.safety_confirmation is not None
+                    else None,
+                    locked_arguments=invocation.locked_arguments,
                 ):
                     yield event
                     if event.type in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_APPROVED}:
-                        approval_requested = True
+                        invocation.approval_requested = True
                     if event.type == EventType.APPROVAL_APPROVED:
                         if (
                             not isinstance(event.content, dict)
@@ -1724,99 +1654,29 @@ class Tool(Executable):
                             or not event.content["id"]
                         ):
                             raise ValueError("Approved tool event requires its persisted approval request ID")
-                        approval_request_id = event.content["id"]
-                    approval_terminal_payload = approval_terminal_payload_from_event(event)
-                    if approval_terminal_payload is not None:
+                        invocation.approval_request_id = event.content["id"]
+                    invocation.approval_terminal_payload = approval_terminal_payload_from_event(event)
+                    if invocation.approval_terminal_payload is not None:
                         approval_terminal_metadata = event.metadata
                         break
-                if safety_confirmation is not None:
-                    await record_confirmation_outcome(
-                        confirmation=safety_confirmation,
-                        outcome=_safety_outcome(approval_terminal_payload),
-                        tool_name=self.name,
-                        approval_request_id=(
-                            approval_request_id
-                            if approval_terminal_payload is None
-                            else approval_terminal_payload["approval_request_id"]
-                        ),
-                        arguments=validated_args,
-                        targets=self.targets,
-                        runtime=runtime,
-                    )
-                if approval_requested and approval_terminal_payload is None:
-                    runtime = replace(runtime, execution=replace(runtime.execution, user_approved=True))
-                    if approval_server_evidence is not None:
-                        approved_request = (
-                            await ArtifactService.get_approval_request(approval_request_id)
-                            if isinstance(approval_request_id, str)
-                            else None
-                        )
-                        evidence = approved_request.server_evidence if approved_request else None
-                        tool_identity_matches = approved_request is not None and approved_request.tool_id == self.id
-                        if (
-                            not tool_identity_matches
-                            and approved_request is not None
-                            and approved_request.dispatch_wait_job_id is not None
-                        ):
-                            # Code-defined Tool IDs are process-local. A resumed approval
-                            # instead proves its actual current dispatch claim; the checks
-                            # below still bind the name, actor, call, arguments and evidence.
-
-                            claim = job_claim.current_job_claim()
-                            tool_identity_matches = (
-                                claim is not None
-                                and claim.approval_wait_id == approved_request.id
-                                and await dispatch_wait_queries.dispatch_wait_is_active(approved_request, claim=claim)
-                            )
-                        if (
-                            approved_request is None
-                            or approved_request.status != ApprovalStatus.APPROVED
-                            or not tool_identity_matches
-                            or approved_request.tool_name != self.name
-                            or approved_request.user_id != runtime.identity.user_id
-                            or approved_request.conversation_id != runtime.conversation.conversation_id
-                            or approved_request.call_id != context.call_id
-                            or not json_values_equal(
-                                approved_request.arguments,
-                                {**validated_args, **shown_locked_arguments(locked_arguments or {})},
-                            )
-                            or evidence is None
-                            or evidence.tenant != get_current_tenant()
-                            or evidence.actor_id != runtime.identity.user_id
-                            or evidence.conversation_id != runtime.conversation.conversation_id
-                            or evidence.call_id != context.call_id
-                            or evidence.tool_name != self.name
-                            or not json_values_equal(
-                                evidence.arguments, {**validated_args, **shown_locked_arguments(locked_arguments or {})}
-                            )
-                        ):
-                            raise ToolExecutionError(
-                                message="Approved evidence is missing or belongs to a different invocation. "
-                                "Request a new preview and approval before retrying.",
-                                tool_name=self.name,
-                                inputs=redact_value(validated_args),
-                                execution_id=context.call_id,
-                                is_retryable=False,
-                                error_type="APPROVAL_EVIDENCE_INVALID",
-                            )
-                        runtime = replace(runtime, execution=replace(runtime.execution, approved_evidence=evidence))
+                await invocation.apply_approval_outcome()
         except ApprovalDispatchParked:
-            prepare_end = close_phase(prepare_phase)
+            prepare_end = close_phase(invocation.prepare_phase)
             if prepare_end is not None:
                 yield prepare_end
             raise
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
-            prepare_end = close_phase(prepare_phase, success=False, exc=exc)
+            prepare_end = close_phase(invocation.prepare_phase, success=False, exc=exc)
             if prepare_end is not None and not isinstance(exc, GeneratorExit):
                 yield prepare_end
             raise
-        prepare_end = close_phase(prepare_phase)
+        prepare_end = close_phase(invocation.prepare_phase)
         if prepare_end is not None:
             yield prepare_end
-        if approval_terminal_payload is not None:
+        if invocation.approval_terminal_payload is not None:
             yield Event.delta(
                 call_id=context.call_id,
-                content=approval_terminal_payload,
+                content=invocation.approval_terminal_payload,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=(approval_terminal_metadata or context.metadata or EventMetadata()).with_content_type("json"),
@@ -1837,7 +1697,9 @@ class Tool(Executable):
         execute_phase = None
         try:
             await verify_eval_attempt(
-                EvalEnvironmentAttemptPhase.RESUME if approval_requested else EvalEnvironmentAttemptPhase.TOOL
+                EvalEnvironmentAttemptPhase.RESUME
+                if invocation.approval_requested
+                else EvalEnvironmentAttemptPhase.TOOL
             )
             if context.persist_trace_phases:
                 execute_phase = TracePhase.start(
@@ -1849,32 +1711,23 @@ class Tool(Executable):
                 yield execute_phase.start_event()
 
             async with contextlib.AsyncExitStack() as execution_stack:
-                if execution_guard is not None and not is_eval_environment_mock:
-                    await execution_stack.enter_async_context(execution_guard)
+                if invocation.execution_guard is not None and not invocation.is_eval_environment_mock:
+                    await execution_stack.enter_async_context(invocation.execution_guard)
                 async for event in self._drive_with_progress_emission(
-                    validated_args,
+                    invocation.validated_args,
                     context,
-                    runtime,
-                    execution_timeout_override=execution_timeout_override,
+                    invocation.runtime,
+                    execution_timeout_override=invocation.execution_timeout_override,
                 ):
-                    if not is_eval_environment_mock:
-                        await self._mark_untrusted_result(event, context, runtime)
+                    if not invocation.is_eval_environment_mock:
+                        await self._mark_untrusted_result(event, context, invocation.runtime)
                     yield event
         except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             execute_end = close_phase(execute_phase, success=False, exc=exc)
             if execute_end is not None and not isinstance(exc, GeneratorExit):
                 yield execute_end
             raise
-        if not is_eval_environment_mock and self.connection_requirements:
-            await clear_integration_transport_failures(
-                user_id=runtime.identity.user_id,
-                agent_id=runtime.identity.agent_id,
-                entry_ids=[
-                    f"connection:{requirement.provider}"
-                    for requirement in self.connection_requirements
-                    if requirement.owner == "user" and requirement.provider is not None
-                ],
-            )
+        await invocation.clear_connection_failures()
         execute_end = close_phase(execute_phase)
         if execute_end is not None:
             yield execute_end
@@ -1909,3 +1762,232 @@ class Tool(Executable):
             "client_dependencies": list(self.client_dependencies),
             "integration_dependencies": integration_dependencies_to_dicts(self.integration_dependencies),
         }
+
+
+@dataclass(eq=False, repr=False)
+class _ToolInvocation:
+    """Keep approval evidence and tool runtime state local to a single invocation."""
+
+    tool: Tool
+    input: str
+    context: ExecutionContext
+    kwargs: dict[str, Any]
+
+    def prepare_runtime(self) -> None:
+        # 1. Parse and validate input
+        self.approval_override = self.kwargs.pop("approval_config_override", _UNSET)
+        self.execution_timeout_override = self.kwargs.pop("execution_timeout_override", _UNSET)
+        self.locked_arguments = self.kwargs.pop("locked_arguments", None)
+        self.filled_arguments = self.kwargs.pop("filled_arguments", None)
+        self.on_approved = self.kwargs.pop("on_approved", None)
+        self.execution_guard = cast(
+            contextlib.AbstractAsyncContextManager[Any] | None, self.kwargs.pop("execution_guard", None)
+        )
+        self.runtime = self.kwargs.pop("runtime", None)
+        if not isinstance(self.runtime, ToolRuntimeContext):
+            raise ValueError("Tool.run requires a ToolRuntimeContext")
+        # A reused runtime cannot carry an earlier invocation's approval grant.
+        # Only this call's verified persisted approval may populate this field.
+        self.runtime = replace(
+            self.runtime,
+            execution=replace(
+                self.runtime.execution,
+                approved_evidence=None,
+                user_approved=False,
+                idempotency_key=operation_key(self.runtime),
+                operation=self.tool.operation,
+            ),
+        )
+        if self.runtime.cancellation_token is None:
+            self.runtime = replace(self.runtime, cancellation_token=self.context.cancellation_token)
+        elif self.runtime.cancellation_token is not self.context.cancellation_token:
+            raise ValueError(f"Tool {self.tool.name!r} runtime cancellation_token does not match execution context")
+
+        self.prepare_phase: TracePhase | None = None
+        self.eval_environment = self.runtime.client.eval_environment
+
+        if recorded_tool_replay_active():
+            self.context.recorded_tool_call = take_recorded_tool_call(
+                self.tool.name, dict(parse_tool_input_to_args(tool_name=self.tool.name, raw_input=self.input))
+            )
+        self.is_eval_environment_mock = self.context.recorded_tool_call is not None or (
+            find_tool_mock(self.runtime.client.eval_tool_mocks, self.tool) is not None
+            or self.tool._is_eval_environment_mock(self.eval_environment)
+        )
+
+        if not self.is_eval_environment_mock and blocks_live_tool(self.runtime.client.tool_effects_mode, self.tool):
+            raise ToolError(
+                f"Isolated mode requires a saved response for {self.tool.name!r}. "
+                "Add a mock or explicitly choose live tools.",
+                tool_name=self.tool.name,
+                is_retryable=False,
+                error_type="TOOL_MOCK_REQUIRED",
+            )
+
+    async def prepare_approval(self) -> None:
+        self.validated_args = self.tool._parse_and_validate_input(
+            self.input,
+            runtime=self.runtime,
+            locked_arguments=self.locked_arguments,
+            filled_arguments=self.filled_arguments,
+        )
+
+        if self.runtime.client.automated and not self.tool.automated_runs:
+            raise ToolError(
+                f"{self.tool.name} is not available in automated runs; it can only be used in a chat with the user.",
+                tool_name=self.tool.name,
+                is_retryable=False,
+                error_type="TOOL_UNAVAILABLE_IN_AUTOMATED_RUN",
+            )
+
+        enforce_unattended_goal_outbound_policy(
+            tool_name=self.tool.name,
+            tool_args=self.validated_args,
+            goal_mode_active=self.runtime.client.goal_mode_active,
+            goal_unattended=self.runtime.client.goal_unattended,
+            goal_autonomy_value=self.runtime.client.goal_autonomy,
+        )
+
+        # Optional pre-approval gate (e.g. Linear OAuth) and approval preview. Runs under a
+        # short runtime bind, then exits before any approval wait.
+        self.approval_preview = None
+        self.approval_required = False
+        self.approval_server_evidence = None
+        pre_approval_check = self.tool.pre_approval_check
+        if callable(pre_approval_check) and not self.is_eval_environment_mock:
+            with tool_runtime_scope(self.runtime):
+                if self.eval_environment is not None:
+                    with live_tool_scope(self.tool.name):
+                        check_result = await pre_approval_check(
+                            self.tool._declared_call_arguments(self.validated_args), self.runtime
+                        )
+                else:
+                    check_result = await pre_approval_check(
+                        self.tool._declared_call_arguments(self.validated_args), self.runtime
+                    )
+            if isinstance(check_result, RequiredApproval):
+                self.approval_preview, self.approval_required = check_result.preview, True
+                self.approval_server_evidence = check_result.server_evidence
+            else:
+                self.approval_preview = check_result
+
+        # A call that may wait on a card first checks its connections, so a missing one returns the connect
+        # prompt instead of an approval the call could never use.
+        if self.tool.connection_requirements and not self.is_eval_environment_mock:
+            with tool_runtime_scope(self.runtime):
+                configured_approval = self.tool._effective_approval_config(self.approval_override)
+            if (
+                self.approval_required
+                or self.tool.operation != "read"
+                or (configured_approval is not None and configured_approval.enabled)
+            ):
+                connections = await self.tool._bind_connections(self.runtime)
+                await connections.aclose()
+
+        # Writes and egress after untrusted content wait for the user (see execution_safety).
+        self.safety_confirmation = None
+        if not self.is_eval_environment_mock:
+            self.safety_confirmation = await require_execution_safety(
+                tool_name=self.tool.name,
+                operation=self.tool.operation,
+                targets=self.tool.targets,
+                arguments=self.validated_args,
+                fixed_arguments=frozenset(self.locked_arguments or {}),
+                runtime=self.runtime,
+            )
+            if self.safety_confirmation is not None:
+                self.approval_required = True
+
+        # 2. Handle approval if required (per-agent override takes priority)
+        self.approval_terminal_payload: dict[str, Any] | None = None
+
+        self.approval_requested = False
+        self.approval_request_id = None
+
+    async def apply_approval_outcome(self) -> None:
+        if self.safety_confirmation is not None:
+            await record_confirmation_outcome(
+                confirmation=self.safety_confirmation,
+                outcome=_safety_outcome(self.approval_terminal_payload),
+                tool_name=self.tool.name,
+                approval_request_id=(
+                    self.approval_request_id
+                    if self.approval_terminal_payload is None
+                    else self.approval_terminal_payload["approval_request_id"]
+                ),
+                arguments=self.validated_args,
+                targets=self.tool.targets,
+                runtime=self.runtime,
+            )
+        if self.approval_requested and self.approval_terminal_payload is None:
+            self.runtime = replace(self.runtime, execution=replace(self.runtime.execution, user_approved=True))
+            if self.approval_server_evidence is not None:
+                approved_request = (
+                    await ArtifactService.get_approval_request(self.approval_request_id)
+                    if isinstance(self.approval_request_id, str)
+                    else None
+                )
+                evidence = approved_request.server_evidence if approved_request else None
+                tool_identity_matches = approved_request is not None and approved_request.tool_id == self.tool.id
+                if (
+                    not tool_identity_matches
+                    and approved_request is not None
+                    and approved_request.dispatch_wait_job_id is not None
+                ):
+                    # Code-defined Tool IDs are process-local. A resumed approval
+                    # instead proves its actual current dispatch claim; the checks
+                    # below still bind the name, actor, call, arguments and evidence.
+
+                    claim = job_claim.current_job_claim()
+                    tool_identity_matches = (
+                        claim is not None
+                        and claim.approval_wait_id == approved_request.id
+                        and await dispatch_wait_queries.dispatch_wait_is_active(approved_request, claim=claim)
+                    )
+                if (
+                    approved_request is None
+                    or approved_request.status != ApprovalStatus.APPROVED
+                    or not tool_identity_matches
+                    or approved_request.tool_name != self.tool.name
+                    or approved_request.user_id != self.runtime.identity.user_id
+                    or approved_request.conversation_id != self.runtime.conversation.conversation_id
+                    or approved_request.call_id != self.context.call_id
+                    or not json_values_equal(
+                        approved_request.arguments,
+                        {**self.validated_args, **shown_locked_arguments(self.locked_arguments or {})},
+                    )
+                    or evidence is None
+                    or evidence.tenant != get_current_tenant()
+                    or evidence.actor_id != self.runtime.identity.user_id
+                    or evidence.conversation_id != self.runtime.conversation.conversation_id
+                    or evidence.call_id != self.context.call_id
+                    or evidence.tool_name != self.tool.name
+                    or not json_values_equal(
+                        evidence.arguments,
+                        {**self.validated_args, **shown_locked_arguments(self.locked_arguments or {})},
+                    )
+                ):
+                    raise ToolExecutionError(
+                        message="Approved evidence is missing or belongs to a different invocation. "
+                        "Request a new preview and approval before retrying.",
+                        tool_name=self.tool.name,
+                        inputs=redact_value(self.validated_args),
+                        execution_id=self.context.call_id,
+                        is_retryable=False,
+                        error_type="APPROVAL_EVIDENCE_INVALID",
+                    )
+                self.runtime = replace(
+                    self.runtime, execution=replace(self.runtime.execution, approved_evidence=evidence)
+                )
+
+    async def clear_connection_failures(self) -> None:
+        if not self.is_eval_environment_mock and self.tool.connection_requirements:
+            await clear_integration_transport_failures(
+                user_id=self.runtime.identity.user_id,
+                agent_id=self.runtime.identity.agent_id,
+                entry_ids=[
+                    f"connection:{requirement.provider}"
+                    for requirement in self.tool.connection_requirements
+                    if requirement.owner == "user" and requirement.provider is not None
+                ],
+            )

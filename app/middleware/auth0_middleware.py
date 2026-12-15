@@ -1225,44 +1225,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     if not tenant_name:
         raise ApiError(403, ErrorCode.RUNTIME_TENANT_MISSING, "Runtime session token is missing required tenant claim.")
 
-    session_principal_type = str(claims.get("principal_type") or "").strip().lower()
-    if session_principal_type in {"machine", "service"}:
-        principal_type: Literal["user", "machine"] = "machine"
-    elif session_principal_type in {"user", "human"}:
-        principal_type = "user"
-    else:
-        raise ApiError(
-            401, ErrorCode.RUNTIME_PRINCIPAL_UNSUPPORTED, "Runtime session token has unsupported principal_type."
-        )
-
-    principal_provider = _require_authenticated_principal_id(
-        claims.get("principal_provider"),
-        invalid_detail="Invalid runtime session token: missing principal_provider.",
-    )
-    principal_issuer = _require_authenticated_principal_id(
-        claims.get("principal_issuer"),
-        invalid_detail="Invalid runtime session token: missing principal_issuer.",
-    )
-    principal_subject = _require_authenticated_principal_id(
-        claims.get("principal_subject"),
-        invalid_detail="Invalid runtime session token: missing principal_subject.",
-    )
-    identity = PrincipalRef(
-        provider=principal_provider,
-        issuer=principal_issuer,
-        subject=principal_subject,
-        kind="service" if principal_type == "machine" else "human",
-    )
-    declared_user_id = _require_authenticated_principal_id(
-        claims.get("user_id"),
-        invalid_detail="Invalid runtime session token: user_id must be a non-empty string without padding.",
-    )
-    if declared_user_id != identity.user_id:
-        raise ApiError(
-            401,
-            ErrorCode.RUNTIME_SUBJECT_MISMATCH,
-            "Runtime session token user_id does not match its signed principal identity.",
-        )
+    principal_type, identity = _runtime_session_identity(claims)
     tenant_name = _apply_tenant_context(
         tenant_name,
         invalid_detail="Runtime session token includes an invalid tenant claim.",
@@ -1358,32 +1321,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
         "policy_snapshot_revision": str(snapshot.policy_revision),
         "policy_snapshot_digest": snapshot.policy_digest,
     }
-    raw_budget_context = runtime_context.get("budgetContext")
-    if not isinstance(raw_budget_context, dict):
-        raise ApiError(
-            401, ErrorCode.RUNTIME_POLICY_BUDGET_MISSING, "Runtime policy snapshot is missing its budget context."
-        )
-    try:
-        budget_context = BudgetContext.model_validate(raw_budget_context)
-    except ValueError as exc:
-        raise ApiError(
-            401, ErrorCode.RUNTIME_POLICY_BUDGET_INVALID, "Runtime policy snapshot contains an invalid budget context."
-        ) from exc
-    effective_config = runtime_context.get("effectiveConfig", {})
-    if not isinstance(effective_config, dict):
-        raise ApiError(
-            401,
-            ErrorCode.RUNTIME_CONFIG_INVALID,
-            "Invalid runtime session token: effectiveConfig violates the settings contract.",
-        )
-    try:
-        effective_config = validate_runtime_effective_config(effective_config)
-    except ValueError as exc:
-        raise ApiError(
-            401,
-            ErrorCode.RUNTIME_CONFIG_INVALID,
-            "Invalid runtime session token: effectiveConfig violates the settings contract.",
-        ) from exc
+    budget_context, effective_config = _runtime_session_policy(runtime_context)
 
     await _apply_tenant_service_tier_context()
 
@@ -1417,6 +1355,78 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
             401, ErrorCode.RUNTIME_SCOPE_POLICY_INVALID, "Runtime session scope policy is missing or invalid."
         ) from exc
     return _bind_authenticated_principal(principal)
+
+
+def _runtime_session_identity(claims: dict) -> tuple[Literal["user", "machine"], PrincipalRef]:
+    session_principal_type = str(claims.get("principal_type") or "").strip().lower()
+    if session_principal_type in {"machine", "service"}:
+        principal_type: Literal["user", "machine"] = "machine"
+    elif session_principal_type in {"user", "human"}:
+        principal_type = "user"
+    else:
+        raise ApiError(
+            401, ErrorCode.RUNTIME_PRINCIPAL_UNSUPPORTED, "Runtime session token has unsupported principal_type."
+        )
+
+    principal_provider = _require_authenticated_principal_id(
+        claims.get("principal_provider"),
+        invalid_detail="Invalid runtime session token: missing principal_provider.",
+    )
+    principal_issuer = _require_authenticated_principal_id(
+        claims.get("principal_issuer"),
+        invalid_detail="Invalid runtime session token: missing principal_issuer.",
+    )
+    principal_subject = _require_authenticated_principal_id(
+        claims.get("principal_subject"),
+        invalid_detail="Invalid runtime session token: missing principal_subject.",
+    )
+    identity = PrincipalRef(
+        provider=principal_provider,
+        issuer=principal_issuer,
+        subject=principal_subject,
+        kind="service" if principal_type == "machine" else "human",
+    )
+    declared_user_id = _require_authenticated_principal_id(
+        claims.get("user_id"),
+        invalid_detail="Invalid runtime session token: user_id must be a non-empty string without padding.",
+    )
+    if declared_user_id != identity.user_id:
+        raise ApiError(
+            401,
+            ErrorCode.RUNTIME_SUBJECT_MISMATCH,
+            "Runtime session token user_id does not match its signed principal identity.",
+        )
+    return principal_type, identity
+
+
+def _runtime_session_policy(runtime_context: dict[str, Any]) -> tuple[BudgetContext, dict[str, Any]]:
+    raw_budget_context = runtime_context.get("budgetContext")
+    if not isinstance(raw_budget_context, dict):
+        raise ApiError(
+            401, ErrorCode.RUNTIME_POLICY_BUDGET_MISSING, "Runtime policy snapshot is missing its budget context."
+        )
+    try:
+        budget_context = BudgetContext.model_validate(raw_budget_context)
+    except ValueError as exc:
+        raise ApiError(
+            401, ErrorCode.RUNTIME_POLICY_BUDGET_INVALID, "Runtime policy snapshot contains an invalid budget context."
+        ) from exc
+    effective_config = runtime_context.get("effectiveConfig", {})
+    if not isinstance(effective_config, dict):
+        raise ApiError(
+            401,
+            ErrorCode.RUNTIME_CONFIG_INVALID,
+            "Invalid runtime session token: effectiveConfig violates the settings contract.",
+        )
+    try:
+        effective_config = validate_runtime_effective_config(effective_config)
+    except ValueError as exc:
+        raise ApiError(
+            401,
+            ErrorCode.RUNTIME_CONFIG_INVALID,
+            "Invalid runtime session token: effectiveConfig violates the settings contract.",
+        ) from exc
+    return budget_context, effective_config
 
 
 def _optional_header_value(request: Request | None, header_name: str) -> str | None:

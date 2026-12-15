@@ -110,6 +110,119 @@ async def _build_agent_lab_recommendation_evidence(
     if source_agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Source agent not found")
 
+    source_assistant_part, source_trace, observed_request_snapshot, evidence_messages = await _load_evidence_messages(
+        seed, source_conversation
+    )
+
+    tool_assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
+    source_tool_assignment = tool_assignments.get(source_agent_id)
+    source_tool_ids = list(source_tool_assignment.tool_ids) if source_tool_assignment is not None else []
+    tool_catalog = await ToolService.list_tools_by_ids(source_tool_ids)
+    tool_catalog.sort(key=lambda tool: present(tool.created_at, "ToolData stamps created_at"), reverse=True)
+    tool_options = []
+    for tool in tool_catalog:
+        tool_options.append(
+            {
+                "id": tool.id,
+                "name": tool.name,
+                "description": tool.description,
+                "source": str(tool.source),
+                "definition": _agent_lab_tool_definition(tool),
+            }
+        )
+    resource_catalog = await get_agent_lab_resource_options(db, source_agent_id)
+    skill_options = [
+        {
+            "id": str(skill.get("id")),
+            "name": str(skill.get("name")),
+            "description": skill.get("description") or "",
+            "body": skill.get("body") or "",
+            "tags": skill.get("tags") or [],
+            "required_tools": skill.get("required_tools") or [],
+        }
+        for skill in resource_catalog.skills
+        if skill.get("name")
+    ]
+    artifact_options = [
+        {
+            "id": str(artifact.get("id")),
+            "name": str(artifact.get("name")),
+            "description": artifact.get("description") or "",
+            "body": artifact.get("body") or "",
+            "label": artifact.get("label") or "",
+        }
+        for artifact in resource_catalog.artifacts
+        if artifact.get("name")
+    ]
+    prompt_config_service = await get_prompt_config_service()
+    source_prompt_config = await prompt_config_service.get_effective_prompt_config(
+        agent_id=source_agent_id,
+        user_id=current_user.user_id,
+    )
+    source_prompt_block_ids = list(source_prompt_config.get("block_ids") or []) if source_prompt_config else []
+    prompt_catalog = await load_agent_prompt_block_catalog(
+        source_agent.name,
+        owner_agent_id=source_agent_id,
+        role=ExecutionType.AGENT,
+    )
+    prompt_block_options = [
+        {
+            **block.model_dump(mode="json"),
+            "selected": block.id in source_prompt_block_ids,
+        }
+        for block in prompt_catalog
+    ]
+
+    available_models, model_details = await _available_evidence_models(current_user)
+    current_agent_config = source_agent.model_dump(mode="json", exclude_none=True)
+    # Evaluation recommendations must inherit the exact original execution, not
+    # the agent catalog defaults which may since have changed.
+    evaluation_source = payload.get("evaluation_source")
+    evidence_llm_config = dict(current_agent_config.get("llm_config", {}))
+    if isinstance(evaluation_source, dict):
+        evidence_llm_config = {**evidence_llm_config, **evaluation_source["runtime_overrides"]}
+    current_agent_config["llm_config"] = evidence_llm_config
+    current_agent_config.update(
+        {
+            "prompt_configuration": {
+                "block_ids": source_prompt_block_ids,
+            },
+            "resource_assignments": {
+                "tool_ids": source_tool_ids,
+                "skill_ids": sorted(resource_catalog.skill_ids),
+                "artifact_ids": sorted(resource_catalog.artifact_ids),
+            },
+        }
+    )
+    try:
+        return build_evidence_snapshot(
+            session_id=conversation.id,
+            source_conversation_id=source_conversation.id,
+            source_agent_id=source_agent_id,
+            source_agent_name=source_agent.name,
+            source_user_part_id=seed.source_user_part_id,
+            source_assistant_part_id=seed.source_assistant_part_id,
+            source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
+            current_agent_config=current_agent_config,
+            evaluation_context=payload.get("evaluation_source"),
+            source_trace=source_trace,
+            observed_request_snapshot=observed_request_snapshot,
+            feedback=feedback,
+            messages=evidence_messages,
+            available_options={
+                "models": available_models,
+                "model_details": model_details,
+                "tools": tool_options,
+                "skills": skill_options,
+                "artifacts": artifact_options,
+                "prompt_blocks": prompt_block_options,
+            },
+        )
+    except AgentLabEvidenceTooLarge as exc:
+        raise ApiError(422, ErrorCode.AGENT_LAB_EVIDENCE_TOO_LARGE, str(exc)) from exc
+
+
+async def _load_evidence_messages(seed: AgentLabSeedAudit, source_conversation: ConversationData):
     source_user_part = await ConversationService.get_conversation_part(
         seed.source_user_part_id,
         conversation_id=source_conversation.id,
@@ -192,66 +305,10 @@ async def _build_agent_lab_recommendation_evidence(
                 ),
             }
         )
+    return source_assistant_part, source_trace, observed_request_snapshot, evidence_messages
 
-    tool_assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
-    source_tool_assignment = tool_assignments.get(source_agent_id)
-    source_tool_ids = list(source_tool_assignment.tool_ids) if source_tool_assignment is not None else []
-    tool_catalog = await ToolService.list_tools_by_ids(source_tool_ids)
-    tool_catalog.sort(key=lambda tool: present(tool.created_at, "ToolData stamps created_at"), reverse=True)
-    tool_options = []
-    for tool in tool_catalog:
-        tool_options.append(
-            {
-                "id": tool.id,
-                "name": tool.name,
-                "description": tool.description,
-                "source": str(tool.source),
-                "definition": _agent_lab_tool_definition(tool),
-            }
-        )
-    resource_catalog = await get_agent_lab_resource_options(db, source_agent_id)
-    skill_options = [
-        {
-            "id": str(skill.get("id")),
-            "name": str(skill.get("name")),
-            "description": skill.get("description") or "",
-            "body": skill.get("body") or "",
-            "tags": skill.get("tags") or [],
-            "required_tools": skill.get("required_tools") or [],
-        }
-        for skill in resource_catalog.skills
-        if skill.get("name")
-    ]
-    artifact_options = [
-        {
-            "id": str(artifact.get("id")),
-            "name": str(artifact.get("name")),
-            "description": artifact.get("description") or "",
-            "body": artifact.get("body") or "",
-            "label": artifact.get("label") or "",
-        }
-        for artifact in resource_catalog.artifacts
-        if artifact.get("name")
-    ]
-    prompt_config_service = await get_prompt_config_service()
-    source_prompt_config = await prompt_config_service.get_effective_prompt_config(
-        agent_id=source_agent_id,
-        user_id=current_user.user_id,
-    )
-    source_prompt_block_ids = list(source_prompt_config.get("block_ids") or []) if source_prompt_config else []
-    prompt_catalog = await load_agent_prompt_block_catalog(
-        source_agent.name,
-        owner_agent_id=source_agent_id,
-        role=ExecutionType.AGENT,
-    )
-    prompt_block_options = [
-        {
-            **block.model_dump(mode="json"),
-            "selected": block.id in source_prompt_block_ids,
-        }
-        for block in prompt_catalog
-    ]
 
+async def _available_evidence_models(current_user: AuthenticatedPrincipal):
     available_models = sorted(model["id"] for model in await tenant_model_payloads(current_user) if model["available"])
     if not available_models:
         raise ApiError(
@@ -280,49 +337,4 @@ async def _build_agent_lab_recommendation_evidence(
             "supports_json_schema_response_format": spec.supports_json_schema_response_format,
             "cost_per_1k_tokens": spec.cost_per_1k_tokens,
         }
-    current_agent_config = source_agent.model_dump(mode="json", exclude_none=True)
-    # Evaluation recommendations must inherit the exact original execution, not
-    # the agent catalog defaults which may since have changed.
-    evaluation_source = payload.get("evaluation_source")
-    evidence_llm_config = dict(current_agent_config.get("llm_config", {}))
-    if isinstance(evaluation_source, dict):
-        evidence_llm_config = {**evidence_llm_config, **evaluation_source["runtime_overrides"]}
-    current_agent_config["llm_config"] = evidence_llm_config
-    current_agent_config.update(
-        {
-            "prompt_configuration": {
-                "block_ids": source_prompt_block_ids,
-            },
-            "resource_assignments": {
-                "tool_ids": source_tool_ids,
-                "skill_ids": sorted(resource_catalog.skill_ids),
-                "artifact_ids": sorted(resource_catalog.artifact_ids),
-            },
-        }
-    )
-    try:
-        return build_evidence_snapshot(
-            session_id=conversation.id,
-            source_conversation_id=source_conversation.id,
-            source_agent_id=source_agent_id,
-            source_agent_name=source_agent.name,
-            source_user_part_id=seed.source_user_part_id,
-            source_assistant_part_id=seed.source_assistant_part_id,
-            source_assistant_call_id=getattr(source_assistant_part, "call_id", None),
-            current_agent_config=current_agent_config,
-            evaluation_context=payload.get("evaluation_source"),
-            source_trace=source_trace,
-            observed_request_snapshot=observed_request_snapshot,
-            feedback=feedback,
-            messages=evidence_messages,
-            available_options={
-                "models": available_models,
-                "model_details": model_details,
-                "tools": tool_options,
-                "skills": skill_options,
-                "artifacts": artifact_options,
-                "prompt_blocks": prompt_block_options,
-            },
-        )
-    except AgentLabEvidenceTooLarge as exc:
-        raise ApiError(422, ErrorCode.AGENT_LAB_EVIDENCE_TOO_LARGE, str(exc)) from exc
+    return available_models, model_details

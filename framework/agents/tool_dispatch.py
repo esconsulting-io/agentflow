@@ -16,8 +16,11 @@ from framework.agents.tool_progress_events import _synthetic_progress_event
 from framework.artifacts.result_preview import get_full_tool_result, is_private_artifact_read_result
 from framework.batch.job_store import public_async_job_status
 from framework.cancellation import await_with_cancellation
+from framework.citations.authority import tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
+from framework.citations.keys import CITATION_SOURCE_HINT_KEY
+from framework.context.message_roles import MessageRole
 from framework.context.tool_context import (
     get_runtime_resources,
     get_tools,
@@ -35,6 +38,7 @@ from framework.execution.delegation_events import DelegationParked
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.execution_contract import (
+    CACHED_TOOL_RESULT_KEY,
     FILLED_ARGUMENTS_KEY,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -44,6 +48,9 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.live_content import LIVE_STREAM_CONTENT_TYPES
+from framework.mcp_result_view import mcp_result_images
+from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from framework.model_requests.message_seq import SEQ_KEY, message_seq
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
@@ -64,10 +71,17 @@ from framework.tool_arguments import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tool_results.result_serialization import completed_without_output_tool_result, validate_retrieval_source
+from framework.tools.result_serialization import (
+    fit_kb_document_result_to_context_window,
+    kb_document_context_budget_unavailable,
+    tool_result_to_json_string,
+)
 from framework.tools.result_summarizers import cache_large_result
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from framework.agents.tool_executor import _ToolDispatch
 
 
 logger = get_logger()
@@ -549,7 +563,6 @@ async def _consume_runner_events(
     runner_start_phase: TracePhase | None = None,
 ) -> _RunnerConsumptionResult:
     result = _RunnerConsumptionResult()
-    runner_close_phase: TracePhase | None = None
     runner_start_error: BaseException | None = None
     if emit_synthetic_progress:
         await event_queue.put(
@@ -631,79 +644,24 @@ async def _consume_runner_events(
             await ensure_owned_seq_capacity(context)
             _close_runner_start_phase(result={"started": True})
 
-            # Persisted children already own disjoint sequence blocks, including their
-            # nested tools and interactions. Restamping here changes only the live stream,
-            # leaving replay at the child's original positions.
-            if event.type == EventType.START and event.call_id == tool_call_id and tool_request_seq is not None:
-                event_with_seq = dataclasses.replace(event, seq=tool_request_seq)
-            elif is_sub_agent and context.conversation_id:
-                event_with_seq = event
-            else:
-                event_with_seq = dataclasses.replace(event, seq=context.next_seq())
-            if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                stored_tool_results.tool_result_artifact_ids(event_with_seq.content.get("result"))
-
-            is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
-            if event_with_seq.starts_user_interaction_wait:
-                pending_runner_interactions.add(event_with_seq.interaction_id)
-            elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                pending_runner_interactions.discard(event_with_seq.interaction_id)
-
-            # When verbose=False, nested user-interaction events (approvals, questions)
-            # must still reach the client. Re-attach to the visible parent container.
-            if is_user_interaction_event and not context.verbose:
-                event_with_seq = dataclasses.replace(
-                    event_with_seq,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                )
-
-            if _should_persist_interaction_event(
-                is_user_interaction_event=is_user_interaction_event,
-                is_sub_agent_dispatch=is_sub_agent,
-                event_call_id=event_with_seq.call_id,
-                dispatched_call_id=tool_call_id,
-                context=context,
-            ):
-                persist_foreground_interaction(event_with_seq, context)
-            forwarded_to_client = _should_forward_runner_event(
-                event_with_seq,
-                context_verbose=context.verbose,
+            event_with_seq, forwarded_to_client = await _forward_runner_event(
+                event=event,
+                tool_call_id=tool_call_id,
+                tool_request_seq=tool_request_seq,
                 is_sub_agent=is_sub_agent,
-                is_user_interaction_event=is_user_interaction_event,
+                context=context,
+                pending_runner_interactions=pending_runner_interactions,
+                persist_foreground_interaction=persist_foreground_interaction,
+                event_queue=event_queue,
             )
-            if forwarded_to_client:
-                await event_queue.put(event_with_seq)
 
-            # Only the runner's own terminal event defines this tool's result; nested
-            # child terminals flow through but must not overwrite it.
-            if (
-                event_with_seq.type == EventType.END
-                and isinstance(event_with_seq.content, dict)
-                and event_with_seq.call_id == tool_call_id
+            if _record_runner_terminal(
+                event_with_seq=event_with_seq,
+                tool_call_id=tool_call_id,
+                result=result,
+                tool_name=tool_name,
+                forwarded_to_client=forwarded_to_client,
             ):
-                result.final_result = event_with_seq.content.get("result")
-                result.terminal_part_seq = event_with_seq.seq
-                result.terminal_event_seen = True
-                result.terminal_end_seen = True
-                # Only the outcome is recorded; downstream derives the status
-                # from it. The helper still rejects a mismatched
-                # outcome/status pair before the terminal is trusted.
-                result.terminal_outcome, _ = terminal_outcome_from_metadata(
-                    event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
-                )
-                result.models_used = list(event_with_seq.content.get("models_used") or [])
-                result.reasoning_effort = (event_with_seq.content.get("custom_metrics") or {}).get(
-                    "primary_reasoning_effort"
-                )
-                break
-            elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
-                result.final_result = _terminal_error_result(event_with_seq.content, tool_name)
-                result.terminal_part_seq = event_with_seq.seq
-                result.terminal_event_seen = True
-                result.terminal_error_seen = True
-                result.terminal_error_forwarded = forwarded_to_client
                 break
     except BaseException as exc:
         runner_start_error = exc
@@ -718,41 +676,13 @@ async def _consume_runner_events(
                     str(runner_start_error) if runner_start_error else "Runner stopped before emitting its first event"
                 ),
             )
-        aclose = getattr(runner_iter, "aclose", None)
-        if aclose is not None:
-            runner_close_error: BaseException | None = None
-            if context.persist_trace_phases:
-                runner_close_phase = TracePhase.start(
-                    context,
-                    "close_tool_runner",
-                    "Close tool runner",
-                    parent_call_id=tool_call_id,
-                    input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
-                )
-                with contextlib.suppress(asyncio.QueueFull):
-                    event_queue.put_nowait(runner_close_phase.start_event())
-            try:
-                await aclose()
-            except Exception as exc:  # noqa: BLE001 — runner cleanup remains best-effort
-                # Preserve the existing best-effort close behavior, but expose
-                # the failure in the trace instead of reporting a false success.
-                logger.warning("Tool runner close failed", event="tool.runner_close_failed", exc_info=True)
-                runner_close_error = exc
-            except BaseException as exc:
-                runner_close_error = exc
-                raise
-            finally:
-                if runner_close_phase is not None:
-                    end_event = runner_close_phase.end_event(
-                        context,
-                        result={"closed": runner_close_error is None},
-                        success=runner_close_error is None,
-                        error_type=type(runner_close_error).__name__ if runner_close_error else None,
-                        error_message=str(runner_close_error) if runner_close_error else None,
-                    )
-                    with contextlib.suppress(asyncio.QueueFull):
-                        event_queue.put_nowait(end_event)
-                    queue_trace_phase_persistence(context, end_event)
+        await _close_tool_runner(
+            runner_iter=runner_iter,
+            context=context,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            event_queue=event_queue,
+        )
 
     return result
 
@@ -981,3 +911,274 @@ def _validate_parked_tool_batch(parked, batch: _ToolCallBatch, tool_name: str | 
         or batch.request_context.background_task_id != parked.task_id
     ):
         raise RuntimeError("Delegation park does not match the current native wait") from parked
+
+
+async def _forward_runner_event(
+    *,
+    event: Event,
+    tool_call_id: str,
+    tool_request_seq: int | None,
+    is_sub_agent: bool,
+    context: ExecutionContext,
+    pending_runner_interactions: set[str],
+    persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
+    event_queue: "asyncio.Queue[Event | None]",
+) -> tuple[Event, bool]:
+    # Persisted children already own disjoint sequence blocks, including their
+    # nested tools and interactions. Restamping here changes only the live stream,
+    # leaving replay at the child's original positions.
+    if event.type == EventType.START and event.call_id == tool_call_id and tool_request_seq is not None:
+        event_with_seq = dataclasses.replace(event, seq=tool_request_seq)
+    elif is_sub_agent and context.conversation_id:
+        event_with_seq = event
+    else:
+        event_with_seq = dataclasses.replace(event, seq=context.next_seq())
+    if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
+        stored_tool_results.tool_result_artifact_ids(event_with_seq.content.get("result"))
+
+    is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
+    if event_with_seq.starts_user_interaction_wait:
+        pending_runner_interactions.add(event_with_seq.interaction_id)
+    elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
+        pending_runner_interactions.discard(event_with_seq.interaction_id)
+
+    # When verbose=False, nested user-interaction events (approvals, questions)
+    # must still reach the client. Re-attach to the visible parent container.
+    if is_user_interaction_event and not context.verbose:
+        event_with_seq = dataclasses.replace(
+            event_with_seq,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+        )
+
+    if _should_persist_interaction_event(
+        is_user_interaction_event=is_user_interaction_event,
+        is_sub_agent_dispatch=is_sub_agent,
+        event_call_id=event_with_seq.call_id,
+        dispatched_call_id=tool_call_id,
+        context=context,
+    ):
+        persist_foreground_interaction(event_with_seq, context)
+    forwarded_to_client = _should_forward_runner_event(
+        event_with_seq,
+        context_verbose=context.verbose,
+        is_sub_agent=is_sub_agent,
+        is_user_interaction_event=is_user_interaction_event,
+    )
+    if forwarded_to_client:
+        await event_queue.put(event_with_seq)
+    return event_with_seq, forwarded_to_client
+
+
+async def _close_tool_runner(
+    *,
+    runner_iter,
+    context: ExecutionContext,
+    tool_call_id: str,
+    tool_name: str,
+    event_queue: "asyncio.Queue[Event | None]",
+) -> None:
+    aclose = getattr(runner_iter, "aclose", None)
+    if aclose is not None:
+        runner_close_phase: TracePhase | None = None
+        runner_close_error: BaseException | None = None
+        if context.persist_trace_phases:
+            runner_close_phase = TracePhase.start(
+                context,
+                "close_tool_runner",
+                "Close tool runner",
+                parent_call_id=tool_call_id,
+                input_data={"tool_name": tool_name, "tool_call_id": tool_call_id},
+            )
+            with contextlib.suppress(asyncio.QueueFull):
+                event_queue.put_nowait(runner_close_phase.start_event())
+        try:
+            await aclose()
+        except Exception as exc:  # noqa: BLE001 — runner cleanup remains best-effort
+            # Preserve the existing best-effort close behavior, but expose
+            # the failure in the trace instead of reporting a false success.
+            logger.warning("Tool runner close failed", event="tool.runner_close_failed", exc_info=True)
+            runner_close_error = exc
+        except BaseException as exc:
+            runner_close_error = exc
+            raise
+        finally:
+            if runner_close_phase is not None:
+                end_event = runner_close_phase.end_event(
+                    context,
+                    result={"closed": runner_close_error is None},
+                    success=runner_close_error is None,
+                    error_type=type(runner_close_error).__name__ if runner_close_error else None,
+                    error_message=str(runner_close_error) if runner_close_error else None,
+                )
+                with contextlib.suppress(asyncio.QueueFull):
+                    event_queue.put_nowait(end_event)
+                queue_trace_phase_persistence(context, end_event)
+
+
+def _record_runner_terminal(
+    *,
+    event_with_seq: Event,
+    tool_call_id: str,
+    result: _RunnerConsumptionResult,
+    tool_name: str,
+    forwarded_to_client: bool,
+) -> bool:
+    # Only the runner's own terminal event defines this tool's result; nested
+    # child terminals flow through but must not overwrite it.
+    if (
+        event_with_seq.type == EventType.END
+        and isinstance(event_with_seq.content, dict)
+        and event_with_seq.call_id == tool_call_id
+    ):
+        result.final_result = event_with_seq.content.get("result")
+        result.terminal_part_seq = event_with_seq.seq
+        result.terminal_event_seen = True
+        result.terminal_end_seen = True
+        # Only the outcome is recorded; downstream derives the status
+        # from it. The helper still rejects a mismatched
+        # outcome/status pair before the terminal is trusted.
+        result.terminal_outcome, _ = terminal_outcome_from_metadata(
+            event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
+        )
+        result.models_used = list(event_with_seq.content.get("models_used") or [])
+        result.reasoning_effort = (event_with_seq.content.get("custom_metrics") or {}).get("primary_reasoning_effort")
+        return True
+    elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
+        result.final_result = _terminal_error_result(event_with_seq.content, tool_name)
+        result.terminal_part_seq = event_with_seq.seq
+        result.terminal_event_seen = True
+        result.terminal_error_seen = True
+        result.terminal_error_forwarded = forwarded_to_client
+        return True
+    return False
+
+
+async def rebuild_tool_history(dispatch: "_ToolDispatch", history_rebuild_phase_events: list[Event]) -> None:
+    async with _dispatch_child_phase(
+        context=dispatch.context,
+        parent_call_id=dispatch.trace_parent_call_id,
+        emit=history_rebuild_phase_events.append,
+        name="rebuild_tool_result_history",
+        label="Rebuild tool-result history",
+        input_data={"tool_call_count": len(dispatch.tool_calls)},
+    ) as history_rebuild_span:
+        # Update conversation history with tool results
+        def _tool_history_seq(tool_call_id: str) -> int | None:
+            if tool_call_id in dispatch.batch.tool_response_part_seqs:
+                return dispatch.batch.tool_response_part_seqs[tool_call_id]
+            return dispatch.batch.tool_request_part_seqs.get(tool_call_id)
+
+        def _sort_key(call: dict[str, Any]) -> tuple[int, str]:
+            cid = call["id"]
+            seq = _tool_history_seq(cid)
+            return (seq if seq is not None else 0, cid)
+
+        # ``tool_calls`` is the filtered well-formed set: every entry has a
+        # non-empty string ``id``, so each appended ``tool`` result row matches
+        # a ``tool_calls`` entry on the assistant message built above.
+        for tool_call in sorted(dispatch.tool_calls, key=_sort_key):
+            tool_call_id = tool_call["id"]
+            result = dispatch.batch.tool_results.get(tool_call_id)
+            if result:
+                llm_result = result["result"]
+                tool_name = result.get("tool_name")
+                cached = result.get("cached_summary")
+                retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
+                # Live retrieval intentionally does not wait for the async outbox
+                # apply. The response write is already durably queued; if the next
+                # model round-trip wins the race, get_cached_result raises the
+                # documented retryable ToolResultNotReady error.
+                history_result = cached if cached is not None else llm_result
+                if retrieval_source == _response_part_type_for_dispatch(True):
+                    history_result = stored_tool_results.sub_agent_result_for_parent(history_result)
+                active_model = dispatch.batch.params.model or dispatch.context.active_model
+                is_success = result["success"]
+                is_kb_document_result = tool_name == "read_kb_document" and is_success
+                if is_kb_document_result and isinstance(history_result, str) and active_model:
+                    try:
+                        request_messages = list(dispatch.context.conversation_history)
+                        request_messages.extend(dispatch.system_messages or [])
+                        request_messages.extend(dispatch.runtime_context_messages or [])
+                        if dispatch.tools:
+                            request_messages.append(
+                                {
+                                    "role": MessageRole.SYSTEM,
+                                    "content": json.dumps(dispatch.tools, ensure_ascii=False),
+                                }
+                            )
+                        occupied_context_tokens = await dispatch.executor.memory_manager.count_history_tokens(
+                            request_messages, model=active_model
+                        )
+                    except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
+                        logger.warning(
+                            f"KB document context budget unavailable ({type(exc).__name__})",
+                            event="tool.kb_context.budget_unavailable",
+                            data={"error_type": type(exc).__name__},
+                            exc_info=True,
+                        )
+                        history_result = kb_document_context_budget_unavailable()
+                    else:
+                        history_result = await asyncio.to_thread(
+                            fit_kb_document_result_to_context_window,
+                            history_result,
+                            model=active_model,
+                            occupied_context_tokens=occupied_context_tokens,
+                            response_reserve_tokens=dispatch.response_reserve_tokens,
+                        )
+                content_for_history = tool_result_to_json_string(
+                    history_result,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    error_result=not result.get("success", True),
+                    retrieval_source=retrieval_source,
+                    retrieval_view="summary" if cached is not None else "result",
+                )
+                history_message: dict[str, Any] = {
+                    "role": MessageRole.TOOL,
+                    "tool_call_id": tool_call_id,
+                    "name": result["tool_name"],
+                    "content": content_for_history,
+                }
+
+                image_blocks = (
+                    mcp_result_images(
+                        result.get("result"), tool_call_id=tool_call_id, tool_name=result.get("tool_name")
+                    )
+                    if result.get("success", True)
+                    else []
+                )
+                if image_blocks:
+                    history_message[TOOL_IMAGE_BLOCKS_KEY] = image_blocks
+                if isinstance(cached, dict) and cached:
+                    history_message[CACHED_TOOL_RESULT_KEY] = cached
+                if result.get("success", True) and dispatch.context.conversation_id:
+                    citation_source = tool_source_hint(
+                        result.get("result"),
+                        tool_name=tool_name,
+                        conversation_id=dispatch.context.conversation_id,
+                        source_call_id=tool_call_id,
+                    )
+                    if citation_source is not None:
+                        history_message[CITATION_SOURCE_HINT_KEY] = citation_source
+                dispatch.executor._append_history_message(
+                    dispatch.context,
+                    history_message,
+                    seq=_tool_history_seq(tool_call_id),
+                )
+
+        # The assistant tool-call turn was appended before any tool ran, so its
+        # source seq (the earliest persisted tool_request row) is only known
+        # now. Stamp it on the message itself when it lacks one.
+        if (
+            dispatch.batch.tool_request_part_seqs
+            and 0 <= dispatch.assistant_tool_turn_index < len(dispatch.context.conversation_history)
+            and message_seq(dispatch.context.conversation_history[dispatch.assistant_tool_turn_index]) is None
+        ):
+            dispatch.context.conversation_history[dispatch.assistant_tool_turn_index] = {
+                **dispatch.context.conversation_history[dispatch.assistant_tool_turn_index],
+                SEQ_KEY: min(dispatch.batch.tool_request_part_seqs.values()),
+            }
+
+        history_rebuild_span.result["tool_result_count"] = len(dispatch.batch.tool_results)

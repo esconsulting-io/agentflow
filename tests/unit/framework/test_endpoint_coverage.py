@@ -19,6 +19,7 @@ import app.agent_start_service as execution_endpoint
 from app.agent_start_service import _record_agent_run_dispatch_latency, apply_agent_defaults
 from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 import app.endpoints.chat_preparation as chat_preparation_endpoint
+import app.endpoints.chat_preparation_progress as preparation_progress
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
@@ -184,9 +185,9 @@ class TestRemovedFieldsRejected:
         def record_histogram(metric: str, value: float, tags: list[str] | None = None) -> None:
             histogram_calls.append((metric, value, tags))
 
-        monkeypatch.setattr(chat_preparation_endpoint, "safe_histogram", record_histogram)
+        monkeypatch.setattr(preparation_progress, "safe_histogram", record_histogram)
 
-        chat_preparation_endpoint._emit_preparation_timing("persist_user_message", 12.3, surface="direct_sub_agent")
+        preparation_progress._emit_preparation_timing("persist_user_message", 12.3, surface="direct_sub_agent")
 
         assert histogram_calls == [
             (

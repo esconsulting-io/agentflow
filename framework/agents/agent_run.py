@@ -266,32 +266,7 @@ class AgentRunMixin:
                     self._run_turn_loop(context=context, run_state=run_state)
                 ) as owned_stream:
                     async for event in owned_stream:
-                        event_execution_status = None
-                        if event.call_id == context.call_id:
-                            _, event_execution_status = terminal_outcome_from_metadata(
-                                getattr(event.metadata, "additional_data", None)
-                            )
-                        if event.call_id == context.call_id and (
-                            event_execution_status == "failed"
-                            or (event.type == EventType.ERROR and event_execution_status != "cancelled")
-                        ):
-                            event_content = event.content if isinstance(event.content, dict) else {}
-                            event_error_type = str(event_content.get("error_type") or "ExecutionError")
-                            event_error_message = str(
-                                event_content.get("error_message")
-                                or event_content.get("message")
-                                or event.content
-                                or "Execution failed"
-                            )
-                            if event_execution_status == "failed" or event_error_type not in {
-                                "OperationCancelled",
-                                "CancelledError",
-                            }:
-                                mark_llmobs_span_error(
-                                    span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
-                                    error_type=event_error_type,
-                                    error_message=event_error_message,
-                                )
+                        _record_turn_error(event, context, run_state)
                         yield event
         except BaseException as exc:
             if not isinstance(
@@ -307,69 +282,74 @@ class AgentRunMixin:
                 _mark_run_llmobs_error(run_state, exc)
             raise
         finally:
-            # The metrics row cannot be written here: the terminal outcome
-            # (cancelled, failed, the error that ended the run) is only known
-            # to ``Executable.run``, one frame out. Writing here anyway is what
-            # produced two rows per failed call — this one, plus run()'s own
-            # insert carrying the error. So publish a finalizer instead and let
-            # run() invoke it exactly once from its ``finally``.
-            #
-            # run() fires it in the background: awaiting the DB round-trip
-            # would gate the async generator's completion (and thus the SSE
-            # connection close / worker release) on work the user is no longer
-            # waiting on. The module-level drain in the shutdown lifespan awaits
-            # that task so a rolling deploy doesn't lose the row.
-            #
-            # The LLMObs span close stays synchronous — it's a local in-process
-            # annotation/close with no I/O and must run on every exit (success,
-            # exception, generator close) so the trace tree is consistent.
-            finalization_events: list[Event] = []
-            finalization_metrics_phase = TracePhase.start(
-                context,
-                "finalize_turn_metrics",
-                "Finalize turn metrics",
-            )
-            try:
-                # Cleanup must never yield while the consumer is closing us.
-                # Emit these local diagnostics only after normal finalization.
-                finalization_events.append(finalization_metrics_phase.start_event())
-                try:
-                    final_duration_seconds = time.perf_counter() - run_state.execution_start
-                    context.add_custom_metric(
-                        "turn_budget",
-                        {
-                            **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
-                            "empty_response_retries": run_state.turn_state.empty_response_retries,
-                        },
-                    )
-                    context.finalize_execution_metrics = functools.partial(
-                        self._log_final_metrics,
-                        context=context,
-                        run_state=run_state,
-                        duration_seconds=final_duration_seconds,
-                    )
-                except (Exception, asyncio.CancelledError) as exc:
-                    if not isinstance(exc, (OperationCancelled, asyncio.CancelledError)):
-                        _mark_run_llmobs_error(run_state, exc)
-                    finalization_events.append(
-                        await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
-                    )
-                    raise
-                finalization_events.append(await _complete_trace_phase(context, finalization_metrics_phase))
-                close_llmobs_phase = TracePhase.start(
-                    context,
-                    "close_llmobs_span",
-                    "Close observability span",
-                )
-                finalization_events.append(close_llmobs_phase.start_event())
-            finally:
-                self._close_llmobs_span(context=context, run_state=run_state)
-            finalization_events.append(
-                await _complete_trace_phase(context, close_llmobs_phase, result={"closed": True})
-            )
+            finalization_events = await self._finalize_run_metrics(context, run_state)
 
         for event in finalization_events:
             yield event
+
+    async def _finalize_run_metrics(self, context: ExecutionContext, run_state: _RunState) -> list[Event]:
+        # The metrics row cannot be written here: the terminal outcome
+        # (cancelled, failed, the error that ended the run) is only known
+        # to ``Executable.run``, one frame out. Writing here anyway is what
+        # produced two rows per failed call — this one, plus run()'s own
+        # insert carrying the error. So publish a finalizer instead and let
+        # run() invoke it exactly once from its ``finally``.
+        #
+        # run() fires it in the background: awaiting the DB round-trip
+        # would gate the async generator's completion (and thus the SSE
+        # connection close / worker release) on work the user is no longer
+        # waiting on. The module-level drain in the shutdown lifespan awaits
+        # that task so a rolling deploy doesn't lose the row.
+        #
+        # The LLMObs span close stays synchronous — it's a local in-process
+        # annotation/close with no I/O and must run on every exit (success,
+        # exception, generator close) so the trace tree is consistent.
+        if TYPE_CHECKING:
+            assert isinstance(self, Agent)
+
+        finalization_events: list[Event] = []
+        finalization_metrics_phase = TracePhase.start(
+            context,
+            "finalize_turn_metrics",
+            "Finalize turn metrics",
+        )
+        try:
+            # Cleanup must never yield while the consumer is closing us.
+            # Emit these local diagnostics only after normal finalization.
+            finalization_events.append(finalization_metrics_phase.start_event())
+            try:
+                final_duration_seconds = time.perf_counter() - run_state.execution_start
+                context.add_custom_metric(
+                    "turn_budget",
+                    {
+                        **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
+                        "empty_response_retries": run_state.turn_state.empty_response_retries,
+                    },
+                )
+                context.finalize_execution_metrics = functools.partial(
+                    self._log_final_metrics,
+                    context=context,
+                    run_state=run_state,
+                    duration_seconds=final_duration_seconds,
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                if not isinstance(exc, (OperationCancelled, asyncio.CancelledError)):
+                    _mark_run_llmobs_error(run_state, exc)
+                finalization_events.append(
+                    await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
+                )
+                raise
+            finalization_events.append(await _complete_trace_phase(context, finalization_metrics_phase))
+            close_llmobs_phase = TracePhase.start(
+                context,
+                "close_llmobs_span",
+                "Close observability span",
+            )
+            finalization_events.append(close_llmobs_phase.start_event())
+        finally:
+            self._close_llmobs_span(context=context, run_state=run_state)
+        finalization_events.append(await _complete_trace_phase(context, close_llmobs_phase, result={"closed": True}))
+        return finalization_events
 
     async def _resolve_and_enforce_prompt_guardrails(
         self,
@@ -541,429 +521,41 @@ class AgentRunMixin:
         manages memory, and opens the LLMObs span.
         No events are emitted here.
         """
+
         if TYPE_CHECKING:
             assert isinstance(self, Agent)
 
-        require_selected_foreground_approval_tools(
-            self.tool_manager,
-            selected_tools,
-            request_context,
-            call_id=context.call_id,
-        )
-        context.saved_agent_definition = (
-            SavedAgentDefinition(agent_id=self._db_agent_id, revision=self.config.revision)
-            if self._db_agent_id is not None
-            else None
-        )
-        trace_recorder = TracePhaseRecorder(context)
-        # Resolve run-owned policy without rewriting a caller's reusable context.
-        retrieval_mode = resolve_retrieval_mode(self.config.retrieval_mode, request_context.retrieval_mode)
-        request_context = dataclasses.replace(
-            request_context,
-            memory_policy=effective_memory_policy(
-                self.config.memory_policy,
-                request_context.memory_policy,
-                get_auth_principal(),
-                memory_enabled=request_context.memory_enabled,
-                chat_search_enabled=request_context.chat_search_enabled,
-            ),
-            archival_recall_items=request_context.archival_recall_items if request_context.memory_enabled else [],
-            retrieval_mode=retrieval_mode,
-        )
-
-        recovered_user_seq = (
-            request_context.recovered_user_message_seq
-            if context.parent_call_id is None or resumed_foreground_turn_budget(context) is not None
-            else None
-        )
-
-        if request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
-            await delegated_retrieval.prepare_delegated_knowledge(
-                self._db_agent_id,
-                self.config.kb_retrieval_options,
-                input,
-                request_context,
-                model=model or self.config.llm_config.get("model"),
-            )
-
-        request_context_result: dict[str, Any] = {}
-        with trace_recorder.capture(
-            "prepare_request_context",
-            "Prepare request context",
-            result=request_context_result,
-        ):
-            # Resolve the catalog once. ``prepare_request_context`` returns a
-            # copy of this runtime context and only rewrites prompt-block state;
-            # the two fields the runtime tool filter reads --
-            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
-            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
-            # reproduced this exact list over the full catalog every turn.
-            turn_tools = await self.resolve_turn_tools(
-                selected_tools,
-                request_context=request_context,
-                response_format=response_format,
-                retrieval_mode=retrieval_mode,
-            )
-            cached_tools, allowed_tool_names = turn_tools.definitions, turn_tools.names
-            allowed_artifact_types = turn_tools.artifact_types
-            request_context_result["artifact_type_count"] = len(allowed_artifact_types)
-            request_context = await self.prepare_request_context(request_context, context)
-            context.budget_context = request_context.budget_context
-            request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
-        _record_request_context_custom_metrics(context, request_context)
-
-        # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
-        # Each rebuilt message carries its source part seq under ``_seq``.
-        if (
-            not history_preloaded
-            and not context.conversation_history
-            and context.conversation_id
-            and not context.parent_call_id
-        ):
-            try:
-                history_result: dict[str, Any] = {}
-                with trace_recorder.capture(
-                    "load_conversation_history",
-                    "Load conversation history",
-                    result=history_result,
-                ):
-                    context.conversation_history = await self._rebuild_llm_history_from_parts(
-                        context.conversation_id,
-                        parent_call_id=None,
-                    )
-                    history_result["message_count"] = len(context.conversation_history)
-            except (ConnectionError, RuntimeError, OSError) as e:
-                runtime_events.log_agent_history_rebuild_failed(logger, context.conversation_id, redact_text(str(e)))
-                raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
-
-        prior_history = context.conversation_history
-        if recovered_user_seq is not None:
-            prior_history = [
-                message
-                for message in prior_history
-                if isinstance(sequence := message.get(SEQ_KEY), int) and sequence < recovered_user_seq
-            ]
-        context.guardrail_dialogue = guardrail_conversation_context(prior_history)
-        prompt_guardrail_result: dict[str, Any] = {}
-        with trace_recorder.capture(
-            "enforce_prompt_guardrails",
-            "Enforce prompt guardrails",
-            result=prompt_guardrail_result,
-        ):
-            guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
-                content=input,
-                context=context,
-                execution_plan=guardrail_execution_plan,
-                prompt_background_job_scheduled=prompt_background_job_scheduled,
-                run_id=guardrail_run_id,
-                prior_history=prior_history,
-            )
-            prompt_guardrail_result["blocking_count"] = len(guardrail_execution_plan.prompt_blocking)
-            prompt_guardrail_result["background_count"] = len(guardrail_execution_plan.prompt_background)
-        guardrail_request = guardrail_user_prompt if guardrail_user_prompt is not None else input
-        context.guardrail_dialogue = guardrail_conversation_context(
-            (*context.guardrail_dialogue, {"role": "user", "content": guardrail_request})
-        )
-
-        normalized_model = (
-            normalize_supported_model_id(model, field_name="model override") if model is not None else None
-        )
-        current_model: str | None = normalized_model or self.config.llm_config.get("model")
-        configured_response_format = self.config.llm_config.get("response_format")
-        effective_response_format = response_format if response_format is not None else configured_response_format
-        validated_response_format = (
-            validate_response_format(effective_response_format) if effective_response_format is not None else None
-        )
-        requires_json_schema = (
-            validated_response_format is not None and validated_response_format["type"] == "json_schema"
-        )
-        requires_json_object = (
-            validated_response_format is not None and validated_response_format["type"] == "json_object"
-        )
-        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
-        # unchanged — ``or self.config.max_turns`` would silently swap it for
-        # the config default.
-        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
-        if isinstance(resolved_max_turns, bool) or not isinstance(resolved_max_turns, int):
-            raise ValueError("max_turns must be an integer")
-        if resolved_max_turns < 0:
-            raise ValueError("max_turns must be greater than or equal to 0")
-        delegation_resume = self._delegation_resume_state(context)
-        resumed_turn_budget = (
-            delegation_resume.turn_budget_checkpoint
-            if delegation_resume is not None
-            else resumed_foreground_turn_budget(context)
-        )
-        if resumed_turn_budget is not None:
-            admitted_budget, _state = parse_turn_budget_checkpoint(resumed_turn_budget)
-            resolved_max_turns = admitted_budget.base_max_turns
-
-        resolved_tenant_model = None
-        if resolved_max_turns > 0 or current_model is None:
-            model_policy_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "resolve_model_policy",
-                "Resolve model policy",
-                result=model_policy_result,
-            ):
-                resolved_tenant_model = await self.resolve_turn_model(
-                    normalized_model, response_format=validated_response_format
-                )
-                if not supports_vision(resolved_tenant_model.model) and count_attachment_images(
-                    [*(context.conversation_history or []), {"role": "user", "content": input}]
-                ):
-                    # Images stay in history until compaction: every run over them, headless ones included, uses
-                    # the same deterministic vision model as chat preparation, so the cached prefix holds.
-                    resolved_tenant_model = await resolve_tenant_model(
-                        get_tenant_id(),
-                        await resolve_vision_model(get_tenant_id(), resolved_tenant_model.model),
-                        task=f"agent '{self.name}' with images in history",
-                        principal=get_auth_principal(),
-                        allow_fallback=False,
-                        require_json_object=requires_json_object,
-                        require_json_schema=requires_json_schema,
-                    )
-                model_policy_result["requested_model"] = current_model
-                model_policy_result["effective_model"] = resolved_tenant_model.model
-                model_policy_result["model_remapped"] = resolved_tenant_model.model != current_model
-                current_model = resolved_tenant_model.model
-        assert current_model is not None, "an agent run without an explicit model always resolves one"
-        # Pin the resolved model on context so downstream consumers (notably
-        # the tool-executor's compaction call) can size the per-call token
-        # ceiling without re-resolving overrides.
-        context.active_model = current_model
-        scoped_state_key = self._scoped_agent_state_key(context)
-        resumed_parts = await self._reclaimed_scope_parts(context)
-
-        # The pre-request guard fits attachments against the complete outbound payload.
-        # The fresh turn has no persisted seq yet and must always be appended.
-        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
-        if child_notice_input is not None:
-            if (
-                not isinstance(child_notice_input, ConversationPartData)
-                or child_notice_input.id != context.message_id
-                or child_notice_input.conversation_id != context.conversation_id
-                or child_notice_input.content != input
-                or not is_root_receipt(
-                    part_type=child_notice_input.part_type,
-                    parent_call_id=child_notice_input.parent_call_id,
-                    extra_metadata=child_notice_input.extra_metadata,
-                )
-            ):
-                raise ValueError("Child notice input must identify this run's canonical receipt")
-            attach_child_notice_result(user_message, child_notice_input)
-        # Time reaches the model only through ``<sent_at/>`` anchors, so this
-        # message is always stamped -- there is no trailing datetime block left
-        # to cover a run whose trigger was never persisted. The conversation
-        # clock is read here, once for the whole run, and is used only when no
-        # persisted part timestamp applies.
-        user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
-            user_turn_started_at,
-            eval_environment_now(request_context.eval_environment),
-        )
-        if recovered_user_seq is not None:
-            # A failed-turn retry answers its persisted message where it stands,
-            # ahead of the failed attempt's retained tool results.
-            positions = [
-                index
-                for index, message in enumerate(context.conversation_history)
-                if message.get("role") == MessageRole.USER and message.get(SEQ_KEY) == recovered_user_seq
-            ]
-            if len(positions) != 1:
-                raise ValueError("A retried turn requires exactly one accepted user message in canonical history")
-            if resumed_foreground_turn_budget(context) is None:
-                context.conversation_history[positions[0]] = {**user_message, SEQ_KEY: recovered_user_seq}
-            # An approval continuation retains the canonical enriched user row
-            # (including multimodal parts), rather than replacing it with raw text.
-        elif not any(part.part_type == "user" and not part.extra_metadata.get("injected") for part in resumed_parts):
-            context.conversation_history.append(user_message)
-        resumed_history = build_sub_agent_scoped_history(
-            resumed_parts,
-            turn_boundary_part_ids=(
-                frozenset({delegation_resume.wait_request_part_id})
-                if delegation_resume is not None and delegation_resume.wait_request_part_id is not None
-                else frozenset()
-            ),
-        )
-        context.conversation_history.extend(resumed_history)
-        resumed_final_answer = (
-            resumed_history[-1]["content"]
-            if resumed_history
-            and resumed_history[-1].get("role") == "assistant"
-            and not resumed_history[-1].get("tool_calls")
-            and isinstance(resumed_history[-1].get("content"), str)
-            else None
-        )
-
-        is_sub_agent_call = bool(context.parent_call_id)
-        checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
-
-        # A scope whose history persists across runs replays its tool-result
-        # evictions and may run the next batch here, before the turn-start tail
-        # fit. A delegated run without a scope key keeps no history to replay.
-        eviction = None
-        if context.conversation_id is not None and (not is_sub_agent_call or checkpoint_scope_key is not None):
-            eviction = await evict_tool_results_at_turn_start(
-                context.conversation_history,
-                conversation_id=context.conversation_id,
-                scope_key=checkpoint_scope_key,
-                model=current_model,
-                memory_manager=self.memory_manager,
-            )
-            if eviction is not None:
-                context.note_history_rewrite("eviction", eviction.removed_tokens)
-        if not is_sub_agent_call:
-            record_input_receipts(context.conversation_id, context.conversation_history)
-
-        prompt_result: dict[str, Any] = {}
-        with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
-            # The conversation's stored system messages for this agent scope; its
-            # first request renders and stores them. Every model call of the run
-            # sends these exact bytes.
-            system_messages_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "build_system_messages",
-                "Build system messages",
-                result=system_messages_result,
-            ):
-                cached_system_messages = await self._conversation_system_messages(context, request_context)
-                system_messages_result["system_message_count"] = len(cached_system_messages)
-
-            # Runtime context derives from request_context plus one datetime
-            # snapshot. Both are fixed for the whole run and resolved once here;
-            # each turn only re-derives the latest-user injection target.
-            # See _inject_runtime_context_into_messages.
-            invariant_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "resolve_runtime_context_invariants",
-                "Resolve runtime context invariants",
-                result=invariant_result,
-            ):
-                injection_invariants = self._resolve_runtime_context_invariants(request_context)
-                invariant_result["context_block_count"] = len(injection_invariants.persisted_context_blocks)
-                invariant_result["reminder_count"] = len(injection_invariants.reminders)
-                invariant_result["prefix_count"] = len(injection_invariants.prefixes)
-
-            prompt_result["system_message_count"] = len(cached_system_messages)
-            prompt_result["tool_count"] = len(cached_tools)
-
-        # One ToolExecutor per _do(); sub-agents resolve via tool_manager by role.
-        executor = ToolExecutor(
-            tool_manager=self.tool_manager,
-            memory_manager=self.memory_manager,
-            agent_name=self.name,
-            agent_id=self._tool_assignment_agent_id or self._db_agent_id,
-            sub_agent_parent_id=self._db_agent_id,
-            expected_tool_fingerprints=(
-                self._tool_assignment_policy_fingerprints
-                if self._tool_assignment_policy_fingerprints is not None
-                else self._active_tool_policy_fingerprints
-            ),
-            expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
-            agent_state_scope_key=scoped_state_key,
-            allowed_tool_names=allowed_tool_names,
-            inherited_tool_names=frozenset(allowed_tool_names) if selected_tools is not None else None,
-            own_assignment_agent_id=self._db_agent_id if self._own_assignment_tool_names else None,
-            own_assignment_tool_names=self._own_assignment_tool_names,
-            own_tool_fingerprints=self._active_tool_policy_fingerprints,
-            runtime_tool_fingerprints={
-                name: fingerprint
-                for name, fingerprint in self._run_tool_fingerprints.items()
-                if name in allowed_tool_names
-            },
-        )
-
-        params = LLMCallOverrides(
-            model=normalized_model,
+        return await _RunPreparation(
+            agent=self,
+            input=input,
+            context=context,
+            execution_start=execution_start,
+            max_turns=max_turns,
+            model=model,
             temperature=temperature,
             max_tokens=max_tokens,
             top_p=top_p,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
-            verbosity=verbosity if verbosity is not None else self.config.verbosity,
+            response_format=response_format,
+            verbosity=verbosity,
+            reasoning_summary=reasoning_summary,
             reasoning=reasoning,
             include_reasoning=include_reasoning,
-            reasoning_summary=reasoning_summary,
             show_reasoning=show_reasoning,
             tool_choice=tool_choice,
-            response_format=dict(validated_response_format) if validated_response_format is not None else None,
-        )
-
-        llmobs_handle = start_llmobs_span(
-            "agent",
-            name=f"agent.conversation:{self.name}",
-            ml_app=resolve_ml_app(self.name),
-            session_id=context.conversation_id or context.root_call_id or context.call_id,
-            input_data=input,
-            tags={
-                "agent.name": self.name,
-                "agent.max_turns": str(resolved_max_turns),
-                "conversation_id": context.conversation_id or "",
-            },
-        )
-
-        # Close the span on any exception between here and the return —
-        # ``_do``'s ``try/finally`` only runs after this method returns
-        # ``run_state``, so an exception in ``_RunState(...)`` (or
-        # anything else slipped between span-open and return) would
-        # otherwise leak the span.
-        try:
-            run_state = _RunState(
-                request_context=request_context,
-                executor=executor,
-                params=params,
-                system_messages=cached_system_messages,
-                tools=cached_tools,
-                injection_invariants=injection_invariants,
-                max_turns=resolved_max_turns,
-                resolved_tenant_model=resolved_tenant_model,
-                guardrail_execution_plan=guardrail_execution_plan,
-                guardrail_run_id=guardrail_run_id,
-                turn_state=TurnState(),
-                llmobs_handle=llmobs_handle,
-                execution_start=execution_start,
-                allowed_artifact_types=allowed_artifact_types,
-                trace_events=sorted(
-                    trace_recorder.events,
-                    key=lambda event: event.seq if type(event.seq) is int else sys.maxsize,
-                ),
-                # A resumed invocation's first turn reads the input it resumed for.
-                skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check) and not resumed_parts,
-                is_blocking_sub_agent=bool(is_blocking_sub_agent),
-                resumed_final_answer=resumed_final_answer,
-                initial_input_part_ids=frozenset(
-                    part.id
-                    for part in resumed_parts
-                    if part.part_type == "user"
-                    and part.content
-                    and (
-                        part.extra_metadata.get("injected")
-                        or part.extra_metadata.get("message_kind") == "parent_agent_message"
-                    )
-                )
-                | ({context.message_id} if context.message_id is not None else set()),
-                # ``initial_seq`` is one past the persisted root user-message
-                # part that started this run. Artifact-action parts with a
-                # greater seq are external input that landed mid-turn.
-                root_user_message_seq=(
-                    recovered_user_seq
-                    if resumed_foreground_turn_budget(context) is not None
-                    else context.initial_seq - 1
-                    if context.parent_call_id is None and context.initial_seq is not None
-                    else None
-                ),
-            )
-            if resumed_turn_budget is not None:
-                run_state.restore_turn_budget_checkpoint(resumed_turn_budget)
-            return run_state
-        except Exception as exc:
-            mark_llmobs_span_error(
-                span=llmobs_handle.span,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            )
-            llmobs_handle.close()
-            raise
+            selected_tools=selected_tools,
+            request_context=request_context,
+            history_preloaded=history_preloaded,
+            user_turn_started_at=user_turn_started_at,
+            child_notice_input=child_notice_input,
+            skip_initial_pending_injection_check=skip_initial_pending_injection_check,
+            is_blocking_sub_agent=is_blocking_sub_agent,
+            initial_guardrail_plan=guardrail_execution_plan,
+            prompt_background_job_scheduled=prompt_background_job_scheduled,
+            guardrail_run_id=guardrail_run_id,
+            guardrail_user_prompt=guardrail_user_prompt,
+        ).execute()
 
     async def _log_final_metrics(
         self,
@@ -1076,3 +668,511 @@ class AgentRunMixin:
                 logger, self.name, redact_text(str(e)), exc_info=True
             )
         run_state.llmobs_handle.close()
+
+
+def _record_turn_error(event: Event, context: ExecutionContext, run_state: _RunState) -> None:
+    event_execution_status = None
+    if event.call_id == context.call_id:
+        _, event_execution_status = terminal_outcome_from_metadata(getattr(event.metadata, "additional_data", None))
+    if event.call_id == context.call_id and (
+        event_execution_status == "failed" or (event.type == EventType.ERROR and event_execution_status != "cancelled")
+    ):
+        event_content = event.content if isinstance(event.content, dict) else {}
+        event_error_type = str(event_content.get("error_type") or "ExecutionError")
+        event_error_message = str(
+            event_content.get("error_message") or event_content.get("message") or event.content or "Execution failed"
+        )
+        if event_execution_status == "failed" or event_error_type not in {
+            "OperationCancelled",
+            "CancelledError",
+        }:
+            mark_llmobs_span_error(
+                span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+                error_type=event_error_type,
+                error_message=event_error_message,
+            )
+
+
+@dataclasses.dataclass(eq=False, repr=False)
+class _RunPreparation:
+    """Assemble the request, history, model and tools before starting the run."""
+
+    agent: "Agent"
+    input: str
+    context: ExecutionContext
+    execution_start: float
+    max_turns: int | None
+    model: str | None
+    temperature: float | None
+    max_tokens: int | None
+    top_p: float | None
+    frequency_penalty: float | None
+    presence_penalty: float | None
+    response_format: dict[str, Any] | None
+    verbosity: str | None
+    reasoning_summary: str | None
+    reasoning: ReasoningConfig | None
+    include_reasoning: bool | None
+    show_reasoning: bool | None
+    tool_choice: str | dict[str, Any] | None
+    selected_tools: list[str] | None
+    request_context: RuntimeContext
+    history_preloaded: bool
+    user_turn_started_at: datetime | None
+    child_notice_input: ConversationPartData | None
+    skip_initial_pending_injection_check: bool
+    is_blocking_sub_agent: bool
+    initial_guardrail_plan: GuardrailExecutionPlan | None
+    prompt_background_job_scheduled: bool
+    guardrail_run_id: str | None
+    guardrail_user_prompt: str | None
+
+    async def execute(self) -> _RunState:
+        await self._prepare_context()
+        await self._resolve_model_and_budget()
+        await self._restore_history()
+        await self._prepare_prompt()
+        self._configure_tools()
+
+        llmobs_handle = start_llmobs_span(
+            "agent",
+            name=f"agent.conversation:{self.agent.name}",
+            ml_app=resolve_ml_app(self.agent.name),
+            session_id=self.context.conversation_id or self.context.root_call_id or self.context.call_id,
+            input_data=self.input,
+            tags={
+                "agent.name": self.agent.name,
+                "agent.max_turns": str(self.resolved_max_turns),
+                "conversation_id": self.context.conversation_id or "",
+            },
+        )
+
+        # Close the span on any exception between here and the return —
+        # ``_do``'s ``try/finally`` only runs after this method returns
+        # ``run_state``, so an exception in ``_RunState(...)`` (or
+        # anything else slipped between span-open and return) would
+        # otherwise leak the span.
+        try:
+            run_state = _RunState(
+                request_context=self.request_context,
+                executor=self.executor,
+                params=self.params,
+                system_messages=self.cached_system_messages,
+                tools=self.cached_tools,
+                injection_invariants=self.injection_invariants,
+                max_turns=self.resolved_max_turns,
+                resolved_tenant_model=self.resolved_tenant_model,
+                guardrail_execution_plan=self.guardrail_execution_plan,
+                guardrail_run_id=self.guardrail_run_id,
+                turn_state=TurnState(),
+                llmobs_handle=llmobs_handle,
+                execution_start=self.execution_start,
+                allowed_artifact_types=self.allowed_artifact_types,
+                trace_events=sorted(
+                    self.trace_recorder.events,
+                    key=lambda event: event.seq if type(event.seq) is int else sys.maxsize,
+                ),
+                # A resumed invocation's first turn reads the input it resumed for.
+                skip_initial_pending_injection_check=bool(self.skip_initial_pending_injection_check)
+                and not self.resumed_parts,
+                is_blocking_sub_agent=bool(self.is_blocking_sub_agent),
+                resumed_final_answer=self.resumed_final_answer,
+                initial_input_part_ids=frozenset(
+                    part.id
+                    for part in self.resumed_parts
+                    if part.part_type == "user"
+                    and part.content
+                    and (
+                        part.extra_metadata.get("injected")
+                        or part.extra_metadata.get("message_kind") == "parent_agent_message"
+                    )
+                )
+                | ({self.context.message_id} if self.context.message_id is not None else set()),
+                # ``initial_seq`` is one past the persisted root user-message
+                # part that started this run. Artifact-action parts with a
+                # greater seq are external input that landed mid-turn.
+                root_user_message_seq=(
+                    self.recovered_user_seq
+                    if resumed_foreground_turn_budget(self.context) is not None
+                    else self.context.initial_seq - 1
+                    if self.context.parent_call_id is None and self.context.initial_seq is not None
+                    else None
+                ),
+            )
+            if self.resumed_turn_budget is not None:
+                run_state.restore_turn_budget_checkpoint(self.resumed_turn_budget)
+            return run_state
+        except Exception as exc:
+            mark_llmobs_span_error(
+                span=llmobs_handle.span,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            llmobs_handle.close()
+            raise
+
+    async def _prepare_context(self) -> None:
+        require_selected_foreground_approval_tools(
+            self.agent.tool_manager,
+            self.selected_tools,
+            self.request_context,
+            call_id=self.context.call_id,
+        )
+        self.context.saved_agent_definition = (
+            SavedAgentDefinition(agent_id=self.agent._db_agent_id, revision=self.agent.config.revision)
+            if self.agent._db_agent_id is not None
+            else None
+        )
+        self.trace_recorder = TracePhaseRecorder(self.context)
+        # Resolve run-owned policy without rewriting a caller's reusable context.
+        retrieval_mode = resolve_retrieval_mode(self.agent.config.retrieval_mode, self.request_context.retrieval_mode)
+        self.request_context = dataclasses.replace(
+            self.request_context,
+            memory_policy=effective_memory_policy(
+                self.agent.config.memory_policy,
+                self.request_context.memory_policy,
+                get_auth_principal(),
+                memory_enabled=self.request_context.memory_enabled,
+                chat_search_enabled=self.request_context.chat_search_enabled,
+            ),
+            archival_recall_items=self.request_context.archival_recall_items
+            if self.request_context.memory_enabled
+            else [],
+            retrieval_mode=retrieval_mode,
+        )
+
+        self.recovered_user_seq = (
+            self.request_context.recovered_user_message_seq
+            if self.context.parent_call_id is None or resumed_foreground_turn_budget(self.context) is not None
+            else None
+        )
+
+        if self.request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
+            await delegated_retrieval.prepare_delegated_knowledge(
+                self.agent._db_agent_id,
+                self.agent.config.kb_retrieval_options,
+                self.input,
+                self.request_context,
+                model=self.model or self.agent.config.llm_config.get("model"),
+            )
+
+        request_context_result: dict[str, Any] = {}
+        with self.trace_recorder.capture(
+            "prepare_request_context",
+            "Prepare request context",
+            result=request_context_result,
+        ):
+            # Resolve the catalog once. ``prepare_request_context`` returns a
+            # copy of this runtime context and only rewrites prompt-block state;
+            # the two fields the runtime tool filter reads --
+            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
+            # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
+            # reproduced this exact list over the full catalog every turn.
+            turn_tools = await self.agent.resolve_turn_tools(
+                self.selected_tools,
+                request_context=self.request_context,
+                response_format=self.response_format,
+                retrieval_mode=retrieval_mode,
+            )
+            self.cached_tools, self.allowed_tool_names = turn_tools.definitions, turn_tools.names
+            self.allowed_artifact_types = turn_tools.artifact_types
+            request_context_result["artifact_type_count"] = len(self.allowed_artifact_types)
+            self.request_context = await self.agent.prepare_request_context(self.request_context, self.context)
+            self.context.budget_context = self.request_context.budget_context
+            request_context_result["context_blocks_injected"] = self.request_context.context_blocks_injected
+        _record_request_context_custom_metrics(self.context, self.request_context)
+
+        # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
+        # Each rebuilt message carries its source part seq under ``_seq``.
+        if (
+            not self.history_preloaded
+            and not self.context.conversation_history
+            and self.context.conversation_id
+            and not self.context.parent_call_id
+        ):
+            try:
+                history_result: dict[str, Any] = {}
+                with self.trace_recorder.capture(
+                    "load_conversation_history",
+                    "Load conversation history",
+                    result=history_result,
+                ):
+                    self.context.conversation_history = await self.agent._rebuild_llm_history_from_parts(
+                        self.context.conversation_id,
+                        parent_call_id=None,
+                    )
+                    history_result["message_count"] = len(self.context.conversation_history)
+            except (ConnectionError, RuntimeError, OSError) as e:
+                runtime_events.log_agent_history_rebuild_failed(
+                    logger, self.context.conversation_id, redact_text(str(e))
+                )
+                raise RuntimeError(
+                    f"Failed to rebuild LLM history for conversation '{self.context.conversation_id}'"
+                ) from e
+
+        prior_history = self.context.conversation_history
+        if self.recovered_user_seq is not None:
+            prior_history = [
+                message
+                for message in prior_history
+                if isinstance(sequence := message.get(SEQ_KEY), int) and sequence < self.recovered_user_seq
+            ]
+        self.context.guardrail_dialogue = guardrail_conversation_context(prior_history)
+        prompt_guardrail_result: dict[str, Any] = {}
+        with self.trace_recorder.capture(
+            "enforce_prompt_guardrails",
+            "Enforce prompt guardrails",
+            result=prompt_guardrail_result,
+        ):
+            self.guardrail_execution_plan = await self.agent._resolve_and_enforce_prompt_guardrails(
+                content=self.input,
+                context=self.context,
+                execution_plan=self.initial_guardrail_plan,
+                prompt_background_job_scheduled=self.prompt_background_job_scheduled,
+                run_id=self.guardrail_run_id,
+                prior_history=prior_history,
+            )
+            prompt_guardrail_result["blocking_count"] = len(self.guardrail_execution_plan.prompt_blocking)
+            prompt_guardrail_result["background_count"] = len(self.guardrail_execution_plan.prompt_background)
+        guardrail_request = self.guardrail_user_prompt if self.guardrail_user_prompt is not None else self.input
+        self.context.guardrail_dialogue = guardrail_conversation_context(
+            (*self.context.guardrail_dialogue, {"role": "user", "content": guardrail_request})
+        )
+
+    async def _resolve_model_and_budget(self) -> None:
+        self.normalized_model = (
+            normalize_supported_model_id(self.model, field_name="model override") if self.model is not None else None
+        )
+        current_model: str | None = self.normalized_model or self.agent.config.llm_config.get("model")
+        configured_response_format = self.agent.config.llm_config.get("response_format")
+        effective_response_format = (
+            self.response_format if self.response_format is not None else configured_response_format
+        )
+        self.validated_response_format = (
+            validate_response_format(effective_response_format) if effective_response_format is not None else None
+        )
+        requires_json_schema = (
+            self.validated_response_format is not None and self.validated_response_format["type"] == "json_schema"
+        )
+        requires_json_object = (
+            self.validated_response_format is not None and self.validated_response_format["type"] == "json_object"
+        )
+        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
+        # unchanged — ``or _owner.config.max_turns`` would silently swap it for
+        # the config default.
+        self.resolved_max_turns = self.max_turns if self.max_turns is not None else self.agent.config.max_turns
+        if isinstance(self.resolved_max_turns, bool) or not isinstance(self.resolved_max_turns, int):
+            raise ValueError("max_turns must be an integer")
+        if self.resolved_max_turns < 0:
+            raise ValueError("max_turns must be greater than or equal to 0")
+        self.delegation_resume = self.agent._delegation_resume_state(self.context)
+        self.resumed_turn_budget = (
+            self.delegation_resume.turn_budget_checkpoint
+            if self.delegation_resume is not None
+            else resumed_foreground_turn_budget(self.context)
+        )
+        if self.resumed_turn_budget is not None:
+            admitted_budget, _state = parse_turn_budget_checkpoint(self.resumed_turn_budget)
+            self.resolved_max_turns = admitted_budget.base_max_turns
+
+        self.resolved_tenant_model = None
+        if self.resolved_max_turns > 0 or current_model is None:
+            model_policy_result: dict[str, Any] = {}
+            with self.trace_recorder.capture(
+                "resolve_model_policy",
+                "Resolve model policy",
+                result=model_policy_result,
+            ):
+                self.resolved_tenant_model = await self.agent.resolve_turn_model(
+                    self.normalized_model, response_format=self.validated_response_format
+                )
+                if not supports_vision(self.resolved_tenant_model.model) and count_attachment_images(
+                    [*(self.context.conversation_history or []), {"role": "user", "content": self.input}]
+                ):
+                    # Images stay in history until compaction: every run over them, headless ones included, uses
+                    # the same deterministic vision model as chat preparation, so the cached prefix holds.
+                    self.resolved_tenant_model = await resolve_tenant_model(
+                        get_tenant_id(),
+                        await resolve_vision_model(get_tenant_id(), self.resolved_tenant_model.model),
+                        task=f"agent '{self.agent.name}' with images in history",
+                        principal=get_auth_principal(),
+                        allow_fallback=False,
+                        require_json_object=requires_json_object,
+                        require_json_schema=requires_json_schema,
+                    )
+                model_policy_result["requested_model"] = current_model
+                model_policy_result["effective_model"] = self.resolved_tenant_model.model
+                model_policy_result["model_remapped"] = self.resolved_tenant_model.model != current_model
+                current_model = self.resolved_tenant_model.model
+        assert current_model is not None, "an agent run without an explicit model always resolves one"
+        self.current_model = current_model
+        # Pin the resolved model on context so downstream consumers (notably
+        # the tool-executor's compaction call) can size the per-call token
+        # ceiling without re-resolving overrides.
+        self.context.active_model = self.current_model
+
+    async def _restore_history(self) -> None:
+        self.scoped_state_key = self.agent._scoped_agent_state_key(self.context)
+        self.resumed_parts = await self.agent._reclaimed_scope_parts(self.context)
+
+        # The pre-request guard fits attachments against the complete outbound payload.
+        # The fresh turn has no persisted seq yet and must always be appended.
+        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": self.input}
+        if self.child_notice_input is not None:
+            if (
+                not isinstance(self.child_notice_input, ConversationPartData)
+                or self.child_notice_input.id != self.context.message_id
+                or self.child_notice_input.conversation_id != self.context.conversation_id
+                or self.child_notice_input.content != self.input
+                or not is_root_receipt(
+                    part_type=self.child_notice_input.part_type,
+                    parent_call_id=self.child_notice_input.parent_call_id,
+                    extra_metadata=self.child_notice_input.extra_metadata,
+                )
+            ):
+                raise ValueError("Child notice input must identify this run's canonical receipt")
+            attach_child_notice_result(user_message, self.child_notice_input)
+        # Time reaches the model only through ``<sent_at/>`` anchors, so this
+        # message is always stamped -- there is no trailing datetime block left
+        # to cover a run whose trigger was never persisted. The conversation
+        # clock is read here, once for the whole run, and is used only when no
+        # persisted part timestamp applies.
+        user_message[USER_TURN_STARTED_AT_KEY] = resolve_user_turn_started_at(
+            self.user_turn_started_at,
+            eval_environment_now(self.request_context.eval_environment),
+        )
+        if self.recovered_user_seq is not None:
+            # A failed-turn retry answers its persisted message where it stands,
+            # ahead of the failed attempt's retained tool results.
+            positions = [
+                index
+                for index, message in enumerate(self.context.conversation_history)
+                if message.get("role") == MessageRole.USER and message.get(SEQ_KEY) == self.recovered_user_seq
+            ]
+            if len(positions) != 1:
+                raise ValueError("A retried turn requires exactly one accepted user message in canonical history")
+            if resumed_foreground_turn_budget(self.context) is None:
+                self.context.conversation_history[positions[0]] = {**user_message, SEQ_KEY: self.recovered_user_seq}
+            # An approval continuation retains the canonical enriched user row
+            # (including multimodal parts), rather than replacing it with raw text.
+        elif not any(
+            part.part_type == "user" and not part.extra_metadata.get("injected") for part in self.resumed_parts
+        ):
+            self.context.conversation_history.append(user_message)
+        resumed_history = build_sub_agent_scoped_history(
+            self.resumed_parts,
+            turn_boundary_part_ids=(
+                frozenset({self.delegation_resume.wait_request_part_id})
+                if self.delegation_resume is not None and self.delegation_resume.wait_request_part_id is not None
+                else frozenset()
+            ),
+        )
+        self.context.conversation_history.extend(resumed_history)
+        self.resumed_final_answer = (
+            resumed_history[-1]["content"]
+            if resumed_history
+            and resumed_history[-1].get("role") == "assistant"
+            and not resumed_history[-1].get("tool_calls")
+            and isinstance(resumed_history[-1].get("content"), str)
+            else None
+        )
+
+        is_sub_agent_call = bool(self.context.parent_call_id)
+        checkpoint_scope_key = self.scoped_state_key if is_sub_agent_call else None
+
+        # A scope whose history persists across runs replays its tool-result
+        # evictions and may run the next batch here, before the turn-start tail
+        # fit. A delegated run without a scope key keeps no history to replay.
+        eviction = None
+        if self.context.conversation_id is not None and (not is_sub_agent_call or checkpoint_scope_key is not None):
+            eviction = await evict_tool_results_at_turn_start(
+                self.context.conversation_history,
+                conversation_id=self.context.conversation_id,
+                scope_key=checkpoint_scope_key,
+                model=self.current_model,
+                memory_manager=self.agent.memory_manager,
+            )
+            if eviction is not None:
+                self.context.note_history_rewrite("eviction", eviction.removed_tokens)
+        if not is_sub_agent_call:
+            record_input_receipts(self.context.conversation_id, self.context.conversation_history)
+
+    async def _prepare_prompt(self) -> None:
+        prompt_result: dict[str, Any] = {}
+        with self.trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
+            # The conversation's stored system messages for this agent scope; its
+            # first request renders and stores them. Every model call of the run
+            # sends these exact bytes.
+            system_messages_result: dict[str, Any] = {}
+            with self.trace_recorder.capture(
+                "build_system_messages",
+                "Build system messages",
+                result=system_messages_result,
+            ):
+                self.cached_system_messages = await self.agent._conversation_system_messages(
+                    self.context, self.request_context
+                )
+                system_messages_result["system_message_count"] = len(self.cached_system_messages)
+
+            # Runtime context derives from request_context plus one datetime
+            # snapshot. Both are fixed for the whole run and resolved once here;
+            # each turn only re-derives the latest-user injection target.
+            # See _inject_runtime_context_into_messages.
+            invariant_result: dict[str, Any] = {}
+            with self.trace_recorder.capture(
+                "resolve_runtime_context_invariants",
+                "Resolve runtime context invariants",
+                result=invariant_result,
+            ):
+                self.injection_invariants = self.agent._resolve_runtime_context_invariants(self.request_context)
+                invariant_result["context_block_count"] = len(self.injection_invariants.persisted_context_blocks)
+                invariant_result["reminder_count"] = len(self.injection_invariants.reminders)
+                invariant_result["prefix_count"] = len(self.injection_invariants.prefixes)
+
+            prompt_result["system_message_count"] = len(self.cached_system_messages)
+            prompt_result["tool_count"] = len(self.cached_tools)
+
+    def _configure_tools(self) -> None:
+        # One ToolExecutor per _do(); sub-agents resolve via tool_manager by role.
+        self.executor = ToolExecutor(
+            tool_manager=self.agent.tool_manager,
+            memory_manager=self.agent.memory_manager,
+            agent_name=self.agent.name,
+            agent_id=self.agent._tool_assignment_agent_id or self.agent._db_agent_id,
+            sub_agent_parent_id=self.agent._db_agent_id,
+            expected_tool_fingerprints=(
+                self.agent._tool_assignment_policy_fingerprints
+                if self.agent._tool_assignment_policy_fingerprints is not None
+                else self.agent._active_tool_policy_fingerprints
+            ),
+            expected_sub_agent_fingerprints=self.agent._active_sub_agent_fingerprints,
+            agent_state_scope_key=self.scoped_state_key,
+            allowed_tool_names=self.allowed_tool_names,
+            inherited_tool_names=frozenset(self.allowed_tool_names) if self.selected_tools is not None else None,
+            own_assignment_agent_id=self.agent._db_agent_id if self.agent._own_assignment_tool_names else None,
+            own_assignment_tool_names=self.agent._own_assignment_tool_names,
+            own_tool_fingerprints=self.agent._active_tool_policy_fingerprints,
+            runtime_tool_fingerprints={
+                name: fingerprint
+                for name, fingerprint in self.agent._run_tool_fingerprints.items()
+                if name in self.allowed_tool_names
+            },
+        )
+
+        self.params = LLMCallOverrides(
+            model=self.normalized_model,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            top_p=self.top_p,
+            frequency_penalty=self.frequency_penalty,
+            presence_penalty=self.presence_penalty,
+            verbosity=self.verbosity if self.verbosity is not None else self.agent.config.verbosity,
+            reasoning=self.reasoning,
+            include_reasoning=self.include_reasoning,
+            reasoning_summary=self.reasoning_summary,
+            show_reasoning=self.show_reasoning,
+            tool_choice=self.tool_choice,
+            response_format=dict(self.validated_response_format)
+            if self.validated_response_format is not None
+            else None,
+        )

@@ -169,7 +169,7 @@ from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.retrieval_mode import resolve_retrieval_mode
+from framework.utils.retrieval_mode import RetrievalMode, resolve_retrieval_mode
 from framework.vision.file_status import is_ready_vision_file
 
 router = APIRouter(tags=["prompt-blocks"])
@@ -766,428 +766,498 @@ async def render_agent_request(
     tools. Conversation-scoped blocks render for ``conversation_id`` and are omitted without one. Binds the
     request's tool context (agent, conversation, tools, resources, personalization) in the caller's context.
     """
-    memory_enabled = user_settings["capabilities"]["memoryEnabled"]
-    chat_search_enabled = user_settings["capabilities"]["chatSearchEnabled"]
-    if request.agent_draft is not None:
-        agent, prospective_context_blocks = await _build_draft_preview_agent(
-            request.agent_draft,
-            agent_id=_resolve_agent_db_id(agent, id),
-            current_user=current_user,
-            memory_enabled=memory_enabled,
-            chat_search_enabled=chat_search_enabled,
-            saved_agent=agent,
-            http_request=http_request,
-        )
-    preview_definition = prospective_agent or request.agent_draft
-    set_resolved_request_tool_context(
+    return await _PromptPreview(
+        request=request,
+        id=id,
+        agent=agent,
         current_user=current_user,
-        credentials=credentials,
-        is_tenant_admin=is_tenant_admin,
-    )
-    set_conversation_id(conversation_id)
-    await bind_knowledge_base_scope_authority(http_request, current_user)
-    settings_service = await get_settings_service()
-    user_timezone = await settings_service.resolve_user_timezone(
-        current_user.user_id,
-        client_timezone=request.client_timezone,
         user_settings=user_settings,
-    )
-    memory_policy = effective_memory_policy(
-        agent.config.memory_policy,
-        request.memory_policy,
-        current_user,
-        memory_enabled=memory_enabled,
-        chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
-    )
+        credentials=credentials,
+        http_request=http_request,
+        prospective_agent=prospective_agent,
+        prospective_context_blocks=prospective_context_blocks,
+        is_tenant_admin=is_tenant_admin,
+        conversation_id=conversation_id,
+    ).execute()
 
-    personalization_data = _extract_personalization(user_settings)
-    set_personalization(personalization_data if request.invocation_mode is AgentInvocationMode.DIRECT else None)
-    set_memory_policy(memory_policy, memory_enabled=memory_enabled)
 
-    # Bind agent_id so available_<r>s blocks resolve their junction grants
-    # during the gather() below; without it the catalog comes back empty.
-    if agent._db_agent_id:
-        set_agent_id(agent._db_agent_id)
-    set_agent_name(agent.name)
-    retrieval_mode = resolve_retrieval_mode(agent.config.retrieval_mode, None)
-    agent_db_id = _resolve_agent_db_id(agent, id)
+@dataclass(eq=False, repr=False)
+class _PromptPreview:
+    """Render a single preview with its own draft, context reads and prompt selection."""
 
-    turn_tools: TurnTools | None = None
-    if preview_definition is not None:
-        # A draft preview bound its prospective artifact selection while building the draft agent.
-        set_tools(
-            agent.resolve_selected_tool_names(
-                None,
-                request_context=RuntimeContext(memory_enabled=memory_enabled, chat_search_enabled=chat_search_enabled),
-            )
+    request: SystemPromptPreviewRequest
+    id: str
+    agent: Agent
+    current_user: AuthenticatedPrincipal
+    user_settings: JsonObject
+    credentials: HTTPAuthorizationCredentials | None
+    http_request: Request | None
+    prospective_agent: AgentPromptPreviewDefinition | None
+    prospective_context_blocks: dict[str, str] | None
+    is_tenant_admin: bool
+    conversation_id: str | None
+
+    async def execute(self) -> RenderedAgentRequest:
+        await self._bind_agent_context()
+
+        await self._resolve_tools()
+
+        await self._gather_context()
+        await self._resolve_catalog()
+
+        await self._build_user_message()
+        await self._apply_prompt_blocks()
+
+        system_parts: list[PromptPart] = []
+        messages = self.agent._build_system_messages(request_context=self.request_context, rendered_parts=system_parts)
+        messages.append({"role": "user", "content": self.user_message_content})
+        messages = self.agent._inject_runtime_context_into_messages(
+            messages=messages,
+            request_context=self.request_context,
         )
-        allowed_kb_ids = [
-            kb_id
-            for kb_id in preview_definition.knowledge_base_ids
-            if runtime_resource_is_enabled(
-                current_user,
-                resource_type="knowledge_base",
-                resource_name=kb_id,
-                resource_id=kb_id,
-            )
-        ]
-        set_skills(preview_definition.skill_ids)
-        set_artifacts(preview_definition.artifact_type_ids)
-        set_knowledge_bases(allowed_kb_ids)
-    else:
-        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
-            agent_db_id=agent._db_agent_id,
-            agent_name=agent.name,
-            requested_kb_ids=request.knowledge_bases,
-            current_user=current_user,
-            http_request=http_request,
-            resolve_default_catalog=retrieval_mode != "tool_calls",
-        )
-
-        if request.skills is not None:
-            set_skills(request.skills)
-        if request.artifacts is not None:
-            set_artifacts(request.artifacts)
-        if allowed_kb_ids is not None:
-            set_knowledge_bases(allowed_kb_ids)
-        # The turn's tools and resource catalogs bind before the prompt blocks build, so gated blocks render
-        # exactly as the live prompt does.
-        turn_tools = await agent.resolve_turn_tools(
-            None,
-            request_context=RuntimeContext(
-                skills=request.skills,
-                artifacts=request.artifacts,
-                knowledge_bases=allowed_kb_ids,
-                memory_enabled=memory_enabled,
-                chat_search_enabled=chat_search_enabled,
+        user_groups = merge_prompt_block_groups(self.runtime_prompt_groups, self.registered_prompt_groups)
+        return RenderedAgentRequest(
+            agent=self.agent,
+            messages=messages,
+            system_parts=system_parts,
+            user_parts=[
+                *(("prefix", PromptPart(name, text)) for _, name, text in sorted(user_groups.user_prefix_blocks)),
+                *(
+                    ("turn_context", part)
+                    for part in self.agent._build_persisted_runtime_user_context_blocks(self.request_context)
+                ),
+                *(("reminder", PromptPart(name, text)) for _, name, text in sorted(user_groups.user_reminder_blocks)),
+            ],
+            tools=(
+                self.turn_tools.definitions
+                if self.turn_tools is not None
+                else self.agent._resolve_selected_tool_definitions(None, request_context=self.request_context)
             ),
-            response_format=None,
-            retrieval_mode=retrieval_mode,
+            model=self.model,
+            file_contents=self.file_contents,
+            kb_warnings=self.kb_search.warnings,
+            knowledge_base_ids=self.allowed_kb_ids,
+            effective_block_ids=self.effective_block_ids,
+            catalog=self.preview_catalog,
+            prompt_block_overrides=self.prompt_block_overrides,
+            rendered_content_by_id=self.rendered_content_by_id,
+            db_prompt_blocks=self.db_prompt_blocks,
         )
 
-    async def _resolve_context_refs() -> ContextRefResolution:
-        if not request.context_refs:
-            return ContextRefResolution([], [])
+    async def _bind_agent_context(self) -> None:
+        self.memory_enabled = self.user_settings["capabilities"]["memoryEnabled"]
+        self.chat_search_enabled = self.user_settings["capabilities"]["chatSearchEnabled"]
+        if self.request.agent_draft is not None:
+            self.agent, self.prospective_context_blocks = await _build_draft_preview_agent(
+                self.request.agent_draft,
+                agent_id=_resolve_agent_db_id(self.agent, self.id),
+                current_user=self.current_user,
+                memory_enabled=self.memory_enabled,
+                chat_search_enabled=self.chat_search_enabled,
+                saved_agent=self.agent,
+                http_request=self.http_request,
+            )
+        self.preview_definition = self.prospective_agent or self.request.agent_draft
+        set_resolved_request_tool_context(
+            current_user=self.current_user,
+            credentials=self.credentials,
+            is_tenant_admin=self.is_tenant_admin,
+        )
+        set_conversation_id(self.conversation_id)
+        await bind_knowledge_base_scope_authority(self.http_request, self.current_user)
+        self.settings_service = await get_settings_service()
+        self.user_timezone = await self.settings_service.resolve_user_timezone(
+            self.current_user.user_id,
+            client_timezone=self.request.client_timezone,
+            user_settings=self.user_settings,
+        )
+        self.memory_policy = effective_memory_policy(
+            self.agent.config.memory_policy,
+            self.request.memory_policy,
+            self.current_user,
+            memory_enabled=self.memory_enabled,
+            chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
+        )
+
+        personalization_data = _extract_personalization(self.user_settings)
+        set_personalization(
+            personalization_data if self.request.invocation_mode is AgentInvocationMode.DIRECT else None
+        )
+        set_memory_policy(self.memory_policy, memory_enabled=self.memory_enabled)
+
+        # Bind agent_id so available_<r>s blocks resolve their junction grants
+        # during the gather() below; without it the catalog comes back empty.
+        if self.agent._db_agent_id:
+            set_agent_id(self.agent._db_agent_id)
+        set_agent_name(self.agent.name)
+        self.retrieval_mode: RetrievalMode = resolve_retrieval_mode(self.agent.config.retrieval_mode, None)
+        self.agent_db_id = _resolve_agent_db_id(self.agent, self.id)
+
+    async def _resolve_tools(self) -> None:
+        self.turn_tools: TurnTools | None = None
+        if self.preview_definition is not None:
+            # A draft preview bound its prospective artifact selection while building the draft agent.
+            set_tools(
+                self.agent.resolve_selected_tool_names(
+                    None,
+                    request_context=RuntimeContext(
+                        memory_enabled=self.memory_enabled, chat_search_enabled=self.chat_search_enabled
+                    ),
+                )
+            )
+            self.allowed_kb_ids = [
+                kb_id
+                for kb_id in self.preview_definition.knowledge_base_ids
+                if runtime_resource_is_enabled(
+                    self.current_user,
+                    resource_type="knowledge_base",
+                    resource_name=kb_id,
+                    resource_id=kb_id,
+                )
+            ]
+            set_skills(self.preview_definition.skill_ids)
+            set_artifacts(self.preview_definition.artifact_type_ids)
+            set_knowledge_bases(self.allowed_kb_ids)
+        else:
+            self.allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+                agent_db_id=self.agent._db_agent_id,
+                agent_name=self.agent.name,
+                requested_kb_ids=self.request.knowledge_bases,
+                current_user=self.current_user,
+                http_request=self.http_request,
+                resolve_default_catalog=self.retrieval_mode != "tool_calls",
+            )
+
+            if self.request.skills is not None:
+                set_skills(self.request.skills)
+            if self.request.artifacts is not None:
+                set_artifacts(self.request.artifacts)
+            if self.allowed_kb_ids is not None:
+                set_knowledge_bases(self.allowed_kb_ids)
+            # The turn's tools and resource catalogs bind before the prompt blocks build, so gated blocks render
+            # exactly as the live prompt does.
+            self.turn_tools = await self.agent.resolve_turn_tools(
+                None,
+                request_context=RuntimeContext(
+                    skills=self.request.skills,
+                    artifacts=self.request.artifacts,
+                    knowledge_bases=self.allowed_kb_ids,
+                    memory_enabled=self.memory_enabled,
+                    chat_search_enabled=self.chat_search_enabled,
+                ),
+                response_format=None,
+                retrieval_mode=self.retrieval_mode,
+            )
+
+    async def _gather_context(self) -> None:
+        async def _resolve_context_refs() -> ContextRefResolution:
+            if not self.request.context_refs:
+                return ContextRefResolution([], [])
+            try:
+                return await resolve_entities(self.request.context_refs, db=await get_database())
+            except Exception as exc:  # noqa: BLE001 - optional preview hydration may fail independently of prompt authoring
+                logger.warning(
+                    "Context reference resolution failed for preview",
+                    event="prompt_preview.context_refs.resolve_failed",
+                    data=exception_log_data(exc),
+                    exc_info=True,
+                )
+                return ContextRefResolution([], [])
+
+        self.retrieval_options = resolve_agent_retrieval_options(self.agent.config.kb_retrieval_options, None)
+
+        async def _search_kb() -> KnowledgeSearchOutcome:
+            if self.retrieval_mode == "tool_calls" or not self.request.message:
+                return KnowledgeSearchOutcome(None, [])
+            return await search_knowledge_bases_best_effort(
+                self.allowed_kb_ids,
+                message=self.request.message,
+                model=self.request.model,
+                retrieval_options=self.retrieval_options,
+                conversation_history_for_rewrite=None,
+                failure_label="Knowledge base search for preview",
+            )
+
+        self.prompt_configs = (
+            {} if self.request.prompt_config is not None else await load_prompt_configs(self.current_user.user_id)
+        )
+        self.prompt_config = (
+            self.prompt_configs.get(self.agent_db_id) if isinstance(self.prompt_configs, dict) else None
+        )
+        self.is_saved_prompt_config = (
+            self.request.prompt_config is None
+            and isinstance(self.prompt_config, dict)
+            and "block_ids" in self.prompt_config
+        )
+        self.draft_db_prompt_blocks: list[PromptBlockDefinition] | None = None
+        if self.request.prompt_config is not None:
+            prompt_config_service = await get_prompt_config_service()
+            try:
+                (
+                    self.prompt_config,
+                    self.draft_db_prompt_blocks,
+                ) = await prompt_config_service.preview_tenant_prompt_state(
+                    agent_id=self.agent_db_id,
+                    agent_name=self.agent.name,
+                    role=_role(self.agent),
+                    block_ids=self.request.prompt_config.prompt_block_ids,
+                    block_mutations=[
+                        mutation.model_dump(exclude_unset=True)
+                        for mutation in self.request.prompt_config.block_mutations
+                    ],
+                )
+            except (ValueError, PromptBlockContractError) as exc:
+                raise _composition_invalid("Invalid prompt block mutation.", exc) from exc
+            self.prompt_configs = {**self.prompt_configs, self.agent_db_id: self.prompt_config}
+
+        file_contents_task = asyncio.create_task(
+            gather_authorized_attachment_contents(self.request.attachment_ids, self.current_user)
+        )
+        context_refs_task = asyncio.create_task(_resolve_context_refs())
+        kb_results_task = asyncio.create_task(_search_kb())
+        # Disabled recall types are not scheduled.
+        self.archival_recall_task = (
+            asyncio.create_task(
+                auto_recall_archival_memory(
+                    memory_policy=self.memory_policy,
+                    user_id=self.current_user.user_id,
+                    message=self.request.message,
+                    agent_id=self.agent_db_id,
+                    timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
+                    label="prompt_preview archival_recall",
+                )
+            )
+            if self.memory_policy.archival_auto_recall
+            else None
+        )
+        self.conversation_recall_task = (
+            asyncio.create_task(
+                auto_recall_conversations(
+                    memory_policy=self.memory_policy,
+                    user_id=self.current_user.user_id,
+                    agent_id=self.agent_db_id,
+                    query=self.request.message or "",
+                    timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
+                    label="prompt_preview conversation_recall",
+                )
+            )
+            if self.memory_policy.conversation_auto_recall
+            else None
+        )
+        user_profile_task = asyncio.create_task(fetch_user_profile())
+
+        # Skipped recalls are absent from the gather; their results are read back
+        # from the task handles (below), defaulting to ``None`` when not scheduled.
+        recall_tasks = [task for task in (self.archival_recall_task, self.conversation_recall_task) if task is not None]
+
+        async def _build_preview_prompt_blocks() -> tuple[dict[str, str], list[PromptBlockDefinition]]:
+            try:
+                return await build_registered_prompt_blocks(
+                    self.agent.name,
+                    owner_agent_id=self.agent_db_id,
+                    role=_role(self.agent),
+                    registry=prompt_block_registry,
+                    prompt_config=self.prompt_config if isinstance(self.prompt_config, dict) else None,
+                    db_prompt_blocks=self.draft_db_prompt_blocks,
+                    exclude_names=_RESOURCE_CATALOG_BLOCK_NAMES if self.prospective_context_blocks is not None else (),
+                    user_timezone=self.user_timezone,
+                )
+            except ValueError as exc:
+                if not self.is_saved_prompt_config:
+                    raise
+                logger.warning(
+                    "Prompt preview rejected an invalid saved prompt composition",
+                    event="prompt_preview.composition.invalid",
+                    data={"agent_id": self.id, **exception_log_data(exc)},
+                )
+                raise _saved_prompt_configuration_invalid(exc) from exc
+
+        preview_tasks = [file_contents_task, context_refs_task, kb_results_task, user_profile_task, *recall_tasks]
         try:
-            return await resolve_entities(request.context_refs, db=await get_database())
-        except Exception as exc:  # noqa: BLE001 - optional preview hydration may fail independently of prompt authoring
-            logger.warning(
-                "Context reference resolution failed for preview",
-                event="prompt_preview.context_refs.resolve_failed",
-                data=exception_log_data(exc),
-                exc_info=True,
+            self.preview_results = await asyncio.gather(
+                cast(Awaitable[Any], file_contents_task),
+                cast(Awaitable[Any], context_refs_task),
+                cast(Awaitable[Any], kb_results_task),
+                cast(Awaitable[Any], _build_preview_prompt_blocks()),
+                cast(Awaitable[Any], user_profile_task),
+                *(cast(Awaitable[Any], task) for task in recall_tasks),
             )
-            return ContextRefResolution([], [])
+        except BaseException:
+            # A failed or cancelled render stops the reads it started instead of leaving them running.
+            await cancel_and_drain(preview_tasks)
+            raise
 
-    retrieval_options = resolve_agent_retrieval_options(agent.config.kb_retrieval_options, None)
-
-    async def _search_kb() -> KnowledgeSearchOutcome:
-        if retrieval_mode == "tool_calls" or not request.message:
-            return KnowledgeSearchOutcome(None, [])
-        return await search_knowledge_bases_best_effort(
-            allowed_kb_ids,
-            message=request.message,
-            model=request.model,
-            retrieval_options=retrieval_options,
-            conversation_history_for_rewrite=None,
-            failure_label="Knowledge base search for preview",
+    async def _resolve_catalog(self) -> None:
+        self.file_contents = cast(list[dict[str, Any]], self.preview_results[0])
+        self.context_resolution = cast(ContextRefResolution, self.preview_results[1])
+        self.all_entities = self.context_resolution.entities
+        self.kb_search = cast(KnowledgeSearchOutcome, self.preview_results[2])
+        self.kb_results = self.kb_search.results
+        self.context_blocks_snapshot, self.db_prompt_blocks = cast(
+            tuple[dict[str, str], list[PromptBlockDefinition]],
+            self.preview_results[3],
         )
-
-    prompt_configs = {} if request.prompt_config is not None else await load_prompt_configs(current_user.user_id)
-    prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
-    is_saved_prompt_config = (
-        request.prompt_config is None and isinstance(prompt_config, dict) and "block_ids" in prompt_config
-    )
-    draft_db_prompt_blocks: list[PromptBlockDefinition] | None = None
-    if request.prompt_config is not None:
-        prompt_config_service = await get_prompt_config_service()
+        if self.prospective_context_blocks is not None:
+            for name in _RESOURCE_CATALOG_BLOCK_NAMES:
+                self.context_blocks_snapshot.pop(name, None)
+            self.context_blocks_snapshot.update(self.prospective_context_blocks)
+        self.preview_catalog = await _prompt_catalog(
+            self.agent.name,
+            self.agent_db_id,
+            role=_role(self.agent),
+            rows=self.draft_db_prompt_blocks if self.draft_db_prompt_blocks is not None else self.db_prompt_blocks,
+        )
         try:
-            prompt_config, draft_db_prompt_blocks = await prompt_config_service.preview_tenant_prompt_state(
-                agent_id=agent_db_id,
-                agent_name=agent.name,
-                role=_role(agent),
-                block_ids=request.prompt_config.prompt_block_ids,
-                block_mutations=[
-                    mutation.model_dump(exclude_unset=True) for mutation in request.prompt_config.block_mutations
-                ],
-            )
-        except (ValueError, PromptBlockContractError) as exc:
-            raise _composition_invalid("Invalid prompt block mutation.", exc) from exc
-        prompt_configs = {**prompt_configs, agent_db_id: prompt_config}
-
-    file_contents_task = asyncio.create_task(
-        gather_authorized_attachment_contents(request.attachment_ids, current_user)
-    )
-    context_refs_task = asyncio.create_task(_resolve_context_refs())
-    kb_results_task = asyncio.create_task(_search_kb())
-    # Disabled recall types are not scheduled.
-    archival_recall_task = (
-        asyncio.create_task(
-            auto_recall_archival_memory(
-                memory_policy=memory_policy,
-                user_id=current_user.user_id,
-                message=request.message,
-                agent_id=agent_db_id,
-                timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
-                label="prompt_preview archival_recall",
-            )
-        )
-        if memory_policy.archival_auto_recall
-        else None
-    )
-    conversation_recall_task = (
-        asyncio.create_task(
-            auto_recall_conversations(
-                memory_policy=memory_policy,
-                user_id=current_user.user_id,
-                agent_id=agent_db_id,
-                query=request.message or "",
-                timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
-                label="prompt_preview conversation_recall",
-            )
-        )
-        if memory_policy.conversation_auto_recall
-        else None
-    )
-    user_profile_task = asyncio.create_task(fetch_user_profile())
-
-    # Skipped recalls are absent from the gather; their results are read back
-    # from the task handles (below), defaulting to ``None`` when not scheduled.
-    recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
-
-    async def _build_preview_prompt_blocks() -> tuple[dict[str, str], list[PromptBlockDefinition]]:
-        try:
-            return await build_registered_prompt_blocks(
-                agent.name,
-                owner_agent_id=agent_db_id,
-                role=_role(agent),
-                registry=prompt_block_registry,
-                prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-                db_prompt_blocks=draft_db_prompt_blocks,
-                exclude_names=_RESOURCE_CATALOG_BLOCK_NAMES if prospective_context_blocks is not None else (),
-                user_timezone=user_timezone,
+            self.effective_block_ids = project_prompt_block_ids(
+                self.preview_catalog,
+                self.prompt_config.get("block_ids", []) if isinstance(self.prompt_config, dict) else [],
             )
         except ValueError as exc:
-            if not is_saved_prompt_config:
-                raise
-            logger.warning(
-                "Prompt preview rejected an invalid saved prompt composition",
-                event="prompt_preview.composition.invalid",
-                data={"agent_id": id, **exception_log_data(exc)},
+            if self.is_saved_prompt_config:
+                logger.warning(
+                    "Prompt preview rejected an invalid saved prompt composition",
+                    event="prompt_preview.composition.invalid",
+                    data={"agent_id": self.id, **exception_log_data(exc)},
+                )
+                raise _saved_prompt_configuration_invalid(exc) from exc
+            raise _composition_invalid("Invalid prompt composition.", exc) from exc
+        self.user_profile = cast(RequestUserProfile | None, self.preview_results[4])
+        self.archival_recall = (
+            cast(AutoRecallOutcome[MemoryRecallMatch], self.archival_recall_task.result())
+            if self.archival_recall_task is not None
+            else None
+        )
+        self.conversation_recall = (
+            cast(AutoRecallOutcome[ConversationRecallMatch], self.conversation_recall_task.result())
+            if self.conversation_recall_task is not None
+            else None
+        )
+        self.archival_recall_matches = list(self.archival_recall.matches) if self.archival_recall is not None else None
+
+    async def _build_user_message(self) -> None:
+        if self.request.attachment_ids and not self.file_contents:
+            raise _preview_invalid("No valid attachments found.")
+
+        message_text = self.request.message or ""
+        self.model = self.request.model if self.request.model is not None else self.agent.config.llm_config.get("model")
+
+        if any(is_ready_vision_file(content) for content in self.file_contents):
+            self.model = await resolve_vision_model(self.current_user.tenant_name, self.model)
+
+        llm_input = message_text
+        if self.kb_results or self.file_contents or self.all_entities or self.context_resolution.unavailable:
+            packed = build_llm_input_with_context_tags(
+                message=llm_input,
+                model=self.model,
+                kb_results=self.kb_results,
+                max_kb_results_per_kb=self.retrieval_options.context_chunk_limit,
+                attachments=[attached_document(content) for content in self.file_contents],
+                entities=self.all_entities,
+                unavailable=self.context_resolution.unavailable,
             )
-            raise _saved_prompt_configuration_invalid(exc) from exc
+            llm_input = packed.llm_input
 
-    preview_tasks = [file_contents_task, context_refs_task, kb_results_task, user_profile_task, *recall_tasks]
-    try:
-        preview_results = await asyncio.gather(
-            cast(Awaitable[Any], file_contents_task),
-            cast(Awaitable[Any], context_refs_task),
-            cast(Awaitable[Any], kb_results_task),
-            cast(Awaitable[Any], _build_preview_prompt_blocks()),
-            cast(Awaitable[Any], user_profile_task),
-            *(cast(Awaitable[Any], task) for task in recall_tasks),
-        )
-    except BaseException:
-        # A failed or cancelled render stops the reads it started instead of leaving them running.
-        await cancel_and_drain(preview_tasks)
-        raise
-    file_contents = cast(list[dict[str, Any]], preview_results[0])
-    context_resolution = cast(ContextRefResolution, preview_results[1])
-    all_entities = context_resolution.entities
-    kb_search = cast(KnowledgeSearchOutcome, preview_results[2])
-    kb_results = kb_search.results
-    context_blocks_snapshot, db_prompt_blocks = cast(
-        tuple[dict[str, str], list[PromptBlockDefinition]],
-        preview_results[3],
-    )
-    if prospective_context_blocks is not None:
-        for name in _RESOURCE_CATALOG_BLOCK_NAMES:
-            context_blocks_snapshot.pop(name, None)
-        context_blocks_snapshot.update(prospective_context_blocks)
-    preview_catalog = await _prompt_catalog(
-        agent.name,
-        agent_db_id,
-        role=_role(agent),
-        rows=draft_db_prompt_blocks if draft_db_prompt_blocks is not None else db_prompt_blocks,
-    )
-    try:
-        effective_block_ids = project_prompt_block_ids(
-            preview_catalog,
-            prompt_config.get("block_ids", []) if isinstance(prompt_config, dict) else [],
-        )
-    except ValueError as exc:
-        if is_saved_prompt_config:
-            logger.warning(
-                "Prompt preview rejected an invalid saved prompt composition",
-                event="prompt_preview.composition.invalid",
-                data={"agent_id": id, **exception_log_data(exc)},
+        if self.conversation_recall is not None and self.conversation_recall.matches:
+            conversation_recall_body = await format_conversation_recall_best_effort(
+                list(self.conversation_recall.matches),
+                max_total_chars=self.memory_policy.conversation_max_chars,
+                max_matches=self.memory_policy.conversation_limit,
+                timeout_sec=_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT,
+                label="prompt_preview format_conversation_recall",
             )
-            raise _saved_prompt_configuration_invalid(exc) from exc
-        raise _composition_invalid("Invalid prompt composition.", exc) from exc
-    user_profile = cast(RequestUserProfile | None, preview_results[4])
-    archival_recall = (
-        cast(AutoRecallOutcome[MemoryRecallMatch], archival_recall_task.result())
-        if archival_recall_task is not None
-        else None
-    )
-    conversation_recall = (
-        cast(AutoRecallOutcome[ConversationRecallMatch], conversation_recall_task.result())
-        if conversation_recall_task is not None
-        else None
-    )
-    archival_recall_matches = list(archival_recall.matches) if archival_recall is not None else None
+        else:
+            conversation_recall_body = None
 
-    if request.attachment_ids and not file_contents:
-        raise _preview_invalid("No valid attachments found.")
-
-    message_text = request.message or ""
-    model = request.model if request.model is not None else agent.config.llm_config.get("model")
-
-    if any(is_ready_vision_file(content) for content in file_contents):
-        model = await resolve_vision_model(current_user.tenant_name, model)
-
-    llm_input = message_text
-    if kb_results or file_contents or all_entities or context_resolution.unavailable:
-        packed = build_llm_input_with_context_tags(
-            message=llm_input,
-            model=model,
-            kb_results=kb_results,
-            max_kb_results_per_kb=retrieval_options.context_chunk_limit,
-            attachments=[attached_document(content) for content in file_contents],
-            entities=all_entities,
-            unavailable=context_resolution.unavailable,
+        self.memory_prompt_reminders: list[str] = []
+        # Prompt previews render recall context but do not persist turn metadata.
+        _add_memory_recall_to_turn(
+            self.archival_recall_matches,
+            conversation_recall_body,
+            self.memory_prompt_reminders,
+            None,
+            recall_owner_user_id=self.current_user.user_id,
         )
-        llm_input = packed.llm_input
-
-    if conversation_recall is not None and conversation_recall.matches:
-        conversation_recall_body = await format_conversation_recall_best_effort(
-            list(conversation_recall.matches),
-            max_total_chars=memory_policy.conversation_max_chars,
-            max_matches=memory_policy.conversation_limit,
-            timeout_sec=_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT,
-            label="prompt_preview format_conversation_recall",
+        warning_block = context_loading_warning_block(
+            [
+                *self.kb_search.warnings,
+                *auto_recall_warnings("Saved memories", self.archival_recall),
+                *auto_recall_warnings("Past conversations", self.conversation_recall),
+            ]
         )
-    else:
-        conversation_recall_body = None
+        if warning_block is not None:
+            self.memory_prompt_reminders.append(warning_block)
 
-    memory_prompt_reminders: list[str] = []
-    # Prompt previews render recall context but do not persist turn metadata.
-    _add_memory_recall_to_turn(
-        archival_recall_matches,
-        conversation_recall_body,
-        memory_prompt_reminders,
-        None,
-        recall_owner_user_id=current_user.user_id,
-    )
-    warning_block = context_loading_warning_block(
-        [
-            *kb_search.warnings,
-            *auto_recall_warnings("Saved memories", archival_recall),
-            *auto_recall_warnings("Past conversations", conversation_recall),
+        self.user_message_content: Any | None = build_user_content(
+            enriched_text=llm_input,
+            file_contents=self.file_contents,
+            image_detail=self.request.image_detail,
+        )
+
+    async def _apply_prompt_blocks(self) -> None:
+        self.settings_service.capture_client_timezone(
+            self.current_user.user_id,
+            client_timezone=self.request.client_timezone,
+            user_settings=self.user_settings,
+        )
+        self.request_context = build_request_context(
+            current_user=self.current_user,
+            user_settings=self.user_settings,
+            user_timezone=self.user_timezone,
+            user_profile=self.user_profile,
+            prompt_configs=self.prompt_configs,
+            session_context=self.request.session_context,
+        )
+        self.request_context.agent_invocation_mode = self.request.invocation_mode
+        self.request_context.retrieval_mode = self.retrieval_mode
+        self.request_context.set_memory_policy(self.memory_policy)
+        self.prompt_block_overrides = render_prompt_block_templates(
+            registered_prompt_block_overrides(self.db_prompt_blocks),
+            agent_name=self.agent.name,
+            request_context=self.request_context,
+        )
+        for block_name, override in self.prompt_block_overrides.items():
+            if override.type == "dynamic" and override.body is not None:
+                self.context_blocks_snapshot[block_name] = override.body
+        self.rendered_content_by_id = dict(self.context_blocks_snapshot)
+        if self.prompt_block_overrides:
+            self.request_context.set_prompt_block_overrides(self.prompt_block_overrides)
+        self.request_context.set_db_prompt_block_rows(self.db_prompt_blocks)
+        rendered_runtime_blocks = render_runtime_prompt_block_bodies(
+            runtime_db_prompt_blocks(
+                self.db_prompt_blocks,
+                prompt_config=self.prompt_config if isinstance(self.prompt_config, dict) else None,
+            ),
+            rendered_overrides=self.prompt_block_overrides,
+            agent_name=self.agent.name,
+            request_context=self.request_context,
+        )
+        for runtime_block in rendered_runtime_blocks:
+            if runtime_block.body is not None:
+                self.rendered_content_by_id[runtime_block.name] = runtime_block.body
+        prompt_block_payloads: list[PromptBlockDefinition | InlinePromptBlock] = [
+            *rendered_runtime_blocks,
+            *await prompt_block_payloads_for_principal(self.request.prompt_blocks, current_principal=self.current_user),
         ]
-    )
-    if warning_block is not None:
-        memory_prompt_reminders.append(warning_block)
-
-    user_message_content: Any | None = build_user_content(
-        enriched_text=llm_input,
-        file_contents=file_contents,
-        image_detail=request.image_detail,
-    )
-
-    settings_service.capture_client_timezone(
-        current_user.user_id,
-        client_timezone=request.client_timezone,
-        user_settings=user_settings,
-    )
-    request_context = build_request_context(
-        current_user=current_user,
-        user_settings=user_settings,
-        user_timezone=user_timezone,
-        user_profile=user_profile,
-        prompt_configs=prompt_configs,
-        session_context=request.session_context,
-    )
-    request_context.agent_invocation_mode = request.invocation_mode
-    request_context.retrieval_mode = retrieval_mode
-    request_context.set_memory_policy(memory_policy)
-    prompt_block_overrides = render_prompt_block_templates(
-        registered_prompt_block_overrides(db_prompt_blocks),
-        agent_name=agent.name,
-        request_context=request_context,
-    )
-    for block_name, override in prompt_block_overrides.items():
-        if override.type == "dynamic" and override.body is not None:
-            context_blocks_snapshot[block_name] = override.body
-    rendered_content_by_id = dict(context_blocks_snapshot)
-    if prompt_block_overrides:
-        request_context.set_prompt_block_overrides(prompt_block_overrides)
-    request_context.set_db_prompt_block_rows(db_prompt_blocks)
-    rendered_runtime_blocks = render_runtime_prompt_block_bodies(
-        runtime_db_prompt_blocks(
-            db_prompt_blocks,
-            prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-        ),
-        rendered_overrides=prompt_block_overrides,
-        agent_name=agent.name,
-        request_context=request_context,
-    )
-    for runtime_block in rendered_runtime_blocks:
-        if runtime_block.body is not None:
-            rendered_content_by_id[runtime_block.name] = runtime_block.body
-    prompt_block_payloads: list[PromptBlockDefinition | InlinePromptBlock] = [
-        *rendered_runtime_blocks,
-        *await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user),
-    ]
-    runtime_prompt_groups = route_prompt_blocks(
-        prompt_block_payloads,
-        ordered_block_ids=(prompt_config.get("block_ids") if isinstance(prompt_config, dict) else None),
-    )
-    registered_prompt_groups = route_configured_registered_prompt_blocks(
-        context_blocks_snapshot,
-        agent_name=agent.name,
-        role=_role(agent),
-        prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-        prompt_block_overrides=prompt_block_overrides,
-        db_prompt_blocks=db_prompt_blocks,
-    )
-    if memory_prompt_reminders:
-        runtime_prompt_groups.add_reminders(memory_prompt_reminders, name_prefix="memory_reminder")
-    add_prompt_block_groups_to_request_context(request_context, runtime_prompt_groups, registered_prompt_groups)
-    request_context.set_context_snapshots(build_context_snapshot_map(agent, id, context_blocks_snapshot))
-
-    system_parts: list[PromptPart] = []
-    messages = agent._build_system_messages(request_context=request_context, rendered_parts=system_parts)
-    messages.append({"role": "user", "content": user_message_content})
-    messages = agent._inject_runtime_context_into_messages(
-        messages=messages,
-        request_context=request_context,
-    )
-    user_groups = merge_prompt_block_groups(runtime_prompt_groups, registered_prompt_groups)
-    return RenderedAgentRequest(
-        agent=agent,
-        messages=messages,
-        system_parts=system_parts,
-        user_parts=[
-            *(("prefix", PromptPart(name, text)) for _, name, text in sorted(user_groups.user_prefix_blocks)),
-            *(("turn_context", part) for part in agent._build_persisted_runtime_user_context_blocks(request_context)),
-            *(("reminder", PromptPart(name, text)) for _, name, text in sorted(user_groups.user_reminder_blocks)),
-        ],
-        tools=(
-            turn_tools.definitions
-            if turn_tools is not None
-            else agent._resolve_selected_tool_definitions(None, request_context=request_context)
-        ),
-        model=model,
-        file_contents=file_contents,
-        kb_warnings=kb_search.warnings,
-        knowledge_base_ids=allowed_kb_ids,
-        effective_block_ids=effective_block_ids,
-        catalog=preview_catalog,
-        prompt_block_overrides=prompt_block_overrides,
-        rendered_content_by_id=rendered_content_by_id,
-        db_prompt_blocks=db_prompt_blocks,
-    )
+        self.runtime_prompt_groups = route_prompt_blocks(
+            prompt_block_payloads,
+            ordered_block_ids=(self.prompt_config.get("block_ids") if isinstance(self.prompt_config, dict) else None),
+        )
+        self.registered_prompt_groups = route_configured_registered_prompt_blocks(
+            self.context_blocks_snapshot,
+            agent_name=self.agent.name,
+            role=_role(self.agent),
+            prompt_config=self.prompt_config if isinstance(self.prompt_config, dict) else None,
+            prompt_block_overrides=self.prompt_block_overrides,
+            db_prompt_blocks=self.db_prompt_blocks,
+        )
+        if self.memory_prompt_reminders:
+            self.runtime_prompt_groups.add_reminders(self.memory_prompt_reminders, name_prefix="memory_reminder")
+        add_prompt_block_groups_to_request_context(
+            self.request_context, self.runtime_prompt_groups, self.registered_prompt_groups
+        )
+        self.request_context.set_context_snapshots(
+            build_context_snapshot_map(self.agent, self.id, self.context_blocks_snapshot)
+        )
 
 
 async def _preview_response(

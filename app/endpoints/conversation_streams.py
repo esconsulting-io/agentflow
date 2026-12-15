@@ -240,27 +240,11 @@ async def _build_conversation_stream_snapshot(
     db = await get_database()
     preceding_source = recovery_source
     recovery_source = await get_conversation_recovery_source(db, conversation_id, preceding_source)
-    preceding_controls = (
-        previous_snapshot.get("_projection_controls")
-        if (
-            previous_snapshot is not None
-            and previous_snapshot.get("_recovery_source") is preceding_source
-            and preceding_source is not None
-        )
-        else None
-    )
-    reusable_artifact_controls = (
-        preceding_controls
-        if (
-            preceding_controls is not None
-            and preceding_source is not None
-            and preceding_controls["viewer"] == user_id
-            and not recovery_source.changed_artifact_ids
-            and not artifact_control_parts_changed(
-                recovery_source.parts, preceding_source.parts, recovery_source.changed_part_ids
-            )
-        )
-        else None
+    reusable_artifact_controls = _reusable_artifact_controls(
+        previous_snapshot=previous_snapshot,
+        preceding_source=preceding_source,
+        user_id=user_id,
+        recovery_source=recovery_source,
     )
     if pending_collaboration is None:
         pending_collaboration = await ConversationStreamStore(db).has_pending_root_wake(conversation_id)
@@ -363,6 +347,53 @@ async def _build_conversation_stream_snapshot(
             key: part for key, part in previous_snapshot["_projection_parts"].items() if part.seq < scope_seq
         } | projected_by_id
     parts = [projected_by_id[part.id] for part in raw_parts]
+    result = _stream_snapshot_payload(
+        markers=markers,
+        run_result=run_result,
+        parts=parts,
+        pending_collaboration=pending_collaboration,
+        conversation=conversation,
+        messages=messages,
+        controls=controls,
+        projected_by_id=projected_by_id,
+        raw_parts=raw_parts,
+        recovery_source=recovery_source,
+        part_payloads=part_payloads,
+        budget_warnings=budget_warnings,
+    )
+
+    if incremental:
+        assert previous_snapshot is not None
+        result["_delta_base_id"] = id(previous_snapshot)
+        scope_seq = previous_snapshot["_tail_scope"][1]
+
+        def tail_view(value: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **value,
+                "messages": [message for message in value["messages"] if message["seq"] >= scope_seq],
+                "_parts": [part for part in value["_parts"] if part["seq"] >= scope_seq],
+            }
+
+        result["_delta"] = stream_projection.stream_delta(tail_view(previous_snapshot), tail_view(result))
+
+    return result
+
+
+def _stream_snapshot_payload(
+    *,
+    markers: list[ConversationMarkerData],
+    run_result: tuple[list[ConversationRunData], list[ConversationRunData]],
+    parts,
+    pending_collaboration: bool | None,
+    conversation: ConversationData,
+    messages,
+    controls,
+    projected_by_id,
+    raw_parts,
+    recovery_source: ConversationRecoverySource,
+    part_payloads,
+    budget_warnings: dict[str, BudgetWarningPayload] | None,
+) -> dict[str, Any]:
     attention_status = _attention_status_from_active_markers(markers)
     runs, active_runs = run_result
 
@@ -428,22 +459,39 @@ async def _build_conversation_stream_snapshot(
             "budget_warning_signatures": budget_warnings,
         },
     }
-
-    if incremental:
-        assert previous_snapshot is not None
-        result["_delta_base_id"] = id(previous_snapshot)
-        scope_seq = previous_snapshot["_tail_scope"][1]
-
-        def tail_view(value: dict[str, Any]) -> dict[str, Any]:
-            return {
-                **value,
-                "messages": [message for message in value["messages"] if message["seq"] >= scope_seq],
-                "_parts": [part for part in value["_parts"] if part["seq"] >= scope_seq],
-            }
-
-        result["_delta"] = stream_projection.stream_delta(tail_view(previous_snapshot), tail_view(result))
-
     return result
+
+
+def _reusable_artifact_controls(
+    *,
+    previous_snapshot: dict[str, Any] | None,
+    preceding_source,
+    user_id: str,
+    recovery_source: ConversationRecoverySource,
+):
+    preceding_controls = (
+        previous_snapshot.get("_projection_controls")
+        if (
+            previous_snapshot is not None
+            and previous_snapshot.get("_recovery_source") is preceding_source
+            and preceding_source is not None
+        )
+        else None
+    )
+    reusable_artifact_controls = (
+        preceding_controls
+        if (
+            preceding_controls is not None
+            and preceding_source is not None
+            and preceding_controls["viewer"] == user_id
+            and not recovery_source.changed_artifact_ids
+            and not artifact_control_parts_changed(
+                recovery_source.parts, preceding_source.parts, recovery_source.changed_part_ids
+            )
+        )
+        else None
+    )
+    return reusable_artifact_controls
 
 
 def _validate_conversation_stream_resume_cursor(cursor: str, *, conversation_id: str) -> int:
@@ -527,36 +575,7 @@ async def _conversation_stream_events(
                 400, ErrorCode.CONVERSATION_STREAM_CURSOR_INVALID, "Conversation stream cursor sequence mismatch"
             )
 
-    # This stream is the reconnect path for a detached run whose originating
-    # SSE has closed. While it is connected it is a subscriber for that run,
-    # so report presence to the run's idle watchdog: reconnecting within the
-    # idle window keeps the run alive. Presence is recorded in the shared
-    # cross-worker store, so this keeps the run alive even when it is consumed
-    # on a different API worker. Lazy import — the module-level edge is
-    # execution.py -> conversations.py. Attach to every in-flight run's
-    # root_call_id; presence for a non-detached run id is a harmless no-op.
-
-    seen_root_call_ids: set[str] = set()
-    # Only ids we actually attached (token captured) are detached on close, so
-    # an attach that raised never decrements another subscriber's presence.
-    attached_subscribers: list[tuple[str, str]] = []
-    failed_attach_root_call_ids: list[str] = []
-    in_flight_runs = await ConversationService.list_runs(
-        conversation_id,
-        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
-    )
-    for run in in_flight_runs:
-        root_call_id = exact_str_or_none(run.root_call_id)
-        if root_call_id is None or root_call_id in seen_root_call_ids:
-            continue
-        seen_root_call_ids.add(root_call_id)
-        try:
-            subscriber_token = await detached_run_subscriber_attached(root_call_id)
-        except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
-            runtime_events.log_subscriber_attach_failed(logger, root_call_id, redact_text(str(exc)), exc_info=True)
-            failed_attach_root_call_ids.append(root_call_id)
-            continue
-        attached_subscribers.append((root_call_id, subscriber_token))
+    attached_subscribers, failed_attach_root_call_ids = await _attach_run_subscribers(conversation_id)
 
     try:
         db = None
@@ -638,26 +657,9 @@ async def _conversation_stream_events(
                 change_state = stream_projection.change_state_from_snapshot(snapshot)
                 change_state_signature = stream_projection.change_signature(change_state)
 
-            if last_emitted_snapshot is not None and snapshot.get("_delta_base_id") == id(last_emitted_snapshot):
-                delta = snapshot["_delta"]
-
-                def metadata(value: dict[str, Any]) -> dict[str, Any]:
-                    return {key: item for key, item in value.items() if not key.startswith("_") and key != "messages"}
-
-                changed = any(
-                    delta[key] for key in ("messages", "changed_parts", "removed_message_ids", "removed_part_ids")
-                ) or stream_projection.snapshot_signature(metadata(snapshot)) != stream_projection.snapshot_signature(
-                    metadata(last_emitted_snapshot)
-                )
-                snapshot_signature = f"incremental:{id(snapshot)}" if changed else last_snapshot_signature
-            else:
-                if (
-                    last_emitted_snapshot is not None
-                    and last_snapshot_signature
-                    and last_snapshot_signature.startswith("incremental:")
-                ):
-                    last_snapshot_signature = stream_projection.snapshot_signature(last_emitted_snapshot)
-                snapshot_signature = stream_projection.snapshot_signature(snapshot)
+            snapshot_signature, last_snapshot_signature = _snapshot_signatures(
+                last_emitted_snapshot, snapshot, last_snapshot_signature
+            )
             if snapshot_signature != last_snapshot_signature:
                 event = stream_projection.snapshot_or_update_event(
                     "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
@@ -666,23 +668,13 @@ async def _conversation_stream_events(
                     previous_snapshot=last_emitted_snapshot,
                 )
                 if last_snapshot_signature is None:
-                    recovery: dict[str, Any] = {}
-                    if resume_cursor:
-                        recovery.update(
-                            {
-                                "mode": CONVERSATION_STREAM_RECOVERY_MODE,
-                                "requested_cursor": resume_cursor,
-                                "last_seen_seq": resume_seq,
-                            }
-                        )
-                    if attached_subscribers or failed_attach_root_call_ids:
-                        recovery["detached_run_watchdog"] = {
-                            "mode": "redis_shared_best_effort",
-                            "attached_root_call_ids": [root_call_id for root_call_id, _token in attached_subscribers],
-                            "failed_root_call_ids": failed_attach_root_call_ids,
-                        }
-                    if recovery:
-                        event["recovery"] = recovery
+                    _add_recovery_details(
+                        resume_cursor=resume_cursor,
+                        resume_seq=resume_seq,
+                        attached_subscribers=attached_subscribers,
+                        failed_attach_root_call_ids=failed_attach_root_call_ids,
+                        event=event,
+                    )
                 yield event
                 last_snapshot_signature = snapshot_signature
                 last_emitted_snapshot = snapshot
@@ -717,6 +709,93 @@ async def _conversation_stream_events(
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
                 runtime_events.log_subscriber_detach_failed(logger, root_call_id, redact_text(str(exc)), exc_info=True)
+
+
+async def _attach_run_subscribers(conversation_id: str) -> tuple[list[tuple[str, str]], list[str]]:
+    # This stream is the reconnect path for a detached run whose originating
+    # SSE has closed. While it is connected it is a subscriber for that run,
+    # so report presence to the run's idle watchdog: reconnecting within the
+    # idle window keeps the run alive. Presence is recorded in the shared
+    # cross-worker store, so this keeps the run alive even when it is consumed
+    # on a different API worker. Lazy import — the module-level edge is
+    # execution.py -> conversations.py. Attach to every in-flight run's
+    # root_call_id; presence for a non-detached run id is a harmless no-op.
+
+    seen_root_call_ids: set[str] = set()
+    # Only ids we actually attached (token captured) are detached on close, so
+    # an attach that raised never decrements another subscriber's presence.
+    attached_subscribers: list[tuple[str, str]] = []
+    failed_attach_root_call_ids: list[str] = []
+    in_flight_runs = await ConversationService.list_runs(
+        conversation_id,
+        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+    )
+    for run in in_flight_runs:
+        root_call_id = exact_str_or_none(run.root_call_id)
+        if root_call_id is None or root_call_id in seen_root_call_ids:
+            continue
+        seen_root_call_ids.add(root_call_id)
+        try:
+            subscriber_token = await detached_run_subscriber_attached(root_call_id)
+        except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
+            runtime_events.log_subscriber_attach_failed(logger, root_call_id, redact_text(str(exc)), exc_info=True)
+            failed_attach_root_call_ids.append(root_call_id)
+            continue
+        attached_subscribers.append((root_call_id, subscriber_token))
+    return attached_subscribers, failed_attach_root_call_ids
+
+
+def _snapshot_signatures(
+    last_emitted_snapshot: dict[str, Any] | None, snapshot, last_snapshot_signature: str | None
+) -> tuple[str | None, str | None]:
+    if last_emitted_snapshot is not None and snapshot.get("_delta_base_id") == id(last_emitted_snapshot):
+        delta = snapshot["_delta"]
+
+        def metadata(value: dict[str, Any]) -> dict[str, Any]:
+            return {key: item for key, item in value.items() if not key.startswith("_") and key != "messages"}
+
+        changed = any(
+            delta[key] for key in ("messages", "changed_parts", "removed_message_ids", "removed_part_ids")
+        ) or stream_projection.snapshot_signature(metadata(snapshot)) != stream_projection.snapshot_signature(
+            metadata(last_emitted_snapshot)
+        )
+        snapshot_signature = f"incremental:{id(snapshot)}" if changed else last_snapshot_signature
+    else:
+        if (
+            last_emitted_snapshot is not None
+            and last_snapshot_signature
+            and last_snapshot_signature.startswith("incremental:")
+        ):
+            last_snapshot_signature = stream_projection.snapshot_signature(last_emitted_snapshot)
+        snapshot_signature = stream_projection.snapshot_signature(snapshot)
+    return snapshot_signature, last_snapshot_signature
+
+
+def _add_recovery_details(
+    *,
+    resume_cursor: str | None,
+    resume_seq: int | None,
+    attached_subscribers: list[tuple[str, str]],
+    failed_attach_root_call_ids: list[str],
+    event,
+) -> None:
+    recovery: dict[str, Any] = {}
+    if resume_cursor:
+        recovery.update(
+            {
+                "mode": CONVERSATION_STREAM_RECOVERY_MODE,
+                "requested_cursor": resume_cursor,
+                "last_seen_seq": resume_seq,
+            }
+        )
+    if attached_subscribers or failed_attach_root_call_ids:
+        recovery["detached_run_watchdog"] = {
+            "mode": "redis_shared_best_effort",
+            "attached_root_call_ids": [root_call_id for root_call_id, _token in attached_subscribers],
+            "failed_root_call_ids": failed_attach_root_call_ids,
+        }
+    if recovery:
+        event["recovery"] = recovery
 
 
 async def _conversation_stream_wire_events(

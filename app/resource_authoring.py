@@ -133,42 +133,7 @@ async def _mutate(
     if resource_id is None:
         raise ValueError("An exact resource_id is required for update and delete.")
     if operation == "update":
-        if "expected_revision" in _MODELS[kind][1].model_fields and "expected_revision" not in definition:
-            raise ValueError("Read the resource and supply expected_revision before updating it.")
-        model = _MODELS[kind][1].model_validate(definition)
-        match kind:
-            case "skill":
-                return await skills.update_skill(cast(skills.SkillUpdateRequest, model), UUID(resource_id), principal)
-            case "tool":
-                return await tools.update_tool(cast(tools.ToolUpdateRequest, model), UUID(resource_id), principal)
-            case "agent":
-                return await agents.update_agent(resource_id, cast(agents.AgentUpdateRequest, model), principal)
-            case "guardrail":
-                return await guardrails.update_guardrail(
-                    cast(guardrails.GuardrailUpdateRequest, model), resource_id, principal
-                )
-            case "artifact_type":
-                return await artifact_types.update_artifact_type(
-                    cast(artifact_types.ArtifactTypeUpdateRequest, model), UUID(resource_id), principal
-                )
-            case "prompt_block":
-                return await prompt_blocks.update_prompt_block(
-                    resource_id, cast(prompt_blocks.PromptBlockUpdateRequest, model), principal
-                )
-            case "knowledge_base":
-                document = cast(KnowledgeBaseUpdateDefinition, model)
-                if document.index_operation == "refresh":
-                    return await refresh_knowledge_base(_request(), UUID(resource_id), principal)
-                if document.index_operation == "reindex":
-                    return await reindex_knowledge_base(_request(), UUID(resource_id), principal)
-                return await kb_update.update_knowledge_base(
-                    _request(),
-                    UUID(resource_id),
-                    kb_update.UpdateKnowledgeBaseRequest.model_validate(
-                        document.model_dump(exclude={"index_operation"}, exclude_unset=True)
-                    ),
-                    principal,
-                )
+        return await _update_resource(kind=kind, definition=definition, resource_id=resource_id, principal=principal)
     if definition and kind != "prompt_block":
         raise ValueError("expected_revision is only supported for prompt-block deletion.")
     match kind:
@@ -189,6 +154,47 @@ async def _mutate(
             return await prompt_blocks.delete_prompt_block(resource_id, revision, principal)
         case "knowledge_base":
             return await kb_delete.delete_knowledge_base(_request(), UUID(resource_id), principal)
+
+
+async def _update_resource(
+    *, kind: ResourceType, definition: dict[str, JsonValue], resource_id: str, principal: AuthenticatedPrincipal
+) -> BaseModel | Response:
+    if "expected_revision" in _MODELS[kind][1].model_fields and "expected_revision" not in definition:
+        raise ValueError("Read the resource and supply expected_revision before updating it.")
+    model = _MODELS[kind][1].model_validate(definition)
+    match kind:
+        case "skill":
+            return await skills.update_skill(cast(skills.SkillUpdateRequest, model), UUID(resource_id), principal)
+        case "tool":
+            return await tools.update_tool(cast(tools.ToolUpdateRequest, model), UUID(resource_id), principal)
+        case "agent":
+            return await agents.update_agent(resource_id, cast(agents.AgentUpdateRequest, model), principal)
+        case "guardrail":
+            return await guardrails.update_guardrail(
+                cast(guardrails.GuardrailUpdateRequest, model), resource_id, principal
+            )
+        case "artifact_type":
+            return await artifact_types.update_artifact_type(
+                cast(artifact_types.ArtifactTypeUpdateRequest, model), UUID(resource_id), principal
+            )
+        case "prompt_block":
+            return await prompt_blocks.update_prompt_block(
+                resource_id, cast(prompt_blocks.PromptBlockUpdateRequest, model), principal
+            )
+        case "knowledge_base":
+            document = cast(KnowledgeBaseUpdateDefinition, model)
+            if document.index_operation == "refresh":
+                return await refresh_knowledge_base(_request(), UUID(resource_id), principal)
+            if document.index_operation == "reindex":
+                return await reindex_knowledge_base(_request(), UUID(resource_id), principal)
+            return await kb_update.update_knowledge_base(
+                _request(),
+                UUID(resource_id),
+                kb_update.UpdateKnowledgeBaseRequest.model_validate(
+                    document.model_dump(exclude={"index_operation"}, exclude_unset=True)
+                ),
+                principal,
+            )
 
 
 def _request() -> Request:

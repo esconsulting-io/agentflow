@@ -1181,384 +1181,27 @@ class Agent(
         buffers.  Callers should forward non-None events to the outer stream
         and consume the ChatTurnResult to decide what to do next.
         """
-        content_buffer = ""
-        content_segment_start_seq: int = 0
-        reasoning_segment_start_seq: int | None = None
-        content_started_at: datetime | None = None
-        content_completed_at: datetime | None = None
-        reasoning_started_at: datetime | None = None
-        reasoning_completed_at: datetime | None = None
-        # ``text_output`` / ``reasoning_output`` are synthesized below, after the
-        # stream has closed, from timestamps recorded while the deltas arrived.
-        # These track which phase was actually open at each of those moments so
-        # the synthesized phases nest under the work that contained them (the
-        # model stream) instead of hanging flat off the agent call.
-        content_enclosing_phase = EnclosingTracePhase()
-        reasoning_enclosing_phase = EnclosingTracePhase()
-        tool_calls: list[dict[str, Any]] = []
-        turn_reasoning = ""
-        turn_finish_reason: str | None = None
-        # Buffer for reasoning chunks streamed as ``content_type=="reasoning"``
-        # events. Used as the fallback for ``turn_reasoning`` when the final
-        # dict event omits ``reasoning_summary`` (some providers don't emit
-        # it) — without this, streamed reasoning would be persisted as empty.
-        reasoning_buffer = ""
-        turn_thinking_blocks: list[dict[str, Any]] | None = None
-        turn_reasoning_items: dict[str, Any] | None = None
-        turn_reasoning_provenance: dict[str, Any] | None = None
-        turn_streamed_artifact_ids: list[str] = []
-        turn_artifact_publications: tuple[ArtifactData, ...] = ()
-        turn_stream_diagnostics: dict[str, Any] | None = None
-        turn_generation_feedback: str | None = None
-        turn_rejected_output: str | None = None
-        turn_completion_phase: TracePhase | None = None
-        durable_text_part_id: str | None = None
-        durable_finalized = False
-        saw_terminal_payload = False
-        last_durable_checkpoint_at = 0.0
-        last_durable_checkpoint_len = 0
-        durable_write_task: asyncio.Task[Any] | None = None
-        preserved_artifact_markers = ""
-        context.citation_invocation = None
-        turn_citations: CitationInvocation | None = None
-        citation_stream_events: dict[str, Event] = {}
-        outward_content_length = 0
-
-        def _citation_metadata() -> dict[str, Any]:
-            if turn_citations is None:
-                return {}
-            return {CITATION_AUTHORITY_METADATA_KEY: turn_citations.authority.to_metadata()}
-
-        def _outward_delta(event: Event, channel: str) -> Event:
-            nonlocal turn_citations, outward_content_length
-            if turn_citations is None:
-                turn_citations = context.citation_invocation
-            if turn_citations is None and context.conversation_id is not None:
-                # Custom chat producers without admitted input cannot resolve
-                # guessed refs, even when their conversation is accessible.
-                turn_citations = CitationInvocation(
-                    CitationAuthority(context.conversation_id, context.call_id, (), ()),
-                    {},
-                    surface="unadmitted_stream",
-                )
-            rendered = present(event.content, "every caller passes a text delta")
-            if turn_citations is not None and not (channel == "text" and params is not None and params.response_format):
-                citation_stream_events[channel] = event
-                rendered = turn_citations.feed(channel, rendered)
-            if channel == "text":
-                outward_content_length += len(rendered)
-            return dataclasses.replace(event, content=rendered)
-
-        async def _run_durable_write(coro: Awaitable[Any], stream_state: str) -> None:
-            try:
-                await coro
-            except Exception as exc:  # noqa: BLE001 — record durable write failures before caller propagation
-                _record_context_error(context, f"Agent.checkpoint assistant message ({stream_state})", exc)
-                raise
-
-        async def _await_durable_write_task() -> None:
-            nonlocal durable_write_task
-            if durable_write_task is None:
-                return
-            task = durable_write_task
-            durable_write_task = None
-            await task
-
-        async def _begin_assistant_message_state_durable(
-            part_id: str,
-            *,
-            content: str,
-            started_at: datetime | None,
-        ) -> None:
-            # Mirror ``ExecutionService.begin_assistant_message_state`` but route
-            # the INSERT through the outbox so a hard kill before the apply still
-            # recovers the row. ``enqueue_outbox_and_apply`` commits the durable
-            # outbox row, then AWAITS the apply so the assistant row is present
-            # before the subsequent (possibly terminal) checkpoint UPDATEs it —
-            # without that ordering a coalesced terminal checkpoint would find no
-            # row and lose the full buffered content + failure metadata. The
-            # streaming metadata/status match ``begin_assistant_message_state``.
-            outbox_started_at = time.perf_counter()
-            try:
-                await enqueue_outbox_and_apply(
-                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                    {
-                        "conversation_id": context.conversation_id,
-                        "call_id": context.call_id,
-                        "parent_call_id": None,
-                        "root_call_id": context.root_call_id,
-                        "content": content,
-                        "seq": content_segment_start_seq,
-                        "part_id": part_id,
-                        "status": "streaming",
-                        "extra_metadata": {
-                            **_citation_metadata(),
-                            "content_type": "text",
-                            "stream_state": "streaming",
-                            "partial": True,
-                        },
-                        "started_at": iso_or_none(started_at),
-                    },
-                )
-            finally:
-                record_outbox_enqueue_duration_metric(
-                    context,
-                    handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                    started_at=outbox_started_at,
-                )
-
-        async def _checkpoint_durable_text(
-            stream_state: str = "streaming",
-            error_info: dict[str, Any] | None = None,
-            *,
-            force: bool = False,
-            raise_on_failure: bool = True,
-        ) -> None:
-            nonlocal durable_text_part_id, durable_finalized, last_durable_checkpoint_at, last_durable_checkpoint_len
-            nonlocal durable_write_task
-            if not durable_stream or not context.conversation_id or context.parent_call_id is not None:
-                return
-            if not content_buffer:
-                return
-            try:
-                created = False
-                checkpoint_at = time.monotonic()
-                terminal_checkpoint = stream_state != "streaming" or force
-                if durable_text_part_id is None:
-                    new_part_id = _segment_part_id(context, "stream_text", content_segment_start_seq)
-                    durable_text_part_id = new_part_id
-                    context.assistant_message_state_part_id = durable_text_part_id
-                    context.assistant_message_state = "streaming"
-                    if terminal_checkpoint:
-                        begin_coro = ExecutionService.begin_assistant_message_state(
-                            conversation_id=context.conversation_id,
-                            call_id=context.call_id,
-                            parent_call_id=None,
-                            root_call_id=context.root_call_id,
-                            seq=content_segment_start_seq,
-                            part_id=new_part_id,
-                            content=content_buffer,
-                            started_at=content_started_at,
-                            stream_state=stream_state,
-                            extra_metadata=_citation_metadata(),
-                        )
-                        await _run_durable_write(begin_coro, "streaming")
-                    else:
-                        # Route the first begin INSERT through the outbox so the
-                        # durable row survives a hard kill: ``enqueue_outbox``
-                        # commits the intent synchronously, then applies inline.
-                        # ``part_id`` is the idempotency key, so a later
-                        # completion checkpoint that re-enqueues under the same id
-                        # (when the inline-apply has not landed yet) collides on
-                        # the PK and is absorbed — exactly one row. Trailing
-                        # deltas between checkpoints are not outboxed and are
-                        # acceptable to lose on a crash.
-                        durable_write_task = fire_and_forget(
-                            _run_durable_write(
-                                _begin_assistant_message_state_durable(
-                                    new_part_id,
-                                    content=content_buffer,
-                                    started_at=content_started_at,
-                                ),
-                                "streaming",
-                            ),
-                            description="assistant message streaming begin",
-                        )
-                    created = True
-                    last_durable_checkpoint_at = checkpoint_at
-                    last_durable_checkpoint_len = len(content_buffer)
-
-                should_checkpoint = terminal_checkpoint
-                if not should_checkpoint and not created:
-                    chars_since_checkpoint = len(content_buffer) - last_durable_checkpoint_len
-                    seconds_since_checkpoint = checkpoint_at - last_durable_checkpoint_at
-                    should_checkpoint = (
-                        chars_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_CHARS
-                        or seconds_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS
-                    )
-
-                if should_checkpoint:
-                    if terminal_checkpoint and durable_write_task is not None:
-                        # Finish the first INSERT before a stop can issue its cancellation UPDATE.
-                        await await_cancellation_safe(_await_durable_write_task())
-                    elif not terminal_checkpoint and durable_write_task is not None:
-                        if not durable_write_task.done():
-                            return
-                        await _await_durable_write_task()
-                    checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
-                        part_id=durable_text_part_id,
-                        content=content_buffer,
-                        stream_state=stream_state,
-                        error_info=error_info,
-                        completed_at=content_completed_at,
-                    )
-                    if terminal_checkpoint:
-                        await _run_durable_write(checkpoint_coro, stream_state)
-                    else:
-                        durable_write_task = fire_and_forget(
-                            _run_durable_write(checkpoint_coro, stream_state),
-                            description="assistant message streaming checkpoint",
-                            on_error=lambda _exc: None,
-                        )
-                    last_durable_checkpoint_at = checkpoint_at
-                    last_durable_checkpoint_len = len(content_buffer)
-                context.assistant_message_state_part_id = durable_text_part_id
-                context.assistant_message_state = stream_state
-                durable_finalized = stream_state != "streaming"
-            except Exception:  # noqa: BLE001 — streaming checkpoints stay best-effort until the terminal flush
-                if terminal_checkpoint and raise_on_failure:
-                    raise
+        turn = _ChatTurn(
+            agent=self,
+            context=context,
+            params=params,
+            selected_tools=selected_tools,
+            request_context=request_context,
+            system_messages=system_messages,
+            tools=tools,
+            injection_invariants=injection_invariants,
+            allowed_artifact_types=allowed_artifact_types,
+            resolved_tenant_model=resolved_tenant_model,
+            durable_stream=durable_stream,
+            context_usage_snapshot_tasks=context_usage_snapshot_tasks,
+        )
+        turn.initialize()
 
         try:
-            async with contextlib.aclosing(
-                self.chat(
-                    messages=context.conversation_history,
-                    context=context,
-                    params=params,
-                    selected_tools=selected_tools,
-                    request_context=request_context,
-                    system_messages=system_messages,
-                    tools=tools,
-                    injection_invariants=injection_invariants,
-                    allowed_artifact_types=allowed_artifact_types,
-                    resolved_tenant_model=resolved_tenant_model,
-                    context_usage_snapshot_tasks=context_usage_snapshot_tasks,
-                    defer_artifact_publication=not durable_stream,
-                )
-            ) as owned_stream:
-                async for event, payload in owned_stream:
-                    if payload is not None:
-                        if turn_citations is None:
-                            turn_citations = context.citation_invocation
-                        saw_terminal_payload = True
-                        turn_completion_phase = payload.turn_completion_phase
-                        final_response = payload.final_response
-                        if final_response:
-                            if not content_buffer:
-                                synthetic_seq = context.next_seq()
-                                content_buffer = final_response
-                                content_segment_start_seq = synthetic_seq
-                                content_started_at = utc_now_aware()
-                                content_completed_at = content_started_at
-                                await _checkpoint_durable_text()
-                                yield (
-                                    _outward_delta(
-                                        Event.delta(
-                                            call_id=context.call_id,
-                                            content=final_response,
-                                            parent_call_id=context.parent_call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=context.metadata,
-                                            seq=synthetic_seq,
-                                        ),
-                                        "text",
-                                    ),
-                                    None,
-                                )
-                            elif final_response.startswith(content_buffer):
-                                missing_suffix = final_response[len(content_buffer) :]
-                                if missing_suffix:
-                                    synthetic_seq = context.next_seq()
-                                    content_buffer = final_response
-                                    content_completed_at = utc_now_aware()
-                                    content_enclosing_phase.sample()
-                                    await _checkpoint_durable_text()
-                                    yield (
-                                        _outward_delta(
-                                            Event.delta(
-                                                call_id=context.call_id,
-                                                content=missing_suffix,
-                                                parent_call_id=context.parent_call_id,
-                                                root_call_id=context.root_call_id,
-                                                metadata=context.metadata,
-                                                seq=synthetic_seq,
-                                            ),
-                                            "text",
-                                        ),
-                                        None,
-                                    )
-                            else:
-                                runtime_events.log_agent_response_stream_diverged(
-                                    logger, len(content_buffer), len(final_response)
-                                )
-                        tool_calls = payload.tool_calls
-                        turn_reasoning = payload.reasoning_summary or reasoning_buffer
-                        turn_thinking_blocks = payload.thinking_blocks
-                        turn_reasoning_items = payload.reasoning_items
-                        turn_reasoning_provenance = payload.reasoning_provenance
-                        turn_finish_reason = payload.finish_reason
-                        turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
-                        turn_artifact_publications = payload.artifact_publications
-                        turn_stream_diagnostics = payload.stream_diagnostics
-                        turn_generation_feedback = payload.generation_feedback
-                        turn_rejected_output = payload.rejected_output
-                        break
-                    if event is None:
-                        raise LLMProtocolError("Chat stream item must include an event or terminal payload")
-                    if type(event.seq) is int and context.seq_counter <= event.seq:
-                        context.seq_counter = event.seq + 1
-                    _dispatch_trace_phase_completion(context, event)
-                    content_enclosing_phase.observe(event)
-                    reasoning_enclosing_phase.observe(event)
-                    if event.type == EventType.DELTA:
-                        if isinstance(event.content, str):
-                            if turn_citations is None:
-                                turn_citations = context.citation_invocation
-                            if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
-                                if reasoning_segment_start_seq is None:
-                                    reasoning_segment_start_seq = (
-                                        event.seq if type(event.seq) is int else context.next_seq()
-                                    )
-                                    reasoning_started_at = event.timestamp
-                                reasoning_completed_at = event.timestamp
-                                reasoning_buffer += event.content
-                                reasoning_enclosing_phase.sample()
-                                yield _outward_delta(event, "reasoning"), None
-                                continue
-                            if not content_buffer:
-                                content_segment_start_seq = event.seq if type(event.seq) is int else context.next_seq()
-                                content_started_at = event.timestamp
-                            content_buffer += event.content
-                            content_completed_at = event.timestamp
-                            content_enclosing_phase.sample()
-                            await _checkpoint_durable_text()
-                            yield _outward_delta(event, "text"), None
-                        elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
-                            yield event, None
-                    elif event.type == EventType.ERROR:
-                        error_message = (event.content or {}).get("error_message", "Unknown error")
-                        error_type = (event.content or {}).get("error_type", "ChatError")
-                        await _checkpoint_durable_text(
-                            "failed_partial",
-                            {"error_message": error_message, "error_type": error_type},
-                            force=True,
-                            raise_on_failure=False,
-                        )
-                        raise AgentStreamEventError(str(error_type), str(error_message))
-                    else:
-                        yield event, None
-            if not saw_terminal_payload:
-                # The chat() protocol guarantees a single terminal
-                # ``(None, ChatTurnPayload)`` yield carrying the turn's
-                # accumulated state. Exhausting without it means a contract
-                # violation (e.g. a SubAgent override that forgot the terminal
-                # tuple) — fail loudly instead of silently persisting an empty
-                # turn with default tool_calls/reasoning.
-                raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
-            if turn_generation_feedback:
-                # Buffered artifacts such as HTML canvas have no live result
-                # snapshot. Retain their trusted presentation markers as well
-                # as their stored objects; otherwise a text discard hides them.
-                committed_ids = set(turn_streamed_artifact_ids)
-                preserved_artifact_markers = "\n".join(
-                    {
-                        match.group("artifact_id"): match.group(0)
-                        for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(content_buffer)
-                        if match.group("artifact_id") in committed_ids
-                        and match.group("stream_status") == "complete"
-                        and match.group("renderable") == "true"
-                    }.values()
-                )
+            async with contextlib.aclosing(turn.consume_chat()) as events:
+                async for item in events:
+                    yield item
+            turn.validate_payload()
             # Force a final checkpoint so trailing chars below the coalescing
             # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)
             # land in the durable row before the next stage runs. The gap
@@ -1567,49 +1210,22 @@ class Agent(
             # in the chat-turn loop) is wide enough that a cancellation or
             # process crash would drop those last chars from durable storage
             # even though the in-memory `content_buffer` is correct.
-            if durable_text_part_id and not durable_finalized:
-                if turn_generation_feedback and preserved_artifact_markers:
-                    # Finalize only server-authored markers in the existing row;
-                    # no rejected prose survives and no per-artifact I/O is added.
-                    rejected_content = content_buffer
-                    content_buffer = preserved_artifact_markers
-                    try:
-                        await _checkpoint_durable_text("completed", force=True)
-                    finally:
-                        content_buffer = rejected_content
-                elif turn_generation_feedback:
-                    await _checkpoint_durable_text(
-                        "failed_partial",
-                        {
-                            "error_type": "GeneratedContentValidationError",
-                            "error_message": GENERATED_CONTENT_FAILURE_USER_MESSAGE,
-                        },
-                        force=True,
-                    )
-                    # Retire prose, not already committed artifacts. This shared
-                    # seam also covers the forced-final turn.
-                    await ExecutionService.supersede_assistant_message_state(durable_text_part_id)
-                    if context.assistant_message_state_part_id == durable_text_part_id:
-                        context.assistant_message_state_part_id = None
-                        context.assistant_message_state = None
-                    durable_text_part_id = None
-                else:
-                    await _checkpoint_durable_text(force=True)
+            await turn.finalize_durable_text()
         finally:
             # Model exhaustion leaves the segment open through the last streaming flush.
             # Finish recording a stop even if the cancellation signal arrives during cleanup.
             exc = sys.exc_info()[1]
             terminal = (
                 None
-                if exc is None or durable_finalized
+                if exc is None or turn.durable_finalized
                 else early_exit_terminal_state(
                     exc,
-                    segment_open=bool(durable_text_part_id),
+                    segment_open=bool(turn.durable_text_part_id),
                     error_fields=_exception_error_fields,
                 )
             )
             if terminal is not None:
-                flush = _checkpoint_durable_text(*terminal, force=True, raise_on_failure=False)
+                flush = turn._checkpoint_durable_text(*terminal, force=True, raise_on_failure=False)
                 if terminal[0] == "cancelled_partial":
                     with recording_own_cancellation():
                         await await_cancellation_safe(flush)
@@ -1617,96 +1233,19 @@ class Agent(
                     await flush
 
         # Complete this provider round before another request can admit sources.
-        if turn_citations is not None:
-            for channel, source_event in citation_stream_events.items():
-                tail = turn_citations.finish(channel)
-                if tail:
-                    if channel == "text":
-                        outward_content_length += len(tail)
-                    yield dataclasses.replace(source_event, content=tail, seq=context.next_seq()), None
-
-        if turn_generation_feedback and content_buffer:
-            # Public control frame: trace phases can be omitted from SSE. The
-            # range/count lets clients retract even coalesced text deltas while
-            # retaining earlier turns, reasoning and committed live artifacts.
-            yield (
-                self._turn_status_event(
-                    context,
-                    {
-                        "status": "repairing_generated_content",
-                        RESULT_SEGMENT_DISCARD_KEY: context.call_id,
-                        "result_segment_start_seq": content_segment_start_seq,
-                        "result_segment_characters": outward_content_length,
-                    },
-                ),
-                None,
-            )
-            if preserved_artifact_markers:
-                yield (
-                    Event.delta(
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content=preserved_artifact_markers,
-                        metadata=context.metadata,
-                        seq=context.next_seq(),
-                    ),
-                    None,
-                )
-
-        # A rejected artifact is quoted to the one model call that answers its validation
-        # result. A call that produced nothing answered nothing, so its retry sees the quote again.
-        if content_buffer or tool_calls or turn_generation_feedback:
-            for earlier_message in context.conversation_history:
-                earlier_message.pop(PENDING_ARTIFACT_CORRECTION_KEY, None)
-        if turn_generation_feedback:
-            # The validation result is an ordinary conversation message, stored as a system
-            # event and appended here in the shape history replay rebuilds from that row.
-            # Only facts are stored; the rejected artifact itself rides on the live message
-            # and is never written.
-            kept_artifact_ids = [
-                match.group("artifact_id") for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(preserved_artifact_markers)
-            ]
-            if kept_artifact_ids:
-                turn_generation_feedback += (
-                    "\nArtifacts that response had already saved stay saved and shown to the user: "
-                    + ", ".join(kept_artifact_ids)
-                    + ". Do not write them again."
-                )
-            validation_event = build_system_event(
-                kind=SystemEventKind.ARTIFACT_VALIDATION,
-                trigger_display="Artifact validation failed",
-                body=turn_generation_feedback,
-            )
-            validation_message: dict[str, Any] = {
-                "role": MessageRole.USER,
-                "content": validation_event.content,
-                INJECTED_CONTINUATION_KEY: True,
-                PENDING_ARTIFACT_CORRECTION_KEY: turn_rejected_output or "",
-            }
-            if context.conversation_id:
-                validation_part = await persist_built_system_event(
-                    conversation_id=context.conversation_id,
-                    part_id=_segment_part_id(context, "artifact_validation", context.next_seq()),
-                    event=validation_event,
-                    parent_call_id=context.call_id if context.parent_call_id else None,
-                    root_call_id=context.root_call_id,
-                )
-                stamp_user_message(validation_message, validation_part.started_at)
-                validation_message[SEQ_KEY] = validation_part.seq
-                # The event row takes the next conversation seq; this run's later rows follow it.
-                await adopt_owned_seq_block(context)
-            context.conversation_history.append(validation_message)
+        async with contextlib.aclosing(turn.finish_content()) as events:
+            async for item in events:
+                yield item
 
         for phase_event in completed_phase_events(
             context,
             name="reasoning_output",
             label="Reasoning output",
-            started_at=reasoning_started_at,
-            ended_at=reasoning_completed_at,
-            start_seq=reasoning_segment_start_seq,
-            result={"characters": len(turn_reasoning or reasoning_buffer)},
-            parent_call_id=reasoning_enclosing_phase.call_id,
+            started_at=turn.reasoning_started_at,
+            ended_at=turn.reasoning_completed_at,
+            start_seq=turn.reasoning_segment_start_seq,
+            result={"characters": len(turn.turn_reasoning or turn.reasoning_buffer)},
+            parent_call_id=turn.reasoning_enclosing_phase.call_id,
         ):
             _dispatch_trace_phase_completion(context, phase_event)
             yield phase_event, None
@@ -1715,17 +1254,17 @@ class Agent(
             context,
             name="text_output",
             label="Text output",
-            started_at=content_started_at,
-            ended_at=content_completed_at,
-            start_seq=content_segment_start_seq,
-            result={"characters": len(content_buffer)},
+            started_at=turn.content_started_at,
+            ended_at=turn.content_completed_at,
+            start_seq=turn.content_segment_start_seq,
+            result={"characters": len(turn.content_buffer)},
             # Mark this turn's text terminus so ``Executable.run`` closes the
             # current result-text segment and joins the next turn's answer with a
             # blank line instead of fusing it into this turn's trailing narration.
             # The marker names the executable that owns the segment, because the
             # phase itself nests under the model stream rather than the call.
             end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
-            parent_call_id=content_enclosing_phase.call_id,
+            parent_call_id=turn.content_enclosing_phase.call_id,
         ):
             _dispatch_trace_phase_completion(context, phase_event)
             yield phase_event, None
@@ -1733,26 +1272,26 @@ class Agent(
         yield (
             None,
             ChatTurnResult(
-                content="" if turn_generation_feedback else content_buffer,
-                tool_calls=tool_calls,
-                reasoning=turn_reasoning,
-                content_start_seq=content_segment_start_seq,
-                reasoning_start_seq=reasoning_segment_start_seq,
-                finish_reason=turn_finish_reason,
-                content_started_at=content_started_at,
-                content_completed_at=content_completed_at,
-                reasoning_started_at=reasoning_started_at,
-                reasoning_completed_at=reasoning_completed_at,
-                durable_text_part_id=durable_text_part_id,
-                citation_invocation=turn_citations,
-                thinking_blocks=turn_thinking_blocks,
-                reasoning_items=turn_reasoning_items,
-                reasoning_provenance=turn_reasoning_provenance,
-                streamed_artifact_ids=turn_streamed_artifact_ids,
-                artifact_publications=turn_artifact_publications,
-                stream_diagnostics=turn_stream_diagnostics,
-                generation_feedback=turn_generation_feedback,
-                turn_completion_phase=turn_completion_phase,
+                content="" if turn.turn_generation_feedback else turn.content_buffer,
+                tool_calls=turn.tool_calls,
+                reasoning=turn.turn_reasoning,
+                content_start_seq=turn.content_segment_start_seq,
+                reasoning_start_seq=turn.reasoning_segment_start_seq,
+                finish_reason=turn.turn_finish_reason,
+                content_started_at=turn.content_started_at,
+                content_completed_at=turn.content_completed_at,
+                reasoning_started_at=turn.reasoning_started_at,
+                reasoning_completed_at=turn.reasoning_completed_at,
+                durable_text_part_id=turn.durable_text_part_id,
+                citation_invocation=turn.turn_citations,
+                thinking_blocks=turn.turn_thinking_blocks,
+                reasoning_items=turn.turn_reasoning_items,
+                reasoning_provenance=turn.turn_reasoning_provenance,
+                streamed_artifact_ids=turn.turn_streamed_artifact_ids,
+                artifact_publications=turn.turn_artifact_publications,
+                stream_diagnostics=turn.turn_stream_diagnostics,
+                generation_feedback=turn.turn_generation_feedback,
+                turn_completion_phase=turn.turn_completion_phase,
             ),
         )
 
@@ -1768,3 +1307,518 @@ class Agent(
             "retrieval_mode": self.config.retrieval_mode,
             "kb_retrieval_options": self.config.kb_retrieval_options.model_dump(),
         }
+
+
+@dataclasses.dataclass(eq=False, repr=False)
+class _ChatTurn:
+    """Accumulate one chat turn and checkpoint visible content as it arrives."""
+
+    agent: "Agent"
+    context: ExecutionContext
+    params: LLMCallOverrides | None
+    selected_tools: list[str] | None
+    request_context: RuntimeContext | None
+    system_messages: list[dict[str, Any]] | None
+    tools: list[dict[str, Any]] | None
+    injection_invariants: RuntimeContextInvariants | None
+    allowed_artifact_types: frozenset[str]
+    resolved_tenant_model: ResolvedTenantModel | None
+    durable_stream: bool
+    context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None
+
+    def initialize(self) -> None:
+        self.content_buffer = ""
+        self.content_segment_start_seq: int = 0
+        self.reasoning_segment_start_seq: int | None = None
+        self.content_started_at: datetime | None = None
+        self.content_completed_at: datetime | None = None
+        self.reasoning_started_at: datetime | None = None
+        self.reasoning_completed_at: datetime | None = None
+        # ``text_output`` / ``reasoning_output`` are synthesized below, after the
+        # stream has closed, from timestamps recorded while the deltas arrived.
+        # These track which phase was actually open at each of those moments so
+        # the synthesized phases nest under the work that contained them (the
+        # model stream) instead of hanging flat off the agent call.
+        self.content_enclosing_phase = EnclosingTracePhase()
+        self.reasoning_enclosing_phase = EnclosingTracePhase()
+        self.tool_calls: list[dict[str, Any]] = []
+        self.turn_reasoning = ""
+        self.turn_finish_reason: str | None = None
+        # Buffer for reasoning chunks streamed as ``content_type=="reasoning"``
+        # events. Used as the fallback for ``turn_reasoning`` when the final
+        # dict event omits ``reasoning_summary`` (some providers don't emit
+        # it) — without this, streamed reasoning would be persisted as empty.
+        self.reasoning_buffer = ""
+        self.turn_thinking_blocks: list[dict[str, Any]] | None = None
+        self.turn_reasoning_items: dict[str, Any] | None = None
+        self.turn_reasoning_provenance: dict[str, Any] | None = None
+        self.turn_streamed_artifact_ids: list[str] = []
+        self.turn_artifact_publications: tuple[ArtifactData, ...] = ()
+        self.turn_stream_diagnostics: dict[str, Any] | None = None
+        self.turn_generation_feedback: str | None = None
+        self.turn_rejected_output: str | None = None
+        self.turn_completion_phase: TracePhase | None = None
+        self.durable_text_part_id: str | None = None
+        self.durable_finalized = False
+        self.saw_terminal_payload = False
+        self.last_durable_checkpoint_at = 0.0
+        self.last_durable_checkpoint_len = 0
+        self.durable_write_task: asyncio.Task[Any] | None = None
+        self.preserved_artifact_markers = ""
+        self.context.citation_invocation = None
+        self.turn_citations: CitationInvocation | None = None
+        self.citation_stream_events: dict[str, Event] = {}
+        self.outward_content_length = 0
+
+    async def consume_chat(self) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
+        async with contextlib.aclosing(
+            self.agent.chat(
+                messages=self.context.conversation_history,
+                context=self.context,
+                params=self.params,
+                selected_tools=self.selected_tools,
+                request_context=self.request_context,
+                system_messages=self.system_messages,
+                tools=self.tools,
+                injection_invariants=self.injection_invariants,
+                allowed_artifact_types=self.allowed_artifact_types,
+                resolved_tenant_model=self.resolved_tenant_model,
+                context_usage_snapshot_tasks=self.context_usage_snapshot_tasks,
+                defer_artifact_publication=not self.durable_stream,
+            )
+        ) as owned_stream:
+            async for event, payload in owned_stream:
+                if payload is not None:
+                    if self.turn_citations is None:
+                        self.turn_citations = self.context.citation_invocation
+                    self.saw_terminal_payload = True
+                    self.turn_completion_phase = payload.turn_completion_phase
+                    final_response = payload.final_response
+                    if final_response:
+                        if not self.content_buffer:
+                            synthetic_seq = self.context.next_seq()
+                            self.content_buffer = final_response
+                            self.content_segment_start_seq = synthetic_seq
+                            self.content_started_at = utc_now_aware()
+                            self.content_completed_at = self.content_started_at
+                            await self._checkpoint_durable_text()
+                            yield (
+                                self._outward_delta(
+                                    Event.delta(
+                                        call_id=self.context.call_id,
+                                        content=final_response,
+                                        parent_call_id=self.context.parent_call_id,
+                                        root_call_id=self.context.root_call_id,
+                                        metadata=self.context.metadata,
+                                        seq=synthetic_seq,
+                                    ),
+                                    "text",
+                                ),
+                                None,
+                            )
+                        elif final_response.startswith(self.content_buffer):
+                            missing_suffix = final_response[len(self.content_buffer) :]
+                            if missing_suffix:
+                                synthetic_seq = self.context.next_seq()
+                                self.content_buffer = final_response
+                                self.content_completed_at = utc_now_aware()
+                                self.content_enclosing_phase.sample()
+                                await self._checkpoint_durable_text()
+                                yield (
+                                    self._outward_delta(
+                                        Event.delta(
+                                            call_id=self.context.call_id,
+                                            content=missing_suffix,
+                                            parent_call_id=self.context.parent_call_id,
+                                            root_call_id=self.context.root_call_id,
+                                            metadata=self.context.metadata,
+                                            seq=synthetic_seq,
+                                        ),
+                                        "text",
+                                    ),
+                                    None,
+                                )
+                        else:
+                            runtime_events.log_agent_response_stream_diverged(
+                                logger, len(self.content_buffer), len(final_response)
+                            )
+                    self.tool_calls = payload.tool_calls
+                    self.turn_reasoning = payload.reasoning_summary or self.reasoning_buffer
+                    self.turn_thinking_blocks = payload.thinking_blocks
+                    self.turn_reasoning_items = payload.reasoning_items
+                    self.turn_reasoning_provenance = payload.reasoning_provenance
+                    self.turn_finish_reason = payload.finish_reason
+                    self.turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
+                    self.turn_artifact_publications = payload.artifact_publications
+                    self.turn_stream_diagnostics = payload.stream_diagnostics
+                    self.turn_generation_feedback = payload.generation_feedback
+                    self.turn_rejected_output = payload.rejected_output
+                    break
+                if event is None:
+                    raise LLMProtocolError("Chat stream item must include an event or terminal payload")
+                if type(event.seq) is int and self.context.seq_counter <= event.seq:
+                    self.context.seq_counter = event.seq + 1
+                _dispatch_trace_phase_completion(self.context, event)
+                self.content_enclosing_phase.observe(event)
+                self.reasoning_enclosing_phase.observe(event)
+                if event.type == EventType.DELTA:
+                    if isinstance(event.content, str):
+                        if self.turn_citations is None:
+                            self.turn_citations = self.context.citation_invocation
+                        if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
+                            if self.reasoning_segment_start_seq is None:
+                                self.reasoning_segment_start_seq = (
+                                    event.seq if type(event.seq) is int else self.context.next_seq()
+                                )
+                                self.reasoning_started_at = event.timestamp
+                            self.reasoning_completed_at = event.timestamp
+                            self.reasoning_buffer += event.content
+                            self.reasoning_enclosing_phase.sample()
+                            yield self._outward_delta(event, "reasoning"), None
+                            continue
+                        if not self.content_buffer:
+                            self.content_segment_start_seq = (
+                                event.seq if type(event.seq) is int else self.context.next_seq()
+                            )
+                            self.content_started_at = event.timestamp
+                        self.content_buffer += event.content
+                        self.content_completed_at = event.timestamp
+                        self.content_enclosing_phase.sample()
+                        await self._checkpoint_durable_text()
+                        yield self._outward_delta(event, "text"), None
+                    elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
+                        yield event, None
+                elif event.type == EventType.ERROR:
+                    error_message = (event.content or {}).get("error_message", "Unknown error")
+                    error_type = (event.content or {}).get("error_type", "ChatError")
+                    await self._checkpoint_durable_text(
+                        "failed_partial",
+                        {"error_message": error_message, "error_type": error_type},
+                        force=True,
+                        raise_on_failure=False,
+                    )
+                    raise AgentStreamEventError(str(error_type), str(error_message))
+                else:
+                    yield event, None
+
+    def validate_payload(self) -> None:
+        if not self.saw_terminal_payload:
+            # The chat() protocol guarantees a single terminal
+            # ``(None, ChatTurnPayload)`` yield carrying the turn's
+            # accumulated state. Exhausting without it means a contract
+            # violation (e.g. a SubAgent override that forgot the terminal
+            # tuple) — fail loudly instead of silently persisting an empty
+            # turn with default tool_calls/reasoning.
+            raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
+        if self.turn_generation_feedback:
+            # Buffered artifacts such as HTML canvas have no live result
+            # snapshot. Retain their trusted presentation markers as well
+            # as their stored objects; otherwise a text discard hides them.
+            committed_ids = set(self.turn_streamed_artifact_ids)
+            self.preserved_artifact_markers = "\n".join(
+                {
+                    match.group("artifact_id"): match.group(0)
+                    for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(self.content_buffer)
+                    if match.group("artifact_id") in committed_ids
+                    and match.group("stream_status") == "complete"
+                    and match.group("renderable") == "true"
+                }.values()
+            )
+
+    async def finalize_durable_text(self) -> None:
+        if self.durable_text_part_id and not self.durable_finalized:
+            if self.turn_generation_feedback and self.preserved_artifact_markers:
+                # Finalize only server-authored markers in the existing row;
+                # no rejected prose survives and no per-artifact I/O is added.
+                rejected_content = self.content_buffer
+                self.content_buffer = self.preserved_artifact_markers
+                try:
+                    await self._checkpoint_durable_text("completed", force=True)
+                finally:
+                    self.content_buffer = rejected_content
+            elif self.turn_generation_feedback:
+                await self._checkpoint_durable_text(
+                    "failed_partial",
+                    {
+                        "error_type": "GeneratedContentValidationError",
+                        "error_message": GENERATED_CONTENT_FAILURE_USER_MESSAGE,
+                    },
+                    force=True,
+                )
+                # Retire prose, not already committed artifacts. This shared
+                # seam also covers the forced-final turn.
+                await ExecutionService.supersede_assistant_message_state(self.durable_text_part_id)
+                if self.context.assistant_message_state_part_id == self.durable_text_part_id:
+                    self.context.assistant_message_state_part_id = None
+                    self.context.assistant_message_state = None
+                self.durable_text_part_id = None
+            else:
+                await self._checkpoint_durable_text(force=True)
+
+    async def finish_content(self) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
+        if self.turn_citations is not None:
+            for channel, source_event in self.citation_stream_events.items():
+                tail = self.turn_citations.finish(channel)
+                if tail:
+                    if channel == "text":
+                        self.outward_content_length += len(tail)
+                    yield dataclasses.replace(source_event, content=tail, seq=self.context.next_seq()), None
+
+        if self.turn_generation_feedback and self.content_buffer:
+            # Public control frame: trace phases can be omitted from SSE. The
+            # range/count lets clients retract even coalesced text deltas while
+            # retaining earlier turns, reasoning and committed live artifacts.
+            yield (
+                self.agent._turn_status_event(
+                    self.context,
+                    {
+                        "status": "repairing_generated_content",
+                        RESULT_SEGMENT_DISCARD_KEY: self.context.call_id,
+                        "result_segment_start_seq": self.content_segment_start_seq,
+                        "result_segment_characters": self.outward_content_length,
+                    },
+                ),
+                None,
+            )
+            if self.preserved_artifact_markers:
+                yield (
+                    Event.delta(
+                        call_id=self.context.call_id,
+                        parent_call_id=self.context.parent_call_id,
+                        root_call_id=self.context.root_call_id,
+                        content=self.preserved_artifact_markers,
+                        metadata=self.context.metadata,
+                        seq=self.context.next_seq(),
+                    ),
+                    None,
+                )
+
+        # A rejected artifact is quoted to the one model call that answers its validation
+        # result. A call that produced nothing answered nothing, so its retry sees the quote again.
+        if self.content_buffer or self.tool_calls or self.turn_generation_feedback:
+            for earlier_message in self.context.conversation_history:
+                earlier_message.pop(PENDING_ARTIFACT_CORRECTION_KEY, None)
+        if self.turn_generation_feedback:
+            # The validation result is an ordinary conversation message, stored as a system
+            # event and appended here in the shape history replay rebuilds from that row.
+            # Only facts are stored; the rejected artifact itself rides on the live message
+            # and is never written.
+            kept_artifact_ids = [
+                match.group("artifact_id")
+                for match in ARTIFACT_MARKER_TAG_PATTERN.finditer(self.preserved_artifact_markers)
+            ]
+            if kept_artifact_ids:
+                self.turn_generation_feedback += (
+                    "\nArtifacts that response had already saved stay saved and shown to the user: "
+                    + ", ".join(kept_artifact_ids)
+                    + ". Do not write them again."
+                )
+            validation_event = build_system_event(
+                kind=SystemEventKind.ARTIFACT_VALIDATION,
+                trigger_display="Artifact validation failed",
+                body=self.turn_generation_feedback,
+            )
+            validation_message: dict[str, Any] = {
+                "role": MessageRole.USER,
+                "content": validation_event.content,
+                INJECTED_CONTINUATION_KEY: True,
+                PENDING_ARTIFACT_CORRECTION_KEY: self.turn_rejected_output or "",
+            }
+            if self.context.conversation_id:
+                validation_part = await persist_built_system_event(
+                    conversation_id=self.context.conversation_id,
+                    part_id=_segment_part_id(self.context, "artifact_validation", self.context.next_seq()),
+                    event=validation_event,
+                    parent_call_id=self.context.call_id if self.context.parent_call_id else None,
+                    root_call_id=self.context.root_call_id,
+                )
+                stamp_user_message(validation_message, validation_part.started_at)
+                validation_message[SEQ_KEY] = validation_part.seq
+                # The event row takes the next conversation seq; this run's later rows follow it.
+                await adopt_owned_seq_block(self.context)
+            self.context.conversation_history.append(validation_message)
+
+    def _citation_metadata(self) -> dict[str, Any]:
+        if self.turn_citations is None:
+            return {}
+        return {CITATION_AUTHORITY_METADATA_KEY: self.turn_citations.authority.to_metadata()}
+
+    def _outward_delta(self, event: Event, channel: str) -> Event:
+        if self.turn_citations is None:
+            self.turn_citations = self.context.citation_invocation
+        if self.turn_citations is None and self.context.conversation_id is not None:
+            # Custom chat producers without admitted input cannot resolve
+            # guessed refs, even when their conversation is accessible.
+            self.turn_citations = CitationInvocation(
+                CitationAuthority(self.context.conversation_id, self.context.call_id, (), ()),
+                {},
+                surface="unadmitted_stream",
+            )
+        rendered = present(event.content, "every caller passes a text delta")
+        if self.turn_citations is not None and not (
+            channel == "text" and self.params is not None and self.params.response_format
+        ):
+            self.citation_stream_events[channel] = event
+            rendered = self.turn_citations.feed(channel, rendered)
+        if channel == "text":
+            self.outward_content_length += len(rendered)
+        return dataclasses.replace(event, content=rendered)
+
+    async def _run_durable_write(self, coro: Awaitable[Any], stream_state: str) -> None:
+        try:
+            await coro
+        except Exception as exc:  # noqa: BLE001 — record durable write failures before caller propagation
+            _record_context_error(self.context, f"Agent.checkpoint assistant message ({stream_state})", exc)
+            raise
+
+    async def _await_durable_write_task(self) -> None:
+        if self.durable_write_task is None:
+            return
+        task = self.durable_write_task
+        self.durable_write_task = None
+        await task
+
+    async def _begin_assistant_message_state_durable(
+        self,
+        part_id: str,
+        *,
+        content: str,
+        started_at: datetime | None,
+    ) -> None:
+        # Mirror ``ExecutionService.begin_assistant_message_state`` but route
+        # the INSERT through the outbox so a hard kill before the apply still
+        # recovers the row. ``enqueue_outbox_and_apply`` commits the durable
+        # outbox row, then AWAITS the apply so the assistant row is present
+        # before the subsequent (possibly terminal) checkpoint UPDATEs it —
+        # without that ordering a coalesced terminal checkpoint would find no
+        # row and lose the full buffered content + failure metadata. The
+        # streaming metadata/status match ``begin_assistant_message_state``.
+        outbox_started_at = time.perf_counter()
+        try:
+            await enqueue_outbox_and_apply(
+                HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                {
+                    "conversation_id": self.context.conversation_id,
+                    "call_id": self.context.call_id,
+                    "parent_call_id": None,
+                    "root_call_id": self.context.root_call_id,
+                    "content": content,
+                    "seq": self.content_segment_start_seq,
+                    "part_id": part_id,
+                    "status": "streaming",
+                    "extra_metadata": {
+                        **self._citation_metadata(),
+                        "content_type": "text",
+                        "stream_state": "streaming",
+                        "partial": True,
+                    },
+                    "started_at": iso_or_none(started_at),
+                },
+            )
+        finally:
+            record_outbox_enqueue_duration_metric(
+                self.context,
+                handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                started_at=outbox_started_at,
+            )
+
+    async def _checkpoint_durable_text(
+        self,
+        stream_state: str = "streaming",
+        error_info: dict[str, Any] | None = None,
+        *,
+        force: bool = False,
+        raise_on_failure: bool = True,
+    ) -> None:
+        if not self.durable_stream or not self.context.conversation_id or self.context.parent_call_id is not None:
+            return
+        if not self.content_buffer:
+            return
+        try:
+            created = False
+            checkpoint_at = time.monotonic()
+            terminal_checkpoint = stream_state != "streaming" or force
+            if self.durable_text_part_id is None:
+                new_part_id = _segment_part_id(self.context, "stream_text", self.content_segment_start_seq)
+                self.durable_text_part_id = new_part_id
+                self.context.assistant_message_state_part_id = self.durable_text_part_id
+                self.context.assistant_message_state = "streaming"
+                if terminal_checkpoint:
+                    begin_coro = ExecutionService.begin_assistant_message_state(
+                        conversation_id=self.context.conversation_id,
+                        call_id=self.context.call_id,
+                        parent_call_id=None,
+                        root_call_id=self.context.root_call_id,
+                        seq=self.content_segment_start_seq,
+                        part_id=new_part_id,
+                        content=self.content_buffer,
+                        started_at=self.content_started_at,
+                        stream_state=stream_state,
+                        extra_metadata=self._citation_metadata(),
+                    )
+                    await self._run_durable_write(begin_coro, "streaming")
+                else:
+                    # Route the first begin INSERT through the outbox so the
+                    # durable row survives a hard kill: ``enqueue_outbox``
+                    # commits the intent synchronously, then applies inline.
+                    # ``part_id`` is the idempotency key, so a later
+                    # completion checkpoint that re-enqueues under the same id
+                    # (when the inline-apply has not landed yet) collides on
+                    # the PK and is absorbed — exactly one row. Trailing
+                    # deltas between checkpoints are not outboxed and are
+                    # acceptable to lose on a crash.
+                    self.durable_write_task = fire_and_forget(
+                        self._run_durable_write(
+                            self._begin_assistant_message_state_durable(
+                                new_part_id,
+                                content=self.content_buffer,
+                                started_at=self.content_started_at,
+                            ),
+                            "streaming",
+                        ),
+                        description="assistant message streaming begin",
+                    )
+                created = True
+                self.last_durable_checkpoint_at = checkpoint_at
+                self.last_durable_checkpoint_len = len(self.content_buffer)
+
+            should_checkpoint = terminal_checkpoint
+            if not should_checkpoint and not created:
+                chars_since_checkpoint = len(self.content_buffer) - self.last_durable_checkpoint_len
+                seconds_since_checkpoint = checkpoint_at - self.last_durable_checkpoint_at
+                should_checkpoint = (
+                    chars_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_CHARS
+                    or seconds_since_checkpoint >= DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS
+                )
+
+            if should_checkpoint:
+                if terminal_checkpoint and self.durable_write_task is not None:
+                    # Finish the first INSERT before a stop can issue its cancellation UPDATE.
+                    await await_cancellation_safe(self._await_durable_write_task())
+                elif not terminal_checkpoint and self.durable_write_task is not None:
+                    if not self.durable_write_task.done():
+                        return
+                    await self._await_durable_write_task()
+                checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
+                    part_id=self.durable_text_part_id,
+                    content=self.content_buffer,
+                    stream_state=stream_state,
+                    error_info=error_info,
+                    completed_at=self.content_completed_at,
+                )
+                if terminal_checkpoint:
+                    await self._run_durable_write(checkpoint_coro, stream_state)
+                else:
+                    self.durable_write_task = fire_and_forget(
+                        self._run_durable_write(checkpoint_coro, stream_state),
+                        description="assistant message streaming checkpoint",
+                        on_error=lambda _exc: None,
+                    )
+                self.last_durable_checkpoint_at = checkpoint_at
+                self.last_durable_checkpoint_len = len(self.content_buffer)
+            self.context.assistant_message_state_part_id = self.durable_text_part_id
+            self.context.assistant_message_state = stream_state
+            self.durable_finalized = stream_state != "streaming"
+        except Exception:  # noqa: BLE001 — streaming checkpoints stay best-effort until the terminal flush
+            if terminal_checkpoint and raise_on_failure:
+                raise

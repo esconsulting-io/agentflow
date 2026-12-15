@@ -226,6 +226,23 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, Repo
         FROM tool_call_rows
         """  # noqa: S608  # QRY-5[sql-builder]: only the _tool_call_rows_cte() helper's fixed CTE text is interpolated
     )
+    latency_totals_sql = _latency_totals_query(
+        conversation_run_duration_ms=conversation_run_duration_ms,
+        run_until=run_until,
+        conversation_part_duration_ms=conversation_part_duration_ms,
+        part_until=part_until,
+        bounded=bounded,
+    )
+    return {
+        "conversation_activity": conversation_activity_sql,
+        "tool_totals": tool_totals_sql,
+        "latency_totals": latency_totals_sql,
+    }
+
+
+def _latency_totals_query(
+    *, conversation_run_duration_ms, run_until, conversation_part_duration_ms, part_until, bounded: bool
+) -> ReportQuery:
     latency_totals_sql = report_query(
         f"""
         WITH main_agent_run_durations AS (
@@ -362,8 +379,4 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, Repo
         CROSS JOIN sub_agent_step_totals
         """  # noqa: S608  # QRY-5[sql-builder]: duration exprs come from fixed helpers; run_until/part_until are literal clauses chosen by `bounded`
     )
-    return {
-        "conversation_activity": conversation_activity_sql,
-        "tool_totals": tool_totals_sql,
-        "latency_totals": latency_totals_sql,
-    }
+    return latency_totals_sql

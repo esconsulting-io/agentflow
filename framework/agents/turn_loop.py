@@ -171,68 +171,8 @@ class TurnLoopMixin:
         if TYPE_CHECKING:
             assert isinstance(self, Agent)
 
-        requested_model = run_state.params.model or self.config.llm_config.get("model")
-        resolved_model = run_state.resolved_tenant_model
-        notices: list[tuple[SystemEventKind, str, dict[str, str]]] = []
-        if self._unloadable_tool_count:
-            count = self._unloadable_tool_count
-            notice = f"{count} assigned tool{'s' if count != 1 else ''} could not be loaded for this run."
-            notices.append((SystemEventKind.ASSIGNED_TOOL_UNAVAILABLE, notice, {}))
-        if resolved_model is not None:
-            model = resolved_model.model
-            if requested_model and requested_model != model:
-                notices.append(
-                    (
-                        SystemEventKind.MODEL_FALLBACK,
-                        f"Requested model {requested_model} is unavailable. Using {model}.",
-                        {
-                            "requested_model": requested_model,
-                            "effective_model": model,
-                            "fallback_reason": "model_unavailable",
-                        },
-                    )
-                )
-            temperature = run_state.params.temperature
-            if temperature is None:
-                temperature = self.config.llm_config.get("temperature")
-            if temperature is not None and temperature_range_error(model, temperature):
-                notices.append(
-                    (
-                        SystemEventKind.MODEL_SETTING_OMITTED,
-                        f"{model} does not accept temperature {temperature:g}. Using the model default.",
-                        {"effective_model": model, "setting": "temperature"},
-                    )
-                )
-        for kind, notice, metadata in notices:
-            built = build_system_event(kind=kind, trigger_display=notice, body=notice, metadata=metadata)
-            part_id = f"ctx_{kind.value}_{context.call_id}"
-            seq = context.next_seq()
-            if context.conversation_id is not None:
-                part = await persist_built_system_event(
-                    conversation_id=context.conversation_id,
-                    part_id=part_id,
-                    event=built,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                )
-                seq = part.seq
-                # System-event insertion owns a later block; all subsequent output
-                # must follow that durable notice instead of consuming the old block.
-                await adopt_owned_seq_block(context)
-            projected = project_system_event_timeline_metadata(built.extra_metadata).metadata
-            yield Event(
-                type=EventType.REFINEMENT,
-                call_id=context.call_id,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                content={"status": kind.value, "part_id": part_id, **projected},
-                metadata=EventMetadata(
-                    content_type="json",
-                    show_in_timeline=True,
-                    additional_data={"status": kind.value, "part_id": part_id, **projected},
-                ),
-                seq=seq,
-            )
+        async for event in self._initial_turn_notices(run_state, context):
+            yield event
         ts = run_state.turn_state
         conversation_part_ids_appended_as_continuations: set[str] = set(run_state.initial_input_part_ids)
         if run_state.resumed_final_answer is not None:
@@ -357,6 +297,73 @@ class TurnLoopMixin:
                     ),
                     seq=context.next_seq(),
                 )
+
+    async def _initial_turn_notices(self, run_state: _RunState, context: ExecutionContext) -> AsyncIterator[Event]:
+        if TYPE_CHECKING:
+            assert isinstance(self, Agent)
+
+        requested_model = run_state.params.model or self.config.llm_config.get("model")
+        resolved_model = run_state.resolved_tenant_model
+        notices: list[tuple[SystemEventKind, str, dict[str, str]]] = []
+        if self._unloadable_tool_count:
+            count = self._unloadable_tool_count
+            notice = f"{count} assigned tool{'s' if count != 1 else ''} could not be loaded for this run."
+            notices.append((SystemEventKind.ASSIGNED_TOOL_UNAVAILABLE, notice, {}))
+        if resolved_model is not None:
+            model = resolved_model.model
+            if requested_model and requested_model != model:
+                notices.append(
+                    (
+                        SystemEventKind.MODEL_FALLBACK,
+                        f"Requested model {requested_model} is unavailable. Using {model}.",
+                        {
+                            "requested_model": requested_model,
+                            "effective_model": model,
+                            "fallback_reason": "model_unavailable",
+                        },
+                    )
+                )
+            temperature = run_state.params.temperature
+            if temperature is None:
+                temperature = self.config.llm_config.get("temperature")
+            if temperature is not None and temperature_range_error(model, temperature):
+                notices.append(
+                    (
+                        SystemEventKind.MODEL_SETTING_OMITTED,
+                        f"{model} does not accept temperature {temperature:g}. Using the model default.",
+                        {"effective_model": model, "setting": "temperature"},
+                    )
+                )
+        for kind, notice, metadata in notices:
+            built = build_system_event(kind=kind, trigger_display=notice, body=notice, metadata=metadata)
+            part_id = f"ctx_{kind.value}_{context.call_id}"
+            seq = context.next_seq()
+            if context.conversation_id is not None:
+                part = await persist_built_system_event(
+                    conversation_id=context.conversation_id,
+                    part_id=part_id,
+                    event=built,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                )
+                seq = part.seq
+                # System-event insertion owns a later block; all subsequent output
+                # must follow that durable notice instead of consuming the old block.
+                await adopt_owned_seq_block(context)
+            projected = project_system_event_timeline_metadata(built.extra_metadata).metadata
+            yield Event(
+                type=EventType.REFINEMENT,
+                call_id=context.call_id,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                content={"status": kind.value, "part_id": part_id, **projected},
+                metadata=EventMetadata(
+                    content_type="json",
+                    show_in_timeline=True,
+                    additional_data={"status": kind.value, "part_id": part_id, **projected},
+                ),
+                seq=seq,
+            )
 
     @staticmethod
     def _delegation_resume_state(context: ExecutionContext) -> DelegationResumeState | None:
@@ -507,450 +514,45 @@ class TurnLoopMixin:
           the same yield so the loop forwards the error to the client
           before exiting.
         """
+
         if TYPE_CHECKING:
             assert isinstance(self, Agent)
 
-        ts = run_state.turn_state
-
-        if context.cancellation_token and context.cancellation_token.is_set():
-            raise OperationCancelled(context.call_id)
-        if not final_turn:
-            ts.turn += 1
-        await self._checkpoint_delegated_turn_budget(context, run_state)
-
-        should_check_inputs = bool(context.conversation_id) and not run_state.is_blocking_sub_agent
-        if run_state.is_blocking_sub_agent:
-            context.add_custom_metric("pending_injections_blocking_skip", True)
-        if should_check_inputs and ts.turn == 1 and run_state.skip_initial_pending_injection_check:
-            context.add_custom_metric("pending_injections_initial_skip", True)
-            should_check_inputs = False
-
-        if should_check_inputs:
-            input_phase = TracePhase.start(
-                context, "check_pending_inputs", "Check pending messages", input_data={"turn": ts.turn}
-            )
-            yield input_phase.start_event(), None
-            incoming_parts = []
-            input_error: BaseException | None = None
-            try:
-                incoming_parts = await self._pending_conversation_inputs(
-                    context, conversation_part_ids_appended_as_continuations
-                )
-                for part in incoming_parts:
-                    self._append_conversation_input(context, part, conversation_part_ids_appended_as_continuations)
-                if context.conversation_id is not None:
-                    record_input_receipts(context.conversation_id, context.conversation_history)
-            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
-                input_error = exc
-            except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
-                input_error = exc
-                runtime_events.log_pending_message_check_failed(
-                    logger, context.conversation_id, redact_text(str(exc)), exc_info=True
-                )
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    input_phase,
-                    result={"turn": ts.turn, "input_count": len(incoming_parts)},
-                    success=input_error is None,
-                    exc=input_error,
-                ),
-                None,
-            )
-            if input_error is not None:
-                raise input_error
-            if incoming_parts:
-                # Incoming rows own newer seqs; every agent replies from a fresh owned block.
-                await adopt_owned_seq_block(context)
-
-        turn_continuation_phase = None
-        if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
-            turn_continuation_phase = TracePhase.start(
-                context, "check_turn_continuations", "Check turn continuations", input_data={"turn": ts.turn}
-            )
-            yield turn_continuation_phase.start_event(), None
-
-        # Root scope: deliver user-authored events that landed mid-turn. The
-        # root history is rebuilt once at setup, so without this rail a sidebar
-        # plan/table action, or the answer to a non-blocking question, made while
-        # the agent is working is invisible until the next user message — and
-        # the agent can semantically revert an action ("the plan state drifted
-        # again … so I'm closing it"). We read the registry's mid-turn deliverable
-        # system events appended past the root user-message seq and append them
-        # as user-role continuations, exactly as sub-agent injections are
-        # appended above, so hydration/compaction handle them.
-        turn_continuation_error: BaseException | None = None
-        if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
-            try:
-                root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
-                    conversation_id=context.conversation_id,
-                    after_seq=run_state.root_user_message_seq,
-                    trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
-                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
-                )
-                delivered_question_answer_part_ids: list[str] = []
-                for part in root_user_event_parts:
-                    self._append_conversation_input(context, part, conversation_part_ids_appended_as_continuations)
-                    if part.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value:
-                        delivered_question_answer_part_ids.append(part.id)
-                if delivered_question_answer_part_ids:
-                    # The run now owns reconciling these answers; the after-turn
-                    # follow-up reads this stamp and stands down.
-                    assert context.root_call_id is not None
-                    await mark_nonblocking_question_answers_delivered(
-                        answer_part_ids=delivered_question_answer_part_ids,
-                        root_call_id=context.root_call_id,
-                    )
-            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
-                turn_continuation_error = exc
-            except Exception as exc:  # noqa: BLE001 — close the trace before propagating
-                turn_continuation_error = exc
-                logger.warning(
-                    "Mid-turn root user-event delivery failed",
-                    event="agent.artifact_action_delivery.failed",
-                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
-                    exc_info=True,
-                )
-
-        if turn_continuation_phase is not None:
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    turn_continuation_phase,
-                    result={"turn": ts.turn},
-                    success=turn_continuation_error is None,
-                    exc=turn_continuation_error,
-                ),
-                None,
-            )
-            if turn_continuation_error is not None:
-                raise turn_continuation_error
+        turn = _ModelTurn(
+            agent=self,
+            context=context,
+            run_state=run_state,
+            conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+            final_turn=final_turn,
+        )
+        async with contextlib.aclosing(turn.check_inputs()) as events:
+            async for item in events:
+                yield item
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
         # to be intermediate; native structured output is never released before
         # final local schema validation.
-        response_format = run_state.params.response_format
-        has_response_format = response_format is not None
-        response_guardrails = run_state.guardrail_execution_plan.response_blocking
-        has_private_final_candidate = has_response_format or bool(response_guardrails)
-        will_gate_response = bool(response_guardrails)
-        buffered_events: list[Event] = []
-        streamed_visible_content_to_client = False
-        attempt_start_assistant_part_id = context.assistant_message_state_part_id
+        async with contextlib.aclosing(turn.generate()) as events:
+            async for item in events:
+                yield item
+                if item[1] is not None:
+                    return
+        async with contextlib.aclosing(turn.handle_result()) as events:
+            async for item in events:
+                yield item
+                if item[1] is not None:
+                    return
 
-        turn_result: ChatTurnResult | None = None
-        with _agent_start_span(
-            "agent.turn",
-            resource=self.name,
-            tags={"turn": ts.turn, "agent.name": self.name},
-        ):
-            turn_params = run_state.params
-            if final_turn:
-                turn_params = dataclasses.replace(turn_params, tool_choice="none")
-            if ts.response_guardrail_attempts:
-                turn_params = dataclasses.replace(turn_params, tool_choice="none")
-            # Rejected final candidates must not survive a crash as visible
-            # checkpoints. Persist only after response-format and blocking
-            # guardrail checks approve the candidate.
-            turn_budget_note = append_turn_budget_note(context, run_state, turn_params, self.config.max_turns)
-            turn_stream_started_at = ts.turn_stream_started_at
-            if turn_stream_started_at is None:
-                turn_stream_started_at = time.perf_counter()
-                ts.turn_stream_started_at = turn_stream_started_at
-            try:
-                try:
-                    turn_stream = self._turn_steps.model_turn(
-                        ModelTurnRequest(
-                            context=context,
-                            durable_stream=not has_private_final_candidate,
-                            params=turn_params,
-                            request_context=run_state.request_context,
-                            system_messages=run_state.system_messages,
-                            tools=run_state.tools,
-                            injection_invariants=run_state.injection_invariants,
-                            allowed_artifact_types=run_state.allowed_artifact_types,
-                            resolved_tenant_model=run_state.resolved_tenant_model,
-                            context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
-                        ),
-                        self._run_model_turn_request,
-                    )
-                    async with contextlib.aclosing(turn_stream) as owned_stream:
-                        async for event, result in owned_stream:
-                            if event is not None:
-                                if has_response_format and _is_client_visible_content_delta(event):
-                                    pass
-                                elif will_gate_response:
-                                    buffered_events.append(event)
-                                else:
-                                    if _is_client_visible_content_delta(event):
-                                        streamed_visible_content_to_client = True
-                                    yield event, None
-                            if result is not None:
-                                turn_result = result
-                finally:
-                    remove_turn_budget_note(context=context, note=turn_budget_note)
-            except (StreamIdleTimeout, ResponsesPreOutputEOFError, *interactive_retryable_errors()) as exc:
-                async for retry_event in self._retry_pre_output_stream(
-                    context=context,
-                    run_state=run_state,
-                    exc=exc,
-                    streamed_visible_content_to_client=streamed_visible_content_to_client,
-                    turn_stream_started_at=turn_stream_started_at,
-                    attempt_start_assistant_part_id=attempt_start_assistant_part_id,
-                    forced_final=final_turn,
-                ):
-                    yield retry_event, None
-                yield None, TurnOutcome.CONTINUE
-                return
-            except ArtifactPresentationContractError as exc:
-                # The model presented an artifact the run cannot resolve. Like a
-                # rejected final candidate, the reply is discarded and the model
-                # gets the error as feedback — once; a second violation fails.
-                if ts.artifact_contract_repaired:
-                    raise
-                ts.artifact_contract_repaired = True
-                await self._supersede_failed_attempt_row(context, attempt_start_assistant_part_id)
-                if final_turn:
-                    ts.forced_final_attempts -= 1
-                else:
-                    ts.refund_unproductive_turn()
-                await self._checkpoint_delegated_turn_budget(context, run_state)
-                context.conversation_history.append(
-                    active_turn_system_message(
-                        f"Your reply was not delivered: {exc} "
-                        + (
-                            "Remove the unresolved artifact reference and reply again."
-                            if final_turn
-                            else "Create the artifact with its tool before presenting it, "
-                            "or remove the reference, and reply again."
-                        )
-                    )
-                )
-                yield (
-                    self._turn_status_event(
-                        context,
-                        {
-                            "status": "repairing_artifact_contract",
-                            "error_type": type(exc).__name__,
-                            RESULT_SEGMENT_DISCARD_KEY: context.call_id,
-                        },
-                    ),
-                    None,
-                )
-                yield None, TurnOutcome.CONTINUE
-                return
-        if turn_result is None:
-            raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
-        completion_event = self._complete_model_turn(context, turn_result, turn=ts.turn)
-        if completion_event is not None:
-            yield completion_event, None
-
-        # The turn produced output (tool calls or content), so any earlier empty
-        # blips were transient. Reset the counter; otherwise the lifetime cap
-        # accumulates across a healthy long run and kills it on the ~3rd blip.
-        if turn_result.tool_calls or turn_result.content:
-            ts.empty_response_retries = 0
-            ts.turn_stream_retries = 0
-            ts.turn_stream_started_at = None
-            ts.turn_stream_retry_started_at = None
-            if run_state.params.tool_choice not in (None, "auto"):
-                run_state.params = dataclasses.replace(run_state.params, tool_choice=None)
-
-        if ts.response_guardrail_attempts and turn_result.tool_calls:
-            yield _response_guardrail_evaluation_error_event(context), TurnOutcome.FAIL
-            return
-
-        if final_turn and turn_result.generation_feedback is not None:
-            yield _generated_content_validation_error_event(context), TurnOutcome.FAIL
-            return
-
-        if final_turn and turn_result.tool_calls:
-            self._record_forced_final_dropped_tool_calls(context, turn_result.tool_calls)
-            turn_result.tool_calls = []
-
-        if turn_result.generation_feedback is not None:
-            logger.warning(
-                "Generated artifact failed validation",
-                event="agent.artifact_validation_failed",
-                data={"turn": ts.turn, "call_id": context.call_id},
-            )
-            # ``_process_chat_turn`` withdrew the response and appended its validation
-            # result. Tool calls the response carried are not dispatched: they could act
-            # on content that failed validation, and the model decides again with the
-            # result in view. The round counts against the ordinary turn budget.
-            await self._checkpoint_delegated_turn_budget(context, run_state)
-            yield None, TurnOutcome.CONTINUE
-            return
-
-        if turn_result.tool_calls:
-
-            def _default_tool_calls(request: ToolCallsRequest) -> AsyncIterator[Event]:
-                return self._dispatch_tool_calls(
-                    context=request.context,
-                    run_state=run_state,
-                    turn_result=request.turn_result,
-                    buffered_events=buffered_events,
-                )
-
-            async for event in self._turn_steps.tool_calls(
-                ToolCallsRequest(context=context, turn_result=turn_result),
-                _default_tool_calls,
-            ):
-                yield event, None
-            yield None, TurnOutcome.CONTINUE
-            return
-
-        if turn_result.content:
-            assessment = None
-            assessment_phase = TracePhase.start(
-                context,
-                "assess_final_response",
-                "Assess final response",
-                input_data={"turn": ts.turn},
-            )
-            yield assessment_phase.start_event(), None
-            try:
-                async for assessment_event, assessment_result in self._assess_final_candidate(
-                    context=context,
-                    run_state=run_state,
-                    turn_result=turn_result,
-                    response_format=response_format,
-                    response_guardrails=response_guardrails,
-                    response_guardrail_attempts=ts.response_guardrail_attempts,
-                ):
-                    if assessment_event is not None:
-                        yield assessment_event, None
-                    if assessment_result is not None:
-                        assessment = assessment_result
-            except (Exception, asyncio.CancelledError) as exc:
-                yield await _complete_trace_phase(context, assessment_phase, success=False, exc=exc), None
-                raise
-            yield await _complete_trace_phase(context, assessment_phase), None
-            if assessment is None:
-                raise RuntimeError("Final candidate assessment did not return a result")
-            ts.response_guardrail_attempts = assessment.response_guardrail_attempts
-            if assessment.terminal_event is not None:
-                yield assessment.terminal_event, TurnOutcome.FAIL
-                return
-            if assessment.feedback is not None:
-                if response_guardrails or assessment.generation_rejected:
-                    # A trailing assistant draft becomes a completion prefix on providers such as Anthropic.
-                    context.conversation_history.append(
-                        {
-                            "role": MessageRole.USER,
-                            "content": "Rewrite this rejected draft according to the validation feedback:\n"
-                            + turn_result.content,
-                            ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
-                        }
-                    )
-                context.conversation_history.append(active_turn_system_message(assessment.feedback))
-                if assessment.generation_rejected:
-                    if not final_turn:
-                        ts.refund_unproductive_turn()
-                    await self._checkpoint_delegated_turn_budget(context, run_state)
-                elif not final_turn:
-                    run_state.turn_budget.grant_response_guardrail_extension()
-                yield None, TurnOutcome.CONTINUE
-                return
-
-            await self._publish_turn_artifacts(context, turn_result)
-            for buffered in buffered_events:
-                yield buffered, None
-            persist_phase = TracePhase.start(
-                context,
-                "persist_forced_final_response" if final_turn else "persist_final_response",
-                "Persist forced final response" if final_turn else "Persist final response",
-                input_data={
-                    "final": True,
-                },
-            )
-            yield persist_phase.start_event(), None
-            final_response_event = _build_final_response_delta(context, turn_result) if has_response_format else None
-            try:
-                await self._persist_final_assistant_turn(
-                    context=context,
-                    run_state=run_state,
-                    turn_result=turn_result,
-                    phase_text="final_no_tools" if final_turn else "final",
-                    phase_reasoning="final_no_tools_reasoning" if final_turn else "final_reasoning",
-                    is_final=True,
-                )
-            except Exception as exc:
-                yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc), None
-                raise
-            if final_response_event is not None:
-                yield final_response_event, None
-            self._record_final_finish_reason(context, turn_result.finish_reason)
-            if turn_result.finish_reason == "length":
-                yield self._response_length_limit_event(context), None
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    persist_phase,
-                    result={
-                        "content_characters": len(turn_result.content),
-                        "reasoning_characters": len(turn_result.reasoning or ""),
-                    },
-                ),
-                None,
-            )
-            self._schedule_background_response_guardrails(
-                content=_public_turn_content(turn_result),
-                context=context,
-                run_state=run_state,
-            )
-            yield None, TurnOutcome.COMPLETED
+        if turn.turn_result.content:
+            async with contextlib.aclosing(turn.assess_content()) as events:
+                async for item in events:
+                    yield item
             return
 
         # No content, no tool calls — empty response.
-        if ts.empty_response_retries < _EMPTY_RESPONSE_MAX_RETRIES:
-            ts.empty_response_retries += 1
-            runtime_events.log_agent_response_empty_retry(logger, ts.turn, ts.empty_response_retries)
-            # ``ts.turn`` was incremented at the top of this method before the
-            # LLM call. An empty response made zero progress, so roll the
-            # increment back: the next loop iteration re-increments to the
-            # same number and the retry reuses this budget slot instead of
-            # silently consuming one of the user's ``max_turns``.
-            if not final_turn:
-                ts.refund_unproductive_turn()
-            await self._checkpoint_delegated_turn_budget(context, run_state)
-            backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
-            async for retry_event in self._emit_turn_retry_backoff(
-                context=context,
-                phase_name="empty_response_retry",
-                phase_label="Retry empty model response",
-                status_content=_empty_response_retry_status_content(ts.empty_response_retries),
-                attempt=ts.empty_response_retries,
-                backoff_seconds=backoff_seconds,
-            ):
-                yield retry_event, None
-            yield None, TurnOutcome.CONTINUE
-            return
-
-        if final_turn:
-            yield None, TurnOutcome.FAIL
-            return
-
-        model_name = run_state.params.model or self.config.llm_config.get("model", "unknown")
-        error_msg = (
-            f"LLM returned neither content nor tool calls on turn {ts.turn}. "
-            f"This indicates an LLM service or configuration issue. Model: {model_name}"
-        )
-        yield (
-            Event.error(
-                call_id=context.call_id,
-                error_message=error_msg,
-                error_type="LLMEmptyResponseError",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                seq=context.next_seq(),
-                metadata=_stream_diagnostics_metadata(
-                    context,
-                    context.get_custom_metrics().get("llm_stream_diagnostics", []),
-                ),
-            ),
-            TurnOutcome.FAIL,
-        )
+        async with contextlib.aclosing(turn.handle_empty_response()) as events:
+            async for item in events:
+                yield item
 
     @staticmethod
     async def _supersede_failed_attempt_row(context: ExecutionContext, attempt_start_part_id: str | None) -> None:
@@ -983,6 +585,112 @@ class TurnLoopMixin:
         await self._publish_turn_artifacts(context, turn_result)
         for buffered in buffered_events:
             yield buffered
+
+        await self._persist_pre_tool_segments(run_state=run_state, context=context, turn_result=turn_result)
+
+        tool_call_count = len(turn_result.tool_calls)
+        tool_names: list[str] = []
+        for call in turn_result.tool_calls:
+            function = call.get("function")
+            if isinstance(function, dict) and isinstance(function.get("name"), str):
+                tool_names.append(function["name"])
+
+        dispatch_phase = TracePhase.start(
+            context,
+            "dispatch_tool_calls",
+            "Dispatch tool calls",
+            input_data={"tool_call_count": tool_call_count, "tool_names": tool_names},
+        )
+        yield dispatch_phase.start_event()
+        forwarded_event_count = 0
+        runtime_context_messages = self._inject_runtime_context_into_messages(
+            messages=[{"role": MessageRole.USER, "content": ""}],
+            request_context=run_state.request_context,
+            invariants=run_state.injection_invariants,
+        )
+        try:
+            batch_tool_call_ids = {call["id"] for call in turn_result.tool_calls if call.get("id")}
+            tool_events = run_state.executor.execute(
+                tool_calls=turn_result.tool_calls,
+                context=context,
+                content=turn_result.content,
+                reasoning_content=turn_result.reasoning,
+                thinking_blocks=turn_result.thinking_blocks,
+                reasoning_provenance=turn_result.reasoning_provenance,
+                reasoning_items=turn_result.reasoning_items,
+                params=run_state.params,
+                request_context=run_state.request_context,
+                system_messages=run_state.system_messages,
+                runtime_context_messages=runtime_context_messages,
+                tools=run_state.tools,
+                response_reserve_tokens=(
+                    run_state.params.max_tokens
+                    if run_state.params.max_tokens is not None
+                    else self.config.llm_config.get("max_tokens")
+                ),
+                # The executor records its internal phases as children of
+                # this phase, so the largest span in a turn stops being a
+                # single opaque bar.
+                trace_parent_call_id=dispatch_phase.call_id,
+                turn_budget_checkpoint=run_state.capture_turn_budget_checkpoint(),
+            )
+
+            cursor = self._approval_cursor(run_state=run_state, tool_call_count=tool_call_count, context=context)
+            if cursor is not None and tool_call_count == 1:
+                tool_events = capture_agent_approval_events(tool_events, cursor)
+            async for tool_event in tool_events:
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    # The executor drains the in-flight batch on cancel so every
+                    # tool gets a terminal result in history/DB. Keep forwarding
+                    # those terminal events for the batch's own tool calls —
+                    # dropping them strands the client on a running spinner until a
+                    # refresh rehydrates. A batch tool_call_id can carry either
+                    # terminal type: plain tools emit Event.error(call_id=tool_call_id)
+                    # on cancel, and a sub-agent invoked via ``execute_as_tool`` runs
+                    # under ``call_id=tool_call_id`` (sub_agent.py), so its successful
+                    # ``Event.end(call_id=tool_call_id)`` also lands on the queue in
+                    # verbose mode. Forward both ERROR and END for batch tool_call_ids;
+                    # suppress everything else (deltas, progress, nested chatter) the
+                    # user no longer needs once the run is cancelled.
+                    is_batch_terminal = (
+                        tool_event.type in (EventType.ERROR, EventType.END)
+                        and tool_event.call_id in batch_tool_call_ids
+                    )
+                    if not is_batch_terminal:
+                        continue
+                forwarded_event_count += 1
+                yield tool_event
+            if context.cancellation_token and context.cancellation_token.is_set():
+                raise OperationCancelled(context.call_id)
+            if cursor is not None and continuations.foreground_join_is_eligible(context, run_state.request_context):
+                await continuations.save_foreground_join(
+                    context,
+                    cursor.model_copy(update={"turn_budget": run_state.capture_turn_budget_checkpoint()}),
+                    batch_tool_call_ids,
+                    resumable_catalog=foreground_catalog_is_resumable(self, cursor.selected_tools),
+                )
+        except (Exception, asyncio.CancelledError, ApprovalDispatchParked) as exc:
+            yield await _complete_trace_phase(
+                context,
+                dispatch_phase,
+                result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
+                success=False,
+                exc=exc,
+            )
+            raise
+        yield (
+            await _complete_trace_phase(
+                context,
+                dispatch_phase,
+                result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
+            )
+        )
+
+    async def _persist_pre_tool_segments(
+        self, *, run_state: _RunState, context: ExecutionContext, turn_result: ChatTurnResult
+    ) -> None:
+        if TYPE_CHECKING:
+            assert isinstance(self, Agent)
 
         persist_pre_tool_content = run_state.params.response_format is None
 
@@ -1050,165 +758,74 @@ class TurnLoopMixin:
         # Preserve the accepted model turn before starting tools with external effects.
         await _await_required_transcript_writes(persistence_tasks)
 
-        tool_call_count = len(turn_result.tool_calls)
-        tool_names: list[str] = []
-        for call in turn_result.tool_calls:
-            function = call.get("function")
-            if isinstance(function, dict) and isinstance(function.get("name"), str):
-                tool_names.append(function["name"])
+    def _approval_cursor(
+        self, *, run_state: _RunState, tool_call_count: int, context: ExecutionContext
+    ) -> AgentApprovalContinuation | None:
+        if TYPE_CHECKING:
+            assert isinstance(self, Agent)
 
-        dispatch_phase = TracePhase.start(
-            context,
-            "dispatch_tool_calls",
-            "Dispatch tool calls",
-            input_data={"tool_call_count": tool_call_count, "tool_names": tool_names},
-        )
-        yield dispatch_phase.start_event()
-        forwarded_event_count = 0
-        runtime_context_messages = self._inject_runtime_context_into_messages(
-            messages=[{"role": MessageRole.USER, "content": ""}],
-            request_context=run_state.request_context,
-            invariants=run_state.injection_invariants,
-        )
-        try:
-            batch_tool_call_ids = {call["id"] for call in turn_result.tool_calls if call.get("id")}
-            tool_events = run_state.executor.execute(
-                tool_calls=turn_result.tool_calls,
-                context=context,
-                content=turn_result.content,
-                reasoning_content=turn_result.reasoning,
-                thinking_blocks=turn_result.thinking_blocks,
-                reasoning_provenance=turn_result.reasoning_provenance,
-                reasoning_items=turn_result.reasoning_items,
-                params=run_state.params,
-                request_context=run_state.request_context,
-                system_messages=run_state.system_messages,
-                runtime_context_messages=runtime_context_messages,
-                tools=run_state.tools,
-                response_reserve_tokens=(
-                    run_state.params.max_tokens
-                    if run_state.params.max_tokens is not None
-                    else self.config.llm_config.get("max_tokens")
-                ),
-                # The executor records its internal phases as children of
-                # this phase, so the largest span in a turn stops being a
-                # single opaque bar.
-                trace_parent_call_id=dispatch_phase.call_id,
-                turn_budget_checkpoint=run_state.capture_turn_budget_checkpoint(),
+        cursor = None
+        if (
+            (
+                (foreground_approval_context_is_eligible(run_state.request_context) and tool_call_count == 1)
+                or continuations.foreground_join_is_eligible(context, run_state.request_context)
             )
-
-            cursor = None
+            and context.saved_agent_definition is not None
+            and context.initial_seq is not None
+        ):
+            parent = captured_agent_approval_continuation() if context.parent_call_id is not None else None
+            resumed_frame = resumed_foreground_agent_continuation(context)
+            selected = sorted(self._tool_names_from_definitions(run_state.tools))
+            direct: dict[str, str] = {}
+            assignment_owners: dict[str, str] = {}
+            for name in selected:
+                owner, fingerprints = run_state.executor._tool_assignment_owner(name)
+                if owner is not None and fingerprints is not None and name in fingerprints:
+                    direct[name] = fingerprints[name]
+                    assignment_owners[name] = owner
+            relationships = run_state.executor.expected_sub_agent_fingerprints or {}
+            selected_children = {
+                name: child.config.id
+                for name, child in self.sub_agents.items()
+                if name in selected and child.config.id in relationships
+            }
+            root_seq = parent.user_message_seq if parent is not None else run_state.root_user_message_seq
+            # Generated capabilities without accepted authority, parallel
+            # parents and direct library calls remain live waits.
             if (
-                (
-                    (foreground_approval_context_is_eligible(run_state.request_context) and tool_call_count == 1)
-                    or continuations.foreground_join_is_eligible(context, run_state.request_context)
+                root_seq is not None
+                and set(selected).issubset(direct.keys() | selected_children.keys())
+                and (
+                    context.parent_call_id is None
+                    or (parent is not None and parent.invocation.call_id == context.parent_call_id)
                 )
-                and context.saved_agent_definition is not None
-                and context.initial_seq is not None
             ):
-                parent = captured_agent_approval_continuation() if context.parent_call_id is not None else None
-                resumed_frame = resumed_foreground_agent_continuation(context)
-                selected = sorted(self._tool_names_from_definitions(run_state.tools))
-                direct: dict[str, str] = {}
-                assignment_owners: dict[str, str] = {}
-                for name in selected:
-                    owner, fingerprints = run_state.executor._tool_assignment_owner(name)
-                    if owner is not None and fingerprints is not None and name in fingerprints:
-                        direct[name] = fingerprints[name]
-                        assignment_owners[name] = owner
-                relationships = run_state.executor.expected_sub_agent_fingerprints or {}
-                selected_children = {
-                    name: child.config.id
-                    for name, child in self.sub_agents.items()
-                    if name in selected and child.config.id in relationships
-                }
-                root_seq = parent.user_message_seq if parent is not None else run_state.root_user_message_seq
-                # Generated capabilities without accepted authority, parallel
-                # parents and direct library calls remain live waits.
-                if (
-                    root_seq is not None
-                    and set(selected).issubset(direct.keys() | selected_children.keys())
-                    and (
-                        context.parent_call_id is None
-                        or (parent is not None and parent.invocation.call_id == context.parent_call_id)
-                    )
-                ):
-                    cursor = AgentApprovalContinuation(
-                        request_context=run_state.request_context.to_payload(),
-                        parameters=LLM_CALL_OVERRIDES_ADAPTER.dump_python(
-                            dataclasses.replace(run_state.params, model=context.active_model), mode="json"
+                cursor = AgentApprovalContinuation(
+                    request_context=run_state.request_context.to_payload(),
+                    parameters=LLM_CALL_OVERRIDES_ADAPTER.dump_python(
+                        dataclasses.replace(run_state.params, model=context.active_model), mode="json"
+                    ),
+                    turn_budget=run_state.capture_turn_budget_checkpoint(),
+                    selected_tools=selected,
+                    user_message_seq=root_seq,
+                    invocation=AgentApprovalInvocation(
+                        definition=context.saved_agent_definition,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        depth=context.depth,
+                        input_seq=(
+                            resumed_frame.invocation.input_seq if resumed_frame is not None else context.initial_seq - 1
                         ),
-                        turn_budget=run_state.capture_turn_budget_checkpoint(),
-                        selected_tools=selected,
-                        user_message_seq=root_seq,
-                        invocation=AgentApprovalInvocation(
-                            definition=context.saved_agent_definition,
-                            call_id=context.call_id,
-                            parent_call_id=context.parent_call_id,
-                            depth=context.depth,
-                            input_seq=(
-                                resumed_frame.invocation.input_seq
-                                if resumed_frame is not None
-                                else context.initial_seq - 1
-                            ),
-                            tool_fingerprints=direct,
-                            tool_assignment_owners=assignment_owners,
-                            sub_agent_ids=selected_children,
-                            sub_agent_fingerprints={
-                                child_id: relationships[child_id] for child_id in selected_children.values()
-                            },
-                        ),
-                        parent=parent,
-                    )
-                    if tool_call_count == 1:
-                        tool_events = capture_agent_approval_events(tool_events, cursor)
-            async for tool_event in tool_events:
-                if context.cancellation_token and context.cancellation_token.is_set():
-                    # The executor drains the in-flight batch on cancel so every
-                    # tool gets a terminal result in history/DB. Keep forwarding
-                    # those terminal events for the batch's own tool calls —
-                    # dropping them strands the client on a running spinner until a
-                    # refresh rehydrates. A batch tool_call_id can carry either
-                    # terminal type: plain tools emit Event.error(call_id=tool_call_id)
-                    # on cancel, and a sub-agent invoked via ``execute_as_tool`` runs
-                    # under ``call_id=tool_call_id`` (sub_agent.py), so its successful
-                    # ``Event.end(call_id=tool_call_id)`` also lands on the queue in
-                    # verbose mode. Forward both ERROR and END for batch tool_call_ids;
-                    # suppress everything else (deltas, progress, nested chatter) the
-                    # user no longer needs once the run is cancelled.
-                    is_batch_terminal = (
-                        tool_event.type in (EventType.ERROR, EventType.END)
-                        and tool_event.call_id in batch_tool_call_ids
-                    )
-                    if not is_batch_terminal:
-                        continue
-                forwarded_event_count += 1
-                yield tool_event
-            if context.cancellation_token and context.cancellation_token.is_set():
-                raise OperationCancelled(context.call_id)
-            if cursor is not None and continuations.foreground_join_is_eligible(context, run_state.request_context):
-                await continuations.save_foreground_join(
-                    context,
-                    cursor.model_copy(update={"turn_budget": run_state.capture_turn_budget_checkpoint()}),
-                    batch_tool_call_ids,
-                    resumable_catalog=foreground_catalog_is_resumable(self, cursor.selected_tools),
+                        tool_fingerprints=direct,
+                        tool_assignment_owners=assignment_owners,
+                        sub_agent_ids=selected_children,
+                        sub_agent_fingerprints={
+                            child_id: relationships[child_id] for child_id in selected_children.values()
+                        },
+                    ),
+                    parent=parent,
                 )
-        except (Exception, asyncio.CancelledError, ApprovalDispatchParked) as exc:
-            yield await _complete_trace_phase(
-                context,
-                dispatch_phase,
-                result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
-                success=False,
-                exc=exc,
-            )
-            raise
-        yield (
-            await _complete_trace_phase(
-                context,
-                dispatch_phase,
-                result={"tool_call_count": tool_call_count, "forwarded_event_count": forwarded_event_count},
-            )
-        )
+        return cursor
 
         # The tool executor has already passed updated history to the memory manager.
 
@@ -1500,4 +1117,479 @@ class TurnLoopMixin:
                 additional_data=content,
             ),
             seq=context.next_seq(),
+        )
+
+
+@dataclasses.dataclass(eq=False, repr=False)
+class _ModelTurn:
+    """Track the private response candidate and decide whether the turn can finish."""
+
+    agent: "Agent"
+    context: ExecutionContext
+    run_state: _RunState
+    conversation_part_ids_appended_as_continuations: set[str]
+    final_turn: bool
+
+    async def check_inputs(self) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
+        self.ts = self.run_state.turn_state
+
+        if self.context.cancellation_token and self.context.cancellation_token.is_set():
+            raise OperationCancelled(self.context.call_id)
+        if not self.final_turn:
+            self.ts.turn += 1
+        await self.agent._checkpoint_delegated_turn_budget(self.context, self.run_state)
+
+        should_check_inputs = bool(self.context.conversation_id) and not self.run_state.is_blocking_sub_agent
+        if self.run_state.is_blocking_sub_agent:
+            self.context.add_custom_metric("pending_injections_blocking_skip", True)
+        if should_check_inputs and self.ts.turn == 1 and self.run_state.skip_initial_pending_injection_check:
+            self.context.add_custom_metric("pending_injections_initial_skip", True)
+            should_check_inputs = False
+
+        if should_check_inputs:
+            input_phase = TracePhase.start(
+                self.context, "check_pending_inputs", "Check pending messages", input_data={"turn": self.ts.turn}
+            )
+            yield input_phase.start_event(), None
+            incoming_parts = []
+            input_error: BaseException | None = None
+            try:
+                incoming_parts = await self.agent._pending_conversation_inputs(
+                    self.context, self.conversation_part_ids_appended_as_continuations
+                )
+                for part in incoming_parts:
+                    self.agent._append_conversation_input(
+                        self.context, part, self.conversation_part_ids_appended_as_continuations
+                    )
+                if self.context.conversation_id is not None:
+                    record_input_receipts(self.context.conversation_id, self.context.conversation_history)
+            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
+                input_error = exc
+            except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
+                input_error = exc
+                runtime_events.log_pending_message_check_failed(
+                    logger, self.context.conversation_id, redact_text(str(exc)), exc_info=True
+                )
+            yield (
+                await _complete_trace_phase(
+                    self.context,
+                    input_phase,
+                    result={"turn": self.ts.turn, "input_count": len(incoming_parts)},
+                    success=input_error is None,
+                    exc=input_error,
+                ),
+                None,
+            )
+            if input_error is not None:
+                raise input_error
+            if incoming_parts:
+                # Incoming rows own newer seqs; every agent replies from a fresh owned block.
+                await adopt_owned_seq_block(self.context)
+
+        turn_continuation_phase = None
+        if (
+            self.context.parent_call_id is None
+            and self.context.conversation_id
+            and self.run_state.root_user_message_seq is not None
+        ):
+            turn_continuation_phase = TracePhase.start(
+                self.context, "check_turn_continuations", "Check turn continuations", input_data={"turn": self.ts.turn}
+            )
+            yield turn_continuation_phase.start_event(), None
+
+        # Root scope: deliver user-authored events that landed mid-turn. The
+        # root history is rebuilt once at setup, so without this rail a sidebar
+        # plan/table action, or the answer to a non-blocking question, made while
+        # the agent is working is invisible until the next user message — and
+        # the agent can semantically revert an action ("the plan state drifted
+        # again … so I'm closing it"). We read the registry's mid-turn deliverable
+        # system events appended past the root user-message seq and append them
+        # as user-role continuations, exactly as sub-agent injections are
+        # appended above, so hydration/compaction handle them.
+        turn_continuation_error: BaseException | None = None
+        if (
+            self.context.parent_call_id is None
+            and self.context.conversation_id
+            and self.run_state.root_user_message_seq is not None
+        ):
+            try:
+                root_user_event_parts = await ConversationService.get_root_deliverable_system_event_parts_after_seq(
+                    conversation_id=self.context.conversation_id,
+                    after_seq=self.run_state.root_user_message_seq,
+                    trigger_types=ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
+                    exclude_part_ids=self.conversation_part_ids_appended_as_continuations,
+                )
+                delivered_question_answer_part_ids: list[str] = []
+                for part in root_user_event_parts:
+                    self.agent._append_conversation_input(
+                        self.context, part, self.conversation_part_ids_appended_as_continuations
+                    )
+                    if part.extra_metadata.get("trigger_type") == SystemEventTriggerType.QUESTION_ANSWERED.value:
+                        delivered_question_answer_part_ids.append(part.id)
+                if delivered_question_answer_part_ids:
+                    # The run now owns reconciling these answers; the after-turn
+                    # follow-up reads this stamp and stands down.
+                    assert self.context.root_call_id is not None
+                    await mark_nonblocking_question_answers_delivered(
+                        answer_part_ids=delivered_question_answer_part_ids,
+                        root_call_id=self.context.root_call_id,
+                    )
+            except (asyncio.CancelledError, RootTurnAuthorityLost, RootTurnAuthorityUnavailable) as exc:
+                turn_continuation_error = exc
+            except Exception as exc:  # noqa: BLE001 — close the trace before propagating
+                turn_continuation_error = exc
+                logger.warning(
+                    "Mid-turn root user-event delivery failed",
+                    event="agent.artifact_action_delivery.failed",
+                    data={
+                        "conversation_id": self.context.conversation_id,
+                        "call_id": self.context.call_id,
+                        "error": str(exc),
+                    },
+                    exc_info=True,
+                )
+
+        if turn_continuation_phase is not None:
+            yield (
+                await _complete_trace_phase(
+                    self.context,
+                    turn_continuation_phase,
+                    result={"turn": self.ts.turn},
+                    success=turn_continuation_error is None,
+                    exc=turn_continuation_error,
+                ),
+                None,
+            )
+            if turn_continuation_error is not None:
+                raise turn_continuation_error
+
+    async def generate(self) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
+        self.response_format = self.run_state.params.response_format
+        self.has_response_format = self.response_format is not None
+        self.response_guardrails = self.run_state.guardrail_execution_plan.response_blocking
+        has_private_final_candidate = self.has_response_format or bool(self.response_guardrails)
+        will_gate_response = bool(self.response_guardrails)
+        self.buffered_events: list[Event] = []
+        streamed_visible_content_to_client = False
+        attempt_start_assistant_part_id = self.context.assistant_message_state_part_id
+
+        self.pending_result: ChatTurnResult | None = None
+        with _agent_start_span(
+            "agent.turn",
+            resource=self.agent.name,
+            tags={"turn": self.ts.turn, "agent.name": self.agent.name},
+        ):
+            turn_params = self.run_state.params
+            if self.final_turn:
+                turn_params = dataclasses.replace(turn_params, tool_choice="none")
+            if self.ts.response_guardrail_attempts:
+                turn_params = dataclasses.replace(turn_params, tool_choice="none")
+            # Rejected final candidates must not survive a crash as visible
+            # checkpoints. Persist only after response-format and blocking
+            # guardrail checks approve the candidate.
+            turn_budget_note = append_turn_budget_note(
+                self.context, self.run_state, turn_params, self.agent.config.max_turns
+            )
+            turn_stream_started_at = self.ts.turn_stream_started_at
+            if turn_stream_started_at is None:
+                turn_stream_started_at = time.perf_counter()
+                self.ts.turn_stream_started_at = turn_stream_started_at
+            try:
+                try:
+                    turn_stream = self.agent._turn_steps.model_turn(
+                        ModelTurnRequest(
+                            context=self.context,
+                            durable_stream=not has_private_final_candidate,
+                            params=turn_params,
+                            request_context=self.run_state.request_context,
+                            system_messages=self.run_state.system_messages,
+                            tools=self.run_state.tools,
+                            injection_invariants=self.run_state.injection_invariants,
+                            allowed_artifact_types=self.run_state.allowed_artifact_types,
+                            resolved_tenant_model=self.run_state.resolved_tenant_model,
+                            context_usage_snapshot_tasks=self.run_state.context_usage_snapshot_tasks,
+                        ),
+                        self.agent._run_model_turn_request,
+                    )
+                    async with contextlib.aclosing(turn_stream) as owned_stream:
+                        async for event, result in owned_stream:
+                            if event is not None:
+                                if self.has_response_format and _is_client_visible_content_delta(event):
+                                    pass
+                                elif will_gate_response:
+                                    self.buffered_events.append(event)
+                                else:
+                                    if _is_client_visible_content_delta(event):
+                                        streamed_visible_content_to_client = True
+                                    yield event, None
+                            if result is not None:
+                                self.pending_result = result
+                finally:
+                    remove_turn_budget_note(context=self.context, note=turn_budget_note)
+            except (StreamIdleTimeout, ResponsesPreOutputEOFError, *interactive_retryable_errors()) as exc:
+                async for retry_event in self.agent._retry_pre_output_stream(
+                    context=self.context,
+                    run_state=self.run_state,
+                    exc=exc,
+                    streamed_visible_content_to_client=streamed_visible_content_to_client,
+                    turn_stream_started_at=turn_stream_started_at,
+                    attempt_start_assistant_part_id=attempt_start_assistant_part_id,
+                    forced_final=self.final_turn,
+                ):
+                    yield retry_event, None
+                yield None, TurnOutcome.CONTINUE
+                return
+            except ArtifactPresentationContractError as exc:
+                # The model presented an artifact the run cannot resolve. Like a
+                # rejected final candidate, the reply is discarded and the model
+                # gets the error as feedback — once; a second violation fails.
+                if self.ts.artifact_contract_repaired:
+                    raise
+                self.ts.artifact_contract_repaired = True
+                await self.agent._supersede_failed_attempt_row(self.context, attempt_start_assistant_part_id)
+                if self.final_turn:
+                    self.ts.forced_final_attempts -= 1
+                else:
+                    self.ts.refund_unproductive_turn()
+                await self.agent._checkpoint_delegated_turn_budget(self.context, self.run_state)
+                self.context.conversation_history.append(
+                    active_turn_system_message(
+                        f"Your reply was not delivered: {exc} "
+                        + (
+                            "Remove the unresolved artifact reference and reply again."
+                            if self.final_turn
+                            else "Create the artifact with its tool before presenting it, "
+                            "or remove the reference, and reply again."
+                        )
+                    )
+                )
+                yield (
+                    self.agent._turn_status_event(
+                        self.context,
+                        {
+                            "status": "repairing_artifact_contract",
+                            "error_type": type(exc).__name__,
+                            RESULT_SEGMENT_DISCARD_KEY: self.context.call_id,
+                        },
+                    ),
+                    None,
+                )
+                yield None, TurnOutcome.CONTINUE
+                return
+
+    async def handle_result(self) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
+        if self.pending_result is None:
+            raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        self.turn_result = self.pending_result
+        completion_event = self.agent._complete_model_turn(self.context, self.turn_result, turn=self.ts.turn)
+        if completion_event is not None:
+            yield completion_event, None
+
+        # The turn produced output (tool calls or content), so any earlier empty
+        # blips were transient. Reset the counter; otherwise the lifetime cap
+        # accumulates across a healthy long run and kills it on the ~3rd blip.
+        if self.turn_result.tool_calls or self.turn_result.content:
+            self.ts.empty_response_retries = 0
+            self.ts.turn_stream_retries = 0
+            self.ts.turn_stream_started_at = None
+            self.ts.turn_stream_retry_started_at = None
+            if self.run_state.params.tool_choice not in (None, "auto"):
+                self.run_state.params = dataclasses.replace(self.run_state.params, tool_choice=None)
+
+        if self.ts.response_guardrail_attempts and self.turn_result.tool_calls:
+            yield _response_guardrail_evaluation_error_event(self.context), TurnOutcome.FAIL
+            return
+
+        if self.final_turn and self.turn_result.generation_feedback is not None:
+            yield _generated_content_validation_error_event(self.context), TurnOutcome.FAIL
+            return
+
+        if self.final_turn and self.turn_result.tool_calls:
+            self.agent._record_forced_final_dropped_tool_calls(self.context, self.turn_result.tool_calls)
+            self.turn_result.tool_calls = []
+
+        if self.turn_result.generation_feedback is not None:
+            logger.warning(
+                "Generated artifact failed validation",
+                event="agent.artifact_validation_failed",
+                data={"turn": self.ts.turn, "call_id": self.context.call_id},
+            )
+            # ``_process_chat_turn`` withdrew the response and appended its validation
+            # result. Tool calls the response carried are not dispatched: they could act
+            # on content that failed validation, and the model decides again with the
+            # result in view. The round counts against the ordinary turn budget.
+            await self.agent._checkpoint_delegated_turn_budget(self.context, self.run_state)
+            yield None, TurnOutcome.CONTINUE
+            return
+
+        if self.turn_result.tool_calls:
+
+            def _default_tool_calls(request: ToolCallsRequest) -> AsyncIterator[Event]:
+                return self.agent._dispatch_tool_calls(
+                    context=request.context,
+                    run_state=self.run_state,
+                    turn_result=request.turn_result,
+                    buffered_events=self.buffered_events,
+                )
+
+            async for event in self.agent._turn_steps.tool_calls(
+                ToolCallsRequest(context=self.context, turn_result=self.turn_result),
+                _default_tool_calls,
+            ):
+                yield event, None
+            yield None, TurnOutcome.CONTINUE
+            return
+
+    async def assess_content(self) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
+        assessment = None
+        assessment_phase = TracePhase.start(
+            self.context,
+            "assess_final_response",
+            "Assess final response",
+            input_data={"turn": self.ts.turn},
+        )
+        yield assessment_phase.start_event(), None
+        try:
+            async for assessment_event, assessment_result in self.agent._assess_final_candidate(
+                context=self.context,
+                run_state=self.run_state,
+                turn_result=self.turn_result,
+                response_format=self.response_format,
+                response_guardrails=self.response_guardrails,
+                response_guardrail_attempts=self.ts.response_guardrail_attempts,
+            ):
+                if assessment_event is not None:
+                    yield assessment_event, None
+                if assessment_result is not None:
+                    assessment = assessment_result
+        except (Exception, asyncio.CancelledError) as exc:
+            yield await _complete_trace_phase(self.context, assessment_phase, success=False, exc=exc), None
+            raise
+        yield await _complete_trace_phase(self.context, assessment_phase), None
+        if assessment is None:
+            raise RuntimeError("Final candidate assessment did not return a result")
+        self.ts.response_guardrail_attempts = assessment.response_guardrail_attempts
+        if assessment.terminal_event is not None:
+            yield assessment.terminal_event, TurnOutcome.FAIL
+            return
+        if assessment.feedback is not None:
+            if self.response_guardrails or assessment.generation_rejected:
+                # A trailing assistant draft becomes a completion prefix on providers such as Anthropic.
+                self.context.conversation_history.append(
+                    {
+                        "role": MessageRole.USER,
+                        "content": "Rewrite this rejected draft according to the validation feedback:\n"
+                        + self.turn_result.content,
+                        ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                    }
+                )
+            self.context.conversation_history.append(active_turn_system_message(assessment.feedback))
+            if assessment.generation_rejected:
+                if not self.final_turn:
+                    self.ts.refund_unproductive_turn()
+                await self.agent._checkpoint_delegated_turn_budget(self.context, self.run_state)
+            elif not self.final_turn:
+                self.run_state.turn_budget.grant_response_guardrail_extension()
+            yield None, TurnOutcome.CONTINUE
+            return
+
+        await self.agent._publish_turn_artifacts(self.context, self.turn_result)
+        for buffered in self.buffered_events:
+            yield buffered, None
+        persist_phase = TracePhase.start(
+            self.context,
+            "persist_forced_final_response" if self.final_turn else "persist_final_response",
+            "Persist forced final response" if self.final_turn else "Persist final response",
+            input_data={
+                "final": True,
+            },
+        )
+        yield persist_phase.start_event(), None
+        final_response_event = (
+            _build_final_response_delta(self.context, self.turn_result) if self.has_response_format else None
+        )
+        try:
+            await self.agent._persist_final_assistant_turn(
+                context=self.context,
+                run_state=self.run_state,
+                turn_result=self.turn_result,
+                phase_text="final_no_tools" if self.final_turn else "final",
+                phase_reasoning="final_no_tools_reasoning" if self.final_turn else "final_reasoning",
+                is_final=True,
+            )
+        except Exception as exc:
+            yield await _complete_trace_phase(self.context, persist_phase, success=False, exc=exc), None
+            raise
+        if final_response_event is not None:
+            yield final_response_event, None
+        self.agent._record_final_finish_reason(self.context, self.turn_result.finish_reason)
+        if self.turn_result.finish_reason == "length":
+            yield self.agent._response_length_limit_event(self.context), None
+        yield (
+            await _complete_trace_phase(
+                self.context,
+                persist_phase,
+                result={
+                    "content_characters": len(self.turn_result.content),
+                    "reasoning_characters": len(self.turn_result.reasoning or ""),
+                },
+            ),
+            None,
+        )
+        self.agent._schedule_background_response_guardrails(
+            content=_public_turn_content(self.turn_result),
+            context=self.context,
+            run_state=self.run_state,
+        )
+        yield None, TurnOutcome.COMPLETED
+        return
+
+    async def handle_empty_response(self) -> AsyncGenerator[tuple[Event | None, TurnOutcome | None], None]:
+        if self.ts.empty_response_retries < _EMPTY_RESPONSE_MAX_RETRIES:
+            self.ts.empty_response_retries += 1
+            runtime_events.log_agent_response_empty_retry(logger, self.ts.turn, self.ts.empty_response_retries)
+            # ``ts.turn`` was incremented at the top of this method before the
+            # LLM call. An empty response made zero progress, so roll the
+            # increment back: the next loop iteration re-increments to the
+            # same number and the retry reuses this budget slot instead of
+            # silently consuming one of the user's ``max_turns``.
+            if not self.final_turn:
+                self.ts.refund_unproductive_turn()
+            await self.agent._checkpoint_delegated_turn_budget(self.context, self.run_state)
+            backoff_seconds = _empty_response_retry_backoff(self.ts.empty_response_retries)
+            async for retry_event in self.agent._emit_turn_retry_backoff(
+                context=self.context,
+                phase_name="empty_response_retry",
+                phase_label="Retry empty model response",
+                status_content=_empty_response_retry_status_content(self.ts.empty_response_retries),
+                attempt=self.ts.empty_response_retries,
+                backoff_seconds=backoff_seconds,
+            ):
+                yield retry_event, None
+            yield None, TurnOutcome.CONTINUE
+            return
+
+        if self.final_turn:
+            yield None, TurnOutcome.FAIL
+            return
+
+        model_name = self.run_state.params.model or self.agent.config.llm_config.get("model", "unknown")
+        error_msg = (
+            f"LLM returned neither content nor tool calls on turn {self.ts.turn}. "
+            f"This indicates an LLM service or configuration issue. Model: {model_name}"
+        )
+        yield (
+            Event.error(
+                call_id=self.context.call_id,
+                error_message=error_msg,
+                error_type="LLMEmptyResponseError",
+                parent_call_id=self.context.parent_call_id,
+                root_call_id=self.context.root_call_id,
+                seq=self.context.next_seq(),
+                metadata=_stream_diagnostics_metadata(
+                    self.context,
+                    self.context.get_custom_metrics().get("llm_stream_diagnostics", []),
+                ),
+            ),
+            TurnOutcome.FAIL,
         )

@@ -9,7 +9,7 @@ MAX_COMPLEXITY = 25
 RULE = Rule(
     id="ORG-1/C901",
     title=f"function cyclomatic complexity over {MAX_COMPLEXITY}",
-    mode="ratchet",
+    mode="block",
     detector=Ruff("C901", config=(f"lint.mccabe.max-complexity={MAX_COMPLEXITY}",)),
     fix=(
         f"Split the function into named helpers (one decision per helper) until complexity is at most "

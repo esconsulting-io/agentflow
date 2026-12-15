@@ -708,16 +708,7 @@ async def approve_agent_lab_recommendation(
                 claims=request_claims,
                 principal=current_user,
             )
-        if stored_proposal.status == "rejected":
-            raise ApiError(
-                409, ErrorCode.AGENT_LAB_RECOMMENDATION_STATE_CONFLICT, "A rejected recommendation cannot be approved"
-            )
-        if request is not None and stored_proposal.revision != request.revision:
-            raise ApiError(
-                409,
-                ErrorCode.AGENT_LAB_RECOMMENDATION_REVISION_CONFLICT,
-                "This recommendation changed; reload and try again",
-            )
+        _validate_proposal_for_approval(stored_proposal, request)
         candidates = agent_lab_sessions.stored_candidates(conversation)
         if len(candidates) >= _MAX_CANDIDATES:
             raise ApiError(
@@ -851,6 +842,21 @@ async def approve_agent_lab_recommendation(
             tasks=background_tasks,
             claims=request_claims,
             principal=current_user,
+        )
+
+
+def _validate_proposal_for_approval(
+    stored_proposal: AgentLabStoredProposal, request: AgentLabProposalApprovalRequest | None
+) -> None:
+    if stored_proposal.status == "rejected":
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_RECOMMENDATION_STATE_CONFLICT, "A rejected recommendation cannot be approved"
+        )
+    if request is not None and stored_proposal.revision != request.revision:
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_RECOMMENDATION_REVISION_CONFLICT,
+            "This recommendation changed; reload and try again",
         )
 
 

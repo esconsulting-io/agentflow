@@ -914,25 +914,11 @@ class ToolRunnersMixin:
             delegated_query_started_at=delegated_query_started_at,
         )
 
-        # Delegation uses the child's own model and reasoning configuration.
-        # The parent run's explicit sampling overrides remain available to it.
-        tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
-        # Narrow inherited tools, preserving the worker's separately authorized background capabilities.
-        selected_tools = (
-            sorted(
-                self.inherited_tool_names.intersection(sub_agent.tool_manager.tools)
-                | {
-                    name
-                    for name in sub_agent._own_assignment_tool_names
-                    if getattr(sub_agent.tool_manager.get_tool(name), "requires_background_run", False)
-                }
+        tool_overrides, selected_tools, sa_voice_override, sa_style_override, sa_verbosity_override = (
+            self._sub_agent_overrides(
+                tool_args=tool_args, sub_agent_control_field_names=sub_agent_control_field_names, sub_agent=sub_agent
             )
-            if self.inherited_tool_names is not None and getattr(type(sub_agent), "_inherit_parent_tools", False)
-            else None
         )
-        sa_voice_override = tool_overrides.voice
-        sa_style_override = tool_overrides.style
-        sa_verbosity_override = tool_overrides.verbosity
 
         blocking_dispatch_kwargs = {
             "message": raw_args,
@@ -1123,3 +1109,27 @@ class ToolRunnersMixin:
             return scoped_foreground_approval_events(events, approval_scope) if approval_scope is not None else events
 
         return make_runner, dispatch_extra_config
+
+    def _sub_agent_overrides(
+        self, *, tool_args: dict[str, Any], sub_agent_control_field_names: frozenset[str], sub_agent: Any
+    ):
+        # Delegation uses the child's own model and reasoning configuration.
+        # The parent run's explicit sampling overrides remain available to it.
+        tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
+        # Narrow inherited tools, preserving the worker's separately authorized background capabilities.
+        selected_tools = (
+            sorted(
+                self.inherited_tool_names.intersection(sub_agent.tool_manager.tools)
+                | {
+                    name
+                    for name in sub_agent._own_assignment_tool_names
+                    if getattr(sub_agent.tool_manager.get_tool(name), "requires_background_run", False)
+                }
+            )
+            if self.inherited_tool_names is not None and getattr(type(sub_agent), "_inherit_parent_tools", False)
+            else None
+        )
+        sa_voice_override = tool_overrides.voice
+        sa_style_override = tool_overrides.style
+        sa_verbosity_override = tool_overrides.verbosity
+        return tool_overrides, selected_tools, sa_voice_override, sa_style_override, sa_verbosity_override

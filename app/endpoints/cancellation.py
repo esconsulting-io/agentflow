@@ -400,69 +400,24 @@ async def _cancel_conversation_run(
     owner's execution (registry handles, background jobs) and audited as the admin.
     """
     request_id = request_id_var.get(None) or "unknown"
-    run = await ConversationService.get_run(run_id)
-    if run is None:
-        raise ApiError(404, ErrorCode.CONVERSATION_RUN_NOT_FOUND, f"Conversation run '{run_id}' not found")
-
-    if authority == "tenant_admin":
-        if not conversation_access_checked:
-            await _require_conversation_in_current_partition(run.conversation_id)
-        if run.user_id is None:
-            raise ApiError(409, ErrorCode.RUN_OWNER_MISSING, f"Conversation run '{run_id}' has no owner to cancel as")
-        execution_user_id = run.user_id
-        logger.info(
-            f"Tenant admin cancelling conversation run {run_id}",
-            event="tenant_admin_run_cancellation",
-            data={
-                "run_id": run_id,
-                "conversation_id": run.conversation_id,
-                "admin_user_id": current_user.user_id,
-                "run_owner_user_id": run.user_id,
-            },
-        )
-    else:
-        if not conversation_access_checked:
-            await require_conversation_access(
-                run.conversation_id,
-                current_user.user_id,
-                required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
-            )
-        if run.user_id and run.user_id != current_user.user_id:
-            raise ApiError(403, ErrorCode.RUN_CANCEL_DENIED, "Not authorized to cancel this conversation run")
-        execution_user_id = current_user.user_id
+    run, execution_user_id = await _authorize_run_cancellation(
+        run_id=run_id,
+        authority=authority,
+        conversation_access_checked=conversation_access_checked,
+        current_user=current_user,
+    )
 
     async def cancellation_response(
         fully_cancelled: bool, *, receipt: RetainedRunCancellationReceipt | None = None
     ) -> dict[str, Any]:
-        system_event_written = False
-        if fully_cancelled:
-            system_event_written = await _record_user_cancellation_event(
-                conversation_id=run.conversation_id,
-                cancelled_call_ids=[run.root_call_id] if run.root_call_id else [],
-                scope="run",
-                triggered_by_user_id=current_user.user_id,
-                authority=authority,
-                root_call_id=run.root_call_id,
-                run_id=run_id,
-            )
-        response: dict[str, Any] = {
-            "success": True,
-            "message": f"Conversation run '{run_id}' cancelled"
-            if fully_cancelled
-            else f"Cancellation requested for conversation run {run_id}",
-            "run_id": run_id,
-            "conversation_id": run.conversation_id,
-            "message_id": run.message_id,
-            "root_call_id": run.root_call_id,
-            "status": "cancelled" if fully_cancelled else "cancellation_requested",
-            "fully_cancelled": fully_cancelled,
-            "retryable": not fully_cancelled,
-            "system_event_written": system_event_written,
-            "authority": authority,
-        }
-        if receipt is not None:
-            response["cancellation_receipt"] = receipt
-        return response
+        return await _run_cancellation_response(
+            fully_cancelled=fully_cancelled,
+            run=run,
+            current_user=current_user,
+            authority=authority,
+            run_id=run_id,
+            receipt=receipt,
+        )
 
     async def terminal_response(
         terminal_run: ConversationRunData, *, conflict_detail: str
@@ -575,6 +530,86 @@ async def _cancel_conversation_run(
 
     logger.info(f"Cancellation requested for conversation run {run_id} (root_call_id={run.root_call_id})")
     return await cancellation_response(False)
+
+
+async def _authorize_run_cancellation(
+    *,
+    run_id: str,
+    authority: CancellationAuthority,
+    conversation_access_checked: bool,
+    current_user: AuthenticatedPrincipal,
+) -> tuple[ConversationRunData, str]:
+    run = await ConversationService.get_run(run_id)
+    if run is None:
+        raise ApiError(404, ErrorCode.CONVERSATION_RUN_NOT_FOUND, f"Conversation run '{run_id}' not found")
+
+    if authority == "tenant_admin":
+        if not conversation_access_checked:
+            await _require_conversation_in_current_partition(run.conversation_id)
+        if run.user_id is None:
+            raise ApiError(409, ErrorCode.RUN_OWNER_MISSING, f"Conversation run '{run_id}' has no owner to cancel as")
+        execution_user_id = run.user_id
+        logger.info(
+            f"Tenant admin cancelling conversation run {run_id}",
+            event="tenant_admin_run_cancellation",
+            data={
+                "run_id": run_id,
+                "conversation_id": run.conversation_id,
+                "admin_user_id": current_user.user_id,
+                "run_owner_user_id": run.user_id,
+            },
+        )
+    else:
+        if not conversation_access_checked:
+            await require_conversation_access(
+                run.conversation_id,
+                current_user.user_id,
+                required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
+            )
+        if run.user_id and run.user_id != current_user.user_id:
+            raise ApiError(403, ErrorCode.RUN_CANCEL_DENIED, "Not authorized to cancel this conversation run")
+        execution_user_id = current_user.user_id
+    return run, execution_user_id
+
+
+async def _run_cancellation_response(
+    *,
+    fully_cancelled: bool,
+    run: ConversationRunData,
+    current_user: AuthenticatedPrincipal,
+    authority: CancellationAuthority,
+    run_id: str,
+    receipt: RetainedRunCancellationReceipt | None,
+) -> dict[str, Any]:
+    system_event_written = False
+    if fully_cancelled:
+        system_event_written = await _record_user_cancellation_event(
+            conversation_id=run.conversation_id,
+            cancelled_call_ids=[run.root_call_id] if run.root_call_id else [],
+            scope="run",
+            triggered_by_user_id=current_user.user_id,
+            authority=authority,
+            root_call_id=run.root_call_id,
+            run_id=run_id,
+        )
+    response: dict[str, Any] = {
+        "success": True,
+        "message": f"Conversation run '{run_id}' cancelled"
+        if fully_cancelled
+        else f"Cancellation requested for conversation run {run_id}",
+        "run_id": run_id,
+        "conversation_id": run.conversation_id,
+        "message_id": run.message_id,
+        "root_call_id": run.root_call_id,
+        "status": "cancelled" if fully_cancelled else "cancellation_requested",
+        "fully_cancelled": fully_cancelled,
+        "retryable": not fully_cancelled,
+        "system_event_written": system_event_written,
+        "authority": authority,
+    }
+    if receipt is not None:
+        response["cancellation_receipt"] = receipt
+    return response
 
 
 async def mark_active_execution_children_cancelled(

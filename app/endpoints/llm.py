@@ -432,67 +432,90 @@ async def llm_chat(
 
     # Non-streaming path
     if not request.stream:
-        llm_start = time.perf_counter()
-        try:
-            result = await llm_service.create_chat_completion(
-                messages=messages,
-                model=model,
-                temperature=request.temperature,
-                stream=False,
-                tools=request.tools,
-                tool_choice="auto" if request.tool_choice is None else request.tool_choice,
-                response_format=request.response_format,
-                max_tokens=max_tokens,
-                top_p=request.top_p,
-                frequency_penalty=request.frequency_penalty,
-                presence_penalty=request.presence_penalty,
-                verbosity=request.verbosity,
-                stop=request.stop,
-                seed=request.seed,
-                reasoning=request.reasoning,
-                include_reasoning=request.include_reasoning,
-                tenant_id=tenant_id,
-                allow_model_policy_fallback=False,
-                context=usage_context,
-                _resolved_model=resolved,
-            )
-        except _LLM_MODEL_CAPABILITY_ERRORS as e:
-            error_detail = {
-                "error_code": "model_capability_error",
-                "message": str(e),
-                "agent_id": agent_id,
-            }
-            raise ApiError(
-                422,
-                ErrorCode.MODEL_CAPABILITY_ERROR,
-                legacy_detail_message(error_detail),
-                error_detail,
-                legacy_detail=error_detail,
-            ) from e
-        except _LLM_ENDPOINT_ERRORS as e:
-            llm_ms = (time.perf_counter() - llm_start) * 1000.0
-            total_ms = (time.perf_counter() - handler_start) * 1000.0
-            runtime_events.log_llm_chat_request_failed(logger, agent_id, str(e), type(e).__name__)
-            _emit_llm_chat_completion_observability(
-                source=observability_source,
-                model=model,
-                agent_id=agent_id,
-                tenant_id=tenant_id,
-                llm_ms=llm_ms,
-                total_ms=total_ms,
-                usage=None,
-                has_content=False,
-                outcome="failure",
-                error=e,
-            )
-            raise _classified_llm_api_error(e, "LLM chat request failed", model=model, agent_id=agent_id) from e
-        llm_ms = (time.perf_counter() - llm_start) * 1000.0
+        return await _complete_llm_chat(
+            llm_service=llm_service,
+            messages=messages,
+            model=model,
+            request=request,
+            max_tokens=max_tokens,
+            tenant_id=tenant_id,
+            usage_context=usage_context,
+            resolved=resolved,
+            agent_id=agent_id,
+            handler_start=handler_start,
+            observability_source=observability_source,
+        )
 
-        content: str | None = result.choices[0].message.content if result.choices else None
-        usage: dict[str, Any] | None = None
-        if result.usage:
-            usage = {key: usage_field(result.usage, key) for key in LLMChatTokenUsage.model_fields}
+    return await _stream_llm_chat(
+        handler_start=handler_start,
+        current_user=current_user,
+        llm_service=llm_service,
+        messages=messages,
+        model=model,
+        request=request,
+        max_tokens=max_tokens,
+        tenant_id=tenant_id,
+        usage_context=usage_context,
+        resolved=resolved,
+        agent_id=agent_id,
+    )
+
+
+async def _complete_llm_chat(
+    *,
+    llm_service,
+    messages: list[dict[str, Any]],
+    model,
+    request: LLMChatRequest,
+    max_tokens,
+    tenant_id,
+    usage_context,
+    resolved,
+    agent_id,
+    handler_start,
+    observability_source,
+) -> JSONResponse:
+    llm_start = time.perf_counter()
+    try:
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=request.temperature,
+            stream=False,
+            tools=request.tools,
+            tool_choice="auto" if request.tool_choice is None else request.tool_choice,
+            response_format=request.response_format,
+            max_tokens=max_tokens,
+            top_p=request.top_p,
+            frequency_penalty=request.frequency_penalty,
+            presence_penalty=request.presence_penalty,
+            verbosity=request.verbosity,
+            stop=request.stop,
+            seed=request.seed,
+            reasoning=request.reasoning,
+            include_reasoning=request.include_reasoning,
+            tenant_id=tenant_id,
+            allow_model_policy_fallback=False,
+            context=usage_context,
+            _resolved_model=resolved,
+        )
+    except _LLM_MODEL_CAPABILITY_ERRORS as e:
+        error_detail = {
+            "error_code": "model_capability_error",
+            "message": str(e),
+            "agent_id": agent_id,
+        }
+        raise ApiError(
+            422,
+            ErrorCode.MODEL_CAPABILITY_ERROR,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
+        ) from e
+    except _LLM_ENDPOINT_ERRORS as e:
+        llm_ms = (time.perf_counter() - llm_start) * 1000.0
         total_ms = (time.perf_counter() - handler_start) * 1000.0
+        runtime_events.log_llm_chat_request_failed(logger, agent_id, str(e), type(e).__name__)
         _emit_llm_chat_completion_observability(
             source=observability_source,
             model=model,
@@ -500,27 +523,62 @@ async def llm_chat(
             tenant_id=tenant_id,
             llm_ms=llm_ms,
             total_ms=total_ms,
-            usage=usage,
-            has_content=bool(content),
-            outcome="success",
+            usage=None,
+            has_content=False,
+            outcome="failure",
+            error=e,
         )
+        raise _classified_llm_api_error(e, "LLM chat request failed", model=model, agent_id=agent_id) from e
+    llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
-        # Build standardized response
-        response_data = {
-            "content": content,
-            "model": model,
-            "usage": usage,
-        }
+    content: str | None = result.choices[0].message.content if result.choices else None
+    usage: dict[str, Any] | None = None
+    if result.usage:
+        usage = {key: usage_field(result.usage, key) for key in LLMChatTokenUsage.model_fields}
+    total_ms = (time.perf_counter() - handler_start) * 1000.0
+    _emit_llm_chat_completion_observability(
+        source=observability_source,
+        model=model,
+        agent_id=agent_id,
+        tenant_id=tenant_id,
+        llm_ms=llm_ms,
+        total_ms=total_ms,
+        usage=usage,
+        has_content=bool(content),
+        outcome="success",
+    )
 
-        payload = response_data
-        return JSONResponse(
-            content=payload,
-            headers={
-                "X-LLM-Duration-ms": f"{llm_ms:.1f}",
-                "X-Handler-Total-ms": f"{total_ms:.1f}",
-            },
-        )
+    # Build standardized response
+    response_data = {
+        "content": content,
+        "model": model,
+        "usage": usage,
+    }
 
+    payload = response_data
+    return JSONResponse(
+        content=payload,
+        headers={
+            "X-LLM-Duration-ms": f"{llm_ms:.1f}",
+            "X-Handler-Total-ms": f"{total_ms:.1f}",
+        },
+    )
+
+
+async def _stream_llm_chat(
+    *,
+    handler_start,
+    current_user: AuthenticatedPrincipal,
+    llm_service,
+    messages: list[dict[str, Any]],
+    model,
+    request: LLMChatRequest,
+    max_tokens,
+    tenant_id,
+    usage_context,
+    resolved,
+    agent_id,
+):
     # Streaming path
     prep_ms = (time.perf_counter() - handler_start) * 1000.0
 

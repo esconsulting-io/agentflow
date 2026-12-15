@@ -270,58 +270,7 @@ class TenantToolState:
                 )
 
                 # --- Upsert tool metadata ---
-                tools_synced = 0
-                tool_specs = []
-                for tool_name, tool in all_tools.items():
-                    runtime_visibility = _tool_runtime_visibility(tool)
-                    approval_config = getattr(tool, "approval_config", None)
-                    approval_payload = (
-                        approval_config.model_dump()
-                        if approval_config is not None and hasattr(approval_config, "model_dump")
-                        else None
-                    )
-                    config_payload = {
-                        # ``display_name`` is the decorator-time default
-                        # persisted alongside the tool config so the
-                        # tenant DB can rehydrate a Tool without the
-                        # Python class. Read back via
-                        # :func:`framework.tools.tool_service.tool_runtime_from_data`.
-                        "display_name": getattr(tool, "label", None),
-                        "tags": getattr(tool, "tags", []),
-                        "group": getattr(tool, "group", None),
-                        "icon": getattr(tool, "icon", None),
-                        "icon_color": getattr(tool, "icon_color", None),
-                        "icon_variant": getattr(tool, "icon_variant", None),
-                        "animation_type": getattr(tool, "animation_type", None),
-                        "timeline_source": getattr(tool, "timeline_source", None),
-                        "show_prompt_to_user": getattr(tool, "show_prompt_to_user", False),
-                        "show_in_timeline": getattr(tool, "show_in_timeline", True),
-                        "show_in_panel": getattr(tool, "show_in_panel", False),
-                        "evictable": bool(getattr(tool, "evictable", False)),
-                        "auth": tool.auth,
-                        "supports_async": tool.supports_async,
-                        "runtime_visibility": runtime_visibility,
-                        "integration_dependencies": integration_dependencies_to_dicts(
-                            getattr(tool, "integration_dependencies", ()),
-                            include_runtime_only=True,
-                        ),
-                        "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
-                        "approval_timeout": getattr(approval_config, "timeout_seconds", None),
-                        "approval_config": approval_payload,
-                    }
-                    tool_specs.append(
-                        {
-                            "name": tool_name,
-                            "description": tool.description,
-                            "configuration": config_payload,
-                        }
-                    )
-                for offset in range(0, len(tool_specs), 256):
-                    result = await session.execute(
-                        text(_SYSTEM_TOOL_UPSERT_SQL),
-                        {"specs": json.dumps(tool_specs[offset : offset + 256], default=str)},
-                    )
-                    tools_synced += cast(CursorResult[Any], result).rowcount or 0
+                tools_synced = await _upsert_system_tools(all_tools, session)
 
                 system_tool_rows = await session.execute(
                     text("""
@@ -348,114 +297,18 @@ class TenantToolState:
 
                 # Preserve user decisions and KB-owned grants. Unchanged defaults
                 # keep their timestamps so a convergence does not invalidate runtimes.
-                desired_assignments = [
-                    {"agent_id": agent_name_to_id[agent_name], "tool_id": active_system_tools[tool_name]}
-                    for tool_name, agent_names in default_consumers_by_tool.items()
-                    if tool_name in active_system_tool_names
-                    for agent_name in sorted(agent_names)
-                ]
-                assignments_synced = 0
-                for offset in range(0, len(desired_assignments), 256):
-                    result = await session.execute(
-                        text("""
-                            INSERT INTO agent_tools (agent_id, tool_id, config, assignment_source)
-                            SELECT desired.agent_id, desired.tool_id, '{}'::jsonb, :assignment_source
-                            FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
-                                AS desired(agent_id text, tool_id uuid)
-                            ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                                config = COALESCE(agent_tools.config, '{}'::jsonb)
-                                    - 'disabled_reason' - '_managed_by_kb_capability',
-                                archived_at = NULL,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE agent_tools.assignment_source = :assignment_source
-                              AND agent_tools.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
-                              AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
-                                  IS DISTINCT FROM 'true'
-                              AND (agent_tools.archived_at IS NOT NULL
-                                   OR agent_tools.config IS DISTINCT FROM (
-                                       COALESCE(agent_tools.config, '{}'::jsonb)
-                                       - 'disabled_reason' - '_managed_by_kb_capability'))
-                        """),
-                        {
-                            "assignments": json.dumps(desired_assignments[offset : offset + 256]),
-                            "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                        },
-                    )
-                    assignments_synced += cast(CursorResult[Any], result).rowcount or 0
-
-                # Hard delete on purpose: these are system-managed seeded rows, not user data (CQ-093).
-                result = await session.execute(
-                    text("""
-                        DELETE FROM agent_tools at USING tools t
-                        WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
-                          AND t.available = true AND t.archived_at IS NULL
-                          AND at.assignment_source = :assignment_source
-                          AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
-                          AND at.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
-                          AND NOT EXISTS (
-                              SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
-                                  AS desired(agent_id text, tool_id uuid)
-                              WHERE desired.agent_id = at.agent_id AND desired.tool_id = at.tool_id)
-                        RETURNING at.agent_id
-                    """),
-                    {
-                        "active_names": list(active_tool_names),
-                        "assignments": json.dumps(desired_assignments),
-                        "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                    },
+                assignments_synced, reassignments_pruned = await _reconcile_system_assignments(
+                    default_consumers_by_tool=default_consumers_by_tool,
+                    session=session,
+                    active_tool_names=active_tool_names,
+                    db=db,
+                    active_system_tool_names=active_system_tool_names,
+                    agent_name_to_id=agent_name_to_id,
+                    active_system_tools=active_system_tools,
                 )
-                pruned_rows = result.fetchall()
-                reassignments_pruned = len(pruned_rows)
-                pruned_agent_ids = sorted({row.agent_id for row in pruned_rows})
-                if pruned_agent_ids:
-                    # A pruned seed row may name a tool a capability of that agent still requires; re-grant it
-                    # in this transaction so the agent never commits a state without it.
-
-                    await sync_agent_tool_requirements(db, agent_ids=pruned_agent_ids, session=session)
 
                 # --- Prune system tools removed from code ---
-                tools_pruned = 0
-                assignments_pruned = 0
-                stale_rows = await session.execute(
-                    text("""
-                        SELECT name FROM tools
-                        WHERE source = 'system' AND archived_at IS NULL
-                          AND NOT (name = ANY(:active_names))
-                    """),
-                    {"active_names": list(active_tool_names)},
-                )
-                stale_names = [row.name for row in stale_rows.fetchall()]
-
-                if stale_names:
-                    await acquire_locks(
-                        session,
-                        [tool_lock_key(tool_name) for tool_name in stale_names],
-                    )
-                    result = await session.execute(
-                        text("""
-                            UPDATE tools
-                            SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                            WHERE source = 'system' AND archived_at IS NULL
-                              AND name = ANY(:stale_names)
-                        """),
-                        {"stale_names": stale_names},
-                    )
-                    tools_pruned = cast(CursorResult[Any], result).rowcount or 0
-
-                    # Hard delete on purpose: links to retired system tools are seeded rows, not user data (CQ-093).
-                    result = await session.execute(
-                        text("""
-                            DELETE FROM agent_tools
-                            WHERE tool_id IN (SELECT id FROM tools WHERE name = ANY(:stale_names))
-                              AND assignment_source = :assignment_source
-                              AND COALESCE(config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
-                        """),
-                        {
-                            "stale_names": stale_names,
-                            "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-                        },
-                    )
-                    assignments_pruned = cast(CursorResult[Any], result).rowcount or 0
+                tools_pruned, assignments_pruned = await _prune_stale_system_tools(session, active_tool_names)
 
             await self._load_tool_assignments_from_db(db)
             self._system_tool_sync_complete = True
@@ -532,6 +385,185 @@ class TenantToolState:
         self._system_tool_sync_complete = False
         self._tenant_active_assignments.clear()
         self._user_tools.clear()
+
+
+async def _upsert_system_tools(all_tools, session) -> int:
+    tools_synced = 0
+    tool_specs = []
+    for tool_name, tool in all_tools.items():
+        runtime_visibility = _tool_runtime_visibility(tool)
+        approval_config = getattr(tool, "approval_config", None)
+        approval_payload = (
+            approval_config.model_dump()
+            if approval_config is not None and hasattr(approval_config, "model_dump")
+            else None
+        )
+        config_payload = {
+            # ``display_name`` is the decorator-time default
+            # persisted alongside the tool config so the
+            # tenant DB can rehydrate a Tool without the
+            # Python class. Read back via
+            # :func:`framework.tools.tool_service.tool_runtime_from_data`.
+            "display_name": getattr(tool, "label", None),
+            "tags": getattr(tool, "tags", []),
+            "group": getattr(tool, "group", None),
+            "icon": getattr(tool, "icon", None),
+            "icon_color": getattr(tool, "icon_color", None),
+            "icon_variant": getattr(tool, "icon_variant", None),
+            "animation_type": getattr(tool, "animation_type", None),
+            "timeline_source": getattr(tool, "timeline_source", None),
+            "show_prompt_to_user": getattr(tool, "show_prompt_to_user", False),
+            "show_in_timeline": getattr(tool, "show_in_timeline", True),
+            "show_in_panel": getattr(tool, "show_in_panel", False),
+            "evictable": bool(getattr(tool, "evictable", False)),
+            "auth": tool.auth,
+            "supports_async": tool.supports_async,
+            "runtime_visibility": runtime_visibility,
+            "integration_dependencies": integration_dependencies_to_dicts(
+                getattr(tool, "integration_dependencies", ()),
+                include_runtime_only=True,
+            ),
+            "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
+            "approval_timeout": getattr(approval_config, "timeout_seconds", None),
+            "approval_config": approval_payload,
+        }
+        tool_specs.append(
+            {
+                "name": tool_name,
+                "description": tool.description,
+                "configuration": config_payload,
+            }
+        )
+    for offset in range(0, len(tool_specs), 256):
+        result = await session.execute(
+            text(_SYSTEM_TOOL_UPSERT_SQL),
+            {"specs": json.dumps(tool_specs[offset : offset + 256], default=str)},
+        )
+        tools_synced += cast(CursorResult[Any], result).rowcount or 0
+    return tools_synced
+
+
+async def _reconcile_system_assignments(
+    *,
+    default_consumers_by_tool,
+    session,
+    active_tool_names,
+    db: Any,
+    active_system_tool_names,
+    agent_name_to_id,
+    active_system_tools,
+) -> tuple[int, int]:
+    desired_assignments = [
+        {"agent_id": agent_name_to_id[agent_name], "tool_id": active_system_tools[tool_name]}
+        for tool_name, agent_names in default_consumers_by_tool.items()
+        if tool_name in active_system_tool_names
+        for agent_name in sorted(agent_names)
+    ]
+    assignments_synced = 0
+    for offset in range(0, len(desired_assignments), 256):
+        result = await session.execute(
+            text("""
+                            INSERT INTO agent_tools (agent_id, tool_id, config, assignment_source)
+                            SELECT desired.agent_id, desired.tool_id, '{}'::jsonb, :assignment_source
+                            FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
+                                AS desired(agent_id text, tool_id uuid)
+                            ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                                config = COALESCE(agent_tools.config, '{}'::jsonb)
+                                    - 'disabled_reason' - '_managed_by_kb_capability',
+                                archived_at = NULL,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE agent_tools.assignment_source = :assignment_source
+                              AND agent_tools.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
+                              AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
+                                  IS DISTINCT FROM 'true'
+                              AND (agent_tools.archived_at IS NOT NULL
+                                   OR agent_tools.config IS DISTINCT FROM (
+                                       COALESCE(agent_tools.config, '{}'::jsonb)
+                                       - 'disabled_reason' - '_managed_by_kb_capability'))
+                        """),
+            {
+                "assignments": json.dumps(desired_assignments[offset : offset + 256]),
+                "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            },
+        )
+        assignments_synced += cast(CursorResult[Any], result).rowcount or 0
+
+    # Hard delete on purpose: these are system-managed seeded rows, not user data (CQ-093).
+    result = await session.execute(
+        text("""
+                        DELETE FROM agent_tools at USING tools t
+                        WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
+                          AND t.available = true AND t.archived_at IS NULL
+                          AND at.assignment_source = :assignment_source
+                          AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
+                          AND at.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM jsonb_to_recordset(CAST(:assignments AS jsonb))
+                                  AS desired(agent_id text, tool_id uuid)
+                              WHERE desired.agent_id = at.agent_id AND desired.tool_id = at.tool_id)
+                        RETURNING at.agent_id
+                    """),
+        {
+            "active_names": list(active_tool_names),
+            "assignments": json.dumps(desired_assignments),
+            "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        },
+    )
+    pruned_rows = result.fetchall()
+    reassignments_pruned = len(pruned_rows)
+    pruned_agent_ids = sorted({row.agent_id for row in pruned_rows})
+    if pruned_agent_ids:
+        # A pruned seed row may name a tool a capability of that agent still requires; re-grant it
+        # in this transaction so the agent never commits a state without it.
+
+        await sync_agent_tool_requirements(db, agent_ids=pruned_agent_ids, session=session)
+    return assignments_synced, reassignments_pruned
+
+
+async def _prune_stale_system_tools(session, active_tool_names) -> tuple[int, int]:
+    tools_pruned = 0
+    assignments_pruned = 0
+    stale_rows = await session.execute(
+        text("""
+                        SELECT name FROM tools
+                        WHERE source = 'system' AND archived_at IS NULL
+                          AND NOT (name = ANY(:active_names))
+                    """),
+        {"active_names": list(active_tool_names)},
+    )
+    stale_names = [row.name for row in stale_rows.fetchall()]
+
+    if stale_names:
+        await acquire_locks(
+            session,
+            [tool_lock_key(tool_name) for tool_name in stale_names],
+        )
+        result = await session.execute(
+            text("""
+                            UPDATE tools
+                            SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                            WHERE source = 'system' AND archived_at IS NULL
+                              AND name = ANY(:stale_names)
+                        """),
+            {"stale_names": stale_names},
+        )
+        tools_pruned = cast(CursorResult[Any], result).rowcount or 0
+
+        # Hard delete on purpose: links to retired system tools are seeded rows, not user data (CQ-093).
+        result = await session.execute(
+            text("""
+                            DELETE FROM agent_tools
+                            WHERE tool_id IN (SELECT id FROM tools WHERE name = ANY(:stale_names))
+                              AND assignment_source = :assignment_source
+                              AND COALESCE(config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
+                        """),
+            {
+                "stale_names": stale_names,
+                "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            },
+        )
+        assignments_pruned = cast(CursorResult[Any], result).rowcount or 0
+    return tools_pruned, assignments_pruned
 
 
 class TenantToolRegistry:

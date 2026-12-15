@@ -35,20 +35,32 @@ class _PaidExit:
 # silently widening a source-pattern allowlist.
 _PAID_EXITS = (
     _PaidExit(
-        "Chat Completions adapters (stream and nonstream)",
+        "Chat Completions stream",
         "framework/llm/litellm_service.py",
-        "create_chat_completion",
-        ("chat_adapter.open_stream", "chat_adapter.complete"),
-        "prepare_chat_attempt",
-        count=2,
+        "_open_chat_stream",
+        "self.chat_adapter.open_stream",
+        "self.prepare_chat_attempt",
     ),
     _PaidExit(
-        "Responses API (stream and non-stream)",
+        "Chat Completions non-stream",
         "framework/llm/litellm_service.py",
-        "create_response",
+        "_complete",
+        "self.chat_adapter.complete",
+        "self.prepare_chat_attempt",
+    ),
+    _PaidExit(
+        "Responses API stream",
+        "framework/llm/responses_request.py",
+        "_open_responses_stream",
         "send_response",
-        "prepare_response_attempt",
-        count=2,
+        "self.prepare_response_attempt",
+    ),
+    _PaidExit(
+        "Responses API non-stream",
+        "framework/llm/responses_request.py",
+        "_complete",
+        "send_response",
+        "self.prepare_response_attempt",
     ),
     _PaidExit(
         "Document and query embedding",
@@ -83,22 +95,21 @@ _PAID_EXITS = (
 # Every raw paid transport call in these modules, keyed by its enclosing function
 # path. Adding one anywhere else fails until it gets an admission boundary above.
 _RAW_PAID_TRANSPORT_OWNERS = {
-    ("framework/llm/litellm_service.py", "chat_adapter.open_stream"): Counter(
-        {"create_chat_completion/_open_chat_stream": 1}
-    ),
-    ("framework/llm/litellm_service.py", "chat_adapter.complete"): Counter({"create_chat_completion": 1}),
+    ("framework/llm/litellm_service.py", "chat_adapter.open_stream"): Counter(),
+    ("framework/llm/litellm_service.py", "chat_adapter.complete"): Counter(),
+    ("framework/llm/litellm_service.py", "self.chat_adapter.open_stream"): Counter({"_open_chat_stream": 1}),
+    ("framework/llm/litellm_service.py", "self.chat_adapter.complete"): Counter({"_complete": 1}),
     ("framework/llm/providers/litellm_transport.py", "litellm.acompletion"): Counter({"_dispatch": 1}),
     ("framework/llm/providers/litellm_transport.py", "send"): Counter({"send_response": 1}),
     ("framework/llm/providers/litellm_transport.py", "litellm.arerank"): Counter({"send_rerank": 1}),
     ("framework/llm/litellm_service.py", "dispatch_admission.arm_provider_dispatch_accounting"): Counter(
-        {
-            "create_response/prepare_response_attempt": 1,
-            "create_chat_completion/prepare_chat_attempt": 1,
-        }
+        {"prepare_chat_attempt": 1}
     ),
-    ("framework/llm/litellm_service.py", "send_response"): Counter(
-        {"create_response/_open_responses_stream": 1, "create_response": 1}
+    ("framework/llm/responses_request.py", "dispatch_admission.arm_provider_dispatch_accounting"): Counter(
+        {"prepare_response_attempt": 1}
     ),
+    ("framework/llm/litellm_service.py", "send_response"): Counter(),
+    ("framework/llm/responses_request.py", "send_response"): Counter({"_open_responses_stream": 1, "_complete": 1}),
     # Guardrail evaluation and the settings probe dispatch only through the Chat Completions exit above.
     ("framework/guardrails/model_probe.py", "litellm.acompletion"): Counter(),
     ("framework/guardrails/llm_evaluator.py", "litellm.acompletion"): Counter(),

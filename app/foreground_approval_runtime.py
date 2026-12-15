@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -84,302 +84,9 @@ async def process_foreground_approval_job(
     async with tenant_context(tenant_id):
 
         async def execute(claim: BatchJobOwnership) -> dict[str, Any]:
-            budget = require_runtime_budget_context(request_payload, owner="foreground approval")
-            scope = require_runtime_scope_snapshot(request_payload, owner="foreground approval")
-            overlay = require_runtime_model_policy_overlay(request_payload, owner="foreground approval")
-            principal = build_internal_proxy_principal(
-                tenant_id=tenant_id, user_id=user_id, runtime_budget_context=budget, runtime_scope_snapshot=scope
-            )
-            set_full_context(bearer_token=None, auth_principal=principal)
-            async with tenant_session_scope(None) as session:
-                await lock_processing_claim_in_session(session, claim)
-                checkpoint_row = (
-                    await session.execute(
-                        sa.select(
-                            ForegroundApprovalCheckpoint,
-                            sa.exists(foreground_successor_query(job_id, ForegroundApprovalCheckpoint.run_id)),
-                        ).where(ForegroundApprovalCheckpoint.job_id == job_id)
-                    )
-                ).one_or_none()
-                saved, handed_off = checkpoint_row if checkpoint_row is not None else (None, False)
-                wait = await session.get(ApprovalDispatchWait, job_id)
-                if saved is None or wait is None or wait.protocol != "foreground_v1":
-                    raise PermissionError("Foreground approval checkpoint is missing")
-                if saved.run_id != request_payload["run_id"] or wait.approval_id != request_payload["approval_wait_id"]:
-                    raise PermissionError("Foreground approval dispatch identity changed")
-                checkpoint = ForegroundApprovalCheckpointData.model_validate(saved.checkpoint)
-                request = ApprovalRequest.model_validate_json(json.dumps(wait.request))
-                original_generation = saved.original_writer["issuer"]["generation"]
-                started = saved.started_at is not None
-                additional_wait = saved.predecessor_job_id is not None
-                step = ForegroundStepRecovery.model_validate(saved.step_recovery) if saved.step_recovery else None
-            cursor = checkpoint.agent_continuation
-            tool_parent_call_id = cursor.invocation.call_id if cursor is not None else None
-            principal = principal.model_copy(
-                update={"email": checkpoint.user_email, "name": checkpoint.user_display_name}
-            )
-            set_full_context(bearer_token=None, auth_principal=principal)
-            run = await ConversationService.get_run(saved.run_id)
-            if run is None:
-                raise PermissionError("Foreground approval run is unavailable")
-            if run.status in {"completed", "failed", "cancelled"}:
-                return {"run_status": run.status}
-            if handed_off:
-                return {"run_status": run.status}
-            if started and (step is None or step.phase not in {"prepared", "tool_complete"}):
-                await settle_conversation_run(
-                    run_id=run.id,
-                    status="failed",
-                    error_info={
-                        "error_type": "ForegroundApprovalOutcomeUnknown",
-                        "error_message": (
-                            "The approved execution was interrupted. Inspect its recorded outcome before retrying."
-                        ),
-                        "terminal_outcome": "incomplete",
-                    },
-                )
-                await mark_failed(claim, "Foreground approval outcome is unknown; automatic replay refused")
-                return {"run_status": "failed"}
-            if request.call_id is None or run.root_call_id is None:
-                raise PermissionError("Foreground approval has no exact tool/root identity")
-            call_id, root_call_id = request.call_id, run.root_call_id
-            if (
-                request.user_id != user_id
-                or request.conversation_id != run.conversation_id
-                or (checkpoint.kind == "direct_tool" and call_id != root_call_id)
-                or (checkpoint.kind == "agent_tool" and call_id == root_call_id)
-                or checkpoint.agent_id != request_payload["agent_id"]
-            ):
-                raise PermissionError("Foreground approval recipient or run changed")
-            if additional_wait and checkpoint.agent_continuation is not None:
-                try:
-                    await read_admission_headroom(
-                        get_async_session,
-                        runtime_authority(),
-                        funding=AttemptFundingEvidence(
-                            tenant_id=tenant_id,
-                            user_id=user_id,
-                            principal_type=principal.principal_kind,
-                            context=budget,
-                            captured_at=datetime.now(timezone.utc),
-                        ),
-                    )
-                except AuthorityConflict:
-                    raise
-                except AuthorityUnavailable as exc:
-                    raise BackgroundTurnDeferred("Foreground approval awaits budget projection recovery") from exc
-            _persisted, decision = await ensure_dispatch_approval_card(request)
-            if decision is None:
-                raise BackgroundTurnDeferred("Foreground approval still awaits its original recipient")
-            conversation = await ConversationService.get_conversation(run.conversation_id)
-            if conversation is None:
-                raise PermissionError("Foreground approval conversation is unavailable")
-            with bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope):
-                try:
-                    async with (
-                        hold_root_turn(
-                            tenant_id=tenant_id,
-                            conversation_id=conversation.id,
-                            run_id=run.id,
-                            approval_resume_job_id=job_id,
-                            acquisition_timeout_seconds=0,
-                        ) as lease,
-                        _resumed_root_cancellation(
-                            root_call_id, tenant_id=tenant_id, user_id=user_id
-                        ) as cancellation_token,
-                    ):
-                        with bind_root_turn(lease), runtime_model_policy_overlay_scope(overlay):
-                            if cancellation_token.is_set():
-                                stopped = OperationCancelled(root_call_id, cancellation_token=cancellation_token)
-                                if execution_status_for_terminal_outcome(stopped.terminal_outcome) == "cancelled":
-                                    await settle_conversation_run(run_id=run.id, status="cancelled")
-                                raise stopped
-                            seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id)
-
-                            async def authorized_events() -> AsyncGenerator[Event, None]:
-                                try:
-                                    await require_conversation_access(
-                                        conversation.id, user_id, required_access_level="editor"
-                                    )
-                                    if checkpoint.agent_continuation is not None:
-                                        await _require_current_user_turn(
-                                            conversation.id, checkpoint.agent_continuation.user_message_seq
-                                        )
-                                        accepted_agents = await _require_accepted_agent_frames(
-                                            checkpoint.agent_continuation
-                                        )
-                                        agent = accepted_agents[checkpoint.agent_id]
-                                    else:
-                                        agent = await AgentFactory.create_from_db(checkpoint.agent_id)
-                                    tool = agent.tool_manager.get_tool(request.tool_name)
-                                    if not isinstance(tool, Tool) or tool.auth == "user":
-                                        raise PermissionError(
-                                            "Foreground approval tool is unavailable for durable execution"
-                                        )
-                                    await require_active_agent_tools(
-                                        await get_database(),
-                                        checkpoint.tool_assignment_agent_id,
-                                        [tool.name],
-                                        checkpoint.tool_policy_fingerprints,
-                                    )
-                                    part = await ConversationService.get_conversation_part(
-                                        checkpoint.request_part_id, conversation_id=conversation.id
-                                    )
-                                    if (
-                                        part is None
-                                        or part.call_id != call_id
-                                        or part.root_call_id != root_call_id
-                                        or part.parent_call_id != tool_parent_call_id
-                                        or part.part_type != "tool_request"
-                                        or part.replaced_at is not None
-                                        or not isinstance(part.input_data, dict)
-                                    ):
-                                        raise PermissionError(
-                                            "Foreground approval lost its exact persisted tool request"
-                                        )
-                                    runtime_context = ToolRuntimeSnapshot.from_payload(
-                                        checkpoint.tool_runtime
-                                    ).to_request_context()
-                                    runtime_context.budget_context = budget
-                                    set_agent_name(agent.name)
-                                    runtime = build_tool_runtime_context(
-                                        call_id=call_id,
-                                        parent_call_id=tool_parent_call_id,
-                                        root_call_id=root_call_id,
-                                        conversation_id=conversation.id,
-                                        message_id=checkpoint.message_id,
-                                        agent_id=checkpoint.agent_id,
-                                        request_context=runtime_context,
-                                    )
-                                    runtime = replace(
-                                        runtime,
-                                        identity=replace(
-                                            runtime.identity,
-                                            user_email=checkpoint.user_email,
-                                            user_display_name=checkpoint.user_display_name,
-                                        ),
-                                    )
-
-                                    async def revalidate() -> None:
-                                        await require_conversation_access(
-                                            conversation.id, user_id, required_access_level="editor"
-                                        )
-                                        await require_active_agent_tools(
-                                            await get_database(),
-                                            checkpoint.tool_assignment_agent_id,
-                                            [tool.name],
-                                            checkpoint.tool_policy_fingerprints,
-                                        )
-
-                                        await advance_foreground_step(job_id, phase="tool_dispatching")
-
-                                    if step is not None and step.phase == "tool_complete":
-                                        return  # The canonical response is reloaded below; never re-enter its tool.
-                                    events = tool.run(
-                                        input=json.dumps(part.input_data),
-                                        user_id=user_id,
-                                        call_id=call_id,
-                                        parent_call_id=tool_parent_call_id,
-                                        root_call_id=root_call_id,
-                                        conversation_id=conversation.id,
-                                        message_id=checkpoint.message_id,
-                                        stream=True,
-                                        cancellation_token=cancellation_token,
-                                        initial_seq=seq,
-                                        seq_block_end=seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
-                                        persist_trace_phases=checkpoint.persist_trace_phases,
-                                        runtime=runtime,
-                                        approval_config_override=await approval_policy_for_dispatch(
-                                            job_id, request.id, call_id
-                                        ),
-                                        filled_arguments=part.extra_metadata.get(FILLED_ARGUMENTS_KEY, {}),
-                                        locked_arguments=agent.tool_manager.get_locked_arguments(tool.name),
-                                        on_approved=revalidate,
-                                        execution_guard=execution_guard(
-                                            agent_id=checkpoint.tool_assignment_agent_id,
-                                            tool_names={tool.name},
-                                            expected_tool_fingerprints=checkpoint.tool_policy_fingerprints,
-                                        ),
-                                    )
-                                    async with aclosing(events) as owned:
-                                        async for event in owned:
-                                            yield event
-                                except Exception as exc:  # noqa: BLE001 - settle the admitted request without entering its body
-                                    logger.warning(
-                                        "Approved foreground execution could not continue",
-                                        event="foreground_approval.execution_failed",
-                                        data={"call_id": call_id, "error_type": type(exc).__name__},
-                                        exc_info=True,
-                                    )
-                                    yield Event.error(
-                                        call_id=call_id,
-                                        parent_call_id=tool_parent_call_id,
-                                        root_call_id=root_call_id,
-                                        seq=seq,
-                                        error_type=type(exc).__name__,
-                                        error_message="The approved execution could not continue safely.",
-                                    )
-
-                            events = authorized_events()
-                            if step is None or step.phase != "tool_complete":
-                                events = _direct_tool_persisting_stream(
-                                    event_generator=events,
-                                    conversation_id=conversation.id,
-                                    call_id=call_id,
-                                    execution_part_started=True,
-                                    apply_completion=checkpoint.kind == "agent_tool",
-                                )
-                            if checkpoint.kind == "agent_tool":
-                                events = _continue_agent_after_approved_tool(
-                                    tool_events=events,
-                                    checkpoint=checkpoint,
-                                    conversation_id=conversation.id,
-                                    root_call_id=root_call_id,
-                                    user_id=user_id,
-                                    budget=budget,
-                                    job_id=job_id,
-                                    cancellation_token=cancellation_token,
-                                )
-                            redis = await get_shared_redis()
-                            journal = (
-                                RunEventJournal(redis, tenant_id, conversation.id, root_call_id, run_id=run.id)
-                                if redis is not None
-                                else None
-                            )
-                            if journal is not None:
-                                try:
-                                    async with tenant_session_scope(None) as session:
-                                        current = await session.get(ForegroundApprovalCheckpoint, job_id)
-                                        adopted = (
-                                            ForegroundStepRecovery.model_validate(current.step_recovery)
-                                            if current is not None and current.step_recovery is not None
-                                            else None
-                                        )
-                                    if adopted is not None:
-                                        await journal.recover(previous_generations=adopted.generations[:-1])
-                                    else:
-                                        await journal.resume(previous_generation=original_generation)
-                                except (RedisError, TimeoutError, RunReplayExpired):
-                                    journal = None
-                            outcome = await await_with_cancellation(
-                                consume_agent_chat_stream(
-                                    event_generator=events,
-                                    sink=_JournalSink(journal, trace=checkpoint.persist_trace_phases),
-                                    conversation_id=conversation.id,
-                                    user_id=user_id,
-                                    tenant_name=tenant_id,
-                                    agent_id=checkpoint.agent_id,
-                                    root_call_id=root_call_id,
-                                    lock_lease=None,
-                                    conversation_run_id=run.id,
-                                    schedule_memory=False,
-                                ),
-                                cancellation_token=cancellation_token,
-                                call_id=root_call_id,
-                            )
-                            return {"run_status": outcome.status}
-                except RootTurnBusy as exc:
-                    raise BackgroundTurnDeferred("Foreground approval is waiting for its root turn") from exc
+            return await _ForegroundApproval(
+                claim=claim, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id, job_id=job_id
+            ).execute()
 
         async def work(claim: BatchJobOwnership) -> dict[str, Any]:
             try:
@@ -397,6 +104,317 @@ async def process_foreground_approval_job(
             work=work,
             max_attempts=3,
         )
+
+
+@dataclass(eq=False, repr=False)
+class _ForegroundApproval:
+    """Resume one foreground approval under its processing claim and root turn lease."""
+
+    claim: BatchJobOwnership
+    request_payload: JsonObject
+    tenant_id: str
+    user_id: str
+    job_id: str
+
+    async def execute(self) -> dict[str, Any]:
+        self.budget = require_runtime_budget_context(self.request_payload, owner="foreground approval")
+        scope = require_runtime_scope_snapshot(self.request_payload, owner="foreground approval")
+        self.overlay = require_runtime_model_policy_overlay(self.request_payload, owner="foreground approval")
+        principal = build_internal_proxy_principal(
+            tenant_id=self.tenant_id,
+            user_id=self.user_id,
+            runtime_budget_context=self.budget,
+            runtime_scope_snapshot=scope,
+        )
+        set_full_context(bearer_token=None, auth_principal=principal)
+        async with tenant_session_scope(None) as session:
+            await lock_processing_claim_in_session(session, self.claim)
+            checkpoint_row = (
+                await session.execute(
+                    sa.select(
+                        ForegroundApprovalCheckpoint,
+                        sa.exists(foreground_successor_query(self.job_id, ForegroundApprovalCheckpoint.run_id)),
+                    ).where(ForegroundApprovalCheckpoint.job_id == self.job_id)
+                )
+            ).one_or_none()
+            saved, handed_off = checkpoint_row if checkpoint_row is not None else (None, False)
+            wait = await session.get(ApprovalDispatchWait, self.job_id)
+            if saved is None or wait is None or wait.protocol != "foreground_v1":
+                raise PermissionError("Foreground approval checkpoint is missing")
+            if (
+                saved.run_id != self.request_payload["run_id"]
+                or wait.approval_id != self.request_payload["approval_wait_id"]
+            ):
+                raise PermissionError("Foreground approval dispatch identity changed")
+            self.checkpoint = ForegroundApprovalCheckpointData.model_validate(saved.checkpoint)
+            self.request = ApprovalRequest.model_validate_json(json.dumps(wait.request))
+            self.original_generation = saved.original_writer["issuer"]["generation"]
+            started = saved.started_at is not None
+            additional_wait = saved.predecessor_job_id is not None
+            self.step = ForegroundStepRecovery.model_validate(saved.step_recovery) if saved.step_recovery else None
+        cursor = self.checkpoint.agent_continuation
+        self.tool_parent_call_id = cursor.invocation.call_id if cursor is not None else None
+        principal = principal.model_copy(
+            update={"email": self.checkpoint.user_email, "name": self.checkpoint.user_display_name}
+        )
+        set_full_context(bearer_token=None, auth_principal=principal)
+        run = await ConversationService.get_run(saved.run_id)
+        if run is None:
+            raise PermissionError("Foreground approval run is unavailable")
+        self.run = run
+        if self.run.status in {"completed", "failed", "cancelled"}:
+            return {"run_status": self.run.status}
+        if handed_off:
+            return {"run_status": self.run.status}
+        if started and (self.step is None or self.step.phase not in {"prepared", "tool_complete"}):
+            await settle_conversation_run(
+                run_id=self.run.id,
+                status="failed",
+                error_info={
+                    "error_type": "ForegroundApprovalOutcomeUnknown",
+                    "error_message": (
+                        "The approved execution was interrupted. Inspect its recorded outcome before retrying."
+                    ),
+                    "terminal_outcome": "incomplete",
+                },
+            )
+            await mark_failed(self.claim, "Foreground approval outcome is unknown; automatic replay refused")
+            return {"run_status": "failed"}
+        if self.request.call_id is None or self.run.root_call_id is None:
+            raise PermissionError("Foreground approval has no exact tool/root identity")
+        self.call_id, self.root_call_id = self.request.call_id, self.run.root_call_id
+        if (
+            self.request.user_id != self.user_id
+            or self.request.conversation_id != self.run.conversation_id
+            or (self.checkpoint.kind == "direct_tool" and self.call_id != self.root_call_id)
+            or (self.checkpoint.kind == "agent_tool" and self.call_id == self.root_call_id)
+            or self.checkpoint.agent_id != self.request_payload["agent_id"]
+        ):
+            raise PermissionError("Foreground approval recipient or run changed")
+        if additional_wait and self.checkpoint.agent_continuation is not None:
+            try:
+                await read_admission_headroom(
+                    get_async_session,
+                    runtime_authority(),
+                    funding=AttemptFundingEvidence(
+                        tenant_id=self.tenant_id,
+                        user_id=self.user_id,
+                        principal_type=principal.principal_kind,
+                        context=self.budget,
+                        captured_at=datetime.now(timezone.utc),
+                    ),
+                )
+            except AuthorityConflict:
+                raise
+            except AuthorityUnavailable as exc:
+                raise BackgroundTurnDeferred("Foreground approval awaits budget projection recovery") from exc
+        _persisted, decision = await ensure_dispatch_approval_card(self.request)
+        if decision is None:
+            raise BackgroundTurnDeferred("Foreground approval still awaits its original recipient")
+        conversation = await ConversationService.get_conversation(self.run.conversation_id)
+        if conversation is None:
+            raise PermissionError("Foreground approval conversation is unavailable")
+        self.conversation = conversation
+        return await self._resume_turn()
+
+    async def _tool_events(self, cancellation_token, seq) -> AsyncGenerator[Event, None]:
+        try:
+            await require_conversation_access(self.conversation.id, self.user_id, required_access_level="editor")
+            if self.checkpoint.agent_continuation is not None:
+                await _require_current_user_turn(
+                    self.conversation.id, self.checkpoint.agent_continuation.user_message_seq
+                )
+                accepted_agents = await _require_accepted_agent_frames(self.checkpoint.agent_continuation)
+                agent = accepted_agents[self.checkpoint.agent_id]
+            else:
+                agent = await AgentFactory.create_from_db(self.checkpoint.agent_id)
+            tool = agent.tool_manager.get_tool(self.request.tool_name)
+            if not isinstance(tool, Tool) or tool.auth == "user":
+                raise PermissionError("Foreground approval tool is unavailable for durable execution")
+            await require_active_agent_tools(
+                await get_database(),
+                self.checkpoint.tool_assignment_agent_id,
+                [tool.name],
+                self.checkpoint.tool_policy_fingerprints,
+            )
+            part = await ConversationService.get_conversation_part(
+                self.checkpoint.request_part_id, conversation_id=self.conversation.id
+            )
+            if (
+                part is None
+                or part.call_id != self.call_id
+                or part.root_call_id != self.root_call_id
+                or part.parent_call_id != self.tool_parent_call_id
+                or part.part_type != "tool_request"
+                or part.replaced_at is not None
+                or not isinstance(part.input_data, dict)
+            ):
+                raise PermissionError("Foreground approval lost its exact persisted tool request")
+            runtime_context = ToolRuntimeSnapshot.from_payload(self.checkpoint.tool_runtime).to_request_context()
+            runtime_context.budget_context = self.budget
+            set_agent_name(agent.name)
+            runtime = build_tool_runtime_context(
+                call_id=self.call_id,
+                parent_call_id=self.tool_parent_call_id,
+                root_call_id=self.root_call_id,
+                conversation_id=self.conversation.id,
+                message_id=self.checkpoint.message_id,
+                agent_id=self.checkpoint.agent_id,
+                request_context=runtime_context,
+            )
+            runtime = replace(
+                runtime,
+                identity=replace(
+                    runtime.identity,
+                    user_email=self.checkpoint.user_email,
+                    user_display_name=self.checkpoint.user_display_name,
+                ),
+            )
+
+            async def revalidate() -> None:
+                await require_conversation_access(self.conversation.id, self.user_id, required_access_level="editor")
+                await require_active_agent_tools(
+                    await get_database(),
+                    self.checkpoint.tool_assignment_agent_id,
+                    [tool.name],
+                    self.checkpoint.tool_policy_fingerprints,
+                )
+
+                await advance_foreground_step(self.job_id, phase="tool_dispatching")
+
+            if self.step is not None and self.step.phase == "tool_complete":
+                return  # The canonical response is reloaded below; never re-enter its tool.
+            events = tool.run(
+                input=json.dumps(part.input_data),
+                user_id=self.user_id,
+                call_id=self.call_id,
+                parent_call_id=self.tool_parent_call_id,
+                root_call_id=self.root_call_id,
+                conversation_id=self.conversation.id,
+                message_id=self.checkpoint.message_id,
+                stream=True,
+                cancellation_token=cancellation_token,
+                initial_seq=seq,
+                seq_block_end=seq + conversation_part_store.DEFAULT_SEQ_BLOCK_SIZE,
+                persist_trace_phases=self.checkpoint.persist_trace_phases,
+                runtime=runtime,
+                approval_config_override=await approval_policy_for_dispatch(self.job_id, self.request.id, self.call_id),
+                filled_arguments=part.extra_metadata.get(FILLED_ARGUMENTS_KEY, {}),
+                locked_arguments=agent.tool_manager.get_locked_arguments(tool.name),
+                on_approved=revalidate,
+                execution_guard=execution_guard(
+                    agent_id=self.checkpoint.tool_assignment_agent_id,
+                    tool_names={tool.name},
+                    expected_tool_fingerprints=self.checkpoint.tool_policy_fingerprints,
+                ),
+            )
+            async with aclosing(events) as owned:
+                async for event in owned:
+                    yield event
+        except Exception as exc:  # noqa: BLE001 - settle the admitted request without entering its body
+            logger.warning(
+                "Approved foreground execution could not continue",
+                event="foreground_approval.execution_failed",
+                data={"call_id": self.call_id, "error_type": type(exc).__name__},
+                exc_info=True,
+            )
+            yield Event.error(
+                call_id=self.call_id,
+                parent_call_id=self.tool_parent_call_id,
+                root_call_id=self.root_call_id,
+                seq=seq,
+                error_type=type(exc).__name__,
+                error_message="The approved execution could not continue safely.",
+            )
+
+    async def _recover_journal(self) -> RunEventJournal | None:
+        redis = await get_shared_redis()
+        journal = (
+            RunEventJournal(redis, self.tenant_id, self.conversation.id, self.root_call_id, run_id=self.run.id)
+            if redis is not None
+            else None
+        )
+        if journal is not None:
+            try:
+                async with tenant_session_scope(None) as session:
+                    current = await session.get(ForegroundApprovalCheckpoint, self.job_id)
+                    adopted = (
+                        ForegroundStepRecovery.model_validate(current.step_recovery)
+                        if current is not None and current.step_recovery is not None
+                        else None
+                    )
+                if adopted is not None:
+                    await journal.recover(previous_generations=adopted.generations[:-1])
+                else:
+                    await journal.resume(previous_generation=self.original_generation)
+            except (RedisError, TimeoutError, RunReplayExpired):
+                journal = None
+        return journal
+
+    async def _resume_turn(self) -> dict[str, Any]:
+        conversation = self.conversation
+        with bound_scope_partition(conversation.scope_partition_key, creation_scope=conversation.creation_scope):
+            try:
+                async with (
+                    hold_root_turn(
+                        tenant_id=self.tenant_id,
+                        conversation_id=conversation.id,
+                        run_id=self.run.id,
+                        approval_resume_job_id=self.job_id,
+                        acquisition_timeout_seconds=0,
+                    ) as lease,
+                    _resumed_root_cancellation(
+                        self.root_call_id, tenant_id=self.tenant_id, user_id=self.user_id
+                    ) as cancellation_token,
+                ):
+                    with bind_root_turn(lease), runtime_model_policy_overlay_scope(self.overlay):
+                        if cancellation_token.is_set():
+                            stopped = OperationCancelled(self.root_call_id, cancellation_token=cancellation_token)
+                            if execution_status_for_terminal_outcome(stopped.terminal_outcome) == "cancelled":
+                                await settle_conversation_run(run_id=self.run.id, status="cancelled")
+                            raise stopped
+                        seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation.id)
+
+                        events = self._tool_events(cancellation_token, seq)
+                        if self.step is None or self.step.phase != "tool_complete":
+                            events = _direct_tool_persisting_stream(
+                                event_generator=events,
+                                conversation_id=conversation.id,
+                                call_id=self.call_id,
+                                execution_part_started=True,
+                                apply_completion=self.checkpoint.kind == "agent_tool",
+                            )
+                        if self.checkpoint.kind == "agent_tool":
+                            events = _continue_agent_after_approved_tool(
+                                tool_events=events,
+                                checkpoint=self.checkpoint,
+                                conversation_id=conversation.id,
+                                root_call_id=self.root_call_id,
+                                user_id=self.user_id,
+                                budget=self.budget,
+                                job_id=self.job_id,
+                                cancellation_token=cancellation_token,
+                            )
+                        journal = await self._recover_journal()
+                        outcome = await await_with_cancellation(
+                            consume_agent_chat_stream(
+                                event_generator=events,
+                                sink=_JournalSink(journal, trace=self.checkpoint.persist_trace_phases),
+                                conversation_id=conversation.id,
+                                user_id=self.user_id,
+                                tenant_name=self.tenant_id,
+                                agent_id=self.checkpoint.agent_id,
+                                root_call_id=self.root_call_id,
+                                lock_lease=None,
+                                conversation_run_id=self.run.id,
+                                schedule_memory=False,
+                            ),
+                            cancellation_token=cancellation_token,
+                            call_id=self.root_call_id,
+                        )
+                        return {"run_status": outcome.status}
+            except RootTurnBusy as exc:
+                raise BackgroundTurnDeferred("Foreground approval is waiting for its root turn") from exc
 
 
 async def _continue_agent_after_approved_tool(

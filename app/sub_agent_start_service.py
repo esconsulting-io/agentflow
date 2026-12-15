@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -111,74 +112,161 @@ async def start_sub_agent(
     delivery: AgentDelivery | None = None,
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
-    submitted_request = request.model_copy(deep=True)
-    _persisted_conversation_id: str | None = None
-    current_user = await get_execution_principal(http_request, current_user)
-    lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
-    try:
+    return await _SubAgentRun(
+        request=request,
+        id=id,
+        subagent_id=subagent_id,
+        current_user=current_user,
+        credentials=credentials,
+        http_request=http_request,
+        delivery=delivery,
+    ).execute()
+
+
+@dataclass(eq=False, repr=False)
+class _SubAgentRun:
+    """Own the locks and admitted input for one direct sub-agent request."""
+
+    request: SubAgentCallRequest
+    id: str
+    subagent_id: str
+    current_user: AuthenticatedPrincipal
+    credentials: HTTPAuthorizationCredentials | None
+    http_request: Request | None
+    delivery: AgentDelivery | None
+
+    async def execute(self):
+        self.submitted_request = self.request.model_copy(deep=True)
+        self._persisted_conversation_id: str | None = None
+        self.current_user = await get_execution_principal(self.http_request, self.current_user)
+        self.lifecycle = _ExecutionLifecycle(tenant_name=self.current_user.tenant_name)
+        try:
+            await self._resolve_sub_agent()
+            self.requested_conversation_id, self.message_id = extract_client_continuation_ids(self.request)
+            self.request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if self.request.stream else 30
+            self.lifecycle = await _acquire_request_lock_and_slot(
+                current_user=self.current_user,
+                stream=self.request.stream,
+                lock_conversation_id=self.requested_conversation_id,
+                lock_message_id=self.message_id,
+                lock_ttl_sec=self.request_lock_ttl_sec,
+                duplicate_detail=(
+                    "Duplicate request: a previous direct sub-agent submission with this "
+                    "conversation_id and message_id is still processing. Wait for it to complete "
+                    "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
+                ),
+                duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
+            )
+
+            await self._resolve_conversation()
+
+            if not self.is_new_conversation and not self.request.regenerate_after_user_part_id:
+                existing_response = await existing_chat_response_payload(
+                    self.conversation_id,
+                    self.message_id,
+                    user_id=self.current_user.user_id,
+                )
+                if existing_response is not None:
+                    response = await _existing_chat_turn_response(
+                        existing_response=existing_response,
+                        stream=self.request.stream,
+                        lock_lease=self.lifecycle.lock_lease,
+                        sse_lease=self.lifecycle.take_sse_lease(),
+                    )
+                    self.lifecycle.hand_off()
+                    return response
+
+            await self._prepare_resources()
+
+            replay = await self._admit_turn()
+            if replay is not None:
+                return replay
+            return await self._dispatch()
+        except OperationCancelled as exc:
+            await _fail_unhanded_chat_turn(self.lifecycle, status="cancelled", error_info=None)
+            raise ApiError(409, ErrorCode.DISPATCH_CANCELLED, "Execution was cancelled before dispatch.") from exc
+        except asyncio.CancelledError:
+            await _fail_unhanded_chat_turn(self.lifecycle, status="cancelled", error_info=None)
+            raise
+        except (PromptConfigReadTimeout, RequestLockUnavailable) as exc:
+            await _fail_unhanded_chat_turn(
+                self.lifecycle, status="failed", error_info=_error_info(exc, self.lifecycle.runtime_call_id)
+            )
+            raise
+        except (HTTPException, ApiError) as http_exc:
+            await _fail_unhanded_chat_turn(
+                self.lifecycle,
+                status="failed",
+                error_info=_error_info(http_exc, self.lifecycle.runtime_call_id),
+                error_conversation_id=self._persisted_conversation_id,
+                error_type=type(http_exc).__name__,
+                error_message=_http_exception_message(http_exc),
+            )
+            raise
+        except Exception as e:
+            logger.exception("Error running sub-agent", event="sub_agent.run.failed")
+            await _fail_unhanded_chat_turn(
+                self.lifecycle,
+                status="failed",
+                error_info=_error_info(e, self.lifecycle.runtime_call_id),
+                error_conversation_id=self._persisted_conversation_id,
+                error_type=type(e).__name__,
+                error_message=str(e),
+            )
+            raise ApiError(500, ErrorCode.SUB_AGENT_RUN_FAILED, "Internal error") from e
+        finally:
+            await self.lifecycle.release_lock_if_unhanded()
+
+    async def _resolve_sub_agent(self) -> None:
         require_user_or_scoped_machine_principal(
-            current_user,
+            self.current_user,
             required_scope=MACHINE_AGENT_CHAT_SCOPE,
             detail="Machine token is missing required scope for direct sub-agent execution.",
         )
-        if request.retry_failed_turn:
+        if self.request.retry_failed_turn:
             raise ApiError(
                 422, ErrorCode.DIRECT_RETRY_UNSUPPORTED, "Failed-turn retry is supported only by the chat endpoint."
             )
-        user_settings, agent = await init_authenticated_request(
-            current_user=current_user,
-            credentials=credentials,
-            agent_id=id,
+        self.user_settings, self.agent = await init_authenticated_request(
+            current_user=self.current_user,
+            credentials=self.credentials,
+            agent_id=self.id,
         )
-        user_settings = merge_runtime_effective_settings(user_settings, current_user)
-        requested_kb_ids = request.knowledge_bases
+        self.user_settings = merge_runtime_effective_settings(self.user_settings, self.current_user)
+        self.requested_kb_ids = self.request.knowledge_bases
         try:
-            apply_runtime_effective_resources_to_request(request, current_user)
+            apply_runtime_effective_resources_to_request(self.request, self.current_user)
         except ValueError as exc:
             raise ApiError(403, ErrorCode.RUNTIME_RESOURCES_DENIED, str(exc)) from exc
-        parent_agent_db_id = _resolve_agent_db_id(agent, id)
-        sub_agent = await require_sub_agent(agent, subagent_id)
-        require_agent_lab_credentials(request, sub_agent, credentials)
-        if not sub_agent.config.available:
+        self.parent_agent_db_id = _resolve_agent_db_id(self.agent, self.id)
+        self.sub_agent = await require_sub_agent(self.agent, self.subagent_id)
+        require_agent_lab_credentials(self.request, self.sub_agent, self.credentials)
+        if not self.sub_agent.config.available:
             raise ApiError(
-                409, ErrorCode.AGENT_UNAVAILABLE, f"Agent '{sub_agent.name}' is not available in this workspace."
+                409, ErrorCode.AGENT_UNAVAILABLE, f"Agent '{self.sub_agent.name}' is not available in this workspace."
             )
         if not resource_is_enabled_by_runtime_decisions(
-            runtime_resource_decisions(current_user),
+            runtime_resource_decisions(self.current_user),
             resource_type="sub_agent",
-            resource_name=sub_agent.name,
-            resource_id=str(getattr(sub_agent, "id", None) or subagent_id),
+            resource_name=self.sub_agent.name,
+            resource_id=str(getattr(self.sub_agent, "id", None) or self.subagent_id),
         ):
-            raise ApiError(404, ErrorCode.SUB_AGENT_NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
-        if sub_agent._db_agent_id:
-            set_agent_id(sub_agent._db_agent_id)
-        set_agent_name(sub_agent.name)
-        sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
+            raise ApiError(404, ErrorCode.SUB_AGENT_NOT_FOUND, f"Sub-agent '{self.subagent_id}' not found")
+        if self.sub_agent._db_agent_id:
+            set_agent_id(self.sub_agent._db_agent_id)
+        set_agent_name(self.sub_agent.name)
+        self.sub_agent_db_id = _resolve_agent_db_id(self.sub_agent, self.subagent_id)
         try:
             await require_active_sub_agent_relationships(
                 await get_database(),
-                parent_agent_db_id,
-                [sub_agent_db_id],
-                agent._active_sub_agent_fingerprints,
+                self.parent_agent_db_id,
+                [self.sub_agent_db_id],
+                self.agent._active_sub_agent_fingerprints,
             )
         except InactiveSubAgentRelationshipError as exc:
             raise ApiError(409, ErrorCode.SUB_AGENT_RELATIONSHIP_INACTIVE, str(exc)) from exc
-        requested_conversation_id, message_id = extract_client_continuation_ids(request)
-        request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
-        lifecycle = await _acquire_request_lock_and_slot(
-            current_user=current_user,
-            stream=request.stream,
-            lock_conversation_id=requested_conversation_id,
-            lock_message_id=message_id,
-            lock_ttl_sec=request_lock_ttl_sec,
-            duplicate_detail=(
-                "Duplicate request: a previous direct sub-agent submission with this "
-                "conversation_id and message_id is still processing. Wait for it to complete "
-                "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
-            ),
-            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
-        )
 
+    async def _resolve_conversation(self) -> None:
         # New-thread requests skip the request lock because there is no stable
         # client conversation id to key on before the server-generated row
         # exists (the chat endpoint additionally dedups first submits via the
@@ -195,104 +283,93 @@ async def start_sub_agent(
         # through ``part_type='sub_agent'`` parts, not this endpoint.
         (
             conv_metadata,
-            origin_type,
-            origin_id,
+            self.origin_type,
+            self.origin_id,
             origin_metadata,
-            access_grants,
-            context_refs,
+            self.access_grants,
+            self.context_refs,
         ) = _conversation_creation_payload_from_request(
-            request,
+            self.request,
             default_origin_type="direct_sub_agent_chat",
             default_surface="direct_sub_agent",
             extra_metadata={
                 "direct_sub_agent": True,
-                "sub_agent_id": subagent_id,
+                "sub_agent_id": self.subagent_id,
             },
         )
-        tool_preflight = _ToolPreflightState(
-            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
-            chat_search_enabled=user_settings["capabilities"]["chatSearchEnabled"],
+        self.tool_preflight = _ToolPreflightState(
+            memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
+            chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
         )
         # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
         # Continuations wait for the serialized goal snapshot below.
-        if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
+        if (
+            self.requested_conversation_id is None
+            and self.origin_id is None
+            and _request_needs_tool_validation(self.request)
+        ):
             await _prepare_tool_preflight(
                 None,
-                state=tool_preflight,
-                tool_catalog=sub_agent,
-                request=request,
-                current_user=current_user,
+                state=self.tool_preflight,
+                tool_catalog=self.sub_agent,
+                request=self.request,
+                current_user=self.current_user,
                 surface="direct_sub_agent",
             )
 
-        origin_sync_pending = False
-        if requested_conversation_id is None and origin_id is not None:
+        self.origin_sync_pending = False
+        if self.requested_conversation_id is None and self.origin_id is not None:
             resolve_result = await _resolve_origin_conversation_before_sync(
-                current_user=current_user,
-                owner_user_id=current_user.user_id,
-                agent_id=sub_agent_db_id,
+                current_user=self.current_user,
+                owner_user_id=self.current_user.user_id,
+                agent_id=self.sub_agent_db_id,
                 title="New Conversation",
                 metadata=conv_metadata,
-                origin_type=origin_type,
-                origin_id=origin_id,
+                origin_type=self.origin_type,
+                origin_id=self.origin_id,
                 origin_metadata=origin_metadata,
-                access_grants=access_grants,
-                context_refs=context_refs,
+                access_grants=self.access_grants,
+                context_refs=self.context_refs,
                 before_origin_create=_tool_preflight_before_conversation_create(
-                    state=tool_preflight,
-                    tool_catalog=sub_agent,
-                    request=request,
-                    current_user=current_user,
+                    state=self.tool_preflight,
+                    tool_catalog=self.sub_agent,
+                    request=self.request,
+                    current_user=self.current_user,
                     surface="direct_sub_agent",
                 ),
             )
-            origin_sync_pending = _stage_existing_origin_sync(
+            self.origin_sync_pending = _stage_existing_origin_sync(
                 resolve_result,
-                state=tool_preflight,
+                state=self.tool_preflight,
             )
         else:
             resolve_result = await resolve_or_create_conversation(
-                requested_conversation_id=requested_conversation_id,
-                current_user=current_user,
-                agent_id=sub_agent_db_id,
+                requested_conversation_id=self.requested_conversation_id,
+                current_user=self.current_user,
+                agent_id=self.sub_agent_db_id,
                 metadata=conv_metadata,
-                origin_type=origin_type,
-                origin_id=origin_id,
+                origin_type=self.origin_type,
+                origin_id=self.origin_id,
                 origin_metadata=origin_metadata,
-                access_grants=access_grants,
-                context_refs=context_refs,
-                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+                access_grants=self.access_grants,
+                context_refs=self.context_refs,
+                managed_access_grant_sources=_managed_access_grant_sources_for_request(self.request),
             )
-        is_new_conversation = resolve_result.was_created
-        conversation = resolve_result.conversation
+        self.is_new_conversation = resolve_result.was_created
+        self.conversation = resolve_result.conversation
         await require_agent_lab_dispatch(
-            conversation,
-            submitted_request,
-            agent_id=sub_agent_db_id,
+            self.conversation,
+            self.submitted_request,
+            agent_id=self.sub_agent_db_id,
             kind="sub_agent",
-            parent_agent_id=parent_agent_db_id,
+            parent_agent_id=self.parent_agent_db_id,
         )
-        conversation_id = conversation.id
+        self.conversation_id = self.conversation.id
         # Phase-trace rows are opt-in: only when the request explicitly asks for them.
-        persist_trace_phases = request.debug
-        tag_span("conversation_id", conversation_id)
+        self.persist_trace_phases = self.request.debug
+        tag_span("conversation_id", self.conversation_id)
 
-        if not is_new_conversation and not request.regenerate_after_user_part_id:
-            existing_response = await existing_chat_response_payload(
-                conversation_id,
-                message_id,
-                user_id=current_user.user_id,
-            )
-            if existing_response is not None:
-                response = await _existing_chat_turn_response(
-                    existing_response=existing_response,
-                    stream=request.stream,
-                    lock_lease=lifecycle.lock_lease,
-                    sse_lease=lifecycle.take_sse_lease(),
-                )
-                lifecycle.hand_off()
-                return response
-
+    async def _prepare_resources(self) -> None:
         # Serialize turns on an existing conversation. This endpoint persists
         # into the same conversation tables as chat, so without the guard two
         # concurrent submits with DIFFERENT message_ids to one conversation
@@ -302,121 +379,125 @@ async def start_sub_agent(
         # creators also serialize because unique-key races can converge on one
         # row; only non-origin fresh conversations skip this guard.
         if _request_needs_conversation_turn_serialization(
-            request,
-            is_new_conversation=is_new_conversation,
-            origin_id=origin_id,
+            self.request,
+            is_new_conversation=self.is_new_conversation,
+            origin_id=self.origin_id,
         ):
             await guard_conversation_turn_serialization(
-                lifecycle=lifecycle,
-                current_user=current_user,
-                conversation_id=conversation_id,
-                lock_ttl_sec=request_lock_ttl_sec,
+                lifecycle=self.lifecycle,
+                current_user=self.current_user,
+                conversation_id=self.conversation_id,
+                lock_ttl_sec=self.request_lock_ttl_sec,
             )
 
         # Direct runs have no accepted-event split, but use the same serialized snapshot contract as chat.
         await complete_tool_preflight_and_origin_sync(
-            conversation,
-            state=tool_preflight,
-            tool_catalog=sub_agent,
-            request=request,
-            current_user=current_user,
+            self.conversation,
+            state=self.tool_preflight,
+            tool_catalog=self.sub_agent,
+            request=self.request,
+            current_user=self.current_user,
             surface="direct_sub_agent",
-            origin_sync_pending=origin_sync_pending,
-            access_grants=access_grants,
-            context_refs=context_refs,
-            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+            origin_sync_pending=self.origin_sync_pending,
+            access_grants=self.access_grants,
+            context_refs=self.context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(self.request),
         )
 
-        apply_agent_defaults(request, user_settings, sub_agent)
+        apply_agent_defaults(self.request, self.user_settings, self.sub_agent)
 
-        if request.memory_policy is None:  # the agent defaults just resolved it; set_memory_policy raised the same
+        if self.request.memory_policy is None:  # the agent defaults just resolved it; set_memory_policy raised the same
             raise TypeError("memory policy must be a MemoryPolicy")
-        set_memory_policy(request.memory_policy, memory_enabled=user_settings["capabilities"]["memoryEnabled"])
-        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
-            agent_db_id=getattr(sub_agent, "_db_agent_id", None),
-            agent_name=sub_agent.name,
-            requested_kb_ids=requested_kb_ids,
-            current_user=current_user,
-            http_request=http_request,
-            resolve_default_catalog=request.retrieval_mode != "tool_calls",
+        set_memory_policy(
+            self.request.memory_policy, memory_enabled=self.user_settings["capabilities"]["memoryEnabled"]
         )
-        if allowed_kb_ids is not None:
-            set_knowledge_bases(allowed_kb_ids)
-        if request.skills is not None:
-            set_skills(request.skills)
-        if request.artifacts is not None:
-            set_artifacts(request.artifacts)
+        self.allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+            agent_db_id=getattr(self.sub_agent, "_db_agent_id", None),
+            agent_name=self.sub_agent.name,
+            requested_kb_ids=self.requested_kb_ids,
+            current_user=self.current_user,
+            http_request=self.http_request,
+            resolve_default_catalog=self.request.retrieval_mode != "tool_calls",
+        )
+        if self.allowed_kb_ids is not None:
+            set_knowledge_bases(self.allowed_kb_ids)
+        if self.request.skills is not None:
+            set_skills(self.request.skills)
+        if self.request.artifacts is not None:
+            set_artifacts(self.request.artifacts)
 
         # Prime the streaming middleware's per-tenant artifact-type cache.
-        await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
+        await prime_tenant_artifact_types_best_effort(self.current_user.tenant_name)
 
-        lifecycle.runtime_call_id = build_call_id("subagent")
-        await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
-        direct_turn_token: asyncio.Event | None = None
-        if request.durable_cancellation:
-            lifecycle.execution_resources = contextlib.AsyncExitStack()
-            direct_turn_token, client_admission = await _register_owned_chat_root(
-                resources=lifecycle.execution_resources,
-                request=request,
-                current_user=current_user,
-                conversation_id=conversation_id,
-                root_call_id=lifecycle.runtime_call_id,
-                agent_id=sub_agent_db_id,
+    async def _admit_turn(self):
+        self.root_call_id = build_call_id("subagent")
+        self.lifecycle.runtime_call_id = self.root_call_id
+        await ensure_runtime_call_id_available(self.lifecycle.runtime_call_id)
+        self.direct_turn_token: asyncio.Event | None = None
+        if self.request.durable_cancellation:
+            self.lifecycle.execution_resources = contextlib.AsyncExitStack()
+            self.direct_turn_token, client_admission = await _register_owned_chat_root(
+                resources=self.lifecycle.execution_resources,
+                request=self.request,
+                current_user=self.current_user,
+                conversation_id=self.conversation_id,
+                root_call_id=self.lifecycle.runtime_call_id,
+                agent_id=self.sub_agent_db_id,
             )
             assert client_admission is not None
             await begin_client_request_execution(client_admission)
 
         await _settle_regenerated_turn(
-            request,
-            conversation_id=conversation_id,
-            is_new_conversation=is_new_conversation,
-            current_user=current_user,
+            self.request,
+            conversation_id=self.conversation_id,
+            is_new_conversation=self.is_new_conversation,
+            current_user=self.current_user,
         )
         try:
             # Reuse actual input admission before run creation: a duplicate is
             # resolved by the existing accepted-response branch, before taking a lease.
             admitted_input = await admit_agent_chat_input(
-                request=request,
-                current_user=current_user,
-                agent=sub_agent,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
+                request=self.request,
+                current_user=self.current_user,
+                agent=self.sub_agent,
+                conversation_id=self.conversation_id,
+                message_id=self.message_id,
+                root_call_id=self.lifecycle.runtime_call_id,
             )
-            turn_lease = await adopt_direct_root(
-                lifecycle,
-                current_user,
-                conversation_id,
-                message_id=message_id,
-                agent_id=sub_agent_db_id,
-                stream=request.stream,
-                origin_type=origin_type,
-                client_call_id=request.call_id,
+            self.turn_lease = await adopt_direct_root(
+                self.lifecycle,
+                self.current_user,
+                self.conversation_id,
+                message_id=self.message_id,
+                agent_id=self.sub_agent_db_id,
+                stream=self.request.stream,
+                origin_type=self.origin_type,
+                client_call_id=self.request.call_id,
             )
-            _persisted_conversation_id = conversation_id
-            if direct_turn_token is not None and direct_turn_token.is_set():
-                raise OperationCancelled(lifecycle.runtime_call_id, cancellation_token=direct_turn_token)
-            if not is_new_conversation:
-                conversation = await reload_chat_conversation_for_turn(
-                    conversation_id,
-                    current_user=current_user,
-                    agent_id=sub_agent_db_id,
+            self._persisted_conversation_id = self.conversation_id
+            if self.direct_turn_token is not None and self.direct_turn_token.is_set():
+                raise OperationCancelled(self.lifecycle.runtime_call_id, cancellation_token=self.direct_turn_token)
+            if not self.is_new_conversation:
+                self.conversation = await reload_chat_conversation_for_turn(
+                    self.conversation_id,
+                    current_user=self.current_user,
+                    agent_id=self.sub_agent_db_id,
                 )
-            prepared_run = await prepare_agent_chat_run(
-                request=request,
-                current_user=current_user,
-                agent=sub_agent,
-                request_agent_id=subagent_id,
-                agent_db_id=sub_agent_db_id,
-                user_settings=user_settings,
-                allowed_kb_ids=allowed_kb_ids,
-                conversation=conversation,
-                conversation_id=conversation_id,
-                prepared_active_goal=tool_preflight.prepared_active_goal,
-                message_id=message_id,
-                is_new_conversation=is_new_conversation,
-                origin_type=origin_type,
-                root_call_id=lifecycle.runtime_call_id,
+            self.prepared_run = await prepare_agent_chat_run(
+                request=self.request,
+                current_user=self.current_user,
+                agent=self.sub_agent,
+                request_agent_id=self.subagent_id,
+                agent_db_id=self.sub_agent_db_id,
+                user_settings=self.user_settings,
+                allowed_kb_ids=self.allowed_kb_ids,
+                conversation=self.conversation,
+                conversation_id=self.conversation_id,
+                prepared_active_goal=self.tool_preflight.prepared_active_goal,
+                message_id=self.message_id,
+                is_new_conversation=self.is_new_conversation,
+                origin_type=self.origin_type,
+                root_call_id=self.lifecycle.runtime_call_id,
                 gather_label="direct_sub_agent",
                 kb_failure_label="Direct sub-agent knowledge base search",
                 context_refs_failure_label="Direct sub-agent context reference resolution",
@@ -427,83 +508,85 @@ async def start_sub_agent(
             # Mirror the chat path: a duplicate-part retry that loses the DB
             # insert race replays the already-accepted turn's terminal payload
             # instead of surfacing a raw 409.
-            if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
+            if self.request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
                 raise
             existing_response = await existing_chat_response_payload(
-                conversation_id,
-                message_id,
-                user_id=current_user.user_id,
+                self.conversation_id,
+                self.message_id,
+                user_id=self.current_user.user_id,
             )
             if existing_response is None:
                 raise
-            if lifecycle.run_id is not None:
-                await lifecycle.fail(status="cancelled", error_info=None)
-            if lifecycle.execution_resources is not None:
-                await lifecycle.execution_resources.aclose()
-                lifecycle.execution_resources = None
+            if self.lifecycle.run_id is not None:
+                await self.lifecycle.fail(status="cancelled", error_info=None)
+            if self.lifecycle.execution_resources is not None:
+                await self.lifecycle.execution_resources.aclose()
+                self.lifecycle.execution_resources = None
             response = await _existing_chat_turn_response(
                 existing_response=existing_response,
-                stream=request.stream,
-                lock_lease=lifecycle.lock_lease,
-                sse_lease=lifecycle.take_sse_lease(),
+                stream=self.request.stream,
+                lock_lease=self.lifecycle.lock_lease,
+                sse_lease=self.lifecycle.take_sse_lease(),
             )
-            lifecycle.hand_off()
+            self.lifecycle.hand_off()
             return response
-        if tool_preflight.approval_policy_context is not None:
-            prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
+
+    async def _dispatch(self):
+        if self.tool_preflight.approval_policy_context is not None:
+            self.prepared_run.request_context.tool_approval_policies = self.tool_preflight.approval_policy_context
         kwargs = build_runtime_kwargs(
-            request,
-            user_id=current_user.user_id,
-            show_reasoning=user_settings["general"]["showReasoning"],
+            self.request,
+            user_id=self.current_user.user_id,
+            show_reasoning=self.user_settings["general"]["showReasoning"],
             # Pass through capability overrides so the
             # sub-agent body's overrides reach the runtime (mirrors chat).
             include_llm_overrides=True,
         )
 
         guardrail_execution_plan = await prepare_prompt_guardrails(
-            tenant=current_user.tenant_name,
-            user_id=current_user.user_id,
-            agent_id=sub_agent_db_id,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=lifecycle.runtime_call_id,
-            run_id=lifecycle.run_id,
-            user_text=request.message,
-            target_user_seq=prepared_run.initial_seq - 1,
-            target_assistant_seq=prepared_run.initial_seq,
-            model_policy_overlay=runtime_model_policy_overlay(current_user),
+            tenant=self.current_user.tenant_name,
+            user_id=self.current_user.user_id,
+            agent_id=self.sub_agent_db_id,
+            conversation_id=self.conversation_id,
+            message_id=self.message_id,
+            root_call_id=self.root_call_id,
+            run_id=self.lifecycle.run_id,
+            user_text=self.request.message,
+            target_user_seq=self.prepared_run.initial_seq - 1,
+            target_assistant_seq=self.prepared_run.initial_seq,
+            model_policy_overlay=runtime_model_policy_overlay(self.current_user),
         )
 
         async def _run_direct_sub_agent() -> AsyncIterator[Any]:
-            async for event in sub_agent.execute_as_tool(
-                message=prepared_run.agent_input,
-                stream=request.stream,
-                verbose=request.verbose,
-                call_id=lifecycle.runtime_call_id,
-                root_call_id=lifecycle.runtime_call_id,
-                cancellation_token=direct_turn_token,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=prepared_run.conversation_history,
+            async for event in self.sub_agent.execute_as_tool(
+                message=self.prepared_run.agent_input,
+                stream=self.request.stream,
+                verbose=self.request.verbose,
+                call_id=self.lifecycle.runtime_call_id,
+                root_call_id=self.lifecycle.runtime_call_id,
+                cancellation_token=self.direct_turn_token,
+                conversation_id=self.conversation_id,
+                message_id=self.message_id,
+                conversation_history=self.prepared_run.conversation_history,
                 history_preloaded=True,
-                initial_seq=prepared_run.initial_seq,
-                seq_block_end=prepared_run.seq_block_end,
-                user_turn_started_at=prepared_run.user_turn_started_at,
-                persist_trace_phases=persist_trace_phases,
-                request_context=prepared_run.request_context,
+                initial_seq=self.prepared_run.initial_seq,
+                seq_block_end=self.prepared_run.seq_block_end,
+                user_turn_started_at=self.prepared_run.user_turn_started_at,
+                persist_trace_phases=self.persist_trace_phases,
+                request_context=self.prepared_run.request_context,
                 guardrail_execution_plan=guardrail_execution_plan,
                 prompt_background_job_scheduled=True,
-                guardrail_run_id=lifecycle.run_id,
-                guardrail_user_prompt=request.message,
+                guardrail_run_id=self.lifecycle.run_id,
+                guardrail_user_prompt=self.request.message,
                 **kwargs,
             ):
                 yield event
 
         async def _guarded_direct_sub_agent() -> AsyncIterator[Any]:
             async with execution_start_guard(
-                parent_agent_id=parent_agent_db_id,
-                child_agent_ids={sub_agent_db_id},
-                expected_relationship_fingerprints=agent._active_sub_agent_fingerprints,
+                parent_agent_id=self.parent_agent_db_id,
+                child_agent_ids={self.sub_agent_db_id},
+                expected_relationship_fingerprints=self.agent._active_sub_agent_fingerprints,
             ):
                 async for event in _run_direct_sub_agent():
                     yield event
@@ -513,63 +596,29 @@ async def start_sub_agent(
         async def _build_direct_sub_agent_response(
             events: list[Any], _final_status: str, _error: dict[str, Any] | None
         ) -> dict[str, Any]:
-            return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+            return {"events": events, "conversation_id": self.conversation_id, "message_id": self.message_id}
 
         return await execute_prepared_run(
-            delivery=delivery,
-            lifecycle=lifecycle,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            user_id=current_user.user_id,
-            tenant_name=current_user.tenant_name,
-            agent_id=getattr(sub_agent, "_db_agent_id", None),
-            stream=request.stream,
+            delivery=self.delivery,
+            lifecycle=self.lifecycle,
+            conversation_id=self.conversation_id,
+            message_id=self.message_id,
+            user_id=self.current_user.user_id,
+            tenant_name=self.current_user.tenant_name,
+            agent_id=getattr(self.sub_agent, "_db_agent_id", None),
+            stream=self.request.stream,
             surface="direct_sub_agent",
             event_generator=_serialized_chat_run(
-                conversation_id=conversation_id,
+                conversation_id=self.conversation_id,
                 event_generator=event_generator,
-                turn_lease=turn_lease,
+                turn_lease=self.turn_lease,
             ),
             schedule_memory=False,
             persist_error_on_failure=True,
             build_non_stream_response=_build_direct_sub_agent_response,
-            detached_description=f"detached direct sub-agent execution {conversation_id}",
-            include_trace_phases=request.debug,
+            detached_description=f"detached direct sub-agent execution {self.conversation_id}",
+            include_trace_phases=self.request.debug,
         )
-    except OperationCancelled as exc:
-        await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
-        raise ApiError(409, ErrorCode.DISPATCH_CANCELLED, "Execution was cancelled before dispatch.") from exc
-    except asyncio.CancelledError:
-        await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
-        raise
-    except (PromptConfigReadTimeout, RequestLockUnavailable) as exc:
-        await _fail_unhanded_chat_turn(
-            lifecycle, status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id)
-        )
-        raise
-    except (HTTPException, ApiError) as http_exc:
-        await _fail_unhanded_chat_turn(
-            lifecycle,
-            status="failed",
-            error_info=_error_info(http_exc, lifecycle.runtime_call_id),
-            error_conversation_id=_persisted_conversation_id,
-            error_type=type(http_exc).__name__,
-            error_message=_http_exception_message(http_exc),
-        )
-        raise
-    except Exception as e:
-        logger.exception("Error running sub-agent", event="sub_agent.run.failed")
-        await _fail_unhanded_chat_turn(
-            lifecycle,
-            status="failed",
-            error_info=_error_info(e, lifecycle.runtime_call_id),
-            error_conversation_id=_persisted_conversation_id,
-            error_type=type(e).__name__,
-            error_message=str(e),
-        )
-        raise ApiError(500, ErrorCode.SUB_AGENT_RUN_FAILED, "Internal error") from e
-    finally:
-        await lifecycle.release_lock_if_unhanded()
 
 
 async def adopt_direct_root(

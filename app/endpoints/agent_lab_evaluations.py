@@ -358,69 +358,16 @@ async def evaluate_lab_configurations(
     )
     original = await evals.require_tenant_evaluation_run(source.run_id, current_user)
     candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
-    message_parts = await agent_lab_session_state._session_message_parts_for_mutation(session_id)
-    if not message_parts:
-        raise ApiError(
-            409, ErrorCode.AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE, "The preserved original response is unavailable"
-        )
-    responses = {r.candidate_id: r for r in agent_lab_sessions.stored_message_responses(message_parts[0])}
-    draft_numbers = {
-        candidate.id: position
-        for position, candidate in enumerate(
-            (c for c in candidates.values() if c.id in responses and not responses[c.id].observed), start=1
-        )
-    }
-    models = []
-    db = await get_database()
-    resolution_context = await load_candidate_resolution_context(db, payload["source_seed"]["source_agent_id"])
-    for candidate_id in request.candidate_ids:
-        candidate, response = candidates.get(candidate_id), responses.get(candidate_id)
-        if candidate is None or response is None or response.observed:
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_PROPOSED_CANDIDATE_REQUIRED,
-                "Select a proposed configuration, not the preserved original",
-            )
-        if candidate.agent_id != payload["source_seed"]["source_agent_id"]:
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_EVALUATION_AGENT_MISMATCH,
-                "Eval improvements must use configurations of the original agent",
-            )
-        if response.effective_config is not None:
-            resolved = await resolve_candidate_overrides(
-                response.effective_config,
-                db=db,
-                agent_id=candidate.agent_id,
-                tenant_id=current_user.tenant_name,
-                runtime_defaults=source.runtime_overrides,
-                context=resolution_context,
-                principal=principal,
-            )
-            response = response.model_copy(update={"effective_config": resolved})
-        try:
-            model, reasoning, overrides = _execution_config(source, response)
-        except ValidationError as exc:
-            raise ApiError(
-                422, ErrorCode.AGENT_LAB_RUNTIME_SETTINGS_INVALID, "The proposed execution settings are invalid"
-            ) from exc
-        if request.evaluation_run_id is not None:
-            model, reasoning, overrides = await _selected_configuration(
-                conversation.id,
-                candidate_id,
-                request.evaluation_run_id,
-                cast(int, request.candidate_position),
-                overrides,
-                source.source_config_fingerprint,
-            )
-        models.append(
-            EvaluationModelConfig(
-                model_id=model,
-                reasoning=reasoning,
-                request_overrides=overrides,
-                label=f"Draft {draft_numbers[candidate_id]}",
-            )
-        )
+    models = await _draft_evaluation_models(
+        session_id=session_id,
+        candidates=candidates,
+        payload=payload,
+        request=request,
+        current_user=current_user,
+        source=source,
+        principal=principal,
+        conversation=conversation,
+    )
     # Run the preserved source configuration alongside drafts on the same questions,
     # environment and judge. Historical baseline scores are not a paired comparison.
     baseline_model, baseline_reasoning, baseline_overrides = _execution_config(
@@ -438,36 +385,7 @@ async def evaluate_lab_configurations(
             label="Baseline",
         )
     )
-    if request.validation_question_set_ids is not None and set(request.validation_question_set_ids) & set(
-        original.question_set_ids
-    ):
-        raise ApiError(
-            422,
-            ErrorCode.AGENT_LAB_VALIDATION_QUESTION_SETS_DUPLICATED,
-            "Choose different question sets for this validation",
-        )
-    questions = [q for q in original.questions if request.scope == "question_set" or q.id == source.question_id]
-    if not questions:
-        raise ApiError(
-            409, ErrorCode.AGENT_LAB_BASELINE_QUESTION_UNAVAILABLE, "The original evaluation question is unavailable"
-        )
-    if request.scope == "question_set" and original.source_evaluation is not None:
-        previous_trials = EvaluationLabRunLink.model_validate(original.source_evaluation).trials_per_question
-        if previous_trials > 1:
-            identities = [
-                (q.turns, q.scenario_id, q.eval_environment, q.tool_mocks, q.tool_effects_mode) for q in questions
-            ]
-            if len(questions) % previous_trials or any(
-                any(identity != group[0] for identity in group)
-                for first in range(0, len(questions), previous_trials)
-                if (group := identities[first : first + previous_trials])
-            ):
-                raise ApiError(
-                    409,
-                    ErrorCode.AGENT_LAB_BASELINE_LAYOUT_INVALID,
-                    "The original repeated-question layout is inconsistent",
-                )
-            questions = questions[::previous_trials]
+    questions = _baseline_questions(request, original, source)
     judge_id, judge_config = await evals.evaluation_judge_config(
         EvaluationJudgeCreateRequest(
             model_id=source.judge_model_id,
@@ -545,3 +463,114 @@ async def evaluate_lab_configurations(
     if result is None:
         raise RuntimeError("Queued evaluation run is unavailable")
     return await eval_run_responses.evaluation_run_response(result)
+
+
+async def _draft_evaluation_models(
+    *,
+    session_id: str,
+    candidates,
+    payload,
+    request: LabEvaluationRequest,
+    current_user: AuthenticatedPrincipal,
+    source,
+    principal,
+    conversation,
+) -> list[EvaluationModelConfig]:
+    message_parts = await agent_lab_session_state._session_message_parts_for_mutation(session_id)
+    if not message_parts:
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE, "The preserved original response is unavailable"
+        )
+    responses = {r.candidate_id: r for r in agent_lab_sessions.stored_message_responses(message_parts[0])}
+    draft_numbers = {
+        candidate.id: position
+        for position, candidate in enumerate(
+            (c for c in candidates.values() if c.id in responses and not responses[c.id].observed), start=1
+        )
+    }
+    models = []
+    db = await get_database()
+    resolution_context = await load_candidate_resolution_context(db, payload["source_seed"]["source_agent_id"])
+    for candidate_id in request.candidate_ids:
+        candidate, response = candidates.get(candidate_id), responses.get(candidate_id)
+        if candidate is None or response is None or response.observed:
+            raise ApiError(
+                422,
+                ErrorCode.AGENT_LAB_PROPOSED_CANDIDATE_REQUIRED,
+                "Select a proposed configuration, not the preserved original",
+            )
+        if candidate.agent_id != payload["source_seed"]["source_agent_id"]:
+            raise ApiError(
+                422,
+                ErrorCode.AGENT_LAB_EVALUATION_AGENT_MISMATCH,
+                "Eval improvements must use configurations of the original agent",
+            )
+        if response.effective_config is not None:
+            resolved = await resolve_candidate_overrides(
+                response.effective_config,
+                db=db,
+                agent_id=candidate.agent_id,
+                tenant_id=current_user.tenant_name,
+                runtime_defaults=source.runtime_overrides,
+                context=resolution_context,
+                principal=principal,
+            )
+            response = response.model_copy(update={"effective_config": resolved})
+        try:
+            model, reasoning, overrides = _execution_config(source, response)
+        except ValidationError as exc:
+            raise ApiError(
+                422, ErrorCode.AGENT_LAB_RUNTIME_SETTINGS_INVALID, "The proposed execution settings are invalid"
+            ) from exc
+        if request.evaluation_run_id is not None:
+            model, reasoning, overrides = await _selected_configuration(
+                conversation.id,
+                candidate_id,
+                request.evaluation_run_id,
+                cast(int, request.candidate_position),
+                overrides,
+                source.source_config_fingerprint,
+            )
+        models.append(
+            EvaluationModelConfig(
+                model_id=model,
+                reasoning=reasoning,
+                request_overrides=overrides,
+                label=f"Draft {draft_numbers[candidate_id]}",
+            )
+        )
+    return models
+
+
+def _baseline_questions(request: LabEvaluationRequest, original, source):
+    if request.validation_question_set_ids is not None and set(request.validation_question_set_ids) & set(
+        original.question_set_ids
+    ):
+        raise ApiError(
+            422,
+            ErrorCode.AGENT_LAB_VALIDATION_QUESTION_SETS_DUPLICATED,
+            "Choose different question sets for this validation",
+        )
+    questions = [q for q in original.questions if request.scope == "question_set" or q.id == source.question_id]
+    if not questions:
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_BASELINE_QUESTION_UNAVAILABLE, "The original evaluation question is unavailable"
+        )
+    if request.scope == "question_set" and original.source_evaluation is not None:
+        previous_trials = EvaluationLabRunLink.model_validate(original.source_evaluation).trials_per_question
+        if previous_trials > 1:
+            identities = [
+                (q.turns, q.scenario_id, q.eval_environment, q.tool_mocks, q.tool_effects_mode) for q in questions
+            ]
+            if len(questions) % previous_trials or any(
+                any(identity != group[0] for identity in group)
+                for first in range(0, len(questions), previous_trials)
+                if (group := identities[first : first + previous_trials])
+            ):
+                raise ApiError(
+                    409,
+                    ErrorCode.AGENT_LAB_BASELINE_LAYOUT_INVALID,
+                    "The original repeated-question layout is inconsistent",
+                )
+            questions = questions[::previous_trials]
+    return questions
