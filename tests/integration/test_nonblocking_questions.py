@@ -32,6 +32,7 @@ from framework.agents.question_answer_follow_up import (
     question_answer_follow_up_seed_part_id,
     trigger_question_answer_follow_up,
 )
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -41,7 +42,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
 from framework.outbox_service import drain_outbox
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.utils.datetime_utils import utc_now_naive

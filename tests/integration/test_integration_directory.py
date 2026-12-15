@@ -15,6 +15,7 @@ from sqlalchemy import event
 
 from framework import conversation_part_store
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -31,7 +32,6 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

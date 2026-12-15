@@ -41,6 +41,7 @@ from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
@@ -57,7 +58,6 @@ from framework.models.candidate_config_overrides import ResourceChange, Resource
 from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import agent_jobs as processor, batch_worker

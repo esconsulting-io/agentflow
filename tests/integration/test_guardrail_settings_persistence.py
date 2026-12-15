@@ -11,6 +11,7 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
@@ -29,7 +30,6 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema

@@ -11,6 +11,7 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 import app.endpoints.prompt_blocks as endpoints
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
@@ -20,7 +21,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
 from framework.prompts.user_templates import render_runtime_prompt_block_bodies
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

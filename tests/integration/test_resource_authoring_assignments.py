@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.artifacts.defaults import artifact_id_for
-from framework.services.agent_catalog_store import AgentCatalogStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.skills.defaults import skill_id_for
 
 AUTHORING_SKILL_NAMES = ("artifact-authoring", "skill-authoring", "tool-authoring")

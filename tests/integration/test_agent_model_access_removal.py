@@ -15,13 +15,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from framework.agents import configuration_service as agent_configuration_service
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.base import DatabaseConfig
 from framework.database.connection import require_current_tenant, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.models.agent_models import AgentConfig
 from framework.services import tenant_llm_service
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
 from framework.tools.discovery import import_tool_modules
 

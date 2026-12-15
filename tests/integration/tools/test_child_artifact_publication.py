@@ -15,9 +15,9 @@ from typing import Any
 import pytest
 
 from framework.artifacts import get_artifact as get_artifact_spec
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database, tenant_context
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.tools.tool_service import ToolService
 from tests.integration.tools.background_children import (

@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from framework.bootstrap.tenant_bootstrap import _report_reserved_attribution_name_collisions
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.migration_models import Agent
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import (
@@ -20,7 +21,6 @@ from framework.observability.usage_context import (
     RESERVED_USAGE_AGENT_NAMES,
     SYSTEM_USAGE_AGENT_NAME,
 )
-from framework.services.agent_catalog_store import AgentCatalogStore
 
 
 class _RecordingSession:

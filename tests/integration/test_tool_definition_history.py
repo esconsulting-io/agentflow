@@ -17,13 +17,13 @@ from sqlalchemy import event, select, text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tool_versions, tools
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.connections.key_provider import get_key_provider
 from framework.connections.workspace_keys import resolve_tenant_workspace_api_key, save_workspace_api_key
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import AdminAuditEvent, ToolDefinitionVersion
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.history import tool_definition_document
 from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool

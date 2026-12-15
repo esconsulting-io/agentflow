@@ -16,12 +16,12 @@ from framework.agents import background_delivery
 from framework.agents.artifact_follow_up import trigger_artifact_action_follow_up
 from framework.batch import background_follow_up_jobs, job_store
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.models.settings_patch import SettingsPatch
 from framework.outbox_service import enqueue_outbox
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.settings.settings_service import SettingsService
 from tests.integration.test_background_completion_follow_up_recovery import (
     poll_then_crash,

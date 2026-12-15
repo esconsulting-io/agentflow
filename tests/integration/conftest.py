@@ -17,6 +17,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import (
     _tenant_database_registry,
     close_database,
@@ -29,7 +30,6 @@ from framework.database.job_control import job_identity
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.job_admission import JobMetadata
 from framework.llm.counter_redis import close_llm_counter_redis
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant

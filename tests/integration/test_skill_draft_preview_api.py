@@ -14,6 +14,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals, skill_draft_preview as api
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget import tenant_budget_context
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
@@ -23,7 +24,6 @@ from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm.providers import litellm_transport
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.services.conversation_service import ConversationService
 from framework.skills.draft import SkillDraftContent

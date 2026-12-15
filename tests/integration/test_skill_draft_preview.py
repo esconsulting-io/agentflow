@@ -14,6 +14,7 @@ from app.conversation_access import require_conversation_access
 from app.endpoints import chat_replay, shared
 from app.endpoints.shared import BaseAgentRequest
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
@@ -29,7 +30,6 @@ from framework.observability.usage_context import set_agent_id
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
 from framework.runtime_resources.composition import ResourceCompositionError, runtime_resource_catalog
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.skills.draft import SkillDraftContent
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

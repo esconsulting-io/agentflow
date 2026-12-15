@@ -13,6 +13,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integration_assignments
 from app.middleware.auth0_middleware import get_current_user
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
@@ -22,7 +23,6 @@ from framework.mcp.server_assignment import (
     load_assigned_mcp_server,
 )
 from framework.mcp.service import McpService
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.discovery import import_tool_modules
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture

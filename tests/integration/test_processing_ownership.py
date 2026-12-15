@@ -44,13 +44,13 @@ from framework.batch.provider_batch_recovery import (
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control import job_identity
 from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.job_admission import JobMetadata
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _TEST_USER_ID = RealTestDataFactory.create_unique_id("claim-owner")

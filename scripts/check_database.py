@@ -40,10 +40,10 @@ async def main():
     print("Testing database connection...")
     try:
         from framework.catalog.agent_definition_store import AgentDefinitionStore
+        from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
         from framework.context.tool_context import get_auth_principal
         from framework.database.connection import get_database, health_check_database
         from framework.database.conversation_store import ConversationStore
-        from framework.services.agent_catalog_store import AgentCatalogStore
 
         db_healthy = await health_check_database()
         if db_healthy:

@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.citations.authority import admitted_citation_authority
 from framework.citations.citation_locator import build_kb_document_locator
 from framework.citations.egress import expand_owned_citation_messages, prepare_citation_invocation
@@ -43,7 +44,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.line_pages import READ_PAGE_CHARS
 from framework.llm import http_client as provider_http
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.result_serialization import tool_result_to_json_string

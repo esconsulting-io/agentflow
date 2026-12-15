@@ -10,8 +10,8 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 from tests.integration.test_durable_approval_dispatch import restartable_redis  # noqa: F401

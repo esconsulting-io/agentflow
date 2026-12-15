@@ -16,13 +16,13 @@ from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.tool_behavior import tool_contract_hash
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext

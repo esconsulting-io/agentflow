@@ -10,12 +10,12 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 import app.endpoints.prompt_blocks as endpoints
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

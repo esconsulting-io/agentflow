@@ -22,6 +22,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
 from framework.cancellation import active_calls
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
 from framework.execution import dispatch_wait_queries
@@ -36,7 +37,6 @@ from framework.models.approval_models import (
 )
 from framework.models.executable import ExecutionContext
 from framework.services import approval_manager
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService

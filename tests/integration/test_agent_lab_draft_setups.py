@@ -18,6 +18,7 @@ from app.candidate_setup import resolve_candidate_setup
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
@@ -26,7 +27,6 @@ from framework.guardrails.catalog import create_guardrail
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.guardrail_chat import GuardrailModel, block_verdict, root_answers
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -45,11 +45,11 @@ from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
     apply_llm_config_update,
 )
+from framework.llm.tenant_resolver import tenant_model_resolver
 from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
-from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
@@ -62,7 +62,7 @@ class AgentCatalogStore(ResourceAssignments):
     ) -> None:
         model = llm_config.get("model")
         if is_active and (current is None or not current.is_live or model != current.llm_config.get("model")):
-            await get_tenant_llm_service().validate_agent_model_selection_in_session(session, model)
+            await tenant_model_resolver().validate_agent_model_selection_in_session(session, model)
 
     async def apply_resource_assignment_exclusions(
         self,

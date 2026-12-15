@@ -24,11 +24,11 @@ from framework.catalog.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tool_catalog import KB_CAPABILITY_TOOL_NAMES
 from tests.fixtures.agent_assignments import update_agent_configuration
 

@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.integration.test_agent_definition_history import create, history_api  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

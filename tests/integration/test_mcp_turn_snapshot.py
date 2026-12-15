@@ -7,12 +7,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.service import McpService
 from framework.mcp_contract import McpToolConfiguration
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.mcp_runtime import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service

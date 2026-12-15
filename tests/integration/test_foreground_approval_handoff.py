@@ -17,6 +17,7 @@ from app.endpoints import conversations, runs
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
 from framework.batch.job_store import create_job_in_session, mark_processing
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.job_control.job_claim import job_claim_scope
@@ -34,7 +35,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.services.artifact_service import ArtifactService

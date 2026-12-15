@@ -22,6 +22,7 @@ from app.endpoints import cancellation as cancellation_endpoints
 from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.defaults import artifact_id_for
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
 from framework.database.connection import get_database
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
@@ -33,7 +34,6 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.model_requests.response_formats import strict_json_schema
-from framework.services.agent_catalog_store import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant

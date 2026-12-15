@@ -40,6 +40,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest, conversation_summary_message
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.attached_document import attached_document
 from framework.context.tool_context import clear_context
 from framework.context.turn_input import build_turn_input_artifact
@@ -71,7 +72,6 @@ from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
 from framework.request_capture import record_llm_request_snapshot
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.storage.s3_service import get_s3_service

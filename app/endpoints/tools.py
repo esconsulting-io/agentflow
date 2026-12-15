@@ -64,6 +64,7 @@ from framework.approvals.approval_statistics import ApprovalStatisticsUnavailabl
 from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.catalog_authoring.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
     assign_saved_catalog_draft,
@@ -106,7 +107,6 @@ from framework.models.tool_data import ToolData
 from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tool_auth import validate_tool_execution_policy

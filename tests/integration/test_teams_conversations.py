@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 
 from app.endpoints.conversations import list_all_conversations
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.teams.conversations import resolve_teams_conversation
 from framework.teams.events import TeamsChannelMessage
 from tests.fixtures.admin_only_agent import declare_admin_only

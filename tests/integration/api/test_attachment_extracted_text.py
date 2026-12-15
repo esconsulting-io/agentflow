@@ -33,12 +33,12 @@ from framework.attachments.extracted_text import extracted_text_key
 from framework.attachments.ingestion import ingest_file
 from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.exceptions import ToolError
 from framework.file_inputs.user_content import gather_attachment_contents
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 from framework.vision.analyzer import VisionAnalyzer

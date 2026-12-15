@@ -8,10 +8,10 @@ from sqlalchemy import event, text
 
 from app.endpoints.mcp_connections import list_mcp_connections
 from framework.agents.mcp_user_connections import list_user_connections
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp.service import McpService
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_service import ToolService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -23,6 +23,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework import conversation_part_store
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.integrations.action_requests import parse_action_request_id
@@ -32,7 +33,6 @@ from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.outbox_service import drain_outbox
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

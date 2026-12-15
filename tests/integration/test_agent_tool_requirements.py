@@ -19,12 +19,12 @@ from framework.agent_tool_requirements import (
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel
 from framework.database.postgresql import PostgreSQLSessionPool
-from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 from tests.utils.catalog_writes import CatalogWrites

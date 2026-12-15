@@ -34,6 +34,7 @@ from framework.agents.response_write_fences import bind_response_root, standalon
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
@@ -48,7 +49,6 @@ from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
 from framework.models.tool_data import ToolData
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService

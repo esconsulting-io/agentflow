@@ -26,6 +26,7 @@ from framework.batch.child_notice_receipts import (
     turn_input_receipts,
 )
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.conversations.foreground_approval_wait import (
     is_foreground_approval_event,
@@ -51,7 +52,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
 from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event

@@ -23,13 +23,13 @@ from app.api_errors import ApiError, api_error_handler
 from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.models.executable import Event, EventType
 from framework.outbox_service import drain_outbox
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools import image_generation_service as images

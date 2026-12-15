@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
 from framework.llm.providers import litellm_transport
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool

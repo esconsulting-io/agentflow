@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from app.asgi import app
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
@@ -26,7 +27,6 @@ from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

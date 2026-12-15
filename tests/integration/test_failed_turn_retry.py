@@ -28,6 +28,7 @@ from app.endpoints import (
 )
 from framework import conversation_part_store
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.prompt_store import PromptStore
@@ -36,7 +37,6 @@ from framework.execution import root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.models.agent_models import AgentConfig
 from framework.prompts.prompt_config_service import PromptConfigService
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.query_budget import measure_queries

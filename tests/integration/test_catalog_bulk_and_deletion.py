@@ -8,6 +8,7 @@ import sqlalchemy as sa
 
 from framework import outbox_service
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database import connection, outbox_contract
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -21,7 +22,6 @@ from framework.database.migration_models import (
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services import conversation_service
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import outbox_handlers  # noqa: F401 - registers HANDLER_CLEANUP_DELETED_CONVERSATIONS

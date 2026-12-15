@@ -13,6 +13,7 @@ from framework.agents.response_write_fences import bind_response_root, standalon
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.context.tool_context import (
     get_auth_principal,
@@ -27,7 +28,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.tools.discovery import import_tool_modules
@@ -925,9 +925,9 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
     from app import candidate_config
     from app.endpoints import agent_lab
     from framework.artifacts.defaults import artifact_id_for
+    from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
     from framework.models.candidate_config_overrides import CandidateConfigOverrides
     from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.services.agent_catalog_store import attach_agent_resource_with_required_tools
     from framework.skills.defaults import skill_id_for
 
     db, agent, _conversation_id, _user_id = custom_agent

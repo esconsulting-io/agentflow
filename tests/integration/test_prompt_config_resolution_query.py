@@ -6,12 +6,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event
 
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptConfig
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [

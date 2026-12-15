@@ -26,12 +26,12 @@ from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.cancellation import OperationCancelled
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.execution import root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

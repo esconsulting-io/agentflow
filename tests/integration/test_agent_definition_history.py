@@ -20,11 +20,11 @@ from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
 from framework.database.prompt_store import PromptStore
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

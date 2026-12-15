@@ -29,6 +29,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     lock_catalog_resource_assignments,
 )
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
 from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
@@ -67,7 +68,6 @@ from framework.prompts.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.security.redaction import redact_text
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.settings.reader import SettingsDocument
 from framework.settings.settings_service import get_settings_service
 from framework.tool_arguments import AppliesWhen

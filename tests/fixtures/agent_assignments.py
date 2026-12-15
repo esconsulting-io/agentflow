@@ -6,9 +6,9 @@ tests that only need the write to land.
 
 from typing import Any
 
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.db_session import write_scope
 
 

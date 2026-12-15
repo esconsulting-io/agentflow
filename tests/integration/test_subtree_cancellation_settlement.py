@@ -30,12 +30,12 @@ from framework.cancellation import (
     is_call_active,
     wait_for_call_inactive,
 )
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.call_registration import register_call
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import ClientRequestCancellationFence
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils import redis_pool
 from framework.workers.agent_jobs import process_async_job
 from tests.integration.conftest import CompletionIntent

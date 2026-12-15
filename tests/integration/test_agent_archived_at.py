@@ -11,9 +11,9 @@ import pytest
 from sqlalchemy import text
 
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
-from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

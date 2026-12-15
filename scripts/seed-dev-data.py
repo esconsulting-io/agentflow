@@ -20,11 +20,11 @@ import os
 from uuid import uuid4
 
 from agents import register_agent_implementations
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.conversation_store import ConversationStore
-from framework.services.agent_catalog_store import AgentCatalogStore
 
 register_agent_implementations()
 

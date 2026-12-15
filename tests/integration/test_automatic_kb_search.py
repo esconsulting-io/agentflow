@@ -10,12 +10,12 @@ import sqlalchemy as sa
 
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -12,9 +12,9 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = pytest.mark.usefixtures("platform_credentials")
 

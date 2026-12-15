@@ -19,6 +19,7 @@ from framework.agents.integration_connected_follow_up import (
     trigger_integration_connected_follow_up,
 )
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
@@ -32,7 +33,6 @@ from framework.integrations.action_completion import (
 from framework.integrations.action_requests import offer_integrations, parse_action_request_id
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive

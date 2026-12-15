@@ -25,11 +25,11 @@ from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.evaluation_config_integrity import capture_configuration
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.skills.defaults import skill_id_for
 from framework.tools.tool_service import ToolService
 from tests.fixtures.knowledge_bases import make_knowledge_base

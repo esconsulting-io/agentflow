@@ -11,9 +11,9 @@ from sqlalchemy import text
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
 from framework.artifacts.defaults import artifact_id_for
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.services.agent_catalog_store import AgentCatalogStore
 
 pytestmark = [
     pytest.mark.integration,

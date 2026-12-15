@@ -11,6 +11,7 @@ from sqlalchemy import text
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import (
     get_runtime_resources,
     set_auth_principal,
@@ -20,7 +21,6 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.skills.defaults import skill_id_for
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.principals import authenticated_principal_fixture

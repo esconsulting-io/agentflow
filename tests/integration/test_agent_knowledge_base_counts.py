@@ -8,12 +8,12 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture

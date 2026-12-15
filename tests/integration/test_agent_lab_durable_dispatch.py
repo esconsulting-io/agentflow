@@ -12,11 +12,11 @@ from app.endpoints import agent_lab, agent_lab_session_state
 from app.job_runtimes import register_app_job_runtimes
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch.job_store import get_status
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.workers import agent_lab_dispatch_jobs
 from framework.workers.batch_worker import BatchJobWorker

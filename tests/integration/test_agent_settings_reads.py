@@ -22,6 +22,7 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -36,7 +37,6 @@ from framework.database.migration_models import (
     SkillFile,
     SkillModel,
 )
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.query_budget import measure_queries

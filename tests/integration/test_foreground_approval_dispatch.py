@@ -24,11 +24,11 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.job_runtimes import register_app_job_runtimes
 from config import settings
 from framework.batch.job_store import get_status
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
 from framework.execution import dispatch_wait_queries
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService

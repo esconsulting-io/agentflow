@@ -23,6 +23,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.discovery import import_context_modules
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, tenant_context
@@ -32,7 +33,6 @@ from framework.first_party.builtins.mention_context import get_mention_context
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.mentions.store import MentionTypeStore
 from framework.models.executable import Event, EventType
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.serialization import safe_json_serialize

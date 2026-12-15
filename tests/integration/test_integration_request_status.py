@@ -11,13 +11,13 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints.integration_action_completion import router as completion_router
 from app.endpoints.integration_actions import router
 from app.middleware.auth0_middleware import get_current_user
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.base import ConversationGrantData
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
 from framework.integrations.action_requests import parse_action_request_id
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_integration_action_completion import card as card
 

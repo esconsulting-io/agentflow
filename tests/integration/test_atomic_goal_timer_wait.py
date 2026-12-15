@@ -12,12 +12,12 @@ import sqlalchemy as sa
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.batch.goal_timer_jobs import goal_timer_job_id
 from framework.budget.providers import tenant_budget_context
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import get_user_id, service_principal_context
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalContinuationCreate, GoalCreate
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.workers import goal_workflow_primitives
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

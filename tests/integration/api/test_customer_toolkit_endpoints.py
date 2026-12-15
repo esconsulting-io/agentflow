@@ -48,8 +48,8 @@ import sqlalchemy as sa
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import get_database
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.sandbox import module_source as module_source_module
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture

@@ -10,6 +10,7 @@ from app import agent_chat_execution, agent_prewarm
 from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework import conversation_part_store
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.attachment_store import AttachmentStore
 from framework.database.conversation_store import ConversationStore
 from framework.execution_contract import ExecutionType
@@ -23,7 +24,6 @@ from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

@@ -33,6 +33,7 @@ from framework.agents.delegation_events import inspect_delegation_event_target
 from framework.batch import job_cancellation
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.cancellation import is_call_active
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database, tenant_context
 from framework.database.job_control import job_identity
@@ -54,7 +55,6 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import plugin_registry
 from framework.security.redaction import redact_value
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.tool import Tool

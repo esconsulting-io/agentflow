@@ -28,6 +28,7 @@ from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_tool_requirements import RequiredResourceError
+from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbSession
@@ -37,7 +38,6 @@ from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
 from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
 _AGENT_KB_AUTHOR_DETAIL = "A signed-in user is required to change an agent's knowledge bases."
