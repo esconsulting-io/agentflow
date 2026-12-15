@@ -22,7 +22,7 @@ from framework.execution.scoped_runtime import capture_current_runtime_model_pol
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.job_admission import JobMetadata
 from framework.models.executable import ExecutionContext
-from framework.services.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
+from framework.tools.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
 from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:

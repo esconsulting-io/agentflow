@@ -23,12 +23,12 @@ from app.endpoints.sse_event_shapes import (
 from config.settings import settings
 from framework.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.cancellation import cancel_call, is_call_active
+from framework.conversations.foreground_approval_wait import is_foreground_approval_event
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services import agent_chat_runtime
-from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import error_frame

@@ -7,8 +7,8 @@ from app.foreground_continuation_runtime import process_foreground_continuation_
 from app.teams_runtime import run_teams_turn
 from framework.agents.foreground_continuations import register_foreground_continuation_processor
 from framework.evals.run_job import register_evaluation_run_job_processor
-from framework.services.foreground_approvals import register_foreground_approval_processor
 from framework.teams.jobs import register_teams_turn_runner
+from framework.tools.foreground_approvals import register_foreground_approval_processor
 from framework.workers.agent_lab_dispatch_jobs import register_lab_lane_job_processor
 
 

@@ -81,13 +81,13 @@ from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
-from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
 from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
 from framework.tool_auth import require_tool_runtime_policy
 from framework.tools.argument_locks import framework_filled_arguments
+from framework.tools.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather

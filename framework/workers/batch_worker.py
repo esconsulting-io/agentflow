@@ -51,12 +51,12 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import approval_manager
-from framework.services.foreground_approvals import (
+from framework.slack.jobs import process_slack_turn_job
+from framework.teams.jobs import process_teams_turn_job
+from framework.tools.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,
 )
-from framework.slack.jobs import process_slack_turn_job
-from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers import agent_lab_recommendation_jobs, outbox_handlers  # noqa: F401 - register outbox handlers
 from framework.workers.agent_jobs import process_artifact_goal_follow_up_job, process_async_job

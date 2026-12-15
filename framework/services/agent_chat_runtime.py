@@ -27,6 +27,10 @@ from framework.batch.child_notice_receipts import (
 )
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
+from framework.conversations.foreground_approval_wait import (
+    is_foreground_approval_event,
+    require_parked_foreground_approval,
+)
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.job_control.root_turn_authority import current_root_turn, stopped_by_claim_cancellation
@@ -48,7 +52,6 @@ from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_ap
 from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.foreground_approvals import is_foreground_approval_event, require_parked_foreground_approval
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
 from framework.utils.async_tasks import await_cancellation_safe, every

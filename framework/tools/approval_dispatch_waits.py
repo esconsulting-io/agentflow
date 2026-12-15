@@ -30,7 +30,7 @@ from framework.services.approval_manager import (
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.services.foreground_approvals import prepare_foreground_approval
+from framework.tools.foreground_approvals import prepare_foreground_approval
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

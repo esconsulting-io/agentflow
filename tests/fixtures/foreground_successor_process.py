@@ -31,7 +31,7 @@ async def main() -> None:
     from framework.budget.funder_runtime import start_funder_runtime
     from framework.database.connection import tenant_context
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services import foreground_approvals
+    from framework.tools import foreground_approvals
     from framework.tools.discovery import import_tool_modules
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext

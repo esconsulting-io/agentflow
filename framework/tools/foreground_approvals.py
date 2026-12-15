@@ -17,9 +17,8 @@ from framework.artifacts.json_contract import canonical_json_hash, json_values_e
 from framework.batch.job_store import create_job_in_session
 from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.context.tool_context import get_auth_principal
-from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.database.approval_dispatch_queries import foreground_successor_query
-from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.connection import tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.job_control.job_claim import (
     BatchJobOwnership,
@@ -531,37 +530,6 @@ async def park_foreground_approval(job_id: str, *, session: AsyncSession | None 
             {"id": job_id},
         )
     await queue_resolved_dispatch_waits(approval_id=approval_id, session=session)
-
-
-def is_foreground_approval_event(event: Any) -> bool:
-    call_id, parent, root = event_call_ids(event)
-    return (
-        event_type_value(event) == "approval_required"
-        and call_id is not None
-        and root is not None
-        and event_metadata(event).get("approval_wait_protocol") == "foreground_v1"
-    )
-
-
-async def require_parked_foreground_approval(run_id: str, *, session: AsyncSession | None = None) -> None:
-    """An event cannot turn an arbitrary unfinished stream into a durable wait."""
-    async with tenant_session_scope(session) as read_session:
-        valid = await read_session.scalar(
-            sa.text("""
-            SELECT EXISTS (
-                SELECT 1 FROM foreground_approval_checkpoints checkpoint
-                JOIN conversation_runs run ON run.id=checkpoint.run_id
-                JOIN approval_dispatch_waits wait ON wait.job_id=checkpoint.job_id
-                JOIN batch_jobs job ON job.id=checkpoint.job_id
-                WHERE run.id=:run_id AND run.status='waiting_for_user'
-                  AND checkpoint.parked_at IS NOT NULL AND checkpoint.started_at IS NULL
-                  AND wait.protocol='foreground_v1' AND job.status IN ('queued','processing')
-            )
-        """),
-            {"run_id": run_id},
-        )
-    if not valid:
-        raise PermissionError("Run has no drained foreground approval checkpoint")
 
 
 class ForegroundApprovalProcessor(Protocol):

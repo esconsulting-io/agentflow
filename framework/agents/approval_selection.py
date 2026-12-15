@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from framework.context.tool_context import bind_tool_runtime_scopes
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.services.foreground_approvals import foreground_approval_context_is_eligible
+from framework.tools.foreground_approvals import foreground_approval_context_is_eligible
 from framework.tools.tool import Tool
 
 if TYPE_CHECKING:
