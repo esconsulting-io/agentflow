@@ -1,7 +1,7 @@
 """Transaction-scoped advisory lock keys shared by catalog writers and the execution guard.
 
 Catalog, assignment and relationship writers take these locks before mutating,
-and :mod:`framework.services.execution_guard` takes the same keys before it
+and :mod:`framework.catalog.execution_guard` takes the same keys before it
 validates execution authority, so both sides linearize on one lock order.
 """
 

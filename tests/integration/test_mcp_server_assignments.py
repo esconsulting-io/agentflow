@@ -416,9 +416,9 @@ async def test_initial_import_convergence_and_tool_execution_share_lock_order(ow
     import asyncio
 
     from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+    import framework.catalog.execution_guard as guard_module
     import framework.database.catalog_locks as locks_module
     from framework.mcp import service as service_module
-    import framework.services.execution_guard as guard_module
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="initial-lock-owner", tenant_name=owned_tenant).user_id

@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.catalog.execution_guard import execution_guard, execution_start_guard
+from framework.catalog.execution_locks import relationship_lock_keys, tool_lock_keys
 from framework.database.catalog_locks import acquire_locks
-from framework.services.execution_guard import execution_guard, execution_start_guard
-from framework.services.execution_locks import relationship_lock_keys, tool_lock_keys
 
 
 class _Session:
@@ -46,10 +46,8 @@ async def test_execution_guard_locks_validates_and_commits() -> None:
     db = _Database(session)
     with (
         patch("framework.database.connection.get_database", AsyncMock(return_value=db)),
-        patch("framework.services.execution_guard.require_active_agent_tools", AsyncMock()) as tools,
-        patch(
-            "framework.services.execution_guard.require_active_sub_agent_relationships", AsyncMock()
-        ) as relationships,
+        patch("framework.catalog.execution_guard.require_active_agent_tools", AsyncMock()) as tools,
+        patch("framework.catalog.execution_guard.require_active_sub_agent_relationships", AsyncMock()) as relationships,
     ):
         async with execution_guard(
             agent_id="agent",
@@ -79,7 +77,7 @@ async def test_execution_guard_commits_authorization_before_execution_fails() ->
     db = _Database(session)
     with (
         patch("framework.database.connection.get_database", AsyncMock(return_value=db)),
-        patch("framework.services.execution_guard.require_active_agent_tools", AsyncMock()),
+        patch("framework.catalog.execution_guard.require_active_agent_tools", AsyncMock()),
         pytest.raises(RuntimeError, match="side effect failed"),
     ):
         async with execution_guard(agent_id="agent", tool_names={"tool"}):
@@ -105,7 +103,7 @@ async def test_execution_start_guard_releases_session_before_child_execution() -
     with (
         patch("framework.database.connection.get_database", AsyncMock(return_value=db)),
         patch(
-            "framework.services.execution_guard.require_active_sub_agent_relationships",
+            "framework.catalog.execution_guard.require_active_sub_agent_relationships",
             relationship_check,
         ),
     ):

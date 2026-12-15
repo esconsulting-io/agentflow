@@ -32,6 +32,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     validate_tool_assignment_ids,
 )
 from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
+from framework.catalog.execution_locks import relationship_lock_key
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database._sqlstate import constraint_name
@@ -78,7 +79,6 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import PreparedChanges, save_promoted_changes
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.execution_locks import relationship_lock_key
 from framework.services.prompt_config_service import (
     get_prompt_config_service,
     invalidate_prompt_block_caches,

@@ -27,6 +27,7 @@ from framework.catalog.agent_relationship_authority_service import (
     require_active_sub_agent_relationships,
 )
 from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
+from framework.catalog.execution_guard import execution_guard, execution_start_guard
 from framework.citations.authority import response_source_hint, tool_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
@@ -134,7 +135,6 @@ from framework.observability.usage_context import get_agent_id, get_agent_name, 
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import redact_text, redact_value
-from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.foreground_approvals import (
     captured_agent_approval_continuation,
     foreground_tool_approval_scope,

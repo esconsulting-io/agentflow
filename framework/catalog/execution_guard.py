@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, AsyncIterator
 
 from framework.catalog.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
+from framework.catalog.execution_locks import relationship_lock_key, tool_lock_keys
 from framework.database import connection
 from framework.database.catalog_locks import acquire_locks
-from framework.services.execution_locks import relationship_lock_key, tool_lock_keys
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:

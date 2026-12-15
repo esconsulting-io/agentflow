@@ -53,6 +53,7 @@ from framework.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
 )
+from framework.catalog.execution_guard import execution_guard
 from framework.context.tool_context import get_knowledge_base_scope, get_user_id, set_knowledge_bases
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -80,7 +81,6 @@ from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
-from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
 from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage

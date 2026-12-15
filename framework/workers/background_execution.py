@@ -56,6 +56,7 @@ from framework.batch.job_store import (
 from framework.batch.processor import _start_processing_lease_heartbeat
 from framework.batch.subtree_cancellation import schedule_subtree_cancellation
 from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call
+from framework.catalog.execution_guard import execution_guard, execution_start_guard
 from framework.context.call_registration import register_call
 from framework.context.tool_context import (
     get_user_id,
@@ -107,7 +108,6 @@ from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
     parse_tool_input_to_args,

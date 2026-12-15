@@ -144,7 +144,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
 ):
     """A provider may still accept an old token: local revocation must prevent the second wire call."""
     from framework.bootstrap.tenant_tools import create_tenant_tool_state
-    from framework.services.execution_guard import execution_guard
+    from framework.catalog.execution_guard import execution_guard
     from framework.tools.discovery import import_tool_modules
     from framework.tools.tool_service import ToolService, tool_runtime_from_data
     from tests.fixtures.mcp_wire import SCHEMA, wire
