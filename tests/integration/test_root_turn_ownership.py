@@ -318,6 +318,71 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
     assert await ConversationPartReadStore(db).get_conversation_part("late_after_loss") is None
 
 
+def _record_settlement_logs(monkeypatch) -> list[tuple[str, str, str]]:
+    from framework.services import agent_chat_runtime
+
+    records: list[tuple[str, str, str]] = []
+    for level in ("info", "error"):
+        emit = getattr(agent_chat_runtime.logger, level)
+
+        def record(message, *args, _level=level, _emit=emit, **kwargs):
+            if str(kwargs.get("event", "")).startswith("conversation_run."):
+                records.append((_level, kwargs["event"], message))
+            return _emit(message, *args, **kwargs)
+
+        monkeypatch.setattr(agent_chat_runtime.logger, level, record)
+    return records
+
+
+@pytest.mark.parametrize("status", ["failed", "completed"])
+async def test_a_turn_whose_conversation_was_deleted_settles_without_an_error(
+    conversation, processing_tenant, monkeypatch, status
+):
+    """Deleting a chat mid-turn ends the turn's authority; settling it is expected, not an incident."""
+    from framework.services.agent_chat_runtime import settle_conversation_run
+
+    records = _record_settlement_logs(monkeypatch)
+    run_id = await _start_run(conversation, "deleted-mid-turn")
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
+        with bind_root_turn(lease):
+            assert await ConversationService.delete_conversation(conversation.id)
+            failure = await settle_conversation_run(run_id=run_id, status=status)
+
+    assert failure is not None
+    assert failure["error_type"] == "RootTurnAuthorityLost"
+    assert failure["requested_status"] == status
+    assert await ConversationService.get_run(run_id) is None
+    assert [(level, event) for level, event, _ in records] == [("info", "conversation_run.settle_skipped_run_deleted")]
+
+
+async def test_a_replaced_owner_failing_its_turn_still_reports_the_lost_authority(
+    conversation, processing_tenant, monkeypatch
+):
+    """Losing the lease on a live conversation stays an error, and the run is still settled failed."""
+    from framework.services.agent_chat_runtime import settle_conversation_run
+
+    records = _record_settlement_logs(monkeypatch)
+    run_id = await _start_run(conversation, "replaced-mid-turn")
+    async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
+        with bind_root_turn(lease):
+            await _expire(conversation.id)
+            successor = await acquire_root_turn(conversation.id, "successor")
+            assert successor is not None
+            failure = await settle_conversation_run(run_id=run_id, status="failed")
+
+    assert failure is not None and failure["error_type"] == "RootTurnAuthorityLost"
+    settled = await ConversationService.get_run(run_id)
+    assert settled is not None and settled.status == "failed"
+    assert [(level, event, message) for level, event, message in records] == [
+        (
+            "error",
+            "conversation_run.finalize_failed",
+            f"Failed to settle conversation run {run_id} as failed; retrying without its root-turn lease",
+        )
+    ]
+    await release_root_turn(successor.authority)
+
+
 @pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
 async def test_async_job_admission_requires_its_live_root_in_the_insertion_transaction(conversation, operation):
     """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""

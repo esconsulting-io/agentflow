@@ -15,7 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from framework.agent_chat_error_classifier import classification_from_error_info
 from framework.conversation_part_store import ConversationPartStore
 from framework.database._sqlstate import (
+    PG_FOREIGN_KEY_VIOLATION,
+    constraint_name,
     is_conversation_part_seq_collision,
+    sqlstate,
 )
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -26,6 +29,7 @@ from framework.database.base import (
     ExecutionMetricData,
 )
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.execution_metric_store import ExecutionMetricStore
@@ -293,6 +297,9 @@ async def _upsert_trace_phase_response(
     )
 
 
+EXECUTION_METRICS_CONVERSATION_FK = "execution_metrics_conversation_id_fkey"
+
+
 class ExecutionService:
     """Service for managing tool/sub-agent executions and metrics.
 
@@ -342,7 +349,25 @@ class ExecutionService:
             timestamp=utc_now_aware(),
         )
         db = await get_database()
-        return await ExecutionMetricStore(db).create_execution_metric(metric_data)
+        store = ExecutionMetricStore(db)
+        try:
+            return await store.create_execution_metric(metric_data)
+        except IntegrityError as exc:
+            if (
+                sqlstate(exc) != PG_FOREIGN_KEY_VIOLATION
+                or constraint_name(exc) != EXECUTION_METRICS_CONVERSATION_FK
+                or await ConversationGrantStore(db).conversation_exists(conversation_id)
+            ):
+                raise
+        # The conversation was deleted while this call was still running. Deletion keeps spend audit rows with
+        # their conversation link nulled (FK ``ON DELETE SET NULL``); a row written afterwards keeps the same shape.
+        logger.info(
+            f"Conversation {conversation_id} was deleted before metrics for call {call_id} were recorded; "
+            "keeping the metrics without a conversation link",
+            event="execution.metrics.conversation_deleted",
+            data={"call_id": call_id, "conversation_id": conversation_id, "execution_type": execution_type.value},
+        )
+        return await store.create_execution_metric(metric_data.model_copy(update={"conversation_id": None}))
 
     @staticmethod
     async def get_execution_metrics(call_id: str) -> list[ExecutionMetricData]:

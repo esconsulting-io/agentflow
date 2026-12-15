@@ -348,6 +348,29 @@ class TestPostgreSQLIntegration:
         assert surviving[0].total_tokens == 100
         assert surviving[0].total_cost == Decimal("0.01")
 
+    async def test_execution_metrics_written_after_conversation_delete_are_kept_unlinked(
+        self, writer_principal: AuthenticatedPrincipal
+    ):
+        """A call still finishing when its chat is deleted keeps its spend row, unlinked like pre-delete rows."""
+        from framework.models.executable import ExecutionMetrics
+
+        call_id = f"call-{uuid.uuid4().hex[:8]}"
+        conversation = await ConversationService.create_conversation(owner_user_id=writer_principal.user_id)
+        assert await ConversationService.delete_conversation(conversation.id) is True
+
+        recorded = await ExecutionService.log_execution_metrics(
+            call_id=call_id,
+            conversation_id=conversation.id,
+            execution_type=ExecutionType.AGENT,
+            metrics=ExecutionMetrics(total_tokens=100, input_tokens=60, output_tokens=40, total_cost=0.02, llm_calls=1),
+        )
+
+        assert recorded is not None and recorded.conversation_id is None
+        surviving = await ExecutionService.get_execution_metrics(call_id)
+        assert [(row.conversation_id, row.total_tokens, row.total_cost) for row in surviving] == [
+            (None, 100, Decimal("0.02"))
+        ]
+
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
         db = await get_database()

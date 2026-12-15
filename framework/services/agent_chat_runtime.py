@@ -40,6 +40,7 @@ from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
+    RootTurnAuthorityLost,
     terminal_outcome_from_metadata,
 )
 from framework.memory.sleep_time import schedule_memory_creation
@@ -541,6 +542,20 @@ async def _settle_stopped_run(run_id: str) -> None:
         )
 
 
+async def _run_deleted(run_id: str) -> bool:
+    """Whether the run row is gone; runs are only removed by their conversation's cascading delete."""
+    try:
+        return await ConversationService.get_run(run_id) is None
+    except Exception:  # noqa: BLE001 - an unanswered probe keeps the settlement failure an error
+        logger.warning(
+            f"Could not check whether conversation run {run_id} still exists",
+            event="conversation_run.existence_probe_failed",
+            data={"run_id": run_id},
+            exc_info=True,
+        )
+        return False
+
+
 async def settle_conversation_run(
     *,
     run_id: str | None,
@@ -555,7 +570,8 @@ async def settle_conversation_run(
     outcome was recorded. Otherwise returns the failure the turn settled with;
     the caller must report the turn as that failure. When even the failed write
     cannot land, orphan recovery (``ConversationService.reap_orphaned_run``)
-    settles the run later.
+    settles the run later. A run deleted with its conversation mid-turn has
+    nothing left to settle: the failure is returned without a second write.
     """
     interrupted_owner = current_root_turn()
     if (
@@ -611,8 +627,18 @@ async def settle_conversation_run(
             "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
             "requested_status": status,
         }
+        if run_id is not None and isinstance(exc, RootTurnAuthorityLost) and await _run_deleted(run_id):
+            # Deleting a conversation cascades to its runs, which ends the turn's root-turn lease.
+            logger.info(
+                f"Conversation run {run_id} was deleted with its conversation before it settled as {status}; "
+                "nothing is left to settle",
+                event="conversation_run.settle_skipped_run_deleted",
+                data={"run_id": run_id, "requested_status": status},
+            )
+            return failure
+        retry = "retrying without its root-turn lease" if status == "failed" else "settling it as failed instead"
         logger.error(
-            f"Failed to settle conversation run {run_id} as {status}; settling it as failed",
+            f"Failed to settle conversation run {run_id} as {status}; {retry}",
             event="conversation_run.finalize_failed",
             data={"run_id": run_id, "requested_status": status, "error_type": type(exc).__name__},
             exc_info=True,
