@@ -357,10 +357,10 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
             return_value=SimpleNamespace(llm_observability=SimpleNamespace(annotate=fake_annotate_llmobs_span)),
         ),
         patch("config.settings.settings.DD_LLMOBS_CAPTURE_CONTENT", True),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
@@ -420,9 +420,9 @@ async def test_tool_executor_failure_marks_native_span_and_redacts_diagnostics()
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
@@ -476,9 +476,9 @@ async def test_tool_executor_keeps_failed_native_status_when_persistence_is_canc
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
@@ -537,9 +537,9 @@ async def test_tool_executor_llmobs_close_failure_does_not_wedge_completion():
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):
@@ -606,10 +606,10 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
@@ -727,9 +727,9 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
         patch("framework.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
@@ -789,9 +789,9 @@ async def test_tool_executor_regular_tool_uses_tool_span_kind():
     with (
         patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):

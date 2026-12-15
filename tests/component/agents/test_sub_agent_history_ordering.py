@@ -392,7 +392,7 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 _get_history,
             ),
             patch(
@@ -519,7 +519,7 @@ class TestInitialSeqPropagation:
         reserve_block = AsyncMock(return_value=reserved_block_start)
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
@@ -533,12 +533,12 @@ class TestInitialSeqPropagation:
             ),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.agents.tool_executor.get_status",
+                "framework.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.create_job",
+                "framework.agents.tool_runners.create_job",
                 create_job_mock,
             ),
             patch(
@@ -633,7 +633,7 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
@@ -653,11 +653,11 @@ class TestInitialSeqPropagation:
                 return_value=300_000,
             ),
             patch(
-                "framework.agents.tool_executor.get_status",
+                "framework.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_executor.create_job", create_job_mock),
+            patch("framework.agents.tool_runners.create_job", create_job_mock),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             pytest.raises(ToolExecutionPersistenceError) as raised,
         ):
@@ -730,7 +730,7 @@ class TestInitialSeqPropagation:
             return []
 
         with (
-            patch("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", _get_history),
+            patch("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
@@ -847,7 +847,7 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
@@ -862,12 +862,12 @@ class TestInitialSeqPropagation:
             ),
             patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.agents.tool_executor.get_status",
+                "framework.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.create_job",
+                "framework.agents.tool_runners.create_job",
                 AsyncMock(side_effect=_create_job),
             ),
             patch(
@@ -1079,7 +1079,7 @@ class TestScopedHistoryCaching:
 
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(
@@ -1171,7 +1171,7 @@ class TestScopedHistoryCaching:
                 pass
 
         with (
-            patch("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", _get_history),
+            patch("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
@@ -1221,7 +1221,7 @@ class TestScopedHistoryCaching:
 
         with (
             patch(
-                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(

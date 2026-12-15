@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.agents.tool_executor import _apply_delegated_agent_memory
+from framework.agents.tool_runners import _apply_delegated_agent_memory
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
 from framework.memory.auto_recall import AutoRecallOutcome
@@ -85,7 +85,7 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
         )
 
     monkeypatch.setattr(
-        "framework.agents.tool_executor.auto_recall_archival_memory",
+        "framework.agents.tool_runners.auto_recall_archival_memory",
         recall_child_memory,
     )
     child_context = RuntimeContext(

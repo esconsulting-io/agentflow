@@ -430,7 +430,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
     get_scoped_history = AsyncMock(return_value=([{"role": "user", "content": "old"}], [1]))
     start_part = AsyncMock(return_value=object())
     record_query = AsyncMock(return_value=SimpleNamespace(id="delegated_part"))
-    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_scoped_history)
+    monkeypatch.setattr("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", get_scoped_history)
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.start_execution_part",
         start_part,

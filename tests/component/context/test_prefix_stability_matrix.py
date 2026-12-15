@@ -73,7 +73,7 @@ from framework.agents._turn_budget_note import build_turn_budget_note
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import SummaryRequest
-from framework.agents.tool_executor import _with_replay_stable_arguments
+from framework.agents.tool_dispatch import _with_replay_stable_arguments
 from framework.context.message_roles import (
     INJECTED_CONTINUATION_KEY,
     USER_TURN_STARTED_AT_KEY,

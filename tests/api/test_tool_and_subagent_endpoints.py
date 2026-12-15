@@ -4017,10 +4017,10 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
         _noop_exec_service,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+        "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
         _mock_get_sub_agent_history,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
+    monkeypatch.setattr("framework.agents.tool_runners.get_status", _mock_get_status)
     monkeypatch.setattr(
         "framework.conversations.history_rebuilder.rebuild",
         AsyncMock(return_value=[]),

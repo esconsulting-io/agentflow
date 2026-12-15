@@ -55,7 +55,9 @@
       "framework/agents/agent.py": 7,
       "framework/agents/configuration_service.py": 1,
       "framework/agents/conversation_memory.py": 1,
-      "framework/agents/tool_executor.py": 5,
+      "framework/agents/tool_dispatch.py": 1,
+      "framework/agents/tool_executor.py": 3,
+      "framework/agents/tool_runners.py": 1,
       "framework/database/prompt_store.py": 1,
       "framework/llm/litellm_service.py": 2,
       "framework/llm/responses_adapter.py": 1,
@@ -67,7 +69,6 @@
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
       "framework/agents/agent.py": 6789,
-      "framework/agents/tool_executor.py": 3881,
       "framework/services/tenant_llm_service.py": 3122
     },
     "ORG-2/services-files": {

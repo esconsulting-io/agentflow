@@ -228,8 +228,8 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background
     ]
 
     with (
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
         patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
             "framework.agents.tool_executor.enqueue_outbox",
@@ -717,8 +717,8 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     ]
 
     with (
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
-        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
+        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
         patch(
             "framework.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
@@ -792,9 +792,9 @@ async def test_non_blocking_tool_returns_existing_handle_without_new_execution_p
     ]
 
     with (
-        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
+        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
         patch(
-            "framework.agents.tool_executor.get_status", new=AsyncMock(return_value={"status": "running"})
+            "framework.agents.tool_runners.get_status", new=AsyncMock(return_value={"status": "running"})
         ) as get_status_mock,
         patch(
             "framework.execution.recording.ExecutionService.start_execution_part",

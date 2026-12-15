@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents import tool_dispatch
 import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution_contract import ExecutionType
@@ -381,13 +382,14 @@ async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
 
     tool = _ok_tool("alpha")
     tool.cache = "always"
-    monkeypatch.setattr(tool_executor_module, "cache_large_result", _blocked_cache)
+    monkeypatch.setattr(tool_dispatch, "cache_large_result", _blocked_cache)
     monkeypatch.setattr(tool_executor_module, "queue_trace_phase_persistence", _record_persisted)
+    monkeypatch.setattr(tool_dispatch, "queue_trace_phase_persistence", _record_persisted)
     executor = _make_executor([tool], _PassthroughMemoryManager())
     context = _make_context()
     context.conversation_id = None
     context.persist_trace_phases = True
-    batch = tool_executor_module._ToolCallBatch(
+    batch = tool_dispatch._ToolCallBatch(
         context=context,
         event_queue=asyncio.Queue(maxsize=200),
         tool_results={},
@@ -423,14 +425,12 @@ async def test_result_cache_phase_closes_on_cancellation(monkeypatch):
         entered_cache.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(tool_executor_module, "cache_large_result", _blocked_cache)
-    monkeypatch.setattr(
-        tool_executor_module, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event)
-    )
+    monkeypatch.setattr(tool_dispatch, "cache_large_result", _blocked_cache)
+    monkeypatch.setattr(tool_dispatch, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event))
     context = _make_context(conversation_id=None)
     context.persist_trace_phases = True
     task = asyncio.create_task(
-        tool_executor_module._cache_tool_result(
+        tool_dispatch._cache_tool_result(
             {"value": "result"},
             tool_name="alpha",
             tool_call_id="call_a",
@@ -459,15 +459,13 @@ async def test_result_cache_phase_closes_on_generator_exit(monkeypatch):
     async def _generator_exit(*_args, **_kwargs):
         raise GeneratorExit
 
-    monkeypatch.setattr(tool_executor_module, "cache_large_result", _generator_exit)
-    monkeypatch.setattr(
-        tool_executor_module, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event)
-    )
+    monkeypatch.setattr(tool_dispatch, "cache_large_result", _generator_exit)
+    monkeypatch.setattr(tool_dispatch, "queue_trace_phase_persistence", lambda _context, event: persisted.append(event))
     context = _make_context(conversation_id=None)
     context.persist_trace_phases = True
 
     with pytest.raises(GeneratorExit):
-        await tool_executor_module._cache_tool_result(
+        await tool_dispatch._cache_tool_result(
             {"value": "result"},
             tool_name="alpha",
             tool_call_id="call_a",
@@ -597,7 +595,7 @@ async def test_dispatch_child_phase_marks_generator_close_failed():
     phase_events: list[Event] = []
 
     async def _stream() -> AsyncIterator[None]:
-        async with tool_executor_module._dispatch_child_phase(
+        async with tool_dispatch._dispatch_child_phase(
             context=context,
             parent_call_id=DISPATCH_PARENT_CALL_ID,
             emit=phase_events.append,

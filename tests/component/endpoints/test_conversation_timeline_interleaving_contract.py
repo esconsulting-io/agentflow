@@ -7,7 +7,7 @@ import pytest
 
 from app.endpoints.conversation_views import _build_timeline_from_parts
 from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
+from framework.agents.tool_dispatch import _normalize_terminal_tool_dispatch_outcome
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,

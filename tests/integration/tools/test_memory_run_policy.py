@@ -19,7 +19,7 @@ from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_promp
 from app.endpoints.prompts import preview_agent_prompt
 from app.endpoints.shared import SystemPromptPreviewRequest
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.tool_executor import _apply_delegated_agent_memory
+from framework.agents.tool_runners import _apply_delegated_agent_memory
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError

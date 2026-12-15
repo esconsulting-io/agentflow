@@ -19,7 +19,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from framework import conversation_part_store
-from framework.agents.tool_executor import _background_child_context
+from framework.agents.tool_runners import _background_child_context
 from framework.batch import async_job_recovery, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.catalog.agent_definition_store import AgentDefinitionStore

@@ -10,7 +10,7 @@ import pytest
 
 from config import settings
 from framework import ToolRuntimeContext
-from framework.agents import tool_executor as executor_module
+from framework.agents import tool_dispatch
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
@@ -264,7 +264,7 @@ async def test_sub_agent_watchdog_allows_a_descendants_capacity_wait(monkeypatch
     child = _Branch("Child", Tool(name="operation", description="Finish", func=operation, auth="service"))
     parent.register_sub_agent(child)
     call = _call(child.name, {"message": "Run the operations"})
-    original_wait = executor_module.await_with_cancellation
+    original_wait = tool_dispatch.await_with_cancellation
 
     async def virtual_timer(awaitable, *, cancellation_token, call_id, timeout=None):
         if call_id != call["id"] or timeout is None:
@@ -290,7 +290,7 @@ async def test_sub_agent_watchdog_allows_a_descendants_capacity_wait(monkeypatch
                 pending.cancel()
             await asyncio.gather(pending, waiting, return_exceptions=True)
 
-    monkeypatch.setattr(executor_module, "await_with_cancellation", virtual_timer)
+    monkeypatch.setattr(tool_dispatch, "await_with_cancellation", virtual_timer)
     executor = ToolExecutor(
         tool_manager=parent.tool_manager, memory_manager=parent.memory_manager, agent_name=parent.name
     )
