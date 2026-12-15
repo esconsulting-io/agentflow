@@ -441,7 +441,7 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
     from framework.first_party.brand.brand_profile_service import update_brand_profile
     from framework.plugins.contracts import ScopeRef
     from framework.scoping.resource_binding_writes import ScopedResourceBinding
-    from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
+    from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
 
     conversation = _Conversation(monkeypatch)
     await conversation.start()

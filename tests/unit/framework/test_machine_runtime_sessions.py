@@ -59,7 +59,7 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
         issue_machine_runtime_session,
         runtime_session_service as service,
     )
-    from framework.services.scoped_config_effective_service import EffectiveScopedConfig
+    from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig
 
     request = machine_request()
     monkeypatch.setattr(service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", failure != "partition")

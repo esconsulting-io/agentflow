@@ -44,8 +44,8 @@ from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.registry import PluginProviderNotFoundError
+from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.conversation_service import ConversationService
-from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
 KnowledgeBaseIdPath = Annotated[uuid.UUID, Path(description="The knowledge base id")]
 

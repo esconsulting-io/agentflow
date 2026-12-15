@@ -43,11 +43,11 @@ from framework.plugins.contracts import (
     ValidatedScopePathResolver,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.security.redaction import exception_log_data
-from framework.services.scoped_config_effective_service import (
+from framework.scoping.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
+from framework.security.redaction import exception_log_data
 from framework.utils.json_types import JsonObject
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.validation import is_exact_str

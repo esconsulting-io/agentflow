@@ -49,9 +49,9 @@ from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
+from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -19,7 +19,7 @@ from framework.knowledge.source_files import SourceVersion
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
+from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.api.test_kb_asgi_endpoints import (
     auth_user as auth_user,
     kb_catalog as kb_catalog,

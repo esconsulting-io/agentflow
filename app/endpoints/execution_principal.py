@@ -19,7 +19,7 @@ from framework.execution.runtime_partition import bind_request_selected_scope
 from framework.extensions.runtime_session_service import runtime_effective_config_payload
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
-from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 
 
 async def get_execution_principal(

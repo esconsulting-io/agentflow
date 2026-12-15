@@ -8,8 +8,8 @@ from sqlalchemy import event, text
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.plugins.contracts import ScopeRef
+from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from tests.fixtures import catalog_ownership
 
 active_catalog_owner_writes = catalog_ownership.active_catalog_owner_writes

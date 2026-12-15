@@ -39,7 +39,7 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import ProviderKind, plugin_registry
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.services.scoped_config_effective_service import (
+from framework.scoping.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
     EffectiveResourceBindingSource,
@@ -1676,7 +1676,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     from app import agent_start_service as execution, sub_agent_start_service as direct_runs
     from app.endpoints import agents, direct_runs as direct_run_routes
     from framework.execution_contract import ExecutionType
-    from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
+    from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 
     agent_id = "715e1fe7-8543-42b1-b620-3f6001bcbb37"
     product = ScopeRef(provider="fake", scope_type="product", scope_id="product")

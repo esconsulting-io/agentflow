@@ -30,8 +30,8 @@ from framework.database.conversation_pages import ConversationPage
 from framework.execution import runtime_partition
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig
 from framework.services import conversation_service
-from framework.services.scoped_config_effective_service import EffectiveScopedConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _TENANT = "fabrikam_fitness"
