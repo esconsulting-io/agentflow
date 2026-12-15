@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.services import llm_request_snapshot_service as snapshot_service
+from framework.request_snapshots import llm_request_snapshot_service as snapshot_service
 
 
 @pytest.mark.parametrize(

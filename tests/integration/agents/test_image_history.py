@@ -72,8 +72,8 @@ from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
 from framework.request_capture import record_llm_request_snapshot
+from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry

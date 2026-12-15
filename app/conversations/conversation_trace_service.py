@@ -25,12 +25,12 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import (
+from framework.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot,
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
+from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_request_snapshot_payload,

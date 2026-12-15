@@ -40,9 +40,9 @@ from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
 from framework.request_capture import _redacted_canonical_bytes, _sha256
+from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.streaming.artifact_draft_projection import (
     LiveDraftWithholder,
     load_artifact_privacy_context,

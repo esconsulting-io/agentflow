@@ -13,7 +13,11 @@ from framework.database.connection import tenant_session_scope, tenant_write_sco
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
 from framework.observability.enhanced_logger import get_logger
-from framework.services.llm_request_snapshot_service import load_request_blobs, stored_message_hashes, stored_messages
+from framework.request_snapshots.llm_request_snapshot_service import (
+    load_request_blobs,
+    stored_message_hashes,
+    stored_messages,
+)
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

@@ -48,7 +48,7 @@ from framework.request_capture import (
     _system_prefix_messages,
     record_llm_request_snapshot,
 )
-from framework.services.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
+from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS, handle_llm_request_snapshot_reaper
 from tests.fixtures.request_snapshot_payloads import compress_b64

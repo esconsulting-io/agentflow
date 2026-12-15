@@ -114,8 +114,8 @@ from framework.request_capture import (
     provider_request_blob,
     upsert_request_blobs,
 )
+from framework.request_snapshots.llm_request_snapshot_service import parse_request_manifest
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.llm_request_snapshot_service import parse_request_manifest
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str

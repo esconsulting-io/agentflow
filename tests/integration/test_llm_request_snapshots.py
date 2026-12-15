@@ -38,7 +38,7 @@ from framework.request_capture import (
     _system_prefix_messages,
     record_llm_request_snapshot,
 )
-from framework.services.llm_request_snapshot_service import (
+from framework.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot,
     get_request_snapshots,
     get_request_snapshots_by_usage_event_keys,
