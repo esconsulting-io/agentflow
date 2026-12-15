@@ -27,6 +27,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
+from framework.agent_lab.evaluation_dataset_sources import (
+    DatasetQuestionSource,
+    DatasetSourceChanged,
+    read_dataset_question_source,
+)
 from framework.batch.job_cancellation import mark_cancelled_in_session
 from framework.batch.job_store import (
     create_job_in_session,
@@ -100,11 +105,6 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_admission import JobMetadata
 from framework.llm.reasoning import ReasoningConfig
 from framework.plugins.budget_context import RunBudget
-from framework.services.evaluation_dataset_sources import (
-    DatasetQuestionSource,
-    DatasetSourceChanged,
-    read_dataset_question_source,
-)
 from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

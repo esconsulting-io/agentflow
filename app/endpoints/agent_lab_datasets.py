@@ -11,13 +11,13 @@ from app.api_errors import ApiError
 from app.domain_errors import http_domain_boundary
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.services.evaluation_dataset_sources import (
+from framework.agent_lab.evaluation_dataset_sources import (
     DatasetSourceChanged,
     PreparedDatasetQuestion,
     read_dataset_question_source,
 )
+from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
