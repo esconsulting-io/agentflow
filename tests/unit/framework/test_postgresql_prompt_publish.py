@@ -13,8 +13,8 @@ from framework.database.base import PromptBlockReferenced, PromptRevisionConflic
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
-import framework.services.prompt_config_service as prompt_config_service_module
-from framework.services.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
+import framework.prompts.prompt_config_service as prompt_config_service_module
+from framework.prompts.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
 
 
 @pytest.fixture

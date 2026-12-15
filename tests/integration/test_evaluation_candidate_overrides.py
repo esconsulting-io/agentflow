@@ -27,9 +27,9 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.agent_lab_source_changes import load_source_change_evidence
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
-from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

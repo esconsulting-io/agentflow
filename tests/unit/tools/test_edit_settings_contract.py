@@ -14,7 +14,7 @@ from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError, ToolValidationError
 from framework.execution_contract import ExecutionType
 from framework.models.agent_models import AgentConfig
-from framework.services.prompt_config_service import PromptConfigRevisionConflict
+from framework.prompts.prompt_config_service import PromptConfigRevisionConflict
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.settings import edit_settings as edit_settings_module, read_settings as read_settings_module

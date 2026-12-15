@@ -35,8 +35,8 @@ from framework.memory.recall import MemoryRecallMatch
 from framework.memory_policy import MemoryPolicy
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.settings import run_preferences
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission

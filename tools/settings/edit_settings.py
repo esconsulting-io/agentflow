@@ -62,12 +62,12 @@ from framework.personalization import validate_style, validate_verbosity, valida
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.security.redaction import redact_text
-from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.prompt_config_service import (
+from framework.prompts.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
+from framework.security.redaction import redact_text
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.settings_service import get_settings_service
 from framework.settings.reader import SettingsDocument
 from framework.tool_arguments import AppliesWhen

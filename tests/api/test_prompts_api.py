@@ -49,9 +49,9 @@ from framework.models.tool_data import ToolData
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 import framework.prompts.catalog_projection as catalog_projection
+from framework.prompts.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
 from framework.settings.reader import DEFAULT_SETTINGS
 from framework.utils.prompt_validation import (
     validate_prompt_block_ids,

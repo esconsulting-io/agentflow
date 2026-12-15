@@ -149,7 +149,7 @@ from framework.llm.reasoning import (
 from framework.observability import runtime_events
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
-from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.agent_events import AgentDelivery
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT

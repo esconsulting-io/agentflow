@@ -27,7 +27,7 @@ from framework.database.connection import get_database
 from framework.database.prompt_store import PromptStore
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.db_blocks import load_db_prompt_blocks
-from framework.services.prompt_config_service import get_prompt_config_service
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]

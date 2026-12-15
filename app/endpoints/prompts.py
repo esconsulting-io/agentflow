@@ -135,6 +135,11 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockEmpty
+from framework.prompts.prompt_config_service import (
+    PromptConfigReadTimeout,
+    PromptConfigRevisionConflict,
+    get_prompt_config_service,
+)
 from framework.prompts.resource_catalogs import (
     render_artifact_catalog,
     render_knowledge_base_catalog,
@@ -154,11 +159,6 @@ from framework.prompts.user_templates import (
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.security.redaction import exception_log_data
-from framework.services.prompt_config_service import (
-    PromptConfigReadTimeout,
-    PromptConfigRevisionConflict,
-    get_prompt_config_service,
-)
 from framework.services.settings_service import get_settings_service
 from framework.settings.run_preferences import load_user_settings
 from framework.skills import filter_skills_for_runtime, list_skills

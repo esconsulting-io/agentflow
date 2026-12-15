@@ -49,9 +49,9 @@ from framework.models.candidate_config_overrides import (
 from framework.models.proposed_setup import AssignmentChange, ProposedSetup
 from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.services.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
-from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.registry import tool_registry
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope

@@ -1469,7 +1469,7 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     db = await get_database()
     config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
     from framework.execution_contract import ExecutionType
-    from framework.services.prompt_config_service import PromptConfigService
+    from framework.prompts.prompt_config_service import PromptConfigService
 
     service = PromptConfigService()
     row = next(
@@ -1555,7 +1555,7 @@ async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_acc
 ):
     """A save must not create a configuration that only fails on the next process bootstrap."""
     from framework.execution_contract import ExecutionType
-    from framework.services.prompt_config_service import PromptConfigService
+    from framework.prompts.prompt_config_service import PromptConfigService
     from framework.utils.prompt_errors import PromptBlockContractError
 
     conversation = _Conversation(monkeypatch)

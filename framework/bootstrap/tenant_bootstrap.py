@@ -68,9 +68,9 @@ from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
+from framework.prompts.prompt_config_service import invalidate_prompt_block_caches
 from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     install_model_resolution,

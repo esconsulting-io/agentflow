@@ -58,13 +58,13 @@ from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.agent_lab_source_changes import (
     PreparedChanges,
     SourceChangeConflict,
     apply_source_change,
     load_source_change_evidence,
 )
-from framework.services.prompt_config_service import get_prompt_config_service
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 from framework.utils.prompt_errors import PromptBlockContractError

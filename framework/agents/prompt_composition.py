@@ -10,7 +10,7 @@ from framework.database.base import PromptBlockDefinition
 from framework.database.proposed_assignments import active_proposed_setup
 from framework.domain_errors import DomainOperationError
 from framework.prompts.catalog import append_prompt_block_ids, build_agent_prompt_block_catalog
-from framework.services.prompt_config_service import get_prompt_config_service
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.utils.inline_prompt_block import InlinePromptBlock
 
 

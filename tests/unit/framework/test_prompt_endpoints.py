@@ -25,7 +25,7 @@ from framework.execution.runtime_context import AgentInvocationMode
 from framework.execution_contract import ExecutionType
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.memory_policy import MemoryPolicy
-from framework.services.prompt_config_service import PromptConfigRevisionConflict
+from framework.prompts.prompt_config_service import PromptConfigRevisionConflict
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.principal_fakes import principal_namespace
 

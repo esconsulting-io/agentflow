@@ -26,8 +26,8 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.catalog import default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.prompt_config_service import get_prompt_config_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
 # Mirror the CI-running integration suites (see tests/integration/api/

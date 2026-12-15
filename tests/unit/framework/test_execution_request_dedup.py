@@ -1846,7 +1846,7 @@ async def test_chat_does_not_wrap_prompt_config_service_with_an_endpoint_timeout
 @pytest.mark.asyncio
 async def test_chat_prompt_config_timeout_settles_the_admitted_turn_and_releases_lock(monkeypatch):
     from app import agent_start_service as exec_mod
-    from framework.services.prompt_config_service import PromptConfigReadTimeout
+    from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 
     fake_agent = _FakeAgent()
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
@@ -3669,7 +3669,7 @@ async def test_preflight_failure_bounds_persistence_then_settlement_and_releases
 async def test_chat_stream_prompt_config_timeout_settles_unbound_turn_without_generated_text(monkeypatch):
     """SSE errors and settlement remain required; the fakeDB turn has no generated-write owner."""
     from app import agent_start_service as exec_mod
-    from framework.services.prompt_config_service import PromptConfigReadTimeout
+    from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     monkeypatch.setattr("app.runtime_call_ids.is_call_active", AsyncMock(return_value=False))

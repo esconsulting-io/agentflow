@@ -55,9 +55,9 @@ from framework.llm.providers import litellm_transport
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
-from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers import agent_jobs as processor, batch_worker

@@ -35,9 +35,9 @@ from framework.database.user_settings_store import UserSettingsStore
 from framework.execution import root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.models.agent_models import AgentConfig
+from framework.prompts.prompt_config_service import PromptConfigService
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.prompt_config_service import PromptConfigService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.query_budget import measure_queries
 from tests.integration.conftest import assign_calculator

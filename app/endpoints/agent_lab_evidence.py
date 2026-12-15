@@ -39,8 +39,8 @@ from framework.models.agent_lab_recommendations import (
     AgentLabFeedback,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
+from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.services.conversation_service import ConversationService
-from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.invariants import present
 from framework.workers.agent_lab_recommendations import (

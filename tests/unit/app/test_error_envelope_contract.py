@@ -43,7 +43,7 @@ from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSu
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
-from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 from framework.services.secrets_manager import PlatformSecretUnavailable
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from main import app
