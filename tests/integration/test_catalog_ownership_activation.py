@@ -9,15 +9,15 @@ import pytest
 from sqlalchemy import event, text
 
 from app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.services.catalog_ownership_activation import (
+from framework.catalog_authoring.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     CatalogOwnershipActivationUnavailable,
     CatalogOwnershipInactive,
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
+from framework.database.connection import get_database
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes, drain_receipt  # noqa: F401
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 from tests.utils.catalog_writes import CatalogWrites
@@ -361,7 +361,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
 async def test_receipt_freshness_is_checked_after_lock_wait(processing_tenant, monkeypatch):
     import asyncio
 
-    from framework.services import catalog_ownership_activation as activation
+    from framework.catalog_authoring import catalog_ownership_activation as activation
 
     db = await get_database()
     clock = [datetime.now(timezone.utc)]
@@ -589,7 +589,7 @@ async def test_cli_default_is_read_only_for_exact_owned_tenant(processing_tenant
 async def test_writer_shared_guard_serializes_deactivation(processing_tenant):
     import asyncio
 
-    from framework.services.catalog_ownership_activation import require_catalog_owner_writes
+    from framework.catalog_authoring.catalog_ownership_activation import require_catalog_owner_writes
 
     db = await get_database()
     raw = json.dumps(drain_receipt(processing_tenant)).encode()

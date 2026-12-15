@@ -7,8 +7,8 @@ import json
 import pytest
 from sqlalchemy import text
 
+from framework.catalog_authoring.catalog_ownership_activation import change_catalog_ownership_activation
 from framework.database.connection import get_database
-from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
 
 
 def drain_receipt(tenant):

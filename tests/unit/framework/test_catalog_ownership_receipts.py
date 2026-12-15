@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.catalog_ownership import catalog_owners
-from framework.services.catalog_ownership_activation import (
+from framework.catalog_authoring.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
+from framework.catalog_ownership import catalog_owners
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import drain_receipt
 

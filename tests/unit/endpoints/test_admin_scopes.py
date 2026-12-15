@@ -1410,7 +1410,7 @@ async def test_tenant_mapping_crud_and_provider_resolution(scope_api_client: Sim
 @pytest.mark.parametrize("method", ["put", "delete"])
 @pytest.mark.parametrize("inactive", [True, False])
 async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, monkeypatch, method, inactive):
-    from framework.services.catalog_ownership_activation import (
+    from framework.catalog_authoring.catalog_ownership_activation import (
         CatalogOwnershipActivationUnavailable,
         CatalogOwnershipInactive,
     )

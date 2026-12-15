@@ -14,7 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from framework.services.catalog_ownership_activation import (
+from framework.catalog_authoring.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     change_catalog_ownership_activation,
     parse_drain_receipt,

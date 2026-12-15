@@ -107,7 +107,7 @@ async def test_preclassification_receipts_never_become_tenant_wide(scoped_draft,
 async def test_unclassified_receipts_cannot_be_reset_before_activation(
     scoped_draft, processing_tenant, kind, operation
 ):
-    from framework.services.catalog_ownership_activation import (
+    from framework.catalog_authoring.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
     from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
@@ -206,11 +206,11 @@ async def test_unclassified_receipts_cannot_be_reset_before_activation(
 async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenant, size):
     from sqlalchemy import event
 
-    from framework.database.connection import get_database
-    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-    from framework.services.catalog_ownership_activation import (
+    from framework.catalog_authoring.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
+    from framework.database.connection import get_database
+    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
     from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
     db = await get_database()

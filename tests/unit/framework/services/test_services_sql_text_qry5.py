@@ -223,7 +223,7 @@ async def test_list_tools_statement_is_fixed_per_mode(include_system: bool, wher
 
 @pytest.mark.parametrize(("kind", "table"), [("skill", "skills"), ("artifact_type", "artifacts")])
 async def test_guard_owned_catalog_write_probes_the_kind_table(kind: str, table: str):
-    from framework.services import catalog_ownership_activation as activation
+    from framework.catalog_authoring import catalog_ownership_activation as activation
 
     session = _RecordingSession(result=Mock(first=Mock(return_value=None)))
     with (
