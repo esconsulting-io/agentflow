@@ -17,7 +17,7 @@ from framework.database.migration_models import (
     TenantMappingModel,
 )
 from framework.plugins.contracts import ScopeRef
-from framework.services.scope_reference_service import has_scope_references_in_session
+from framework.scoping.scope_reference_service import has_scope_references_in_session
 from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

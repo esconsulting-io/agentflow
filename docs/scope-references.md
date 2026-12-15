@@ -1,6 +1,6 @@
 # Formal scope references
 
-`framework.services.scope_reference_service.has_scope_references_in_session`
+`framework.scoping.scope_reference_service.has_scope_references_in_session`
 checks whether any supplied `ScopeRef` still owns a current core record:
 
 ```python
