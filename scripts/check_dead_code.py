@@ -10,8 +10,12 @@ callers, so ``tests/`` is not scanned. Names reached dynamically are kept out of
 
     python scripts/check_dead_code.py                       # fail if any file gained candidates (lint job)
     python scripts/check_dead_code.py --update              # record files that shrank
+    python scripts/check_dead_code.py --rename OLD NEW     # transfer findings after git mv, before committing
     python scripts/check_dead_code.py --report [--paths P]  # list current candidates
     python scripts/check_dead_code.py --refresh-extensions CHECKOUT...  # regenerate the extension whitelist
+
+Use --rename with repository-relative paths after staging an unchanged move and updating its callers. It compares
+HEAD with the working tree and refuses any other change in findings. Normal checks never infer a move.
 
 Known extensions are scanned from local checkouts passed to ``--refresh-extensions`` (every extension the hosted
 fleet installs); CI uses the committed whitelist, so it needs no access to them.
@@ -28,6 +32,8 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = ROOT / "verification" / "dead_code_baseline.json"
@@ -67,13 +73,14 @@ IGNORE_NAMES = ("model_config", "__*__", "_abc_*", "*_for_testing", "_reset_for_
 _LINE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+): (?P<message>unused (?P<kind>\w+) '(?P<name>[^']+)'.*)$")
 
 
-def _vulture_command() -> list[str]:
+def _vulture_command(root: Path) -> list[str]:
     runner = shutil.which("uvx")
     base = [runner, "--quiet", VULTURE] if runner else [sys.executable, "-m", "vulture"]
+    whitelists = (path.relative_to(ROOT) for path in (WHITELIST, EXTENSION_WHITELIST))
     return [
         *base,
         *PATHS,
-        *(str(path.relative_to(ROOT)) for path in (WHITELIST, EXTENSION_WHITELIST) if path.is_file()),
+        *(str(path) for path in whitelists if (root / path).is_file()),
         "--min-confidence",
         str(MIN_CONFIDENCE),
         "--exclude",
@@ -85,8 +92,8 @@ def _vulture_command() -> list[str]:
     ]
 
 
-def candidates() -> list[dict[str, str]]:
-    result = subprocess.run(_vulture_command(), cwd=ROOT, capture_output=True, text=True, check=False)
+def candidates(root: Path = ROOT) -> list[dict[str, str]]:
+    result = subprocess.run(_vulture_command(root), cwd=root, capture_output=True, text=True, check=False)
     if result.returncode not in (0, 3):  # vulture exits 3 when it finds dead code
         raise SystemExit(f"vulture failed ({result.returncode}): {result.stderr.strip()}")
     found = []
@@ -98,7 +105,7 @@ def candidates() -> list[dict[str, str]]:
         if match["kind"] == "variable":
             # Class-level and local "unused variables" are mostly wire fields (pydantic, dataclass, enum members)
             # and unpacking targets; only module-level constants count.
-            lines = sources.setdefault(match["path"], (ROOT / match["path"]).read_text(encoding="utf-8").splitlines())
+            lines = sources.setdefault(match["path"], (root / match["path"]).read_text(encoding="utf-8").splitlines())
             if lines[int(match["line"]) - 1][:1].isspace():
                 continue
         found.append(match.groupdict())
@@ -174,14 +181,81 @@ def refresh_extension_whitelist(checkouts: list[Path]) -> int:
     return len(keep)
 
 
+def _rename(old: str, new: str) -> int:
+    """Transfer one existing allowance only when both the staged move and the scanned files agree."""
+    baseline = _load_baseline()
+    diff = subprocess.check_output(
+        ["git", "--literal-pathspecs", "diff", "--cached", "--name-status", "-z", "-M100%", "HEAD", "--", old, new],
+        cwd=ROOT,
+    )
+    if old not in baseline or new in baseline or diff != f"R100\0{old}\0{new}\0".encode():
+        print("Expected a staged, byte-identical rename of a baselined file to a new path.")
+        return 1
+
+    # Vulture resolves uses across the entire tree. A changed caller can replace one
+    # finding with another even if the moved file is identical and the count is flat.
+    with TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "head.zip"
+        before = Path(tmp) / "head"
+        subprocess.run(
+            ["git", "archive", "--format=zip", f"--output={archive}", "HEAD", "--", *PATHS, "verification"],
+            cwd=ROOT,
+            check=True,
+        )
+        with ZipFile(archive) as snapshot:
+            snapshot.extractall(before)
+        if (
+            (ROOT / old).exists()
+            or (ROOT / old).is_symlink()
+            or not (ROOT / new).is_file()
+            or (ROOT / new).is_symlink()
+            or (ROOT / new).read_bytes() != (before / old).read_bytes()
+            or BASELINE_PATH.read_bytes() != (before / BASELINE_PATH.relative_to(ROOT)).read_bytes()
+        ):
+            print("The working tree must contain the exact rename and the unchanged HEAD baseline.")
+            return 1
+        original = candidates(before)
+
+    current = candidates()
+    expected = dict(baseline)
+    expected[new] = expected.pop(old)
+    if per_file(original) != baseline or per_file(current) != expected:
+        print("Rename requires exact per-file counts before and after. Resolve other changes separately.")
+        return 1
+
+    def findings(items: list[dict[str, str]], moved: str) -> Counter[tuple[str, str, str]]:
+        # Updating imports can shift line numbers in callers, never in the moved file.
+        return Counter(
+            (
+                new if item["path"] == moved else item["path"],
+                item["line"] if item["path"] == moved else "",
+                item["message"],
+            )
+            for item in items
+        )
+
+    if findings(original, old) != findings(current, new):
+        print("The dead-code findings changed.")
+        return 1
+    _write_baseline(per_file(current))
+    print(f"Transferred {expected[new]} unchanged finding(s) from {old} to {new}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rename", nargs=2, metavar=("OLD", "NEW"), help="record one exact staged rename")
     parser.add_argument("--update", action="store_true", help="record files whose count dropped")
     parser.add_argument("--regenerate", action="store_true", help="rewrite the baseline (can add; never in a PR)")
     parser.add_argument("--report", action="store_true", help="list candidates")
     parser.add_argument("--paths", nargs="*", default=(), help="with --report: only these path prefixes")
     parser.add_argument("--refresh-extensions", nargs="*", type=Path, metavar="CHECKOUT")
     args = parser.parse_args(argv)
+
+    if args.rename:
+        if args.update or args.regenerate or args.report or args.paths or args.refresh_extensions is not None:
+            parser.error("--rename must be used alone")
+        return _rename(*args.rename)
 
     if args.refresh_extensions is not None:
         kept = refresh_extension_whitelist(args.refresh_extensions)
