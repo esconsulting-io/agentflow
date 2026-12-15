@@ -76,6 +76,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
                 "agent_mcp",
                 "agents",
                 "bootstrap",
+                "chat_runs",
                 "cli",
                 "decorators",
                 "extensions",

@@ -14,6 +14,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager, buil
 from framework.agents.hydration_retention import replay_tool_result_evictions
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
 from framework.conversation_part_store import ConversationPartStore
@@ -25,7 +26,6 @@ from framework.database.migration_models import Agent, Conversation, Conversatio
 from framework.execution.recording import ExecutionService
 from framework.llm.memory_config import MemoryConfig
 from framework.models.system_events import SystemEventKind, build_system_event
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import set_full_context_fixture

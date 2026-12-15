@@ -2,8 +2,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.chat_runs import agent_chat_runtime
 from framework.models.executable import Event
-from framework.services import agent_chat_runtime
 
 
 async def test_completed_root_terminal_event_carries_budget_warning(monkeypatch: pytest.MonkeyPatch) -> None:

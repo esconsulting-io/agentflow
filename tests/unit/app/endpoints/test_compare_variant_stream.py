@@ -23,10 +23,10 @@ from app.compare_variant_turns import (
     compare_variant_root_call_id,
 )
 from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
+from framework.chat_runs.agent_chat_runtime import is_root_error_event
 from framework.database.base import compare_variant_group, compare_variant_index
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
-from framework.services.agent_chat_runtime import is_root_error_event
 from framework.streaming.event_json import event_to_public_dict
 
 AGENT_DEFAULT_MODEL = "openai/gpt-5.5"

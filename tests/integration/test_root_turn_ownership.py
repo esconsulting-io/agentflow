@@ -17,6 +17,7 @@ from app.conversations import conversation_title_generation
 from framework.agents import root_agent_follow_up_service
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.chat_runs.agent_chat_runtime import start_conversation_run
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -31,7 +32,6 @@ from framework.execution.run_callback_registry import read_run_callback_for_test
 from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
-from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.utils import async_tasks, redis_pool
 from framework.utils.encryption import get_encryption_service
@@ -319,7 +319,7 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
 
 
 def _record_settlement_logs(monkeypatch) -> list[tuple[str, str, str]]:
-    from framework.services import agent_chat_runtime
+    from framework.chat_runs import agent_chat_runtime
 
     records: list[tuple[str, str, str]] = []
     for level in ("info", "error"):
@@ -339,7 +339,7 @@ async def test_a_turn_whose_conversation_was_deleted_settles_without_an_error(
     conversation, processing_tenant, monkeypatch, status
 ):
     """Deleting a chat mid-turn ends the turn's authority; settling it is expected, not an incident."""
-    from framework.services.agent_chat_runtime import settle_conversation_run
+    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 
     records = _record_settlement_logs(monkeypatch)
     run_id = await _start_run(conversation, "deleted-mid-turn")
@@ -359,7 +359,7 @@ async def test_a_replaced_owner_failing_its_turn_still_reports_the_lost_authorit
     conversation, processing_tenant, monkeypatch
 ):
     """Losing the lease on a live conversation stays an error, and the run is still settled failed."""
-    from framework.services.agent_chat_runtime import settle_conversation_run
+    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 
     records = _record_settlement_logs(monkeypatch)
     run_id = await _start_run(conversation, "replaced-mid-turn")
@@ -778,8 +778,8 @@ class _RecordingSink:
 async def test_turn_whose_finalization_fails_settles_failed_without_success_memory(
     conversation, processing_tenant, monkeypatch
 ):
-    from framework.services import agent_chat_runtime
-    from framework.services.agent_chat_runtime import consume_agent_chat_stream
+    from framework.chat_runs import agent_chat_runtime
+    from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
 
     run_id = await _start_run(conversation, "finalization-fails")
     root_call_id = (await ConversationService.get_run(run_id)).root_call_id
@@ -856,8 +856,8 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
     conversation, processing_tenant, terminal_outcome
 ):
     """A terminal provider error survives trailing END in root and delegated persistence paths."""
+    from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
     from framework.models.executable import Event, EventMetadata
-    from framework.services.agent_chat_runtime import consume_agent_chat_stream
     from framework.workers.background_execution import _consume_background_runner_events
 
     run_id = await _start_run(conversation, "empty-provider-response")

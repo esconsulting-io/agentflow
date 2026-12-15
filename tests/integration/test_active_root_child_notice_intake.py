@@ -18,6 +18,7 @@ from framework.batch import background_follow_up, background_follow_up_jobs, job
 from framework.batch.child_notice_receipts import pending_root_child_notices
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.conversations.history_reads import attach_child_notice_result
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -29,7 +30,6 @@ from framework.execution.root_turn_authority import bind_root_turn, detached_roo
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.first_party.builtins.cached_result import get_cached_result
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import tool_result_budget_tokens

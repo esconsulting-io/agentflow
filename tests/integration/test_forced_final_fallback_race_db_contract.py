@@ -23,6 +23,7 @@ from framework.agents._models import ChatTurnResult
 from framework.agents.agent import _segment_part_id
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -30,7 +31,6 @@ from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import get_agent_id
 from framework.outbox_service import _apply_with_claim, enqueue_outbox
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.workers.outbox_handlers import register_default_outbox_handlers
 

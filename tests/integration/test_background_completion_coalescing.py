@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from framework import conversation_part_store
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
+from framework.chat_runs.agent_chat_runtime import start_conversation_run
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_database
 from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
@@ -26,7 +27,6 @@ from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm.providers import litellm_transport
 from framework.outbox_service import enqueue_outbox
-from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import (

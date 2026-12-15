@@ -15,6 +15,7 @@ from app.foreground_continuation import (
 from framework.agents.foreground_continuations import ForegroundContinuationData
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
 from framework.context.tool_context import build_internal_proxy_principal, set_full_context
 from framework.conversations.access_control_service import require_conversation_access
 from framework.database.connection import tenant_context, tenant_session_scope
@@ -31,7 +32,6 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.execution_contract import execution_status_for_terminal_outcome
-from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
 from framework.utils.json_types import JsonObject

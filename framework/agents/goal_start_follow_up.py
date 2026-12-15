@@ -9,6 +9,7 @@ from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.agents.goal_turn_contract import enforce_goal_turn_contract
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.batch.goal_start_jobs import enqueue_goal_start_follow_up
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
 from framework.database.base import ConversationRunData
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -17,7 +18,6 @@ from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception, redact_value
-from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,

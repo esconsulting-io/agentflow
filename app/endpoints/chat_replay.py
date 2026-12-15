@@ -10,6 +10,7 @@ from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.summarizers import artifact_title
 from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from framework.chat_runs.agent_chat_runtime import terminal_error_response_flags
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -18,7 +19,6 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.observability import runtime_events
-from framework.services.agent_chat_runtime import terminal_error_response_flags
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.utils.json_types import JsonObject

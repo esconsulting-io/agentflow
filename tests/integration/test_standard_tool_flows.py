@@ -15,6 +15,7 @@ from framework.bootstrap.tenant_tools import create_tenant_tool_state
 from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import (
     get_auth_principal,
     get_tools,
@@ -28,7 +29,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.tools.discovery import import_tool_modules
 from tests.fixtures.agent_assignments import replace_agent_tools

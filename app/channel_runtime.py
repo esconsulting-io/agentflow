@@ -11,11 +11,11 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.budget.contributed_context import attach_budget_actor, resolve_budget_context
 from framework.budget.providers import tenant_budget_context
 from framework.channels.runtime import ChannelRuntimeRequest
+from framework.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.database.connection import set_current_tenant
 from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.budget_context import BudgetGuardrailIdentity
-from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.streaming.agent_events import AgentEventStream
 from framework.utils.json_types import JsonObject
 from framework.utils.principal_ref import is_chat_bot_principal, parse_canonical_principal_id

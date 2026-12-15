@@ -26,6 +26,7 @@ from framework.agents.response_write_fences import bind_response_root, standalon
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_job, parse_job_metadata
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
@@ -40,7 +41,6 @@ from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id

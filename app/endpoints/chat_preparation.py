@@ -39,6 +39,8 @@ from framework.agents.prompt_composition import (
     load_turn_prompt_configs,
 )
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
+from framework.chat_runs import agent_chat_runtime
+from framework.chat_runs.agent_chat_runtime import conversation_run_freshness
 from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import (
     ResolvedMention,
@@ -121,8 +123,6 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.services import agent_chat_runtime
-from framework.services.agent_chat_runtime import conversation_run_freshness
 from framework.services.conversation_service import ConversationService
 from framework.settings.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget

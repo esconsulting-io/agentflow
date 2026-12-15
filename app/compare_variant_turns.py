@@ -26,6 +26,7 @@ from framework.agent_chat_error_classifier import (
     enrich_error_info,
 )
 from framework.cancellation import cancel_call, deregister_call
+from framework.chat_runs import agent_chat_runtime
 from framework.context.call_registration import register_call
 from framework.database.base import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
@@ -38,7 +39,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.executable import Event, EventMetadata
 from framework.security.redaction import error_payload_from_exception, redact_text
-from framework.services import agent_chat_runtime
 from framework.utils.kwargs_utils import (
     build_call_id,
 )

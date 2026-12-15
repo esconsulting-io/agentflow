@@ -197,9 +197,9 @@ async def test_cross_member_and_wrong_agent_cannot_resolve_card(card):
 
 async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog(card, monkeypatch):
     from framework.agents.agent_factory import AgentFactory
+    from framework.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.llm.tenant_model_policy import TenantModelPolicy
     from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.services.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
     from framework.tools.tool_service import ToolService
     from tests.utils.mock_services import MockLLMService
@@ -382,7 +382,7 @@ async def test_http_completion_replays_live_root_and_rejects_runtime_sessions(ca
     from app.endpoints.integration_actions import router as integration_actions_router
     from app.endpoints.mcp_connections import router as mcp_connections_router
     from app.middleware.auth0_middleware import get_current_user
-    from framework.services.agent_chat_runtime import settle_conversation_run
+    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 
     app = FastAPI()
     app.include_router(router)

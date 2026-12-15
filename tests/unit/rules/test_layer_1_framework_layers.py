@@ -71,3 +71,17 @@ def test_upward_edges_and_mutual_pairs_are_reported_once_per_module_and_pair(tmp
 def test_unknown_units_default_to_the_domain_tier() -> None:
     assert tier_of("knowledge") == "domain"
     assert tier_of("agents") == "orchestration"
+
+
+def test_chat_orchestration_can_call_stores_but_stores_cannot_call_back(tmp_path: Path) -> None:
+    repo = _tree(
+        tmp_path,
+        {
+            "framework/agents/agent.py": "from framework.chat_runs import runtime\n",
+            "framework/integrations/completion.py": "from framework.chat_runs import runtime\n",
+            "framework/chat_runs/runtime.py": "from framework.services import conversations\n",
+            "framework/services/conversations.py": "from framework.chat_runs import runtime\n",
+        },
+    )
+    assert [finding.key for finding in _LAYERS(repo)] == ["framework.services -> framework.chat_runs"]
+    assert [finding.key for finding in _PAIRS(repo)] == ["framework.chat_runs <-> framework.services"]

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from framework import conversation_part_store
+from framework.chat_runs.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.conversation_part_store import ConversationPartStore
 from framework.database import conversation_part_queries, conversation_run_store
 from framework.database.base import (
@@ -41,7 +42,6 @@ from framework.database.response_write_fences import revoke_response_writers_in_
 from framework.models.system_events import SystemEventTriggerType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
-from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject

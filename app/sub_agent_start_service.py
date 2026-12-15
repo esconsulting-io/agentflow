@@ -74,6 +74,7 @@ from framework.catalog.agent_relationship_authority_service import (
     require_active_sub_agent_relationships,
 )
 from framework.catalog.execution_guard import execution_start_guard
+from framework.chat_runs import agent_chat_runtime
 from framework.context.tool_context import set_artifacts, set_knowledge_bases, set_memory_policy, set_skills
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
@@ -93,7 +94,6 @@ from framework.guardrails.prompt_block import prepare_prompt_guardrails
 from framework.observability.tracing import tag_span
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.prompt_config_service import PromptConfigReadTimeout
-from framework.services import agent_chat_runtime
 from framework.streaming.agent_events import AgentDelivery
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT

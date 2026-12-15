@@ -31,9 +31,9 @@ from framework.batch.job_store import get_status, parse_job_metadata
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
-from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool

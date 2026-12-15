@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.chat_runs import agent_chat_runtime
 from framework.database.errors import DatabaseBusyError
 from framework.execution import request_lock as request_dedup_module
 from framework.execution_contract import (
@@ -17,7 +18,6 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.models.executable import Event, EventMetadata, EventType
-from framework.services import agent_chat_runtime
 
 
 class CollectingSink:
