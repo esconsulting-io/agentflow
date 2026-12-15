@@ -27,7 +27,7 @@ from framework.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 from tests.utils.principal_fakes import principal_namespace
 
 _UNSET = object()

@@ -11,19 +11,16 @@ import pytest
 
 from framework.llm.model_registry import get_default_enabled_model_ids
 from framework.llm.providers.bedrock_access import (
+    BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+    BEDROCK_AUTH_MODE_KEY,
+    BEDROCK_REGION_KEY,
     BedrockCredentialPayload,
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.services.tenant_llm_service import (
-    BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
-    BEDROCK_AUTH_MODE_KEY,
-    BEDROCK_REGION_KEY,
-    SUPPORTED_EMBEDDING_MODEL_IDS,
-    TenantLLMService,
-    _TenantModelPolicyState,
-)
+from framework.tenant_models.model_settings import SUPPORTED_EMBEDDING_MODEL_IDS, _TenantModelPolicyState
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _BEDROCK_MODEL_ID = "bedrock/anthropic.claude-sonnet-5-5"
@@ -603,7 +600,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
         return_value=BedrockDiscoveryEvidence((BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID),), 100, 400)
     )
 
-    with patch("framework.services.tenant_llm_service.remember_target_model_access") as remember_access:
+    with patch("framework.tenant_models.tenant_llm_service.remember_target_model_access") as remember_access:
         accessible = await service.get_bedrock_accessible_model_ids(
             "tenant-a",
             model_ids=[_BEDROCK_PROFILE_ID],

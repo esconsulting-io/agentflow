@@ -19,7 +19,7 @@ from framework.knowledge.kb_config import KnowledgeBaseSettings
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.reads import sample_chunk_metadata
 from framework.llm.litellm_service import LiteLLMService
-from framework.services.tenant_llm_service import install_model_resolution
+from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.utils.service_registry import ServiceRegistry
 
 _CATEGORIES = ["Sales", "Support", "Billing", "Product"]

@@ -123,7 +123,7 @@ from framework.personalization import (
     validate_voice,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
 from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry

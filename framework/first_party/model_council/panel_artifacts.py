@@ -24,7 +24,7 @@ from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.services.artifact_service import ArtifactService
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools.argument_locks import resolve_chat_model_argument
 from framework.utils.validation import trimmed_str_or_none
 

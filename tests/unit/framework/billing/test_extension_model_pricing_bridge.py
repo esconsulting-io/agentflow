@@ -171,7 +171,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
 
 
 async def test_catalog_readiness_uses_the_same_explicit_extension_authority() -> None:
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     service = TenantLLMService()
@@ -192,7 +192,7 @@ async def test_catalog_readiness_uses_the_same_explicit_extension_authority() ->
 
 
 async def test_catalog_readiness_ignores_legacy_scope_marker() -> None:
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     credentials = _credentials()
@@ -309,7 +309,7 @@ async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(
     from dataclasses import replace
 
     from framework.llm.billing import extension_model_pricing_authority as authority
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     provenance = authority.get_extension_model_pricing_provenance(_MODEL)

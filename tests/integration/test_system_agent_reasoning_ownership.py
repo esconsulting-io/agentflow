@@ -79,7 +79,7 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
 
 
 async def test_system_agents_keep_admin_model_config_after_bootstrap(owned_tenant: str, monkeypatch) -> None:
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     validate_model = AsyncMock()
     monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)

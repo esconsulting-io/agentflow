@@ -108,7 +108,7 @@ from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.approval_manager import get_approval_manager
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
     BOUND_ARGUMENTS_KEY,

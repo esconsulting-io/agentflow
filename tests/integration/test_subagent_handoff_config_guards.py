@@ -53,7 +53,7 @@ pytestmark = [
 
 
 async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch) -> None:
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     validate_model = AsyncMock()
     monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)

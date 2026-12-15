@@ -318,7 +318,7 @@ async def test_an_old_reembedding_job_cannot_overwrite_the_new_models_vectors(
     import litellm
 
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     monkeypatch.setattr(
         "framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: litellm.aclient_session

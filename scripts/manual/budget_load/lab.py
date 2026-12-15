@@ -1087,7 +1087,7 @@ def main() -> None:
     )
     options = parser.parse_args()
     if options.scenario == "fresh-unestimated":
-        from framework.services.tenant_llm_service import resolve_model_pricing
+        from framework.tenant_models.model_settings import resolve_model_pricing
 
         if resolve_model_pricing("gemini/gemini-3.5-flash").priceable:
             raise RuntimeError(

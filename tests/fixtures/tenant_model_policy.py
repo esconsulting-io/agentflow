@@ -20,7 +20,7 @@ from framework.llm.model_registry import get_model_provider
 from framework.llm.providers import bedrock_identity
 from framework.llm.providers.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
 from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 
 
 def platform_model_policy(

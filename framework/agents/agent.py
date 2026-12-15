@@ -257,9 +257,9 @@ from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import install_model_resolution
 from framework.skills import Skill
 from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
 from framework.tools import foreground_approvals, run_tool_catalog
 from framework.tools.foreground_approvals import (

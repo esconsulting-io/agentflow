@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.context.tool_context import clear_context
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.utils import extract_provider
-from framework.services.tenant_llm_service import _TenantModelPolicyState
+from framework.tenant_models.model_settings import _TenantModelPolicyState
 from framework.tenant_scope import current_tenant_id
 
 _TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
@@ -90,7 +90,7 @@ class TestResolveLiteLLMCredentials:
     @pytest.fixture
     def tenant_llm_service(self, monkeypatch):
         from config import settings as config
-        from framework.services.tenant_llm_service import TenantLLMService
+        from framework.tenant_models.tenant_llm_service import TenantLLMService
 
         monkeypatch.setattr(config.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
         svc = TenantLLMService()
@@ -239,7 +239,7 @@ class TestResolveLiteLLMCredentials:
         assert resolved.pricing_authorization == "standard_list"
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, tenant_llm_service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -265,10 +265,7 @@ class TestResolveLiteLLMCredentials:
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
     async def test_bedrock_byo_aws_credentials_return_aws_fields(self, tenant_llm_service):
-        from framework.services.tenant_llm_service import (
-            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
-            BedrockCredentialPayload,
-        )
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -301,10 +298,7 @@ class TestResolveLiteLLMCredentials:
         }
 
     async def test_bedrock_byo_rotation_preserves_scope_and_changes_credential_version(self, tenant_llm_service):
-        from framework.services.tenant_llm_service import (
-            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
-            BedrockCredentialPayload,
-        )
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -388,7 +382,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
+            "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -438,7 +432,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
+            "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -454,7 +448,7 @@ class TestResolveLiteLLMCredentials:
     def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(
         self, monkeypatch, tmp_path
     ):
-        from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components
+        from framework.tenant_models.tenant_llm_service import _platform_bedrock_default_chain_components
 
         # The process reuses SDK sessions per AWS environment and STS identities per frozen credential material.
         # A unique AWS config path and session token give this test its own cold entries in both caches.
@@ -520,7 +514,7 @@ class TestResolveLiteLLMCredentials:
         ]
 
     def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, tenant_llm_service, monkeypatch):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         captured_client_kwargs = {}
 
@@ -620,7 +614,7 @@ class TestResolveLiteLLMCredentials:
         assert [model.id for model in models] == ["bedrock/anthropic.claude-sonnet-5-5"]
 
     def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, tenant_llm_service, monkeypatch):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         class FakeBedrockClient:
             close = Mock()
@@ -670,7 +664,7 @@ class TestResolveLiteLLMCredentials:
         tenant_llm_service,
         monkeypatch,
     ):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         calls: list[dict[str, object]] = []
 
@@ -734,7 +728,7 @@ class TestResolveLiteLLMCredentials:
         tenant_llm_service,
         monkeypatch,
     ):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         calls: list[tuple[str, str]] = []
 
@@ -805,7 +799,7 @@ class TestResolveLiteLLMCredentials:
     ):
         import threading
 
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
 
         target_ids = [f"bedrock/vendor.model-{index}" for index in range(16)]
         barrier = threading.Barrier(8)
@@ -857,7 +851,7 @@ class TestResolveLiteLLMCredentials:
             await tenant_llm_service.discover_tenant_bedrock_models("tenant-a", refresh=True)
 
     async def test_save_bedrock_credentials_requires_successful_model_discovery(self, tenant_llm_service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
 
         tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(
             side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
@@ -875,7 +869,7 @@ class TestResolveLiteLLMCredentials:
             )
 
     async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, tenant_llm_service):
-        from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY
+        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY
 
         tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(return_value=[])
 
@@ -915,7 +909,7 @@ class TestResolveTenantApiKeyModuleLevel:
         mock_service = MagicMock()
         mock_service.resolve_litellm_credentials = AsyncMock(return_value=expected)
 
-        with patch("framework.services.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
+        with patch("framework.tenant_models.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
             resolved = await resolve_tenant_litellm_credentials(
                 "tenant-123",
                 "openai/gpt-5.4-mini",
@@ -941,7 +935,7 @@ class TestKeyCaching:
 
     @pytest.fixture
     def tenant_llm_service(self):
-        from framework.services.tenant_llm_service import TenantLLMService
+        from framework.tenant_models.tenant_llm_service import TenantLLMService
 
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
@@ -1009,7 +1003,7 @@ class TestKeyCaching:
             )
         )
 
-        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
@@ -1176,7 +1170,7 @@ class TestKeyCaching:
         )
         tenant_llm_service._validate_active_byo_policy_in_session = AsyncMock()
 
-        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             saved = await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
@@ -1219,7 +1213,7 @@ class TestKeyCaching:
             )
         )
 
-        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
+        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             deleted = await tenant_llm_service.delete_tenant_key("t1", "cfg-uuid", "user-1")
 
         assert deleted is True
@@ -1794,7 +1788,7 @@ class TestSingleton:
     """Verify get_tenant_llm_service returns the same instance."""
 
     def test_singleton_returns_same_instance(self):
-        import framework.services.tenant_llm_service as mod
+        import framework.tenant_models.tenant_llm_service as mod
 
         # Reset the cached singleton so the test is hermetic.
         mod.get_tenant_llm_service.cache_clear()

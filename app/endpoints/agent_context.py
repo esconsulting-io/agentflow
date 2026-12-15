@@ -60,8 +60,8 @@ from framework.llm.tenant_resolution import get_available_chat_model_ids
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import PromptBlockCatalogItem
-from framework.services.tenant_llm_service import resolved_agent_llm_config
 from framework.settings.run_preferences import load_user_settings
+from framework.tenant_models.tenant_llm_service import resolved_agent_llm_config
 from framework.utils.json_types import JsonObject
 
 router = APIRouter(tags=["agents"])

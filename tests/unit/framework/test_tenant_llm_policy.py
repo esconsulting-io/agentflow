@@ -18,17 +18,16 @@ from framework.llm.model_registry import (
     get_model_provider,
     is_agentflow_model_catalog_id,
 )
+from framework.llm.providers.bedrock_access import BEDROCK_DISCOVERED_MODEL_IDS_KEY
 from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.llm.tenant_resolution import get_available_guardrail_model_ids
-from framework.services import tenant_llm_service as tenant_llm_service_module
-from framework.services.tenant_llm_service import (
-    BEDROCK_DISCOVERED_MODEL_IDS_KEY,
+from framework.tenant_models import model_settings
+from framework.tenant_models.model_settings import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
     SUPPORTED_PROVIDER_IDS,
-    TenantLLMService,
     get_supported_byo_model_ids,
-    openrouter_litellm_params,
 )
+from framework.tenant_models.tenant_llm_service import TenantLLMService, openrouter_litellm_params
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
@@ -864,7 +863,7 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
     service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
-    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
+    monkeypatch.setattr(model_settings, "code_catalog_rate_card", catalog_price)
 
     with pytest.raises(ValueError, match=f"Unavailable BYO model id: {new_model!r}"):
         await service.save_tenant_key(
@@ -919,7 +918,7 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
     service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
-    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
+    monkeypatch.setattr(model_settings, "code_catalog_rate_card", catalog_price)
 
     saved = await service.save_tenant_key(
         "tenant-a",
@@ -970,7 +969,7 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
     service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
-    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
+    monkeypatch.setattr(model_settings, "code_catalog_rate_card", catalog_price)
 
     with pytest.raises(ValueError, match=f"Unavailable BYO model id: {new_model!r}"):
         await service.update_model_preferences(
@@ -1022,7 +1021,7 @@ async def test_update_model_preferences_can_remove_retained_model_without_curren
     service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
-    monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
+    monkeypatch.setattr(model_settings, "code_catalog_rate_card", catalog_price)
 
     updated = await service.update_model_preferences(
         "tenant-a",
@@ -1235,7 +1234,7 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
     enqueue_reembed = AsyncMock(return_value="memory_reembed_job")
-    monkeypatch.setattr("framework.services.tenant_llm_service.enqueue_memory_reembed_in_session", enqueue_reembed)
+    monkeypatch.setattr("framework.tenant_models.tenant_llm_service.enqueue_memory_reembed_in_session", enqueue_reembed)
 
     if accessible is not True:
         with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):
@@ -1800,7 +1799,7 @@ async def test_environment_key_source_with_one_key_treats_other_providers_as_abs
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
     monkeypatch.setattr(secrets_module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "environment")
-    monkeypatch.setattr(tenant_llm_service_module, "platform_aws_credentials_available", lambda _region: False)
+    monkeypatch.setattr(model_settings, "platform_aws_credentials_available", lambda _region: False)
     secret_lookups: list[str] = []
 
     class NoAwsCredentialsClient:

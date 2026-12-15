@@ -9,7 +9,8 @@ from sqlalchemy import event, text
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm import model_dispatch, tenant_resolution
-from framework.services.tenant_llm_service import TenantLLMService, TenantProviderConfigurationSnapshot
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -109,7 +110,7 @@ async def test_bedrock_target_access_evidence_reuses_the_provider_snapshot(proce
     import time
 
     from framework.llm import provider_model_access as access
-    from framework.services import tenant_llm_service as llm_module
+    from framework.tenant_models import tenant_llm_service as llm_module
 
     db = await get_database()
     tenant = get_current_tenant()

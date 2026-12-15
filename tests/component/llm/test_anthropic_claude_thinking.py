@@ -13,7 +13,7 @@ from framework.llm.reasoning import REASONING_BUDGET_TOKENS, ReasoningConfig
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 BUDGET_MODELS = [
     "anthropic/claude-opus-4-5-20251101",

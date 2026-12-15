@@ -15,7 +15,7 @@ from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import get_model_provider
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

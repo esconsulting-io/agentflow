@@ -12,7 +12,7 @@ from framework.llm import provider_model_access as access, tenant_resolution
 from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 
 SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
 HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"

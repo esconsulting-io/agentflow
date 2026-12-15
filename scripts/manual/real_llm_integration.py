@@ -30,7 +30,7 @@ from framework.agents.agent import Agent
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import install_model_resolution
+from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.utils.service_registry import ServiceRegistry
 
 load_dotenv()

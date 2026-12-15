@@ -31,7 +31,7 @@ from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.models.executable import Event, EventType
 from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools import image_generation_service as images
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks

@@ -39,7 +39,7 @@ from framework.observability.usage_context import (
     system_usage_attribution,
 )
 from framework.plugins.budget_context import budget_context_scope
-from framework.services import tenant_llm_service
+from framework.tenant_models import tenant_llm_service
 from framework.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name
 from tests.fixtures.principals import authenticated_principal_fixture
 

@@ -17,7 +17,7 @@ from framework.database.connection import get_database
 from framework.database.migration_models import ConversationRun
 from framework.database.prompt_store import PromptStore
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

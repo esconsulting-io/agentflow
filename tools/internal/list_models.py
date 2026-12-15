@@ -9,7 +9,7 @@ from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import accepted_reasoning_efforts
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools.argument_locks import chat_model_choices
 from framework.tools.image_generation_service import available_image_generation_models
 

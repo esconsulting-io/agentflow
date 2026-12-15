@@ -22,7 +22,7 @@ from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models

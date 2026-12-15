@@ -316,7 +316,7 @@ async def test_closing_unconsumed_stream_releases_http_response_and_keeps_shared
 
 @pytest.mark.asyncio
 async def test_platform_billing_identity_and_dispatch_use_identical_frozen_aws_credentials(monkeypatch):
-    from framework.services import tenant_llm_service
+    from framework.tenant_models import tenant_llm_service
 
     components = {
         "auth_mode": "aws_default_chain",

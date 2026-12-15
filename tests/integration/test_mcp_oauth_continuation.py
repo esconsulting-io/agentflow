@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture(autouse=True)
 def local_model_availability(monkeypatch):
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     monkeypatch.setattr(
         get_tenant_llm_service(), "platform_credentialed_providers", AsyncMock(return_value=frozenset({"openai"}))

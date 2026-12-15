@@ -30,9 +30,10 @@ from framework.llm.model_registry import (
     get_model_spec,
     validate_image_generation_model_id,
 )
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.services.tenant_llm_service import TenantProviderConfigurationSnapshot, get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.http_client import create_http_client
 

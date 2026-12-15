@@ -24,7 +24,7 @@ from framework.llm.billing.code_pricing import code_catalog_rate_card
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import litellm_transport
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models

@@ -1,7 +1,7 @@
 import pytest
 
-from framework.services import tenant_llm_service
-from framework.services.tenant_llm_service import resolve_effective_platform_bedrock_region
+from framework.tenant_models import model_settings
+from framework.tenant_models.model_settings import resolve_effective_platform_bedrock_region
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +17,7 @@ def test_platform_bedrock_region_is_explicit_and_not_sdk_derived(monkeypatch):
 
 
 def test_missing_platform_bedrock_region_fails_outside_local_before_credentials_dispatch(monkeypatch):
-    monkeypatch.setattr(tenant_llm_service, "local_development_features_enabled", lambda: False)
+    monkeypatch.setattr(model_settings, "local_development_features_enabled", lambda: False)
 
     with pytest.raises(RuntimeError, match="explicit Bedrock source region is required"):
         resolve_effective_platform_bedrock_region()
@@ -32,6 +32,6 @@ def test_conflicting_region_selectors_fail_closed(monkeypatch):
 
 
 def test_local_development_uses_one_visible_explicit_fallback(monkeypatch):
-    monkeypatch.setattr(tenant_llm_service, "local_development_features_enabled", lambda: True)
+    monkeypatch.setattr(model_settings, "local_development_features_enabled", lambda: True)
 
     assert resolve_effective_platform_bedrock_region() == "us-west-2"

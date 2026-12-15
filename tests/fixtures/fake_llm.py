@@ -5,7 +5,7 @@ Tests that drive ``LiteLLMService`` should fake two things and nothing else:
 * the provider transport: the ``litellm`` module that
   ``framework.llm.providers.litellm_transport`` dispatches through;
 * tenant model and credential resolution: the ``TenantLLMService`` that
-  ``framework.services.tenant_llm_service.get_tenant_llm_service`` returns
+  ``framework.tenant_models.tenant_llm_service.get_tenant_llm_service`` returns
   (``fake_tenant_llm``).
 
 Everything between those seams (message normalisation, reasoning fences,
@@ -34,7 +34,7 @@ from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.observability.metrics import MetricsClient
-from framework.services import tenant_llm_service
+from framework.tenant_models import tenant_llm_service
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 FAKE_BILLING_SCOPE_ID = "billing-scope-test"

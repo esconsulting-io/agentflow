@@ -25,7 +25,8 @@ from framework.llm.provider_model_access import ProviderModelAccess, _access_cac
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
 from framework.llm.tenant_resolution import resolve_provider_model_access
-from framework.services.tenant_llm_service import TenantLLMService, resolve_model_access_availability
+from framework.tenant_models.model_settings import resolve_model_access_availability
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.provider_model_listing import ProviderModelListing
 
 _MODEL = "openai/gpt-5.4-mini"

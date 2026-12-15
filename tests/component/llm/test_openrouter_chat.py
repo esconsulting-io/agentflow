@@ -15,7 +15,7 @@ from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import set_agent_name
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 
 @pytest.fixture

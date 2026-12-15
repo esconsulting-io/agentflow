@@ -35,7 +35,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -267,7 +267,7 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     # The payer identity comes from AWS STS, which is not the provider under test.
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
+        "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
         lambda region: {
             "auth_mode": "aws_default_chain",
             "aws_region": region,

@@ -9,7 +9,8 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.migration_models import TenantConfigModel
-from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService, _TenantModelPolicyState
+from framework.tenant_models.model_settings import ModelAccessReferenced, _TenantModelPolicyState
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 
 _RETIRED = datetime(2026, 1, 1, tzinfo=UTC)
 

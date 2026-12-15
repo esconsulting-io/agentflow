@@ -18,8 +18,8 @@ from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.integrations.native_provisioners import native_integration_provisioner_registry
 from framework.security.redaction import redact_text
-from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tenant_discovery import resolve_business_tenants
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
 BacklogPolicy = Literal["report-only", "require-empty", "reviewed-existing"]
 

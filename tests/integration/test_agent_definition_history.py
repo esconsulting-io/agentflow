@@ -318,7 +318,7 @@ async def test_agent_history_upgrade_preserves_populated_source_without_rewrite_
 
 
 async def test_agent_restore_cannot_reenable_a_model_removed_from_current_workspace_policy(history_api):
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     client, owner, _actor = history_api
     db = await get_database()

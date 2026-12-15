@@ -29,8 +29,8 @@ from framework.models.skill_preview import (
     SkillPreviewRun,
     skill_definition_sha256,
 )
-from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.skills.draft import SkillDraftContent
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
 router = APIRouter(tags=["skills"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

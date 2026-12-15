@@ -99,7 +99,7 @@ from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.outbox_service import drain_outbox
 from framework.plugins.budget_context import BudgetSubject
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.utils import redis_pool
 from framework.utils.service_registry import ServiceRegistry
@@ -2929,7 +2929,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
     from framework.context.tool_context import current_auth_principal
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
     from framework.utils.async_tasks import drain_background_tasks
 
     budget_context, _fence, authority = funded_processing_tenant

@@ -102,6 +102,7 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
+    get_supported_embedding_model_ids,
     is_model_catalog_candidate,
     public_rate_table,
     sampling_constraints_payload,
@@ -135,6 +136,7 @@ from framework.llm.reasoning import (
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_chat_model_from_policy
@@ -147,19 +149,16 @@ from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.provider_catalog.integrations import is_external_api_key_provider
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.services.tenant_llm_service import (
+from framework.streaming.response import create_sse_response
+from framework.streaming.run_contract import RUN_SSE_MEDIA
+from framework.tenant_models.model_settings import (
     ModelAccessReferenced,
-    TenantLLMService,
-    TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
-    get_supported_embedding_model_ids,
     get_supported_provider_ids,
-    get_tenant_llm_service,
     is_supported_provider_id,
     resolve_model_access_availability,
 )
-from framework.streaming.response import create_sse_response
-from framework.streaming.run_contract import RUN_SSE_MEDIA
+from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from framework.tools.image_generation_service import (
     available_image_generation_models,
 )

@@ -68,11 +68,10 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "framework/agents/agent.py": 6789,
-      "framework/services/tenant_llm_service.py": 3122
+      "framework/agents/agent.py": 6789
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 15
+      "framework/services/__init__.py": 14
     }
   }
 }

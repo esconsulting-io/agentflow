@@ -170,7 +170,8 @@ from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import get_tenant_llm_service, resolve_model_access_availability
+from framework.tenant_models.model_settings import resolve_model_access_availability
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import bounded_gather, queue_items
 from framework.utils.loop_local import LoopKeyed
 from framework.utils.validation import is_unpadded_str

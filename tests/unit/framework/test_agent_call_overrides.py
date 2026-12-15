@@ -18,7 +18,7 @@ from framework.llm.tenant_resolution import ResolvedTenantModel
 from framework.model_requests.response_formats import strict_json_schema
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 from framework.tools.tool import Tool
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401

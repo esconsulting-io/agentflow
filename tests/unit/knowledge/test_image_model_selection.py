@@ -12,7 +12,7 @@ from framework.knowledge.sources.image_text import default_file_image_text_confi
 from framework.llm import tenant_resolution
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 OPENAI = "openai/gpt-5.4-mini"
 ANTHROPIC = "anthropic/claude-sonnet-4-6"

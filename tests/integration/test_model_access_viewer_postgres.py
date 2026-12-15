@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from app.endpoints import llm
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from tests.component.endpoints.test_model_access_viewer import viewer_principal
 from tests.fixtures.session_database import clone_migrated_tenant
 

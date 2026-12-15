@@ -21,7 +21,8 @@ from framework.llm.reasoning import (
 )
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 

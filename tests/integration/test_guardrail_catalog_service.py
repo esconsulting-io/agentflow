@@ -41,7 +41,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 

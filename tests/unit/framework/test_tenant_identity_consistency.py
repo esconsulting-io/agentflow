@@ -93,7 +93,7 @@ async def test_warm_provider_credentials_require_matching_bound_identity(monkeyp
     from contextlib import asynccontextmanager
 
     from framework.connections import workspace_keys
-    from framework.services import tenant_llm_service as llm
+    from framework.tenant_models import tenant_llm_service as llm
 
     monkeypatch.setenv("TENANT", "configured_tenant")
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")

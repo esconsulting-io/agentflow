@@ -71,12 +71,9 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.prompts.prompt_config_service import invalidate_prompt_block_caches
 from framework.security.redaction import exception_log_data
-from framework.services.tenant_llm_service import (
-    get_tenant_llm_service,
-    install_model_resolution,
-)
 from framework.settings.tenant_config_store import get_persisted_brand_assets
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service, install_model_resolution
 from framework.tools.discovery import import_tool_modules
 from framework.utils.db_session import session_scope
 from framework.utils.prompt_validation import validate_prompt_block_ids

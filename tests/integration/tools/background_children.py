@@ -52,7 +52,7 @@ from framework.job_admission import JobMetadata
 from framework.models.executable import EventType
 from framework.security.redaction import redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks

@@ -67,7 +67,7 @@ def test_old_capture_remains_exact_after_catalog_changes(monkeypatch):
 
 @pytest.mark.parametrize("count", [1, 500])
 async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, count):
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
     blocked = AsyncMock(side_effect=AssertionError("Pricing must be in memory"))
@@ -136,7 +136,7 @@ def test_operation_catalog_rejects_invalid_financial_metadata(tmp_path, field, v
 
 @pytest.mark.parametrize("legacy", ["scope_bound", "unconfigured", "standard_list", None])
 def test_legacy_configuration_is_standard_for_future_execution(legacy):
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     config = SimpleNamespace(pricing_authorization=legacy)
     assert TenantLLMService.pricing_authorization_for_configuration(config) == "standard_list"

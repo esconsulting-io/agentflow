@@ -9,7 +9,7 @@ from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm import model_dispatch
-from framework.services import tenant_llm_service
+from framework.tenant_models import tenant_llm_service
 from framework.utils.encryption import EncryptionService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

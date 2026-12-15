@@ -11,7 +11,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
-from framework.services.tenant_llm_service import TenantLLMService, _emit_cache_metric, _TenantModelPolicyState
+from framework.tenant_models.model_settings import _TenantModelPolicyState
+from framework.tenant_models.tenant_llm_service import TenantLLMService, _emit_cache_metric
 
 # ---------------------------------------------------------------------------
 # _emit_cache_metric

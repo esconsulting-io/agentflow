@@ -21,8 +21,9 @@ from framework.database.connection import require_current_tenant, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.models.agent_models import AgentConfig
-from framework.services import tenant_llm_service
-from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
+from framework.tenant_models import tenant_llm_service
+from framework.tenant_models.model_settings import ModelAccessReferenced
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.tools.discovery import import_tool_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

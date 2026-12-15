@@ -49,10 +49,10 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
     client, owner, _actor, db = portable_api
     monkeypatch.setenv("AWS_REGION_NAME", "us-east-1")
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.platform_aws_credentials_available", lambda _region: True
+        "framework.tenant_models.model_settings.platform_aws_credentials_available", lambda _region: True
     )
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
+        "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
         lambda region: {
             "auth_mode": "aws_default_chain",
             "aws_region": region,

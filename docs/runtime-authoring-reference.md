@@ -9,7 +9,7 @@
   settings or `request_context`. Every direct `Tool.run(...)` caller must supply an explicit runtime; there is no
   ambient fallback.
 - **LLM models**: framework code names no model id. Every LLM call resolves its model through the tenant model
-  waterfall in `framework/services/tenant_llm_service.py` (explicit choice -> tenant Default model -> cheapest enabled
+  waterfall in `framework/tenant_models/tenant_llm_service.py` (explicit choice -> tenant Default model -> cheapest enabled
   model with the call's required capabilities -> `TenantModelPolicyError`); framework-owned calls use
   `resolve_task_model(task, require_...)`. No temperature defaults; max tokens are named constants beside each task.
 - **Execution safety**: a tool that changes data declares `@tool(operation="write", targets=(...))`; one that sends

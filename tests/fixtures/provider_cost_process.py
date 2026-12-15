@@ -20,7 +20,7 @@ from framework.database.connection import close_database, tenant_context
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.services.tenant_llm_service import install_model_resolution
+from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.workers.outbox_handlers import register_default_outbox_handlers
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 

@@ -106,7 +106,7 @@ def test_upgrade_backfills_pre_existing_configurations_to_their_legacy_contract(
 @pytest.mark.protected_behavior("security-0295")
 def test_backfilled_configurations_resolve_without_raising() -> None:
     """The backfilled value is one the runtime resolver accepts; 'unconfigured' is not."""
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     backfilled = SimpleNamespace(pricing_authorization="standard_list")
     assert TenantLLMService.pricing_authorization_for_configuration(backfilled) == "standard_list"

@@ -112,7 +112,7 @@ def test_get_encryption_service_propagates_missing_key_each_call(monkeypatch):
 
 
 def test_get_tenant_llm_service_returns_singleton():
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     get_tenant_llm_service.cache_clear()
     try:

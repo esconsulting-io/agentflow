@@ -593,7 +593,7 @@ async def test_live_model_indirect_need_dispatches_durable_card(
     from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
     from framework.llm.tenant_model_policy import TenantModelPolicy
     from framework.models.executable import EventType
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
     from tools.internal.suggest_integrations import suggest_integrations
 
     key = qualification_openrouter_key

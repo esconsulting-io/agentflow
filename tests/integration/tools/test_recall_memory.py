@@ -259,7 +259,7 @@ async def test_query_cache_rotation_dispatches_and_accounts_for_new_effective_cr
     from sqlalchemy import text
 
     from framework.database.connection import get_async_session, tenant_context
-    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     await tenant.seed_memory("The heliograph workshop opens beside the northern reservoir.")
     service = get_tenant_llm_service()

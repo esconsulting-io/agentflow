@@ -248,7 +248,8 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
     workspace default image model can be made unavailable through model availability."""
     from framework.database.connection import get_async_session
     from framework.database.migration_models import Agent
-    from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
+    from framework.tenant_models.model_settings import ModelAccessReferenced
+    from framework.tenant_models.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
     # A chat model stays enabled alongside the image models.

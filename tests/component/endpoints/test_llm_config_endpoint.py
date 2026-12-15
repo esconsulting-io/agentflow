@@ -26,13 +26,9 @@ from framework.llm.providers.bedrock_access import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
+from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
 from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
-    ModelAccessReferenced,
-    ResolvedModelPricing,
-    TenantProviderConfigurationSnapshot,
-)
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, ModelAccessReferenced, ResolvedModelPricing
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments

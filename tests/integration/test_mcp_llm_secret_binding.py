@@ -15,7 +15,7 @@ from framework.mcp.credentials import (
     decrypt_mcp_credential_payload,
     decrypt_mcp_server_secret,
 )
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.utils.encryption import get_encryption_service
 from tests.integration.test_execution_charge_persistence_postgres import _disposable_database, _run_alembic
 

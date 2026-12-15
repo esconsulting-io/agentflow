@@ -31,7 +31,7 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
 from framework.models.agent_models import AgentConfig
-from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

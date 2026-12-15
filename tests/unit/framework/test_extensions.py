@@ -66,6 +66,7 @@ from framework.llm.model_registry import (
     get_model_catalog_ids,
     get_model_category,
     get_model_spec,
+    get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_supported_model,
 )
@@ -80,12 +81,8 @@ from framework.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
 )
-from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
-    TenantLLMService,
-    get_supported_byo_model_ids,
-    get_supported_embedding_model_ids,
-)
+from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, get_supported_byo_model_ids
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.tools.registry import tool_registry
 
 

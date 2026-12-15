@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from framework.database.connection import get_database
 from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
 from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
-from framework.services.tenant_llm_service import TenantLLMService
+from framework.tenant_models.tenant_llm_service import TenantLLMService
 from framework.utils.encryption import EncryptionService
 from tests.utils.real_data_factory import RealTestDataFactory
 

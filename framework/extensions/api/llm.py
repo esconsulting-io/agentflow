@@ -12,7 +12,7 @@ from framework.model_requests.response_formats import (
     strict_json_schema,
     validate_json_schema_response,
 )
-from framework.services.tenant_llm_service import install_model_resolution
+from framework.tenant_models.tenant_llm_service import install_model_resolution
 
 install_model_resolution()
 

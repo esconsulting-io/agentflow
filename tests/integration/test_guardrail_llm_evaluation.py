@@ -49,7 +49,7 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, resolve_reasoning
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.guardrail_conversations import (
