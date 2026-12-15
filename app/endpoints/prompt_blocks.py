@@ -33,6 +33,7 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_scope_policy import (
     can_manage_catalog_owner,
@@ -62,7 +63,6 @@ from framework.prompts.block_registry import (
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.utils.db_session import write_scope
 from framework.utils.prompt_errors import PromptBlockContractError

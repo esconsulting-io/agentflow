@@ -20,7 +20,7 @@ from framework.artifacts.specs import (
     artifact_tool_action_managed_state_keys,
 )
 from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-from framework.artifacts.writer import ArtifactWriter, _content_write_target
+from framework.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX, ArtifactWriter, _content_write_target
 from framework.database.approval_artifact_store import list_pending_approval_artifacts
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import (
@@ -86,10 +86,6 @@ def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) 
     return parse_approval_datetime(value)
 
 
-# Prefix the streaming pipeline stamps onto an artifact's ``created_by_part_id`` /
-# ``updated_by_part_id`` so the producing agent turn (its ``call_id``) is
-# recoverable. Run-scoping reverses it to tie artifacts back to a run's calls.
-_ARTIFACT_CREATOR_PART_PREFIX = "msg_asst_"
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _SERVER_MANAGED_STATE_KEYS = frozenset(
     {
@@ -128,7 +124,7 @@ def artifact_creator_part_id(call_id: str) -> str:
     The streaming pipeline records the producing agent turn on each artifact
     under this derived id so rejected or superseded turns can find their rows.
     """
-    return f"{_ARTIFACT_CREATOR_PART_PREFIX}{call_id}"
+    return f"{ARTIFACT_CREATOR_PART_PREFIX}{call_id}"
 
 
 class ArtifactService(ArtifactWriter):

@@ -22,6 +22,7 @@ from framework.artifacts.custom_renderer import (
     a2mdx_asset_references,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog_ownership import require_catalog_writes_available
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.connection import get_current_tenant, get_database, tenant_write_scope
@@ -32,7 +33,6 @@ from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.datetime_utils import utc_now_aware
 
 _AUTHORING_SURFACE = "artifacts_settings"

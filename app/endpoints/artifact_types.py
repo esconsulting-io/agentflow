@@ -79,6 +79,7 @@ from framework.artifacts.defaults import (
 from framework.artifacts.history import ArtifactTypeRevisionConflict
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
 from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.catalog_scope_policy import (
     can_manage_catalog_owner,
@@ -109,7 +110,6 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME

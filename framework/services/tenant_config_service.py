@@ -8,6 +8,7 @@ from typing import cast
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.database.connection import (
     get_current_tenant,
     get_database,
@@ -17,7 +18,6 @@ from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.models.stored_settings import StoredSettings
 from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.web_search import validate_web_search_provider
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.settings.tenant_config_store import (
     get_agent_display_name_overrides,
 )

@@ -61,6 +61,7 @@ from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
 from framework.catalog_exposure import is_tool_exposed_in_catalog
@@ -99,7 +100,6 @@ from framework.runtime_resources.dependencies import ResourceGraph, required_res
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
     CatalogDraftError,

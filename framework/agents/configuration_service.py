@@ -19,6 +19,7 @@ from framework.agent_configuration_errors import (
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.resource_drafts import ResourceDraftCreation
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog import evaluation_config_integrity
 from framework.catalog.agent_catalog_access import (
     require_agent_catalog_read_access,
@@ -78,7 +79,6 @@ from framework.prompts.catalog import (
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import PreparedChanges, save_promoted_changes
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.prompt_config_service import (
     get_prompt_config_service,
     invalidate_prompt_block_caches,

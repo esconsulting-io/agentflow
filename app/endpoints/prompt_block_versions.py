@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, m
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints import prompt_blocks as blocks
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.database.base import PromptBlockData
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
@@ -24,7 +25,6 @@ from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, pr
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.services.catalog_audit_service import record_catalog_mutation
 
 router = APIRouter(prefix="/prompt-blocks", tags=["prompt-blocks"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]

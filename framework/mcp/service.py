@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog.mcp_tools import ToolPersistence
 from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.catalog_exposure import is_tool_exposed_in_catalog
@@ -61,7 +62,6 @@ from framework.models.tool_data import ToolData
 from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.mcp_catalog import mcp_tool_requires_approval
 from framework.security.redaction import redact_text
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.datetime_utils import utc_now_aware
 
 

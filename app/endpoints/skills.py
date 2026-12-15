@@ -51,6 +51,7 @@ from framework.agent_tool_requirements import (
 )
 from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -71,7 +72,6 @@ from framework.identity.authorization import principal_can_administer_agent_reso
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
     CatalogDraftError,

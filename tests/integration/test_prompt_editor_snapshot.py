@@ -12,6 +12,7 @@ from app.endpoints import prompts
 from app.endpoints.shared import AgentPromptBlocksUpdateRequest
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent_factory import AgentFactory
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
 from framework.database.prompt_store import PromptAudit, PromptStore
@@ -19,7 +20,6 @@ import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
 )
-from framework.services.catalog_audit_service import record_catalog_mutation
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

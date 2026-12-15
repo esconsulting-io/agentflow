@@ -90,6 +90,11 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
+# Prefix the streaming pipeline stamps onto an artifact's ``created_by_part_id`` /
+# ``updated_by_part_id`` so the producing agent turn (its ``call_id``) is
+# recoverable. Run-scoping reverses it to tie artifacts back to a run's calls.
+ARTIFACT_CREATOR_PART_PREFIX = "msg_asst_"
+
 
 class PresentedArtifactDescriptor(TypedDict):
     """One artifact an agent response presents to the user."""

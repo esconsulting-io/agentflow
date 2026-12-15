@@ -18,6 +18,7 @@ from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
 from framework.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
@@ -79,7 +80,6 @@ from framework.models.candidate_config_overrides import ResourceChange, Resource
 from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.skills.content_review import skill_review_flags

@@ -11,6 +11,7 @@ from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
 from framework.database.admission_retry import retrying_admission_active
 from framework.database.base import (
@@ -30,7 +31,6 @@ from framework.prompts.block_registry import (
 )
 from framework.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
 from framework.prompts.user_templates import validate_user_prompt_template
-from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.prompt_validation import (
     default_prompt_block_message,
     default_prompt_block_mode,

@@ -5,9 +5,9 @@ from typing import cast
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import ArtifactInstance, ConversationPart, LLMUsageEvent
-from framework.services.artifact_service import artifact_creator_part_id
 
 
 async def record_catalog_origin(
@@ -25,10 +25,9 @@ async def record_catalog_origin(
     if draft is not None and draft.created_by_part_id is not None:
         source_reference = cast(str, draft.created_by_part_id)
         matches = [ConversationPart.id == source_reference]
-        creator_prefix = artifact_creator_part_id("")
-        if source_reference.startswith(creator_prefix):
+        if source_reference.startswith(ARTIFACT_CREATOR_PART_PREFIX):
             # Compare the indexed call_id, rather than concatenating every row in a long conversation.
-            matches.append(ConversationPart.call_id == source_reference[len(creator_prefix) :])
+            matches.append(ConversationPart.call_id == source_reference[len(ARTIFACT_CREATOR_PART_PREFIX) :])
         parts = list(
             (
                 await session.execute(
