@@ -14,6 +14,10 @@ import hashlib
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agents.goal_background_run_guard import (
+    GoalBackgroundRunInFlightError,
+    ensure_goal_background_run_slot,
+)
 from framework.agents.nonblocking_questions import (
     QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
     get_nonblocking_question,
@@ -35,10 +39,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_background_run_guard import (
-    GoalBackgroundRunInFlightError,
-    ensure_goal_background_run_slot,
-)
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()

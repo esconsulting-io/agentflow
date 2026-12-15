@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.agents.goal_continuation_runner import (
     GoalWakeFollowUpError,
     goal_wake_follow_up_call_id,
@@ -23,7 +24,6 @@ from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.service_support import GoalContinuationRequestRecord
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 
 
 def _now() -> datetime:

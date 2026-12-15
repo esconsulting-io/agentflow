@@ -9,6 +9,7 @@ from pydantic import BaseModel
 import pytest
 
 from framework import conversation_part_store
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.approval_config import ApprovalConfig
 from framework.batch import internal_wake_jobs
 from framework.batch.job_store import RetryProcessingOutcome
@@ -22,7 +23,6 @@ from framework.models.executable import Event, EventType
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.approval_manager import get_approval_manager
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.workers import agent_jobs as processor, background_execution
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
@@ -411,10 +411,9 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
 
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_progress_follow_up
+    from framework.agents import goal_background_run_guard, goal_progress_follow_up
     from framework.agents.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
     from framework.goal_runs.goal_service import GoalService
-    from framework.services import goal_background_run_guard
 
     snapshot = _goal_snapshot()
     updated = snapshot.model_copy(
@@ -475,9 +474,8 @@ async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.Monkey
 async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from framework.agents import goal_background_run_guard, goal_progress_follow_up
     from framework.goal_runs.goal_service import GoalService
-    from framework.services import goal_background_run_guard
 
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
     defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)

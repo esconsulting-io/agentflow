@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.base import ConversationRunData
-from framework.services.goal_background_run_guard import (
+from framework.agents.goal_background_run_guard import (
     GoalBackgroundRunInFlightError,
     ensure_goal_background_run_slot,
 )
+from framework.database.base import ConversationRunData
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -26,7 +26,7 @@ def _run(run_id: str, root_call_id: str) -> ConversationRunData:
 
 
 async def test_goal_background_run_guard_checks_all_active_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_background_run_guard
+    from framework.agents import goal_background_run_guard
 
     list_runs = AsyncMock(return_value=[_run("run_same_root", "root_1"), _run("run_other_root", "root_2")])
     monkeypatch.setattr(goal_background_run_guard.ConversationService, "list_runs", list_runs)
@@ -39,7 +39,7 @@ async def test_goal_background_run_guard_checks_all_active_runs(monkeypatch: pyt
 
 
 async def test_goal_background_run_guard_allows_same_root_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_background_run_guard
+    from framework.agents import goal_background_run_guard
 
     list_runs = AsyncMock(return_value=[_run("run_1", "root_1"), _run("run_2", "root_1")])
     monkeypatch.setattr(goal_background_run_guard.ConversationService, "list_runs", list_runs)

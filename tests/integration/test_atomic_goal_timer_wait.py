@@ -509,9 +509,9 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
 
 async def test_daily_goal_budget_uses_database_window_despite_application_clock_skew(timer_goal, monkeypatch):
     from config import settings
+    from framework.agents.goal_background_run_guard import enforce_goal_background_turn_budget
     from framework.database import clock as database_clock
     from framework.database.migration_models import ConversationRun
-    from framework.services.goal_background_run_guard import enforce_goal_background_turn_budget
 
     db, owner, initial = timer_goal
     now = await database_clock.now_naive()

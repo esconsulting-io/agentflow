@@ -29,6 +29,7 @@ from app.schemas.goals import (
     GoalUpdateRequest,
     goal_event_responses,
 )
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.agents.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.agents.goal_start_follow_up import (
     create_and_enqueue_goal_start_follow_up,
@@ -58,7 +59,6 @@ from framework.goals.knowledge_base_context import (
 from framework.goals.models import GoalSnapshot
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()

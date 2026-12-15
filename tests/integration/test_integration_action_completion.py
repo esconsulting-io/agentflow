@@ -197,10 +197,10 @@ async def test_cross_member_and_wrong_agent_cannot_resolve_card(card):
 
 async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog(card, monkeypatch):
     from framework.agents.agent_factory import AgentFactory
+    from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
     from framework.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from framework.llm.tenant_model_policy import TenantModelPolicy
     from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
     from framework.tools.tool_service import ToolService
     from tests.utils.mock_services import MockLLMService
 

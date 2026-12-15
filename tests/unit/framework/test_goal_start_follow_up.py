@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.agents.goal_follow_up_context import GoalFollowUpContext
 from framework.agents.goal_start_follow_up import (
     create_goal_start_follow_up_run,
@@ -20,7 +21,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 
 
 @pytest.fixture(autouse=True)

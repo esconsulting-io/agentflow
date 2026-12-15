@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.agents.goal_background_run_guard import enforce_goal_background_turn_budget
 from framework.agents.goal_continuation_runner import (
     run_goal_wake_follow_up,
 )
@@ -16,7 +17,6 @@ from framework.database import clock as database_clock
 from framework.database.base import GoalBackgroundTurnCountsData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.services.goal_background_run_guard import enforce_goal_background_turn_budget
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -83,7 +83,7 @@ def _continuation_record(
 
 async def test_turn_below_both_limits_proceeds_without_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     from config import settings
-    from framework.services import goal_background_run_guard
+    from framework.agents import goal_background_run_guard
 
     record_checkpoint = AsyncMock()
     monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
@@ -108,7 +108,7 @@ async def test_daily_budget_records_needs_reply_waiting_checkpoint_and_uses_roll
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from config import settings
-    from framework.services import goal_background_run_guard
+    from framework.agents import goal_background_run_guard
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
@@ -158,7 +158,7 @@ async def test_total_budget_records_waiting_checkpoint_before_another_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from config import settings
-    from framework.services import goal_background_run_guard
+    from framework.agents import goal_background_run_guard
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)

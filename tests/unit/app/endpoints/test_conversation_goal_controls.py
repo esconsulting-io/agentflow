@@ -11,10 +11,10 @@ from app.api_errors import ApiError
 from app.endpoints import cancellation, conversation_goals, conversation_views, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalActionRequest
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.budget.providers import tenant_budget_context
 from framework.goals.feature_policy import GoalFeatureDisabledError
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

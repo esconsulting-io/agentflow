@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.agents.goal_background_run_guard import (
+    enforce_goal_background_turn_budget,
+    ensure_goal_background_run_slot,
+)
 from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.agents.goal_turn_contract import enforce_goal_turn_contract
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
@@ -17,10 +21,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_background_run_guard import (
-    enforce_goal_background_turn_budget,
-    ensure_goal_background_run_slot,
-)
 from framework.utils.json_types import JsonObject
 
 logger = get_logger()

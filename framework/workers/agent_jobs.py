@@ -12,10 +12,17 @@ from config.settings import settings
 from framework.agent_catalog import shared_registry
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import artifact_follow_up, goal_continuation_runner, goal_progress_follow_up, goal_start_follow_up
+from framework.agents import (
+    artifact_follow_up,
+    goal_background_run_guard,
+    goal_continuation_runner,
+    goal_progress_follow_up,
+    goal_start_follow_up,
+)
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.background_delivery import process_background_follow_up_job
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
+from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 import framework.agents.goal_wake as goal_wake
 from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
@@ -93,9 +100,7 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.services import goal_background_run_guard
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.utils.validation import require_trimmed_str
 from framework.workers.background_execution import process_sub_agent_job, process_tool_job
 
