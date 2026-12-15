@@ -51,6 +51,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
+from framework.agents.response_write_fences import bind_response_root
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.conversation_access import verify_conversation_access
@@ -65,7 +66,6 @@ from framework.services import agent_chat_runtime
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

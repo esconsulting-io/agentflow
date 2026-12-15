@@ -492,13 +492,13 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     from connection_providers.notion.provider import PROVIDER
     from framework.agents.conversation_memory import ConversationMemoryManager
     from framework.agents.mcp_user_connections import member_can_connect_server
+    from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.agents.tool_executor import ToolExecutor
     from framework.integrations.states import resolve_integration_states
     from framework.mcp_contract import McpToolConfiguration
     from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
     from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
     from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-    from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.tools.mcp_runtime import McpTool
     from framework.tools.tool_manager import ToolManager
     from framework.utils.async_tasks import drain_background_tasks

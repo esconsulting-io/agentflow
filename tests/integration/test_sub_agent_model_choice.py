@@ -23,6 +23,7 @@ from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
 from framework.agent_catalog import shared_registry
 from framework.agents.agent import Agent
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
@@ -47,7 +48,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools import executable_approval
 from framework.tools.argument_locks import (
     ModelArgumentUnavailableError,

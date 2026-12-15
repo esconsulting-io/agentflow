@@ -22,6 +22,7 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.agents.agent import Agent
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_job, parse_job_metadata
@@ -41,7 +42,6 @@ from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.principal_ref import canonical_principal_id

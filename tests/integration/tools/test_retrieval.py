@@ -47,6 +47,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from config import settings as config
 from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -78,7 +79,6 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.storage.s3_service import get_s3_service
 from framework.tool_results.response_content import format_tool_response_content
 from framework.tool_results.result_bounding import (

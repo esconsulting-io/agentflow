@@ -22,6 +22,7 @@ from datetime import timedelta
 
 import pytest
 
+from framework.agents.response_write_fences import standalone_conversation_writer
 from framework.context.tool_context import get_user_id
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
@@ -29,7 +30,6 @@ from framework.database.connection import get_database
 from framework.observability.usage_context import get_agent_id
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import standalone_conversation_writer
 from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [

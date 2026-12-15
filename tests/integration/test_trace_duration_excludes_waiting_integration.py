@@ -35,6 +35,7 @@ from asyncpg.exceptions import InvalidCatalogNameError
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.approval_config import ApprovalConfig
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import create_job, mark_processing, save_results
@@ -54,7 +55,6 @@ from framework.models.executable import EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools import executable_approval
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

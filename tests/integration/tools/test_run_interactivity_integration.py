@@ -15,6 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework import conversation_part_store
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.batch.job_store import create_job, get_results, get_status
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -36,7 +37,6 @@ from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,

@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.response_write_fences import bind_response_root
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.batch.child_notice_receipts import child_notice_metadata
 from framework.context.tool_context import get_tenant_context
@@ -34,7 +35,6 @@ from framework.services.agent_chat_runtime import (
     settle_conversation_run,
 )
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
-from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id

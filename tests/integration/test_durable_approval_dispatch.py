@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from app.endpoints import approval as approval_api
 from config import settings
 from framework.agents.agent import Agent
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
@@ -40,7 +41,6 @@ from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.redis_pool import close_shared_redis

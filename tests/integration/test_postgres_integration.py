@@ -17,6 +17,7 @@ import uuid
 
 import pytest
 
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
@@ -28,7 +29,6 @@ from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 

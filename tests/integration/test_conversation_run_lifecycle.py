@@ -289,6 +289,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from app import agent_start_service as execution, compare_variant_turns
         from app.endpoints import conversations as conversations_endpoint
         from app.endpoints.shared import ChatResponseVariant
+        from framework.agents.response_write_fences import bind_response_root
         from framework.batch import job_cancellation, job_store
         from framework.batch.subtree_cancellation import read_subtree_cancellation_results
         from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
@@ -300,7 +301,6 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from framework.execution.root_turn import hold_root_turn
         from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
         from framework.services.agent_chat_runtime import consume_agent_chat_stream
-        from framework.services.response_write_fences import bind_response_root
 
         previous_principal = get_auth_principal()
         selector = authenticated_principal_fixture(

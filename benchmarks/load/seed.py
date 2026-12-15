@@ -58,7 +58,7 @@ async def write_turns(client: httpx.AsyncClient, agent_id: str, conversation_id:
     """Give the conversation ``turns`` question/answer pairs by running real chat turns.
 
     The answers are generated output, which only the turn that owns the conversation may write
-    (``framework/services/response_write_fences.py``). Writing them any other way is refused.
+    (``framework/agents/response_write_fences.py``). Writing them any other way is refused.
     """
     for turn in range(turns):
         # One retry: a transient failure (a database connection refused under load, say) should not void a

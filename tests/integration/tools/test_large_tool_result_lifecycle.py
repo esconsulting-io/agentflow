@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.context.tool_context import clear_context
@@ -37,7 +38,6 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.models.tool_data import ToolData
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tool_results.response_content import format_tool_response_content
 from framework.tool_results.result_bounding import (
     count_tool_message_tokens,

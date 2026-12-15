@@ -358,12 +358,12 @@ async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     processing_tenant, funded_processing_tenant, monkeypatch, blocking
 ):
     from framework.agents.agent import Agent
+    from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.agents.tool_executor import ToolExecutor
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import ExecutionContext
     from framework.services.agent_chat_runtime import settle_conversation_run
     from framework.services.conversation_service import ConversationService
-    from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
     from framework.tools.runtime_context import ToolRuntimeSnapshot
     from framework.utils.service_registry import ServiceRegistry
     from framework.workers.background_execution import process_tool_job
