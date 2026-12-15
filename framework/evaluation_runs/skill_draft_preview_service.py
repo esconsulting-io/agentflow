@@ -100,6 +100,10 @@ async def project_receipt(
     return receipt.model_copy(update={"status": run.status, "results": results})
 
 
+def _receipt_for_source(receipt: SkillPreviewReceipt, source_sha: str) -> SkillPreviewReceipt:
+    return receipt.model_copy(update={"superseded": source_sha != receipt.source_sha256})
+
+
 async def latest_preview(
     draft_id: str, user_id: str, *, request_id: UUID | None = None, session: "AsyncSession | None" = None
 ) -> tuple[str, SkillPreviewReceipt | None]:
@@ -124,7 +128,7 @@ async def latest_preview(
     if receipt.draft_conversation_id != draft.conversation_id:
         raise CatalogDraftError("The skill preview belongs to another draft conversation")
     receipt = await project_receipt(receipt, session=session)
-    return source_sha, receipt.model_copy(update={"superseded": source_sha != receipt.source_sha256})
+    return source_sha, _receipt_for_source(receipt, source_sha)
 
 
 async def publish_preview(run_id: str, *, session: "AsyncSession | None" = None) -> None:
@@ -151,9 +155,8 @@ async def publish_preview(run_id: str, *, session: "AsyncSession | None" = None)
         )
         if receipt.status not in {"completed", "failed", "cancelled"}:
             return
-        receipt.superseded = (
-            skill_definition_sha256(SkillDraftContent.model_validate(draft.content)) != receipt.source_sha256
-        )
+        source_sha = skill_definition_sha256(SkillDraftContent.model_validate(draft.content))
+        receipt = _receipt_for_source(receipt, source_sha)
         await store_preview_receipt(
             write_session, draft, receipt, latest=draft.state.get("preview", {}).get("run_id") == run_id, terminal=True
         )

@@ -1,6 +1,6 @@
 {
  "_comment": "ORG-3 vulture candidates per file (scripts/check_dead_code.py). Shrink-only: delete dead code with its tests, then run --update. Never edit by hand.",
- "total": 120,
+ "total": 119,
  "files": {
   "agents/tool_defaults.py": 1,
   "app/endpoints/agent_lab.py": 2,
@@ -57,7 +57,6 @@
   "framework/services/scope_reference_service.py": 1,
   "framework/services/scoped_config_effective_service.py": 1,
   "framework/services/scoped_resource_binding_service.py": 2,
-  "framework/services/skill_draft_preview_service.py": 1,
   "framework/skills/defaults.py": 1,
   "framework/slack/app_provisioning.py": 1,
   "framework/slack/stream_sink.py": 1,

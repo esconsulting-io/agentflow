@@ -21,6 +21,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
+from framework.evaluation_runs.skill_draft_preview_service import latest_preview
 from framework.models.skill_preview import (
     SkillPreviewCase,
     SkillPreviewDefinition,
@@ -28,7 +29,6 @@ from framework.models.skill_preview import (
     SkillPreviewRun,
     skill_definition_sha256,
 )
-from framework.services.skill_draft_preview_service import latest_preview
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.skills.draft import SkillDraftContent
 

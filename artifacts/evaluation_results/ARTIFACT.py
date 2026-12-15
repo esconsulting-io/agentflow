@@ -13,7 +13,7 @@ from framework.conversations.access_control_service import ConversationAccessDen
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRun
 from framework.domain_errors import CatalogDraftError
-from framework.services.skill_draft_preview_service import require_private_preview_access
+from framework.evaluation_runs.skill_draft_preview_service import require_private_preview_access
 from framework.utils.db_session import session_scope
 
 RunId = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S+$")]
