@@ -222,7 +222,7 @@ async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
         def __init__(self, *_args, **_kwargs):
             raise AssertionError("structured responses must bypass artifact markup processing")
 
-    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _UnexpectedArtifactMiddleware)
+    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _UnexpectedArtifactMiddleware)
 
     terminal_payloads = []
     async for _event, payload in agent.chat(
@@ -521,7 +521,7 @@ async def test_unavailable_explicit_model_is_resolved_through_the_tenant_waterfa
         was_remapped=True,
     )
     resolver = AsyncMock(return_value=resolved)
-    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolver)
+    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolver)
     assert await agent.resolve_turn_model("openai/gpt-5.4", response_format=None) is resolved
     assert resolver.await_args.args[1] == "openai/gpt-5.4"
     assert resolver.await_args.kwargs["allow_fallback"] is True
@@ -556,8 +556,8 @@ async def test_model_fallback_notice_persists_and_streams_one_stable_event(monke
         ),
     )
     persist = AsyncMock(return_value=SimpleNamespace(seq=1000))
-    monkeypatch.setattr("framework.agents.agent.persist_built_system_event", persist)
-    monkeypatch.setattr("framework.agents.agent.adopt_owned_seq_block", AsyncMock())
+    monkeypatch.setattr("framework.agents.turn_loop.persist_built_system_event", persist)
+    monkeypatch.setattr("framework.agents.turn_loop.adopt_owned_seq_block", AsyncMock())
     agent._unloadable_tool_count = 1
     events = []
     for _ in range(2):

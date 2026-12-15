@@ -14,12 +14,9 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import (
-    DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS,
-    Agent,
-    _finish_reason_value,
-    _segment_part_id,
-)
+from framework.agents.agent import DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS, Agent
+from framework.agents.turn_diagnostics import _finish_reason_value
+from framework.agents.turn_response import _segment_part_id
 from framework.artifacts.generation_errors import ArtifactFinalizationError
 from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.cancellation import OperationCancelled
@@ -282,7 +279,11 @@ async def test_completion_phase_handoff_does_not_record_expected_generator_exit(
     """Closing ``Agent.chat`` after its payload is a normal turn handoff."""
     persisted_events: list[Event] = []
     monkeypatch.setattr(
-        "framework.agents.agent.queue_trace_phase_persistence",
+        "framework.agents.model_stream.queue_trace_phase_persistence",
+        lambda _context, event: persisted_events.append(event),
+    )
+    monkeypatch.setattr(
+        "framework.agents.turn_loop.queue_trace_phase_persistence",
         lambda _context, event: persisted_events.append(event),
     )
 
@@ -1295,7 +1296,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
         root_call_id="root_1",
         conversation_id="conv_1",
     )
-    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _PassthroughArtifactMiddleware)
+    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _PassthroughArtifactMiddleware)
 
     yielded = [
         pair
@@ -1341,7 +1342,7 @@ async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch
         root_call_id="call_artifact_contract",
         conversation_id="conv_artifact_contract",
     )
-    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _RejectingArtifactMiddleware)
+    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _RejectingArtifactMiddleware)
 
     emitted_text: list[str] = []
     with pytest.raises(ArtifactPresentationContractError, match="not reusable"):
@@ -1705,7 +1706,7 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
     async def _enqueue(_handler: str, payload: dict):
         enqueued.append(payload)
 
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _enqueue)
+    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", _enqueue)
 
     outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
 
@@ -1779,7 +1780,7 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     enqueue = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", enqueue)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -1921,7 +1922,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
             closed["count"] += 1
 
     monkeypatch.setattr(
-        "framework.agents.agent.start_llmobs_span",
+        "framework.agents.agent_run.start_llmobs_span",
         lambda *args, **kwargs: _RecordingHandle(),  # noqa: ARG005 — patched signature
     )
 
@@ -1931,7 +1932,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
     def _raising_turn_state(*args, **kwargs):  # noqa: ARG001
         raise RuntimeError("simulated _RunState build failure")
 
-    monkeypatch.setattr("framework.agents.agent.TurnState", _raising_turn_state)
+    monkeypatch.setattr("framework.agents.agent_run.TurnState", _raising_turn_state)
 
     with pytest.raises(RuntimeError, match="simulated _RunState build failure"):
         async for _event in agent._do(input="hi", context=context):

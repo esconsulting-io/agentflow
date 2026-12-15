@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.endpoints.sse_event_shapes import stream_progress_event
-from framework.agents.agent import Agent, _is_client_visible_content_delta
+from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.agents.turn_response import _is_client_visible_content_delta
 from framework.context.message_roles import MessageRole
 from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext

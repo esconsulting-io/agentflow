@@ -94,7 +94,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | block | visitor |
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
-| [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
+| [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | block | visitor |
 | [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | block | visitor |
 | [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | block | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
@@ -4456,11 +4456,11 @@ def build():
 
 ## ORG-1/module-size: module longer than 2000 lines
 
-- Mode: ratchet (metric, limit 2000)
+- Mode: block (metric, limit 2000)
 - Detector: visitor in `rules/org_1_module_size.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
 - Waiver: `# allow[ORG-1/module-size:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: A module over 2000 lines may only shrink. Move a cohesive group of functions or classes into a sibling module instead of adding to this one.
+- Fix: Keep modules at or below 2000 lines. Move a cohesive group of functions or classes into a sibling module.
 - Good example in the tree: `framework/utils/async_tasks.py:1`
 
 Compliant (`framework/rules_fixture.py`):

@@ -42,7 +42,7 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
     tool_name = "restricted_lookup"
     tool_call = SimpleNamespace(
         id=str(uuid4()),

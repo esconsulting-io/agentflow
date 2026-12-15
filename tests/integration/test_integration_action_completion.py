@@ -212,7 +212,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
     llm = MockLLMService(responses=["The account is connected; I can finish the export."])
     from scripts.sync_system_catalog import register_runtime_catalog_modules
 

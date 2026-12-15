@@ -37,7 +37,7 @@ def _timeout_override_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
 
 
 async def _run_slow_tool(

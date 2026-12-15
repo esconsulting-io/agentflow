@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from framework.agents.agent import _trace_diagnostic_phase_events
+from framework.agents.turn_diagnostics import _trace_diagnostic_phase_events
 from framework.execution.trace_phases import TracePhase
 from framework.llm import model_dispatch as llm
 from framework.models.executable import ExecutionContext

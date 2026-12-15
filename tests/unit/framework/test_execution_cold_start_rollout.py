@@ -729,7 +729,8 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     )
     monkeypatch.setattr(prep_mod, "build_request_context", lambda **_kwargs: prompt_context)
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
+    for module in ("agent", "agent_run", "model_stream", "turn_response"):
+        monkeypatch.setattr(f"framework.agents.{module}.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))

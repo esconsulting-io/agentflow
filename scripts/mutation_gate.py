@@ -569,7 +569,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M95-accepted-candidate-never-publishes-artifacts",
-        "framework/agents/agent.py",
+        "framework/agents/turn_response.py",
         "        if not turn_result.artifact_publications:\n",
         "        if True or not turn_result.artifact_publications:\n",
         "An accepted response points at a private artifact that the user cannot retrieve.",
@@ -766,7 +766,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M4-ttft-overwrite",
-        "framework/agents/agent.py",
+        "framework/agents/turn_diagnostics.py",
         'if "first_llm_first_chunk_seconds" not in context.custom_metrics:',
         "if True:",
         "TTFT overwritten by each model turn, so a multi-turn run reports its last hop's latency as the user's wait.",
@@ -903,7 +903,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M18-guard-skips-remeasure",
-        "framework/agents/agent.py",
+        "framework/agents/model_stream.py",
         "history_compacted = True\n                await _compact_history()\n"
         "                projected_tokens = await _fit_attachments()\n"
         "                if projected_tokens <= available_tokens:",

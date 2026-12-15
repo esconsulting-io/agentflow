@@ -39,10 +39,10 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     client, agent_id, conversation_id = chat
     db = await get_database()
     effects, requests = [], []
-    from framework.agents import agent as agent_runtime
+    from framework.agents import model_stream
 
     accepted_scopes = []
-    actual_scope = agent_runtime.reasoning_replay_scope
+    actual_scope = model_stream.reasoning_replay_scope
 
     async def capture_scope(*args, **kwargs):
         scope = await actual_scope(*args, **kwargs)
@@ -50,7 +50,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
             accepted_scopes.append(scope)
         return scope
 
-    monkeypatch.setattr(agent_runtime, "reasoning_replay_scope", capture_scope)
+    monkeypatch.setattr(model_stream, "reasoning_replay_scope", capture_scope)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-openrouter-wire-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-anthropic-wire-key")
     await AgentCatalogStore(db).update_agent(agent_id, {"llm_config": {"model": model_name}})

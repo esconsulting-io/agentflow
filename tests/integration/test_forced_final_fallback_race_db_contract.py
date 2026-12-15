@@ -20,9 +20,9 @@ import pytest
 from sqlalchemy import text
 
 from framework.agents._models import ChatTurnResult
-from framework.agents.agent import _segment_part_id
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.sub_agent import SubAgent
+from framework.agents.turn_response import _segment_part_id
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_database
@@ -57,7 +57,7 @@ async def test_sub_agent_forced_final_fallback_outbox_not_yet_applied_writes_one
         enqueued.append({"id": outbox_id, "handler": handler, "payload": payload})
         return outbox_id
 
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _capture_enqueue)
+    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", _capture_enqueue)
 
     try:
         async with standalone_conversation_writer(

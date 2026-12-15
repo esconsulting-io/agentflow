@@ -80,7 +80,7 @@ async def question_chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch)
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", _resolve_model)
+    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", _resolve_model)
     # The answer transaction schedules an inline outbox apply; tests drain the
     # committed row explicitly instead of racing that background task.
     monkeypatch.setattr(nonblocking_questions, "schedule_outbox_apply", lambda *_args: None)

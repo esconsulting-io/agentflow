@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import litellm
 import pytest
 
-from framework.agents import agent as agent_module
+from framework.agents import agent as agent_module, turn_diagnostics, turn_loop
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -499,7 +499,8 @@ def _close_agent_background_tasks(monkeypatch) -> None:
     def _close(coro, **_kwargs):  # noqa: ANN001
         return asyncio.create_task(coro)
 
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close)
+    for module in ("agent", "agent_run", "model_stream", "turn_response"):
+        monkeypatch.setattr(f"framework.agents.{module}.fire_and_forget", _close)
 
 
 @pytest.mark.asyncio
@@ -730,7 +731,8 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
 
     agent.memory_manager.compact_history = _unexpected_memory_management
     monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
-    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_background_coro)
+    for module in ("agent", "agent_run", "model_stream", "turn_response"):
+        monkeypatch.setattr(f"framework.agents.{module}.fire_and_forget", _close_background_coro)
 
     events = [event async for event in agent._do("do the work", context, max_turns=0)]
 
@@ -826,7 +828,7 @@ async def test_empty_model_response_returns_prepare_stream_diagnostics():
     payload = items[-1][1]
     assert payload is not None
     assert payload.stream_diagnostics is not None
-    assert agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC in payload.stream_diagnostics
+    assert turn_diagnostics._PREPARE_MODEL_STREAM_DIAGNOSTIC in payload.stream_diagnostics
 
 
 @pytest.mark.asyncio
@@ -1556,7 +1558,7 @@ async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
     context = _context()
     run_state = _run_state(max_turns=1)
     diagnostics = {
-        agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC: {"attempts": 1},
+        turn_diagnostics._PREPARE_MODEL_STREAM_DIAGNOSTIC: {"attempts": 1},
         "open_provider_stream": {"attempts": 1},
         "stream_model_response": {
             "provider_chunk_count": 1,
@@ -2055,9 +2057,7 @@ async def test_completed_model_turn_closes_its_handed_off_phase(monkeypatch, tur
     state = _run_state(max_turns=1)
     state.turn_state.turn = int(forced_final)
     queued_phases: list[Event] = []
-    monkeypatch.setattr(
-        agent_module, "queue_trace_phase_persistence", lambda _context, event: queued_phases.append(event)
-    )
+    monkeypatch.setattr(turn_loop, "queue_trace_phase_persistence", lambda _context, event: queued_phases.append(event))
     events = [event async for event in agent._run_turn_loop(context=context, run_state=state)]
 
     starts = [

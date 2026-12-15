@@ -128,8 +128,16 @@ def test_update_seeds_a_rule_the_baseline_has_never_seen(repo: FakeRepo, capsys:
     assert _baseline(repo)["CFG-1/settings-module-import"] == {"framework/a.py": 1}
 
 
-def test_metric_rule_allows_the_limit_or_the_baselined_value(repo: FakeRepo) -> None:
+def test_module_size_blocks_above_the_limit(repo: FakeRepo) -> None:
     rules = _family("ORG-1/module-size")
+    _write(repo.root, "framework/module.py", "x = 1\n" * 2000)
+    assert _run(repo, rules=rules) == 0
+    _write(repo.root, "framework/module.py", "x = 1\n" * 2001)
+    assert _run(repo, rules=rules) == 1
+
+
+def test_metric_rule_allows_the_limit_or_the_baselined_value(repo: FakeRepo) -> None:
+    rules = _family("ORG-1/module-size", ratchet=True)
     _write(repo.root, "framework/big.py", "x = 1\n" * 2100)
     _write(repo.root, "framework/ok.py", "x = 1\n" * 2000)
     assert _run(repo, "--regenerate", rules=rules) == 0

@@ -995,7 +995,7 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(agent, "_resolve_runtime_context_invariants", lambda _rc: RuntimeContextInvariants())
     monkeypatch.setattr(agent.memory_manager, "compact_history", _keep)
-    monkeypatch.setattr("framework.agents.agent.start_llmobs_span", lambda *_a, **_k: None)
+    monkeypatch.setattr("framework.agents.agent_run.start_llmobs_span", lambda *_a, **_k: None)
 
     context = ExecutionContext(call_id="headless_call", root_call_id="headless_call")
     context.conversation_history = list(history)

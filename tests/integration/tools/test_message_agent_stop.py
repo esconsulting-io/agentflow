@@ -27,7 +27,13 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import agent as agent_module, message_delivery, message_queue, root_agent_follow_up_service
+from framework.agents import (
+    agent as agent_module,
+    message_delivery,
+    message_queue,
+    root_agent_follow_up_service,
+    turn_loop,
+)
 from framework.batch import subtree_cancellation
 from framework.batch.job_cancellation import cancel_processing_sub_agent
 from framework.cancellation import cancel_call
@@ -174,14 +180,14 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
         monkeypatch.setattr(message_delivery, "require_background_source_not_stopped", check_after_stop)
     elif stop_at == "hand_off":
-        real_yield = agent_module.yield_to_foreground
+        real_yield = turn_loop.yield_to_foreground
 
         async def yield_after_stop(*, call_id: str) -> None:
             if call_id.startswith("agent_message") and not stopped.is_set():
                 await stop_child()
             await real_yield(call_id=call_id)
 
-        monkeypatch.setattr(agent_module, "yield_to_foreground", yield_after_stop)
+        monkeypatch.setattr(turn_loop, "yield_to_foreground", yield_after_stop)
     elif stop_at == "event_handler":
         real_record = root_agent_follow_up_service.record_conversation_run_event_markers
 

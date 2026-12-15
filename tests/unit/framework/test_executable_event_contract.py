@@ -10,7 +10,7 @@ from litellm.exceptions import APIError
 import pytest
 
 from app.conversations.timeline_service import TimelineBuilder, _execution_error_content
-from framework.agents.agent import _trace_diagnostic_phase_events
+from framework.agents.turn_diagnostics import _trace_diagnostic_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution import executable as executable_module

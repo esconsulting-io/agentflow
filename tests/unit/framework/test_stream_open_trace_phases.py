@@ -14,11 +14,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.agent import (
+from framework.agents.agent import Agent
+from framework.agents.turn_diagnostics import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
     _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-    Agent,
 )
 from framework.llm import litellm_service
 from framework.llm.billing import usage_recording
@@ -193,7 +193,7 @@ async def test_closing_after_model_stream_start_persists_failed_phase(monkeypatc
     context.persist_trace_phases = True
     persisted_events = []
     monkeypatch.setattr(
-        "framework.agents.agent.queue_trace_phase_persistence",
+        "framework.agents.model_stream.queue_trace_phase_persistence",
         lambda _context, event: persisted_events.append(event),
     )
 

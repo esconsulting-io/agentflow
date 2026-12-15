@@ -191,7 +191,7 @@ async def test_empty_turn_text_skips_agent_text_persistence(monkeypatch):
     enqueue = AsyncMock()
     monkeypatch.setattr(ExecutionService, "checkpoint_assistant_message_state", checkpoint)
     monkeypatch.setattr(ExecutionService, "record_agent_text_segment", record)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", enqueue)
+    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", enqueue)
 
     turn_result = _turn_result(content="")
     turn_result.durable_text_part_id = "stream_text_10"

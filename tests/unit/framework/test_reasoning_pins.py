@@ -34,7 +34,7 @@ _DISPATCH_METHODS = {"create_chat_completion", "create_response"}
 # forwards an already-decided intent rather than originating one.
 _FORWARDING_CALL_SITES = {
     # The agent chat path forwards the caller's own ReasoningConfig via **kwargs.
-    "framework/agents/agent.py",
+    "framework/agents/model_stream.py",
     # create_response falls back to create_chat_completion for non-chainable
     # providers, forwarding the reasoning it already resolved.
     "framework/llm/litellm_service.py",

@@ -97,7 +97,7 @@ async def test_stream_preserves_text_and_tool_order_but_returns_only_the_final_r
     agent = _MarkerOnlyAgent()
     events = []
 
-    with patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute):
+    with patch("framework.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute):
         async for event in agent.run(
             input="open the guide",
             stream=True,
@@ -152,9 +152,10 @@ async def test_marker_only_path_persists_both_text_segments_for_timeline_rehydra
 
     with (
         nonpersistent_agent_admission(),
-        patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute),
+        patch("framework.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute),
         patch("framework.agents.agent.enqueue_outbox_and_apply", new=AsyncMock(side_effect=outbox_segment)),
-        patch("framework.agents.agent.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
+        patch("framework.agents.turn_loop.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
+        patch("framework.agents.turn_response.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
         patch(
             "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
             new=AsyncMock(side_effect=checkpoint),

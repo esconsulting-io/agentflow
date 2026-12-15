@@ -324,7 +324,7 @@ class _RaisingExecutor:
 
 @pytest.mark.parametrize("failed_write", [None, "text", "reasoning"])
 async def test_pre_tool_transcript_is_required_before_tool_dispatch(monkeypatch, failed_write):
-    from framework.agents import agent as agent_module
+    from framework.agents import turn_loop, turn_response
 
     agent = Agent(name="RequiredPersistAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
@@ -358,13 +358,14 @@ async def test_pre_tool_transcript_is_required_before_tool_dispatch(monkeypatch,
     persisted = {}
 
     async def enqueue(handler, payload):
-        kind = "reasoning" if handler == agent_module.HANDLER_RECORD_AGENT_REASONING_SEGMENT else "text"
+        kind = "reasoning" if handler == turn_loop.HANDLER_RECORD_AGENT_REASONING_SEGMENT else "text"
         await asyncio.sleep(0)
         if kind == failed_write:
             raise RuntimeError(f"{kind} transcript unavailable")
         persisted[kind] = payload
 
-    monkeypatch.setattr(agent_module, "enqueue_outbox", enqueue)
+    monkeypatch.setattr(turn_loop, "enqueue_outbox", enqueue)
+    monkeypatch.setattr(turn_response, "enqueue_outbox", enqueue)
 
     async def dispatch():
         return [

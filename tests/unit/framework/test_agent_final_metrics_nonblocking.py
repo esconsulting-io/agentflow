@@ -15,8 +15,9 @@ from unittest.mock import Mock
 import pytest
 
 from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent, _record_request_context_custom_metrics
+from framework.agents.agent import Agent
 from framework.agents.latency_stages import build_latency_stage_summary_ms
+from framework.agents.turn_diagnostics import _record_request_context_custom_metrics
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.models.call_overrides import LLMCallOverrides
@@ -265,7 +266,7 @@ async def test_final_metrics_duration_is_captured_before_background_write(monkey
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
-    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 10.25)
+    monkeypatch.setattr("framework.agents.agent_run.time.perf_counter", lambda: 10.25)
     agent._llm_service = object()
 
     async for _ in agent._do("hi", context):
@@ -360,7 +361,7 @@ async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch)
         "framework.agents.agent.ExecutionService.log_execution_metrics",
         fast_log_execution_metrics,
     )
-    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.agents.agent_run.annotate_llmobs_span", lambda **_kwargs: None)
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
@@ -407,7 +408,7 @@ async def test_do_closes_native_span_when_generator_closes_during_finalization(m
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
-    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.agents.agent_run.annotate_llmobs_span", lambda **_kwargs: None)
     agent._llm_service = object()
 
     generator = agent._do("hi", context)
@@ -493,7 +494,7 @@ async def test_do_marks_only_owned_non_cancelled_terminal_failures(monkeypatch, 
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
-    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    monkeypatch.setattr("framework.agents.agent_run.annotate_llmobs_span", lambda **_kwargs: None)
     agent._llm_service = object()
 
     events = [event async for event in agent._do("hi", context)]
@@ -530,9 +531,9 @@ def test_build_latency_stage_summary_drops_invalid_end_to_end_ttft():
 
 def test_first_chunk_latency_records_span_from_request_receipt(monkeypatch):
     """TTFT must cover preflight/prep/dispatch, not just the stream window."""
-    from framework.agents.agent import _record_first_llm_chunk_latency
+    from framework.agents.turn_diagnostics import _record_first_llm_chunk_latency
 
-    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 2.0)
+    monkeypatch.setattr("framework.agents.turn_diagnostics.time.perf_counter", lambda: 2.0)
     context = ExecutionContext(
         call_id="call_ttft",
         root_call_id="call_ttft",
@@ -553,9 +554,9 @@ def test_first_chunk_latency_records_span_from_request_receipt(monkeypatch):
 
 def test_first_chunk_latency_skips_end_to_end_without_a_request_stamp(monkeypatch):
     """Sub-agents and workers have no user waiting; they must not emit TTFT."""
-    from framework.agents.agent import _record_first_llm_chunk_latency
+    from framework.agents.turn_diagnostics import _record_first_llm_chunk_latency
 
-    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: 0.25)
+    monkeypatch.setattr("framework.agents.turn_diagnostics.time.perf_counter", lambda: 0.25)
     context = ExecutionContext(call_id="call_sub", root_call_id="call_sub")
 
     _record_first_llm_chunk_latency(
@@ -570,10 +571,10 @@ def test_first_chunk_latency_skips_end_to_end_without_a_request_stamp(monkeypatc
 
 def test_first_chunk_latency_keeps_the_first_turns_end_to_end_value(monkeypatch):
     """Later model turns must not overwrite the run's TTFT."""
-    from framework.agents.agent import _record_first_llm_chunk_latency
+    from framework.agents.turn_diagnostics import _record_first_llm_chunk_latency
 
     clock = iter((1.0, 2.0))
-    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: next(clock))
+    monkeypatch.setattr("framework.agents.turn_diagnostics.time.perf_counter", lambda: next(clock))
     context = ExecutionContext(
         call_id="call_ttft",
         root_call_id="call_ttft",
@@ -593,10 +594,10 @@ def test_first_chunk_seconds_is_not_overwritten_by_later_model_turns(monkeypatch
     one; letting a later stream overwrite it reports the last hop's latency as
     the user's wait. This is the same last-write-wins shape that silently
     corrupted ``agent_trace_phase_timings_ms``."""
-    from framework.agents.agent import _record_first_llm_chunk_latency
+    from framework.agents.turn_diagnostics import _record_first_llm_chunk_latency
 
     clock = iter((2.0, 0.01))
-    monkeypatch.setattr("framework.agents.agent.time.perf_counter", lambda: next(clock))
+    monkeypatch.setattr("framework.agents.turn_diagnostics.time.perf_counter", lambda: next(clock))
     context = ExecutionContext(call_id="call_ttft", root_call_id="call_ttft")
 
     _record_first_llm_chunk_latency(
