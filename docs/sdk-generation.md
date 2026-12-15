@@ -28,13 +28,15 @@ A CLI change can ship independently of Core or Python. Use `npm exec changeset` 
 
 **Client packages** runs on relevant pull requests and main changes. It builds and exercises the generated SDKs, packs the standalone CLI with the local SDK, and installs and tests the npm archives and Python wheel. Builds include a wheel, sdist, two npm archives, and `release.json` with the Core commit and OpenAPI SHA-256. Package revisions use the first-parent history for the relevant source files. Install npm packages built from Core using the `core` tag. During migration, npm versions end in `-rc.N` and Python versions in `rcN`. The repository keeps its base versions; release stamping happens in a disposable CI checkout.
 
-To release the TypeScript SDK and CLI from main, run:
+### Publish the SDK and CLI
+
+After merging your change and its changeset to `main`, run this from the repository root with the GitHub CLI signed in to an account with Actions write access.
 
 ```sh
-gh workflow run client-packages.yml --repo esconsulting-io/agentflow --ref main -f publish_npm=true
+make release-npm
 ```
 
-Set the repository variable `NPM_PACKAGES_PUBLISH=true` to enable this manual release. The workflow builds and tests the packages, then publishes missing versions to public npm under the `core` tag. Pull requests and pushes build artifacts. Add `-f compatibility=true` to include the deployed CLI checks.
+Set the repository variable `NPM_PACKAGES_PUBLISH=true` to enable this manual release. The workflow builds and tests the packages, then publishes missing versions to public npm under the `core` tag. Pull requests and pushes build artifacts. The command prints a link to the workflow. A successful dispatch means the release has started. The `publish-npm` job confirms publication. For the optional deployed CLI checks, select both **compatibility** and **publish_npm** when starting the workflow in GitHub Actions.
 
 ### Set up public npm
 

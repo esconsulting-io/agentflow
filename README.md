@@ -9,7 +9,7 @@ the backend only; clients talk to it over HTTP and Server-Sent Events.
 
 [CLI development](cli/README.md) · [TypeScript SDK](packages/sdk-ts/README.md) · [Python SDK](packages/sdk-python/README.md) · [API changes and releases](docs/sdk-generation.md)
 
-Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages.
+Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages. After merging to `main`, run `make release-npm` to publish the TypeScript SDK and CLI under the public npm `core` tag.
 
 ## Local website with the standalone app
 

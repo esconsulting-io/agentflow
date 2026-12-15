@@ -23,4 +23,4 @@ for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
 
 Call `controller.abort()` to disconnect. To stop work on the server, call `cancelConversationRunApiV1RunsRunIdCancelPost` with the run ID. The CLI installs separately as `@es-agentflow/cli@core`.
 
-From the repository root, run `make cli-setup sdk-ts-test`. Run `make sdk-gen` after editing the API, then commit the spec and generated output. [Release workflow](../../docs/sdk-generation.md)
+From the repository root, run `make cli-setup sdk-ts-test`. Run `make sdk-gen` after editing the API, then commit the spec and generated output. After merging a package change and its changeset to `main`, run `make release-npm` from the root. [Release workflow](../../docs/sdk-generation.md#publish-the-sdk-and-cli)

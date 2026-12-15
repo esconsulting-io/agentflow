@@ -21,4 +21,4 @@ Run `make cli-pack-test` to exercise the same workflow after installing both npm
 
 ## Ship a change
 
-Run `npm exec changeset` from the root and select the CLI. Describe the change in terms of what the person running the command will see. Select the SDK too if its public interface changed. Changesets records the release notes and intended version bumps. The Client packages workflow stamps the prerelease versions, tests the archives, and publishes eligible builds under the `core` npm tag when the registry owner enables publishing. See [package releases](../docs/sdk-generation.md).
+Run `npm exec changeset` from the root and select the CLI. Describe the change in terms of what the person running the command will see. Select the SDK too if its public interface changed. Changesets records the release notes and intended version bumps. After the change merges to `main`, run `make release-npm` from the repository root. [Release workflow](../docs/sdk-generation.md#publish-the-sdk-and-cli)

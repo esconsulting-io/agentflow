@@ -467,6 +467,11 @@ sdk-generated-check: sdk-typescript-client sdk-python-client ## Detect edited, d
 	@test -z "$$(git ls-files --others --exclude-standard -- $(SDK_TS)/src/generated $(SDK_PY)/src/agentflow/generated)" || \
 		{ echo "Commit the newly generated SDK files."; exit 1; }
 
+.PHONY: release-npm
+release-npm: ## Start the public SDK and CLI release from main under the core tag
+	@gh workflow run client-packages.yml --repo esconsulting-io/agentflow --ref main -f publish_npm=true
+	@echo "Release requested. Follow the Client packages workflow at https://github.com/esconsulting-io/agentflow/actions/workflows/client-packages.yml"
+
 .PHONY: cli-setup sdk-ts-build cli-test cli-run cli-pack sdk-ts-pack sdk-python-build sdk-python-test sdk-ts-test cli-pack-test
 cli-setup: ## Install the CLI and local SDK from the root lockfile
 	npm ci --no-audit --no-fund
