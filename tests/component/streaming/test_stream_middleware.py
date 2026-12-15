@@ -28,15 +28,13 @@ import pytest
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.extensions import register_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
+from framework.streaming.artifact_buffer import PARTIAL_TAG_PATTERN, UNASSIGNED_ARTIFACT_NOTE, _get_tag_open_pattern
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     MAX_UNBUFFERED_TAG_CHARS,
-    PARTIAL_TAG_PATTERN,
     SELF_CLOSING_PATTERN,
-    UNASSIGNED_ARTIFACT_NOTE,
     ArtifactMiddleware,
     ArtifactWriter,
-    _get_tag_open_pattern,
 )
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,

@@ -23,12 +23,12 @@ from framework.batch.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
 )
-from framework.batch.job_store import (
+from framework.batch.job_queue import (
     _ASYNC_RECOVERY_OPERATIONS,
-    _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
     STALE_RECOVERY_BATCH_SIZE,
     _select_stale_async_jobs_in_session,
 )
+from framework.batch.job_store import _BACKGROUND_COMPLETION_ROLES_BY_OPERATION
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.job_control.job_recovery import (

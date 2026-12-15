@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.batch import job_store
+from framework.batch import job_items, job_store
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.evals.datasets import EvaluationQuestionInput
@@ -31,6 +31,7 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
     monkeypatch.setattr(evaluation_run_service, "get_database", owned_database)
     monkeypatch.setattr(run_reports, "get_database", owned_database)
     monkeypatch.setattr(job_store, "get_database", owned_database)
+    monkeypatch.setattr(job_items, "get_database", owned_database)
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id(uuid4().hex), tenant_name="lab-test")
     reason = ReasoningConfig(mode="effort", effort="low")
     configs = [

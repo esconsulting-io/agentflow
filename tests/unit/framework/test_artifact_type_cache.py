@@ -51,18 +51,18 @@ def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:
 
 async def test_worker_stream_uses_routed_artifact_vocabulary_and_refuses_mislabeled_refresh(monkeypatch):
     from framework.database.connection import tenant_context
-    from framework.streaming import artifact_middleware
+    from framework.streaming import artifact_buffer
 
     artifact_parsers.invalidate_artifact_type_caches()
     _set_defaults(monkeypatch, {})
     try:
         _set_tenant_types("tenant-a", {"private_tag": True})
         async with tenant_context("tenant-a"):
-            assert artifact_middleware._get_tag_open_pattern().match("<private_tag>")
+            assert artifact_buffer._get_tag_open_pattern().match("<private_tag>")
             with pytest.raises(ValueError, match="matching database tenant"):
                 await artifact_parsers.refresh_tenant_artifact_types("tenant-b")
         async with tenant_context("tenant-b"):
-            assert not artifact_middleware._get_tag_open_pattern().match("<private_tag>")
+            assert not artifact_buffer._get_tag_open_pattern().match("<private_tag>")
     finally:
         artifact_parsers.invalidate_artifact_type_caches()
 

@@ -64,11 +64,8 @@
     "ORG-1/module-size": {
       "framework/agents/agent.py": 6789,
       "framework/agents/tool_executor.py": 3881,
-      "framework/batch/job_store.py": 2693,
       "framework/llm/litellm_service.py": 6071,
-      "framework/mcp/service.py": 2384,
-      "framework/services/tenant_llm_service.py": 3122,
-      "framework/streaming/artifact_middleware.py": 2699
+      "framework/services/tenant_llm_service.py": 3122
     },
     "ORG-2/services-files": {
       "framework/services/__init__.py": 15

@@ -33,7 +33,8 @@ from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import set_agent_id
 from framework.prompts.errors import PromptBlockEmpty
 from framework.skills.defaults import skill_id_for
-from framework.streaming.artifact_middleware import UNASSIGNED_ARTIFACT_NOTE, ArtifactMiddleware
+from framework.streaming.artifact_buffer import UNASSIGNED_ARTIFACT_NOTE
+from framework.streaming.artifact_middleware import ArtifactMiddleware
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tools.internal import load_skill as load_skill_module
 

@@ -37,7 +37,7 @@ from app.eval_improvement import ApplicationEvalImprovement
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import outbox_service
 from framework.agent_catalog import shared_registry
-from framework.batch import job_store
+from framework.batch import job_items, job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import get_status, mark_completed, mark_processing, save_results
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
@@ -2141,6 +2141,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(run_reports, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(job_items, "get_database", get_test_database)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_JUDGE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
@@ -2315,6 +2316,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(run_reports, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
+    monkeypatch.setattr(job_items, "get_database", get_test_database)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))

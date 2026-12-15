@@ -11,7 +11,7 @@ from sqlalchemy import event
 
 from framework.database.catalog_locks import acquire_locks, tool_lock_key
 from framework.database.connection import get_database, tenant_context
-from framework.mcp import service as mcp_service_module
+from framework.mcp import imported_catalog, service as mcp_service_module
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
@@ -465,7 +465,7 @@ async def test_catalog_title_repair_preserves_concurrent_tool_edits(
             lock_requested.set()
             await acquire_locks(session, keys)
 
-        monkeypatch.setattr(mcp_service_module, "acquire_locks", _observe_lock_request)
+        monkeypatch.setattr(imported_catalog, "acquire_locks", _observe_lock_request)
         db = await get_database()
         async with asyncio.timeout(10):
             async with db.async_session_factory() as editor:
