@@ -17,6 +17,12 @@ If `ruff check` reports errors, fix them. If `ruff format --check` reports files
 
 Do not commit until both commands exit cleanly.
 
+## Before pushing
+
+Run `make preflight` before every push and fix any failures before pushing.
+Use `make preflight FULL=1` for the first push of a PR and for changes to migrations, database sessions,
+CI configuration, dependencies, or end-to-end paths, as described in the [verification skill](../../.agents/skills/agentflow-code-change-verification/SKILL.md).
+
 ## Code rules (`make rules`)
 
 Every enforced code rule is one file in `rules/` (with bad/good examples in `rules/fixtures/`), run by

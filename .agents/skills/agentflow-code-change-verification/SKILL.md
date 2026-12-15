@@ -1,48 +1,39 @@
 ---
 name: agentflow-code-change-verification
-description: Run AgentFlow verification before handoff or PR after code, test, schema, migration, prompt, tool, agent, build, or API-contract changes. Use for explicit verify/validate/PR-ready requests; downscope for docs-only, metadata-only, or skill-text-only edits unless runtime checks are requested.
+description: Verify AgentFlow changes before handoff, when asked to prepare a PR, and before every push. Run make preflight even for documentation, metadata, or skill changes.
 ---
 
 # AgentFlow Code Change Verification
 
-## Overview
+## Verification Policy
 
-Use this skill before marking AgentFlow code changes complete. It is a thin wrapper around the repo's verification expectations, not a replacement for `AGENTS.md` or `.cursor/rules/05-testing-and-ops.mdc`.
+Run `make preflight` from the repository root before every push, including documentation-only changes.
 
-## When To Use
+1. Commit your changes, run `git fetch origin main --tags`, and start with a clean working tree.
+2. Use **`make preflight FULL=1`** for the first push of a PR and whenever the change touches migrations,
+   database sessions, CI configuration, dependencies, or end-to-end paths. Otherwise, `make preflight` selects
+   checks based on the diff against `origin/main`. Both modes test the merged tree.
+3. If preflight fails, inspect `.preflight/<check>.log`, fix the cause, commit the fix, and rerun preflight.
+   If blocked, report the failure and stop. Never push to let CI check.
 
-- The user asks to verify, validate, prepare a PR, or finish AgentFlow code changes.
-- Changes touch Python runtime behavior, tests, schemas, migrations, prompts, tools, agents, build/test configuration, dependencies, or API contracts.
-- A handoff would otherwise rely on unverified assumptions about lint, typing, tests, migrations, or CI selectors.
+Once CI can reuse a passed preflight, skipping it will cost a full CI round.
+The Bugspray plugin’s [`preflight-before-push` skill (ES-1100)](https://linear.app/synclyus/issue/ES-1100/add-a-preflight-before-push-skill-to-the-bugspray-plugin-that-runs-the)
+will send the receipt automatically. Run preflight independently of the plugin for now.
 
-## Downscope For
+See [Local PR checks](../../../ci/README.md) for prerequisites and the result format.
 
-- Docs-only, metadata-only, or skill-text-only edits. Validate the touched files and report why runtime checks were skipped.
-- Pure comments, planning notes, or research with no repository changes.
-- Tiny focused changes where a narrower command gives better signal than a full profile. Report the narrower command and the reason.
+## Wrapper profiles
 
-## Quick Start
+`bash .agents/skills/agentflow-code-change-verification/scripts/run.sh preflight` calls `make preflight`.
+Prefix the wrapper command with `FULL=1` for full mode.
 
-Run the wrapper from the repository root:
-
-```bash
-bash .agents/skills/agentflow-code-change-verification/scripts/run.sh quick
-```
-
-Profiles:
+Use these other profiles for feedback while editing. None runs the complete CI checks or satisfies the push requirement.
 
 - `quick`: ruff check, ruff format check, pyright, and fast unit tests.
 - `full`: lockfile check, ruff check, ruff format check, pyright, Alembic head check, and `scripts/run_ci_tests.sh`.
 - `lint`: ruff check and format check only.
 - `unit`: fast unit tests only.
 - `ci`: repository CI pytest selector only.
-
-## Verification Policy
-
-- Treat `AGENTS.md`, `.cursor/rules/05-testing-and-ops.mdc`, and nearby repo patterns as the source of truth.
-- Run `quick` for PR-ready runtime changes unless a narrower check is clearly more appropriate.
-- Run `full` when touching migrations, DB connection/session behavior, CI/build config, dependencies, or release-sensitive paths.
-- If a check fails, fix the issue or explain the blocker, then rerun the relevant check. The wrapper itself does not apply fixes.
 
 ## Reporting
 

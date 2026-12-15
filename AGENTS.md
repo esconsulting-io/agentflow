@@ -76,6 +76,12 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - For decorators, startup, content discovery, branding, skills and resource assignments, use the [authoring and extension layout](docs/runtime-authoring-reference.md#decorators-cheat-sheet).
 - The [source map](docs/runtime-authoring-reference.md#key-files) lists the owning implementation for each subsystem.
 
+## Before pushing
+
+Run `make preflight` before every push and fix any failures before pushing.
+Use `make preflight FULL=1` for the first push of a PR and for changes to migrations, database sessions,
+CI configuration, dependencies, or end-to-end paths, as described in the [verification skill](.agents/skills/agentflow-code-change-verification/SKILL.md).
+
 ## Common Commands
 ```bash
 # Format & lint
