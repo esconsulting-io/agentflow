@@ -18,6 +18,8 @@ DYNAMIC = (
     _.RETIRED_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.register_scoped_config_section,  # extension contribution API, documented in docs/scope-references.md
     _.result_preview,  # ToolDraftPreviewReceipt.model_dump_json() persists this field for the draft preview endpoint
+    _.rollback_revision,  # source_change_receipt reads AgentLabSourceChange fields by name after the rollback flush
+    _.rolled_back_by_user_id,  # SQLAlchemy flushes the actor required by the agent_lab_source_changes rollback check
     _.server_info_stamp,  # overrides the MCP SDK server property that stamps server identity
     _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
     _.UNREFERENCED_TABLE_ALLOWLIST,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported

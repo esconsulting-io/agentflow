@@ -14,19 +14,19 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.agents.agent_lab_source_changes import (
+    SourceChangeConflict,
+    can_rollback_source_change,
+    get_source_change,
+    rollback_source_change,
+    source_change_receipt,
+)
 from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
 from framework.error_codes import ErrorCode
 from framework.evals.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedAssignmentRows,
     RetainedSourceConfiguration,
-)
-from framework.services.agent_lab_source_changes import (
-    SourceChangeConflict,
-    can_rollback_source_change,
-    get_source_change,
-    rollback_source_change,
-    source_change_receipt,
 )
 
 router = APIRouter(prefix="/agents", tags=["Agent Lab source changes"])

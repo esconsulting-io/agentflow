@@ -25,6 +25,7 @@ from app.endpoints.prompts import PROMPT_BLOCKS_WRITE_GATE
 from app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE, SKILL_WRITE_GATE
 from app.endpoints.tools import TOOL_WRITE_GATE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agents.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
 from framework.agents.configuration_service import validate_tool_ids
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.catalog.agent_definition_store import AgentDefinitionStore
@@ -51,7 +52,6 @@ from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
 from framework.tools.registry import tool_registry
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope

@@ -18,6 +18,7 @@ from framework.agent_configuration_errors import (
 )
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.agent_lab_source_changes import PreparedChanges, save_promoted_changes
 from framework.agents.resource_drafts import ResourceDraftCreation
 from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog import evaluation_config_integrity
@@ -83,7 +84,6 @@ from framework.prompts.prompt_config_service import (
     require_prompt_cache_tenant_name,
 )
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_lab_source_changes import PreparedChanges, save_promoted_changes
 from framework.settings.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
 from framework.tools.approval_policy import require_approval_overrides_within_policy
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides

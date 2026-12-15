@@ -18,6 +18,7 @@ from app.endpoints import agent_lab as lab, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.agents.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import (
@@ -40,7 +41,6 @@ from framework.models.candidate_config_overrides import (
     recorded_setup,
     request_settings,
 )
-from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_unpadded_str

@@ -30,6 +30,7 @@ from app.endpoints.shared import BaseAgentRequest
 from framework import conversation_part_store
 from framework.agent_catalog import shared_registry
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.agent_lab_source_changes import rollback_source_change
 from framework.agents.conversation_system_prompts import (
     SystemPromptScope,
     get_system_prompt_uses,
@@ -64,7 +65,6 @@ from framework.models.system_prompt_provenance import prompt_sha256, system_prom
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_lab_source_changes import rollback_source_change
 from framework.services.conversation_service import ConversationService
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.service_registry import ServiceRegistry

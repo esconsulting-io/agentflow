@@ -127,7 +127,7 @@ def _canonical_assignment_reader(monkeypatch):
     monkeypatch.setattr("app.agent_lab_sessions.configuration_fingerprint", AsyncMock(return_value="a" * 64))
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.get_system_prompt_uses", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "framework.services.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
+        "framework.agents.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
     )
     monkeypatch.setattr("app.endpoints.agent_lab.source_changes_for_session", AsyncMock(return_value=[]))
 

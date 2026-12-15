@@ -14,6 +14,7 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler, request_validation_error_handler
 from app.endpoints import agent_lab_source_changes, evals as evals_endpoint, evaluation_configurations
+from framework.agents.agent_lab_source_changes import load_source_change_evidence
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
@@ -29,7 +30,6 @@ from framework.evaluation_runs.evaluation_run_service import EvaluationRunServic
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.services.agent_lab_source_changes import load_source_change_evidence
 from framework.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

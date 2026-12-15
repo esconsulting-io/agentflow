@@ -25,6 +25,7 @@ from app.endpoints import (
     evals,
     evaluation_configurations,
 )
+from framework.agents import agent_lab_source_changes as source_changes
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
@@ -39,7 +40,6 @@ from framework.evals.run_models import EvaluationModelConfig
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.services import agent_lab_source_changes as source_changes
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run
 
@@ -460,11 +460,9 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             await client.post(compare + "/rollback", json={**rollback, "request_id": str(uuid4())})
         ).status_code == 409
     async with db.async_session_factory() as sql:
-        assert (
-            len(
-                (
-                    await sql.scalars(select(AgentLabSourceChange).where(AgentLabSourceChange.agent_id == source.id))
-                ).all()
-            )
-            == 1
-        )
+        changes_saved = (
+            await sql.scalars(select(AgentLabSourceChange).where(AgentLabSourceChange.agent_id == source.id))
+        ).all()
+        assert len(changes_saved) == 1
+        assert changes_saved[0].rolled_back_by_user_id == user.user_id
+        assert changes_saved[0].rollback_revision == restored.revision == rolled[0].json()["rollback_revision"]
