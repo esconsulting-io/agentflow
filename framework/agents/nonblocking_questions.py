@@ -23,6 +23,7 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.chat_runs.agent_chat_runtime import start_conversation_run
+from framework.chat_runs.question_manager import validate_question_answers
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
@@ -44,7 +45,6 @@ from framework.models.system_events import (
 )
 from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.question_manager import validate_question_answers
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

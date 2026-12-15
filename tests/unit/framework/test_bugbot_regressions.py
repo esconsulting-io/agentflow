@@ -4,12 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.chat_runs import question_manager as question_manager_module
 from framework.execution.executable import Executable
 from framework.execution_contract import ExecutionType
 from framework.models.events import USER_INTERACTION_EVENT_TYPES
 from framework.models.executable import Event, EventType
 from framework.prompts.agent_blocks import get_agent_blocks
-from framework.services import question_manager as question_manager_module
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings

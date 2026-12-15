@@ -14,9 +14,9 @@ from jsonschema import ValidationError as JsonSchemaValidationError, validate
 import pytest
 
 from framework.chat_runs.agent_chat_runtime import auto_skip_pending_question_requests
+from framework.chat_runs.question_manager import QuestionManager
 from framework.models.executable import EventType
 from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest
-from framework.services.question_manager import QuestionManager
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import ask_question as ask_question_module
 

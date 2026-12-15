@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from framework.chat_runs.question_manager import QuestionManager
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
@@ -17,7 +18,6 @@ from framework.models.question_models import (
     QuestionResponse,
 )
 from framework.services.approval_manager import ApprovalManager
-from framework.services.question_manager import QuestionManager
 
 
 @pytest.fixture(autouse=True)

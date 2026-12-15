@@ -3,8 +3,8 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
+from framework.chat_runs.question_manager import validate_question_answers
 from framework.models.question_models import QuestionItem, QuestionOption, QuestionResponse
-from framework.services.question_manager import validate_question_answers
 
 
 def test_question_item_allows_freeform_without_options():
