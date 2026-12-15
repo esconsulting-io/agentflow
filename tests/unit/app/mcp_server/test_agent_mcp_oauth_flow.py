@@ -19,7 +19,7 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from app.mcp_server.oauth import routes, upstream
+from app.mcp_server.oauth import clients, routes, upstream
 from app.mcp_server.oauth.upstream import UpstreamUser
 from framework.agent_mcp.grant_service import AgentMcpGrant, GrantRejected
 from framework.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
@@ -35,6 +35,7 @@ from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
 
 VERIFIER = "x" * 64
 LOOPBACK_REDIRECT = "http://localhost:4567/callback"
+CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 
 
 @dataclass
@@ -151,6 +152,25 @@ def _browser() -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE_URL)
 
 
+@pytest.fixture
+def cimd_document(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    document = {
+        "client_id": CLAUDE_CLIENT_ID,
+        "client_name": "Claude",
+        "redirect_uris": [CLAUDE_CALLBACK],
+        "token_endpoint_auth_method": "none",
+    }
+
+    async def resolve_host(_hostname: str) -> list[str]:
+        return ["160.79.104.10"]
+
+    monkeypatch.setattr(clients, "resolve_host", resolve_host)
+    monkeypatch.setattr(
+        clients, "cimd_transport", httpx.MockTransport(lambda _request: httpx.Response(200, json=document))
+    )
+    return document
+
+
 async def _register(browser: httpx.AsyncClient) -> str:
     response = await browser.post(
         "/oauth/register", json={"client_name": "Test Client", "redirect_uris": ["http://localhost/callback"]}
@@ -209,6 +229,77 @@ async def test_metadata_advertises_what_claude_needs_to_use_cimd_and_pkce(world:
     assert body["token_endpoint_auth_methods_supported"] == ["none"]
     assert body["code_challenge_methods_supported"] == ["S256"]
     assert body["scopes_supported"] == ["agentflow:read", "agentflow:run", "agentflow:mcp", "offline_access"]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        pytest.param(
+            {
+                "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                "response_types": ["code"],
+            },
+            id="claude-published-metadata",
+        ),
+        pytest.param(
+            {"grant_types": ["client_credentials", "authorization_code"], "response_types": ["token", "code"]},
+            id="additional-client-capabilities",
+        ),
+        pytest.param({}, id="omitted-capabilities-use-defaults"),
+    ],
+)
+async def test_cimd_authorization_uses_mutually_supported_capabilities(
+    cimd_document: dict[str, Any], metadata: dict[str, Any]
+) -> None:
+    cimd_document.update(metadata)
+    async with _browser() as browser:
+        response = await browser.get(
+            "/oauth/authorize", params=_authorize_params(CLAUDE_CLIENT_ID, redirect_uri=CLAUDE_CALLBACK)
+        )
+
+    assert response.status_code == 302
+    assert response.headers["location"].startswith(f"{AUTH0_ISSUER}authorize?")
+    assert _query(response.headers["location"])["response_type"] == "code"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("grant_types", "authorization_code"),
+        ("grant_types", ["authorization_code", {}]),
+        ("grant_types", ["refresh_token"]),
+        ("response_types", ["token"]),
+        ("response_types", ["code", {}]),
+    ],
+)
+async def test_cimd_authorization_rejects_malformed_or_unusable_capabilities(
+    cimd_document: dict[str, Any], field: str, value: Any
+) -> None:
+    cimd_document[field] = value
+    async with _browser() as browser:
+        response = await browser.get(
+            "/oauth/authorize", params=_authorize_params(CLAUDE_CLIENT_ID, redirect_uri=CLAUDE_CALLBACK)
+        )
+
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert f"The client metadata document is not acceptable: {field}" in response.text
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"grant_types": ["authorization_code", "urn:ietf:params:oauth:grant-type:jwt-bearer"]},
+        {"response_types": ["code", "token"]},
+    ],
+)
+async def test_dcr_registration_rejects_unsupported_capabilities(metadata: dict[str, Any]) -> None:
+    async with _browser() as browser:
+        response = await browser.post("/oauth/register", json={"redirect_uris": [CLAUDE_CALLBACK], **metadata})
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_client_metadata"
+    assert "client_id" not in response.json()
 
 
 async def test_full_flow_issues_resource_bound_tokens_and_rotating_refresh(world: _World) -> None:

@@ -143,9 +143,14 @@ def describe_redirect_destination(uri: str, client: ClientRegistration) -> str:
 
 
 def validate_client_metadata(
-    document: Any, *, allowed_redirect_uris: frozenset[str]
+    document: Any, *, allowed_redirect_uris: frozenset[str], kind: Literal["cimd", "dcr"]
 ) -> tuple[str | None, tuple[str, ...]]:
-    """Validate the client fields AgentFlow relies on. Returns ``(client_name, redirect_uris)``."""
+    """Validate client metadata and return ``(client_name, redirect_uris)``.
+
+    CIMD documents advertise capabilities across servers, so additional grant and response types are permitted
+    when authorization code is supported. DCR requests register capabilities with this server and stay restricted
+    to the grant and response types it implements.
+    """
     if not isinstance(document, dict):
         raise ClientMetadataError("invalid_client_metadata", "Client metadata must be a JSON object")
     redirect_uris = document.get("redirect_uris")
@@ -175,20 +180,32 @@ def validate_client_metadata(
     grant_types = document.get("grant_types", ["authorization_code"])
     if (
         not isinstance(grant_types, list)
+        or not all(isinstance(grant_type, str) for grant_type in grant_types)
         or "authorization_code" not in grant_types
-        or not set(grant_types) <= {"authorization_code", "refresh_token"}
     ):
+        raise ClientMetadataError(
+            "invalid_client_metadata", "grant_types must be a list of strings including authorization_code"
+        )
+    if kind == "dcr" and not set(grant_types) <= {"authorization_code", "refresh_token"}:
         raise ClientMetadataError(
             "invalid_client_metadata", "grant_types must include authorization_code and may add refresh_token"
         )
     response_types = document.get("response_types", ["code"])
-    if response_types != ["code"]:
+    if (
+        not isinstance(response_types, list)
+        or not all(isinstance(response_type, str) for response_type in response_types)
+        or "code" not in response_types
+    ):
+        raise ClientMetadataError("invalid_client_metadata", "response_types must be a list of strings including code")
+    if kind == "dcr" and response_types != ["code"]:
         raise ClientMetadataError("invalid_client_metadata", "response_types must be ['code']")
     return client_name, tuple(redirect_uris)
 
 
 def register_dcr_client(document: Any, *, allowed_redirect_uris: frozenset[str]) -> ClientRegistration:
-    client_name, redirect_uris = validate_client_metadata(document, allowed_redirect_uris=allowed_redirect_uris)
+    client_name, redirect_uris = validate_client_metadata(
+        document, allowed_redirect_uris=allowed_redirect_uris, kind="dcr"
+    )
     ticket = sign_ticket("client", {"client_name": client_name, "redirect_uris": list(redirect_uris)}, ttl_seconds=None)
     return ClientRegistration(
         client_id=DCR_CLIENT_ID_PREFIX + ticket, client_name=client_name, redirect_uris=redirect_uris, kind="dcr"
@@ -204,6 +221,7 @@ def _dcr_client(client_id: str, allowed_redirect_uris: frozenset[str]) -> Client
         client_name, redirect_uris = validate_client_metadata(
             {"client_name": claims.get("client_name"), "redirect_uris": claims.get("redirect_uris")},
             allowed_redirect_uris=allowed_redirect_uris,
+            kind="dcr",
         )
     except ClientMetadataError as exc:
         raise ClientError("This client registration is no longer permitted.") from exc
@@ -291,7 +309,9 @@ async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) ->
     if not isinstance(document, dict) or document.get("client_id") != client_id:
         raise ClientError("The client metadata document does not match its client_id URL.")
     try:
-        client_name, redirect_uris = validate_client_metadata(document, allowed_redirect_uris=allowed_redirect_uris)
+        client_name, redirect_uris = validate_client_metadata(
+            document, allowed_redirect_uris=allowed_redirect_uris, kind="cimd"
+        )
     except ClientMetadataError as exc:
         raise ClientError(f"The client metadata document is not acceptable: {exc.description}") from exc
     registration = ClientRegistration(
