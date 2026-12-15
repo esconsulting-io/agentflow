@@ -5951,7 +5951,7 @@ async def test_out_of_scope():
 - Waiver: none
 - Why: Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how None-handling and shape bugs reach production.
 - Fix: Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule (`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand.
-- Good example in the tree: `framework/services/sql_validator_base.py`
+- Good example in the tree: `framework/attachments/markdown_render.py`
 
 <a id="type_2_dict_any"></a>
 

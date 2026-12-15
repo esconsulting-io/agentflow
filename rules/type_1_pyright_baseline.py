@@ -32,7 +32,7 @@ RULE = Rule(
         "Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule "
         "(`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand."
     ),
-    example="framework/services/sql_validator_base.py",
+    example="framework/attachments/markdown_render.py",
     rationale=(
         "Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how "
         "None-handling and shape bugs reach production."

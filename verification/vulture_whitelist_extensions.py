@@ -9,21 +9,12 @@ from typing import Any
 _: Any = None
 
 EXTENSION_CONSUMED = (
-    _.DEFAULT_ROW_LIMIT,
     _.MACHINE_RECOMMENDATIONS_GENERATE_SCOPE,
-    _.ValidationResult,
-    _.check_no_nested_dml,
-    _.check_no_proc_in_from,
-    _.check_statement_whitelist,
     _.content_with_call_result,
-    _.enforce_row_limit,
     _.get_effective_tools_for_agent,
-    _.parse_single_statement,
     _.requires_approval,
     _.resolve_slack_dependency_availability,
     _.type_name,
     _.update_artifact_state_and_record_action_events,
     _.update_artifact_state_for_user,
-    _.warn_on_select_star,
-    _.with_row_limit,
 )
