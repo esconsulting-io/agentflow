@@ -3,8 +3,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from framework.database.base import DatabaseConfig
+from framework.database.job_control.conversation_root_turn_service import memory_checkpoint_store
 from framework.database.postgresql import PostgreSQLSessionPool
-from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 
 class _Result:

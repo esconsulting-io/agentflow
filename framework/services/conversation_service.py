@@ -38,6 +38,7 @@ from framework.database.conversation_title_store import (
     TitleState,
     validate_title_metadata,
 )
+from framework.database.job_control.conversation_root_turn_service import memory_checkpoint_store
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.database.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
@@ -46,7 +47,6 @@ from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONV
 from framework.execution.run_writes import conversation_run_store
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 if TYPE_CHECKING:
     from framework.database.response_write_fences import SelectedResponseWriter
