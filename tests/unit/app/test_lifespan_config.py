@@ -1,11 +1,14 @@
+import asyncio
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
 from framework.slack import http_dispatcher
+from framework.workers.supervision import is_supervised, supervise
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
@@ -48,9 +51,9 @@ def test_worker_mode_rejects_unknown_value(monkeypatch):
         configure_process_settings(monkeypatch, WORKER_MODE="sidecar")
 
 
-def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI, MagicMock, list[AsyncMock]]:
-    import asyncio
-
+def _configure_lifespan_test(
+    monkeypatch, *, worker_mode: str, worker_loop: Callable[[], Awaitable[object]] = asyncio.Future
+) -> tuple[FastAPI, MagicMock, MagicMock]:
     class Application:
         registry = object()
 
@@ -67,10 +70,8 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     # (off the event loop) only when it runs background workers. test_lifespan_workers covers discovery itself.
     resolve_business_tenants = MagicMock(return_value=[])
 
-    async def worker_loop(*_args, **_kwargs) -> None:
-        await asyncio.Future()
-
-    worker_loops = [AsyncMock(side_effect=worker_loop) for _ in range(7)]
+    # Keep real task ownership and cancellation, but don't run the workers' external I/O.
+    start_worker = MagicMock(side_effect=lambda name, _factory: supervise(name, worker_loop))
     monkeypatch.setattr(lifespan_module, "start_observability", lambda: SimpleNamespace(name="none", notes=()))
     monkeypatch.setattr(lifespan_module, "customer_toolkits_enabled", lambda: False)
     monkeypatch.setattr(lifespan_module, "get_shared_http_client", lambda: None)
@@ -84,28 +85,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "database_configured", lambda: True)
     monkeypatch.setattr(lifespan_module, "resolve_business_tenants", resolve_business_tenants)
-    for name, worker_loop in zip(
-        (
-            "_run_worker_tenant_discovery",
-            "_run_batch_worker",
-            "_run_approval_cleanup",
-            "_run_expired_cache_cleanup",
-            "_run_scheduled_job_worker",
-            "_run_outbox_worker",
-            "_run_mcp_token_refresh_worker",
-        ),
-        worker_loops,
-        strict=True,
-    ):
-        monkeypatch.setattr(lifespan_module, name, worker_loop)
-    for name in (
-        "_run_conversation_run_reaper",
-        "_run_mcp_projection_refresh_worker",
-        "run_tenant_provisioning_worker",
-        "run_funder_recovery_worker",
-        "run_financial_projection_worker",
-    ):
-        monkeypatch.setattr(lifespan_module, name, AsyncMock(side_effect=worker_loops[0].side_effect))
+    monkeypatch.setattr(lifespan_module, "supervise", start_worker)
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_work)
     monkeypatch.setattr(lifespan_module, "kb_registry", MagicMock())
     monkeypatch.setattr(lifespan_module, "ServiceRegistry", MagicMock(all=MagicMock(return_value={})))
@@ -130,11 +110,11 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr("app.lifespan.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
     monkeypatch.setattr("app.lifespan.set_agent_registry", lambda _registry: None)
-    return FastAPI(), resolve_business_tenants, worker_loops
+    return FastAPI(), resolve_business_tenants, start_worker
 
 
 async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
-    app, resolve_business_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
+    app, resolve_business_tenants, _ = _configure_lifespan_test(monkeypatch, worker_mode="worker")
     monkeypatch.setattr(http_dispatcher.slack_turn_handler_factory_slot, "value", None)
 
     def resolve_tenants() -> list[str]:
@@ -155,29 +135,37 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
 async def test_web_lifespan_skips_background_workers(monkeypatch):
     monkeypatch.delenv("AGENTFLOW_INSTALLATION_ID", raising=False)
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
-    app, resolve_business_tenants, worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
+    app, resolve_business_tenants, start_worker = _configure_lifespan_test(monkeypatch, worker_mode="web")
 
     async with lifespan_module.lifespan(app):
         assert app.state.worker_mode == "web"
         resolve_business_tenants.assert_not_called()
         assert app.state.worker_tasks == []
-        for worker_loop in worker_loops:
-            worker_loop.assert_not_called()
+        start_worker.assert_not_called()
 
 
-async def test_every_background_loop_is_supervised(monkeypatch):
+@pytest.mark.parametrize("worker_mode", ["worker", "both"])
+async def test_every_background_loop_is_supervised(monkeypatch, worker_mode):
     """ASYNC-3 / C27: each worker loop the lifespan starts is owned by ``supervise``, so a crash restarts it."""
-    import asyncio
-
-    from framework.workers.supervision import is_supervised
-
-    app, _resolve_business_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
-
-    loops = 13
+    expected_workers = {
+        "workers.tenant_provisioning",
+        "workers.heartbeat_monitor",
+        "workers.tenant_discovery",
+        "workers.batch",
+        "workers.approval_cleanup",
+        "workers.expired_cache_cleanup",
+        "workers.scheduled_jobs",
+        "workers.funder_recovery",
+        "workers.financial_projection",
+        "workers.outbox",
+        "workers.conversation_run_reaper",
+        "workers.mcp_token_refresh",
+        "workers.mcp_projection_refresh",
+    }
     cancelled = 0
     all_cancelled = asyncio.Event()
 
-    async def forever(*_args, **_kwargs) -> None:
+    async def forever() -> None:
         # A loop finishes its cleanup only once every loop has been cancelled, so a shutdown that cancels the loops
         # one at a time cannot stop them; shutdown must cancel them all at once under one deadline (CQ-026).
         nonlocal cancelled
@@ -185,27 +173,12 @@ async def test_every_background_loop_is_supervised(monkeypatch):
             await asyncio.Future()
         except asyncio.CancelledError:
             cancelled += 1
-            if cancelled == loops:
+            if cancelled == len(expected_workers):
                 all_cancelled.set()
             await asyncio.wait_for(all_cancelled.wait(), timeout=1)
             raise
 
-    for name in (
-        "_run_heartbeat_monitor",
-        "_run_worker_tenant_discovery",
-        "_run_batch_worker",
-        "_run_approval_cleanup",
-        "_run_expired_cache_cleanup",
-        "_run_scheduled_job_worker",
-        "_run_outbox_worker",
-        "_run_conversation_run_reaper",
-        "_run_mcp_token_refresh_worker",
-        "_run_mcp_projection_refresh_worker",
-        "run_tenant_provisioning_worker",
-        "run_funder_recovery_worker",
-        "run_financial_projection_worker",
-    ):
-        monkeypatch.setattr(lifespan_module, name, forever)
+    app, _, _ = _configure_lifespan_test(monkeypatch, worker_mode=worker_mode, worker_loop=forever)
     monkeypatch.setattr(lifespan_module, "REDIS_URL", "redis://unused")
     monkeypatch.setattr(lifespan_module, "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED", True)
     monkeypatch.setattr(lifespan_module.settings, "AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED", True)
@@ -214,7 +187,10 @@ async def test_every_background_loop_is_supervised(monkeypatch):
     async with lifespan_module.lifespan(app):
         await asyncio.sleep(0)
         started = asyncio.all_tasks() - before - {asyncio.current_task(), app.state.prewarm_task}
-        assert len(app.state.worker_tasks) == loops
+        assert app.state.worker_mode == worker_mode
+        assert len(app.state.worker_tasks) == len(expected_workers)
+        assert {task.get_name() for task in app.state.worker_tasks} == expected_workers
         assert all(is_supervised(task) for task in app.state.worker_tasks)
         assert {task for task in started if not task.done()} <= set(app.state.worker_tasks)
     assert all(task.cancelled() for task in app.state.worker_tasks)
+    assert cancelled == len(expected_workers)
