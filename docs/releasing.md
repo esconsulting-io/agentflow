@@ -161,6 +161,10 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
   (flagged **migration-risky** when the rehearsal says so) and, the first time a base is cut, moves `main`'s
   `pyproject.toml` to the next minor. The stable tag is not cut from that PR: it promotes the rc's commit, and its
   Release PR records the notes afterwards.
+- The Release PR merges itself once the required checks pass (GitHub auto-merge, enabled by the release App). Left
+  open, it blocks on-demand builds, because the base already has an rc, and later Release PRs pile up behind it (0.10.0
+  reached rc18 that way, 2026-12-08 to 12-14). `RELEASE_PR_AUTO_MERGE=false` leaves Release PRs for a person to merge.
+  `tests/release/test_release_pr_auto_merge.py` enforces it.
 
 ### 2.4 Artifacts and publishing
 
@@ -305,7 +309,7 @@ promoted from a qualified rc. (Honeycomb is not a priority; Syncly dev-next alon
 | Channels: `alpha` (`aN`, then `.devN`), `rc`, `stable` by promotion; `release/X.Y` refs accepted | Merged (`scripts/release/next_version.py`, `release-cut.yml`) |
 | Daily rc, Monday to Friday 13:00 UTC, skipped when `main` has not changed since the last rc (weekly until 2026-12-04) | Merged; runs while `DAILY_RC_ENABLED=true` |
 | Stable promotion: refuses an rc without passed rehearsal and full e2e, or with less than one working day since it was published; records the Syncly dev-next link and who promoted | Merged (`scripts/release/evidence.py promote`) |
-| Release PRs into `CHANGELOG.md` (and the next-minor bump) | Merged (`scripts/release/changelog.py`). Opened with the release App token if the App has Pull requests: write, else with the workflow token (close and reopen to start CI) |
+| Release PRs into `CHANGELOG.md` (and the next-minor bump) | Merged (`scripts/release/changelog.py`). Opened with the release App token if the App has Pull requests: write, and then merges itself once the required checks pass; else opened with the workflow token (close and reopen to start CI, then merge by hand) |
 | Rehearsal (clean install; upgrades from last stable, previous rc and Syncly's pin; previous version starts on the new schema, else migration-risky) | Merged (`scripts/release/rehearse.py`): each baseline's published wheel migrates a fresh tenant database with `agentflow-migrate-tenants`; the baseline's own `agentflow-serve` then populates it through its API (`scripts/release/populate.py`: three users, custom agents, conversations with real chat turns answered by the scripted provider, memories, MCP servers, a skill, wiki pages, settings, an evaluation question set, budget and usage rows, and a file-backed knowledge base ingested by its own job plus an attachment on LocalStack S3); the candidate upgrades that populated database, every table's row count is compared, the candidate's server must read every seeded object back (else the rehearsal fails), then the baseline's `agentflow-serve` must reach `/ready`. The seeded counts are in the evidence and the release notes. Migration-risky also when an applied migration declares `backward_compatible = False`, or a table has fewer rows after the upgrade. Baselines are derived by Core itself: the last stable, the previous rc and the latest five published alphas/dev builds (which cover any pin Syncly's auto-pin bot keeps near the head); Syncly's actual pin is added when the optional `SYNCLY_PIN_READ_TOKEN` exists (decided by Tobi 2026-12-03) |
 | Full e2e suite before tagging | Wired: Release cut calls `stack-e2e-full.yml` on the installed candidate wheel for rc and stable, and tags only if it passed (evidence `e2e: passed` with its summary link) |
 | Manifest v2 (sdist, channel, source branch, evidence) | Merged for rc, stable and dev builds; alphas stay v1 for consumers. Syncly's `fetch-core-release.py` must accept v2 and the new version forms before it can pin them |
@@ -314,7 +318,8 @@ promoted from a qualified rc. (Honeycomb is not a priority; Syncly dev-next alon
 
 Admin steps: the `release` environment allows `main` and `release/*` (done 2026-12-03). Still open: an org owner
 accepts the App's new Pull requests: write permission on the esconsulting-io installation; until then Release PRs
-are opened with the workflow token (close and reopen one to start CI). `SYNCLY_PIN_READ_TOKEN` is optional.
+are opened with the workflow token (close and reopen one to start CI, then merge it by hand) and cannot merge
+themselves. `SYNCLY_PIN_READ_TOKEN` is optional.
 
 ### Stage 4: consumers on versions
 

@@ -467,15 +467,17 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Get a release App token that may open PRs
+      - name: Get a release App token that may open and merge PRs
         id: pr-token
         # Needs Pull requests: write on the App. Without it the PR is opened with the workflow token, and a person
-        # closes and reopens it to start CI (events from the workflow token start no workflows).
+        # closes and reopens it to start CI (events from the workflow token start no workflows) and merges it.
+        # With it the App opens the PR, CI starts by itself, and the PR merges itself once the required checks pass.
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
           permission-pull-requests: write
 
       - uses: actions/checkout@v6
@@ -493,6 +495,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_TOKEN: ${{ steps.pr-token.outputs.token || github.token }}
+          APP_CAN_OPEN_PRS: ${{ steps.pr-token.outputs.token != '' }}
+          AUTO_MERGE: ${{ vars.RELEASE_PR_AUTO_MERGE != 'false' }}
         run: |
           set -euo pipefail
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
@@ -517,4 +521,16 @@ jobs:
             echo "Merge after the release is published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
             echo "Opened by Release cut: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$RUNNER_TEMP/body.md"
-          GH_TOKEN="$PR_TOKEN" gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file "$RUNNER_TEMP/body.md"
+          url="$(GH_TOKEN="$PR_TOKEN" gh pr create --base main --head "$branch" --title "Release $VERSION" --body-file "$RUNNER_TEMP/body.md")"
+          echo "$url"
+          # The release is already tagged and published; this PR only records notes and moves main on. Left open it
+          # blocks on-demand builds (next_version.py refuses them while the base has an rc), so it merges itself once
+          # the required checks pass. RELEASE_PR_AUTO_MERGE=false leaves it for a person.
+          if [ "$AUTO_MERGE" != true ]; then
+            echo "RELEASE_PR_AUTO_MERGE is false: merge $url by hand." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$APP_CAN_OPEN_PRS" != true ]; then
+            echo "::warning::The release App lacks Pull requests: write, so CI cannot start on $url and it cannot merge itself. Close and reopen it, then merge it once the checks pass."
+          else
+            GH_TOKEN="$PR_TOKEN" gh pr merge "$url" --auto --squash
+            echo "Auto-merge is on for $url: it merges once the required checks pass." >> "$GITHUB_STEP_SUMMARY"
+          fi
