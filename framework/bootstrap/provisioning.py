@@ -5,7 +5,7 @@ from framework.database import connection
 from framework.extensions.loader import load_configured_extensions
 from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 from framework.observability.enhanced_logger import get_logger
-from framework.services import s3_service
+from framework.storage import bucket_lifecycle
 from framework.tenant_scope.provisioning import TenantSetup
 
 logger = get_logger()
@@ -32,6 +32,6 @@ async def seed(tenant: str) -> None:
 setup = TenantSetup(
     model_defaults=model_defaults,
     seed=seed,
-    provision_s3_bucket=s3_service.provision_s3_bucket,
-    deprovision_s3_bucket=s3_service.deprovision_s3_bucket,
+    provision_s3_bucket=bucket_lifecycle.provision_s3_bucket,
+    deprovision_s3_bucket=bucket_lifecycle.deprovision_s3_bucket,
 )

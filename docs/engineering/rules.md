@@ -512,13 +512,13 @@ def close_sync(client, schedule) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_1_default_executor.py`
-- Scope: app/middleware/**, app/auth_*.py, framework/security/jwks.py, framework/slack/user_links.py, framework/teams/**, framework/services/s3_service.py, framework/storage/s3_service.py
+- Scope: app/middleware/**, app/auth_*.py, framework/security/jwks.py, framework/slack/user_links.py, framework/teams/**, framework/storage/bucket_lifecycle.py, framework/storage/s3_service.py
 - Waiver: `# allow[ASYNC-1/default-executor:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The default executor is one small pool shared by the whole process. A burst of long S3 transfers queued there used to stall JWKS lookups, so every authenticated request waited behind uploads.
 - Fix: Token verification needs no thread: get signing keys from `AsyncJwksCache` (framework.security.jwks). Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., _executor=get_s3_executor())` (framework.utils.executors).
 - Good example in the tree: `framework/storage/s3_service.py`
 
-Violation (`framework/services/s3_service.py`):
+Violation (`framework/storage/bucket_lifecycle.py`):
 
 ```python
 import asyncio
@@ -548,7 +548,7 @@ async def upload(client, body) -> None:
     await asyncio.to_thread(client.put_object, body)
 ```
 
-Compliant (`framework/services/s3_service.py`):
+Compliant (`framework/storage/bucket_lifecycle.py`):
 
 ```python
 from framework.utils.executors import get_s3_executor, run_in_executor_with_context

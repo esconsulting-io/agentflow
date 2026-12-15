@@ -123,7 +123,7 @@ CREATE_KB_ROW = (
 )
 ENSURE_BUCKET = (
     "import asyncio, os\n"
-    "from framework.services.s3_service import S3Service\n"
+    "from framework.storage.s3_service import S3Service\n"
     "asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())\n"
 )
 # Fixed, development-only key for the seeded tenant's encrypted columns (the stack e2e uses the same).

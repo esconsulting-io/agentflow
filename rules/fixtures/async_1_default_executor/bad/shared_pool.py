@@ -1,4 +1,4 @@
-# path: framework/services/s3_service.py
+# path: framework/storage/bucket_lifecycle.py
 import asyncio
 
 from framework.utils.timeout_utils import run_with_timeout

@@ -342,7 +342,7 @@ local-s3-stop: ## Stop local S3-compatible storage without deleting its volume
 s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
 	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
 	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
-	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -c "import asyncio, os; from framework.storage.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage

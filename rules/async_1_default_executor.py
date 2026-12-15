@@ -35,7 +35,7 @@ RULE = Rule(
             "framework/security/jwks.py",
             "framework/slack/user_links.py",
             "framework/teams/**",
-            "framework/services/s3_service.py",
+            "framework/storage/bucket_lifecycle.py",
             "framework/storage/s3_service.py",
         )
     ),

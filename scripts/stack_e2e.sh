@@ -320,7 +320,7 @@ EOF
   local s3_process=-
   [[ ! -e "$STATE_DIR/s3.pid" ]] || s3_process=s3
   wait_for "tenant object storage" "$s3_process" s3_available
-  app_command -c "import asyncio, os; from framework.services.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
+  app_command -c "import asyncio, os; from framework.storage.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
   env "${core_env[@]}" "${APP_CMD[@]}" >>"$STATE_DIR/migrate.log" 2>&1
   echo "[stack-e2e] migrated $E2E_TENANT after ${SECONDS}s"
   enrollment_due_now

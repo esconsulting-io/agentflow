@@ -8,8 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.services import s3_service as lifecycle
-from framework.storage import s3_service as module
+from framework.storage import bucket_lifecycle as lifecycle, s3_service as module
 
 
 async def test_tenant_bucket_lifecycle_uses_the_extension_storage_factory(monkeypatch):

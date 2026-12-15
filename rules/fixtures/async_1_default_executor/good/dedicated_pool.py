@@ -1,4 +1,4 @@
-# path: framework/services/s3_service.py
+# path: framework/storage/bucket_lifecycle.py
 from framework.utils.executors import get_s3_executor, run_in_executor_with_context
 from framework.utils.timeout_utils import run_with_timeout
 
