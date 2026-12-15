@@ -18,11 +18,11 @@ from sqlalchemy import text as sa_text
 
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.context.tool_context import current_tools, set_runtime_resources
 from framework.database.connection import get_database
 from framework.observability.usage_context import current_agent_id
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, get_skill_file_content
 from framework.skills.defaults import skill_id_for
 from framework.skills.validation import validate_skill_name

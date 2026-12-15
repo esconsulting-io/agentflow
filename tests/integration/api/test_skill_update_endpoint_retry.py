@@ -13,10 +13,10 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import filter_skills_for_runtime, get_skill_by_id
 from framework.tool_catalog import SKILL_LOADER_TOOL_NAME
 

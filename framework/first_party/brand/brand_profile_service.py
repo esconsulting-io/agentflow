@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_current_tenant, get_database
@@ -36,7 +37,6 @@ from framework.first_party.brand.rendering import render_brand_reference, render
 from framework.first_party.brand.website import suggest_brand_profile_from_url
 from framework.observability.enhanced_logger import get_logger
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.settings.tenant_config_store import (
     get_brand_assets,
     get_persisted_brand_assets,

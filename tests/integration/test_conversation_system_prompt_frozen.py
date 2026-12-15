@@ -41,6 +41,7 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
@@ -63,7 +64,6 @@ from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import rollback_source_change
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.utils.inline_prompt_block import InlinePromptBlock

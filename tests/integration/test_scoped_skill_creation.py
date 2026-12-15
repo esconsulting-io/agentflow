@@ -5,9 +5,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.plugins.contracts import ScopeRef
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures import catalog_ownership

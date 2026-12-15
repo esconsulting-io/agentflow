@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_sessions import (
@@ -20,7 +21,6 @@ from framework.execution.runtime_sessions import (
     revoke_runtime_snapshots_for_scope_in_session,
     runtime_principal_key,
 )
-from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.settings import user_settings_fixture
 

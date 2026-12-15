@@ -15,6 +15,7 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize
 from app.endpoints import artifact_types as types
 from framework.artifacts.history import ARTIFACT_DEFINITION_FIELDS, artifact_definition_document
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
     list_definition_versions,
@@ -24,7 +25,6 @@ from framework.database.definition_versions import (
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.services.content_catalog_store import ContentCatalogStore
 
 router = APIRouter(prefix="/artifact-types", tags=["Artifact Types"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]

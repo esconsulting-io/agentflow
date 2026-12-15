@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import event, text
 
 from app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.services.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
@@ -17,7 +18,6 @@ from framework.services.catalog_ownership_activation import (
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
-from framework.services.content_catalog_store import ContentCatalogStore
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes, drain_receipt  # noqa: F401
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 from tests.utils.catalog_writes import CatalogWrites

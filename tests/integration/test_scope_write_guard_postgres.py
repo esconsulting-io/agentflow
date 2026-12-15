@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.asyncio.session import AsyncSessionTransaction
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import tenant_context
 from framework.database.migration_models import (
     Agent,
@@ -43,7 +44,6 @@ from framework.scoping.resource_binding_writes import upsert_scoped_resource_bin
 from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from framework.scoping.tenant_mapping_service import TenantMappingService
 from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import drain_receipt
 from tests.fixtures.knowledge_bases import make_knowledge_base

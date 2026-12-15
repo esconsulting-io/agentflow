@@ -22,9 +22,9 @@ from app.asgi import app
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.defaults import skill_id_for
 from framework.tools.tool_service import ToolService
 from tests.fixtures.admin_only_agent import declare_admin_only

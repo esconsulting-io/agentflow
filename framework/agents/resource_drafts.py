@@ -8,11 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.state_models import ArtifactStreamStatus
 from framework.audit.catalog_audit_service import record_catalog_mutation
+from framework.catalog_authoring.catalog_draft_service import lock_catalog_draft, mark_catalog_draft_created
 from framework.database.migration_models import ArtifactInstance
 from framework.guardrails.authoring import GuardrailCreateRequest
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
-from framework.services.catalog_draft_service import lock_catalog_draft, mark_catalog_draft_created
 
 ResourceDraftKind = Literal["agent", "guardrail", "knowledge_base"]
 

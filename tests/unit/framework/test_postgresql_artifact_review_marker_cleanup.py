@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.artifacts.artifact_store import ArtifactStore
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.base import ArtifactReviewMarkerProjection, InternalArtifactPersistenceProjection
-from framework.services.content_catalog_store import ContentCatalogStore
 from tests.utils import catalog_writes
 from tests.utils.catalog_writes import CatalogWrites
 from tests.utils.postgresql_helpers import make_postgresql_db

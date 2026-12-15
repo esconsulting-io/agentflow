@@ -32,6 +32,7 @@ from framework.catalog.evaluation_config_integrity import (
     require_person_editable_configuration,
 )
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.catalog_locks import acquire_locks, agent_lock_key
@@ -81,7 +82,6 @@ from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.prompts.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.content_review import skill_review_flags
 from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware

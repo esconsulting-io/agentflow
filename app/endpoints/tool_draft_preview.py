@@ -17,12 +17,12 @@ from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_author
 from app.endpoints import tools
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolValidationError
 from framework.models.tool_data import ToolData
-from framework.services.catalog_draft_service import require_catalog_draft
 from framework.tools.draft import ToolDraftContent
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
 from framework.tools.tool_draft_preview_service import execute_preview, latest_preview

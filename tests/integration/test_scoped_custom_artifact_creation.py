@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import delete, event, func, select, text
 
 from app.artifacts.custom_artifact_service import CustomArtifactDraftInvalidError, finalize_custom_artifact_draft
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     ArtifactInstance,
@@ -15,7 +16,6 @@ from framework.database.migration_models import (
 )
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401

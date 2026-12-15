@@ -14,6 +14,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.catalog.evaluation_config_integrity import capture_configuration
+from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.domain_errors import CatalogDraftError
 from framework.error_codes import ErrorCode
@@ -27,7 +28,6 @@ from framework.models.skill_preview import (
     SkillPreviewRun,
     skill_definition_sha256,
 )
-from framework.services.catalog_draft_service import require_catalog_draft
 from framework.services.skill_draft_preview_service import latest_preview
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.skills.draft import SkillDraftContent

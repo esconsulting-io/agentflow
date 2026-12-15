@@ -8,9 +8,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from framework.artifacts.catalog import get_artifact
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.catalog_ownership import CatalogOwnershipInactive, catalog_owners
 from framework.context.tool_context import set_auth_principal
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills.skill import get_skill_by_id
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture

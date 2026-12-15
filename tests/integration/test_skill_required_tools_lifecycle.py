@@ -20,8 +20,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.database.connection import get_database
-from framework.services.content_catalog_store import ContentCatalogStore
 from framework.skills import get_skill_by_id, list_skills
 
 pytestmark = [
