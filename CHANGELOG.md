@@ -16,6 +16,58 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.12.0rc1] - 2026-12-15
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.8.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.9.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.12.0rc1 -->
+
+### What's Changed
+#### Other changes
+* [ES-1090]: Run the installed-runtime check from the commit Release cut and Preview build built by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3524
+* [ES-1097]: Speed up checkout checks by seeding one full page of conversations plus one more by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3526
+* [ES-1095]: Fail lint when CI checks and the preflight manifest disagree by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3525
+* [ES-1042]: Keep execution guards with catalog assignment checks by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3527
+* [ES-1042]: Put goal continuation jobs with the other goal jobs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3528
+* Release 0.11.0rc2 by @github-actions[bot] in https://github.com/esconsulting-io/agentflow/pull/3523
+* [ES-1042]: Group catalog audit records and origin receipts in the audit package by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3529
+* Add make release-npm for the SDK and CLI by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3421
+* [ES-1042]: Keep tenant configuration with its settings store by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3530
+* Release PRs merge themselves once the required checks pass by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3531
+* [ES-1042]: Move prompt configuration next to prompt blocks and templates by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3532
+* [ES-1042]: Remove the duplicate ServiceRegistry import from the services package by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3533
+* [ES-1042]: Keep the provider key reader with the other model provider helpers by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3534
+* [ES-1042]: Keep access checks and comparison selection with conversations by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3536
+* [ES-1042]: Put the dataset source reader next to the Agent Lab conversation helpers by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3537
+* [ES-1042]: Group title and follow-up generation with the agent conversation helpers by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3538
+* Auto promote: a soak day needs a passing Dev Next E2E suite by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3535
+* [ES-1081]: Check lifespan worker startup without patching private loops by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3539
+* [ES-1042]: Group evaluation writes, reports and skill preview receipts by run by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3540
+* [ES-1042]: Group catalog draft and content writes with their resource assignments by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3541
+* [ES-1042]: Keep foreground approval dispatch with tools and check parked waits in conversations by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3542
+* Retire the reverted AgentflowDesigner rows and name /agents skip causes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3545
+* Bound the user budget baseline read to its period by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3546
+* fix(runtime): treat a chat deleted mid-turn as expected when settling and recording metrics by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3544
+* [ES-1042]: Bind standalone conversation writers in the agent runtime by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3543
+* [ES-1042]: Keep goal persistence and in-session writes together by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3547
+* [ES-1042]: Keep the settings writer with the settings reader and tenant store by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3548
+* [ES-1042]: Keep draft preview results beside the evaluation runs that produce them by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3549
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.11.0rc2...v0.12.0rc1
+
 ## [0.11.0rc2] - 2026-12-14
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
