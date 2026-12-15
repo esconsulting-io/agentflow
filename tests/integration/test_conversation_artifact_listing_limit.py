@@ -7,6 +7,8 @@ import uuid
 import pytest
 
 from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.database.connection import get_database
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
@@ -16,7 +18,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 _OWNER = canonical_test_user_id("artifact-listing-owner")
 
 
-async def test_listed_conversation_artifacts_skip_internal_types_and_stop_at_limit(bootstrapped_tenant: str) -> None:
+@pytest.mark.usefixtures("processing_tenant")
+async def test_listed_conversation_artifacts_skip_internal_types_and_stop_at_limit() -> None:
+    await bootstrap_tenant(await get_database())
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, title="Listing")
     created = []
     for artifact_type, title in ((APPROVAL_ARTIFACT_TYPE, "internal"), ("report", "first"), ("report", "second")):
