@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agent_lab.conversations import is_agent_lab_session_conversation
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.conversations.access_control_service import ConversationAccessDenied, require_conversation_access
 from framework.database.base import conversation_part_attachment_reference_ids, is_user_visible_part
 from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
 from framework.evals.tool_behavior import ToolBehavior
-from framework.services.access_control_service import ConversationAccessDenied, require_conversation_access
 
 
 class DatasetQuestionSource(BaseModel):

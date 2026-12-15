@@ -10,6 +10,7 @@ from framework.agent_tool_requirements import ToolGrantChanges
 from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.audit.catalog_audit_service import record_catalog_mutation
 from framework.catalog.agent_catalog_access import require_configurable_agents
+from framework.conversations.access_control_service import require_conversation_access
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database
@@ -21,7 +22,6 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope

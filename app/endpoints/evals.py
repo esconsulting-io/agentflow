@@ -95,6 +95,7 @@ from framework.budget.provider_dispatch_attempt import (
 )
 from framework.catalog.evaluation_config_integrity import require_configuration_fingerprint
 from framework.context.tool_context import clear_context
+from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
@@ -161,7 +162,6 @@ from framework.models.candidate_config_overrides import request_settings
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
-from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.artifact_service import ArtifactService
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService

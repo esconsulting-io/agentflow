@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework import conversation_access
-from framework.services import access_control_service
+from framework.conversations import access_control_service
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

@@ -20,6 +20,7 @@ from framework.conversation_list_filters import (
     validate_conversation_owner_ids_filter,
 )
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.compare_selection import select_conversation_compare_variant
 from framework.conversations.history_reads import ConversationHistoryReader
 from framework.database import row_mapping
 from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
@@ -45,7 +46,6 @@ from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONV
 from framework.execution.run_writes import conversation_run_store
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.services.compare_selection import select_conversation_compare_variant
 from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 if TYPE_CHECKING:

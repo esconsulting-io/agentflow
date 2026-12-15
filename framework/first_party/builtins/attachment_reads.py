@@ -33,13 +33,13 @@ from framework.context.tool_context import (
     get_tenant_id,
     get_user_id,
 )
+from framework.conversations.access_control_service import ConversationAccessDenied, require_conversation_access
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.line_pages import LINE_PAGE_CONTRACT, MAX_PAGE_LINE_CHARS, MaxLines, StartLine, split_page_lines
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 from framework.models.enums import FileType
 from framework.observability.enhanced_logger import get_logger
-from framework.services.access_control_service import ConversationAccessDenied, require_conversation_access
 from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()

@@ -851,8 +851,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 
         from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
         from app.endpoints.conversations import get_conversation_timeline
+        from framework.conversations.access_control_service import require_conversation_access
         from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
-        from framework.services.access_control_service import require_conversation_access
 
         # The real claimed producer has already closed and sealed its retained
         # intent. Observe the later replay without acquiring a new writer lease.

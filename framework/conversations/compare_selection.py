@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from framework.batch import subtree_cancellation
 from framework.conversation_part_store import ConversationPartStore
+from framework.conversations.access_control_service import require_conversation_access
 from framework.database import response_write_fences
 from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, compare_variant_group
 from framework.database.connection import get_database, resolved_tenant_name
@@ -15,7 +16,6 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.database.response_write_fences import SelectedResponseWriter
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.observability.enhanced_logger import get_logger
-from framework.services.access_control_service import require_conversation_access
 from framework.utils.db_session import write_scope
 
 logger = get_logger()

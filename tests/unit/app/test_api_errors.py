@@ -362,7 +362,7 @@ def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatc
     from types import SimpleNamespace
 
     from framework import conversation_access
-    from framework.services import access_control_service
+    from framework.conversations import access_control_service
 
     monkeypatch.setattr(conversation_access, "ConversationGrantStore", lambda owner: owner)
     from tests.fixtures.principals import canonical_test_user_id

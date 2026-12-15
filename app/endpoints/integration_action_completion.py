@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import HUMAN_MEMBER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
@@ -22,7 +23,6 @@ from framework.integrations.action_completion import (
 from framework.integrations.retry import retry_integration_entry
 from framework.mcp.client import McpClientError
 from framework.mcp.token_refresh import McpTokenRefreshError
-from framework.services.access_control_service import ConversationAccessDenied
 
 router = APIRouter(tags=["integrations"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
