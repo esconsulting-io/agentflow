@@ -16,6 +16,39 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.13.0rc1] - 2026-12-15
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.8.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.9.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.13.0rc1 -->
+
+### What's Changed
+#### Other changes
+* [ES-1042]: Keep Agent Lab rollback with agent configuration writes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3550
+* [ES-1042]: Put client request cancellation next to batch subtree cancellation by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3551
+* Release 0.12.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3552
+* [ES-1042]: Keep agent catalog writes with resource assignments by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3554
+* [ES-1042]: Group chat run orchestration for agents, integrations and Slack by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3555
+* [ES-1042]: Retire the Core copy of the SQL validator now owned by Snowflake by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3556
+* ES-1113: Fix Claude MCP sign-in with additional CIMD capabilities by @zero-stroke in https://github.com/esconsulting-io/agentflow/pull/3553
+
+### New Contributors
+* @agentflow-release[bot] made their first contribution in https://github.com/esconsulting-io/agentflow/pull/3552
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.12.0rc1...v0.13.0rc1
+
 ## [0.12.0rc1] - 2026-12-15
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
