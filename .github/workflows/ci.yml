@@ -122,6 +122,8 @@ jobs:
         run: uv run python scripts/check_dead_code.py
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
         run: uv run python scripts/af_rules.py
+      - name: Every CI check is in the preflight manifest
+        run: uv run python scripts/check_preflight_manifest.py
       - name: Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)
         run: uv run pytest tests/unit -m release_history -o "addopts=--strict-markers" --no-cov -q
       - name: Every table declares how it stops growing (DATA-7; unbounded tables only shrink)

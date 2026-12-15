@@ -1,0 +1,128 @@
+"""Fail lint if the PR workflows and ci/checks.toml disagree."""
+
+from collections.abc import Iterator
+from pathlib import Path
+import re
+import sys
+import tomllib
+
+import yaml
+
+# Keep scope independent of the manifest so removing a whole workflow cannot hide drift.
+WORKFLOWS = (
+    "ci.yml",
+    "quickstart-e2e.yml",
+    "load-profiles.yml",
+    "mutation-gate.yml",
+    "migration-lock.yml",
+    "stack-e2e.yml",
+)
+
+
+def normalized(command: str) -> str:
+    """Keep shell command boundaries, quoted text and GitHub expressions intact."""
+    expansion = r"\\.|\$\{\{.*?\}\}|\$(?P<var>[A-Za-z_][A-Za-z_0-9]*)"
+    pattern = expansion + r"""|'[^']*'|"(?:\\.|[^"\\])*"|[ \t]+"""
+
+    def replace(match: re.Match[str]) -> str:
+        token = match[0]
+        if token.isspace():
+            return " "
+        if token.startswith('"'):
+            return re.sub(expansion, replace, token)
+        if match.lastgroup == "var":
+            return "${" + match["var"] + "}"
+        return token
+
+    lines = command.replace("\\\n", "").splitlines()
+    return "\n".join(re.sub(pattern, replace, line.strip()) for line in lines if line.strip())
+
+
+def read_yaml(path: Path) -> dict:
+    # BaseLoader keeps GitHub's "on" key and shell scalars as strings.
+    return yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+
+
+def action_command(root: Path, action: str, name: str) -> str:
+    if not action.startswith("./.github/actions/"):
+        raise ValueError("expected a local composite action")
+    steps = read_yaml(root / action / "action.yml")["runs"]["steps"]
+    matches = [s for s in steps if s.get("name") == name]
+    if len(matches) != 1 or "run" not in matches[0]:
+        raise ValueError(f"expected one run step named {name!r} in {action}")
+    return matches[0]["run"]
+
+
+def workflow_steps(root: Path, filename: str) -> Iterator[tuple[str, str, dict]]:
+    workflow = read_yaml(root / ".github/workflows" / filename)
+    events = workflow["on"]
+    if "pull_request" not in ([events] if isinstance(events, str) else events):
+        raise ValueError(f"{filename}: missing pull_request trigger")
+    for job, spec in workflow["jobs"].items():
+        if filename == "load-profiles.yml" and job != "checkout-budget":
+            continue
+        for step in spec.get("steps", []):
+            name = step.get("name") or step.get("uses") or step.get("id") or step["run"].strip()
+            yield job, name, step
+
+
+def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str]:
+    errors = []
+    entries = {}
+    for section in ("checks", "setup"):
+        for entry in manifest.get(section, []):
+            key = entry["workflow"], entry["ci_job"], entry["ci_step"]
+            if key in entries:
+                errors.append(f"{' / '.join(key)}: duplicate manifest entry")
+            entries[key] = section, entry
+
+    for filename in workflows:
+        seen = set()
+        for job, name, step in workflow_steps(root, filename):
+            key = filename, job, name
+            label = " / ".join(key)
+            if key in seen:
+                errors.append(f"{label}: ambiguous step, give each step a unique name")
+                continue
+            seen.add(key)
+            record = entries.pop(key, None)
+            if record is None:
+                if "run" in step:
+                    errors.append(f"{label}: missing manifest entry")
+                continue
+            section, entry = record
+            if section == "setup" and "command" not in entry:
+                continue
+            actual = step.get("run")
+            expected = entry["command"]
+            if "action_step" in entry:
+                try:
+                    actual = action_command(root, step.get("uses", ""), entry["action_step"])
+                except ValueError as exc:
+                    errors.append(f"{label}: {exc}")
+                    continue
+                expected = entry.get("ci_setup", "") + "\n" + expected
+            if actual is None or normalized(actual) != normalized(expected):
+                errors.append(f"{label}: command differs from ci/checks.toml")
+
+    for key in entries:
+        errors.append(f"{' / '.join(key)}: manifest entry has no matching workflow step")
+    return errors
+
+
+def main(root: Path = Path("."), workflows: tuple[str, ...] = WORKFLOWS) -> int:
+    try:
+        manifest = tomllib.loads((root / "ci/checks.toml").read_text())
+        errors = problems(root, manifest, workflows)
+    except (OSError, KeyError, ValueError, yaml.YAMLError) as exc:
+        print(f"Cannot check preflight manifest: {exc}", file=sys.stderr)
+        return 1
+    if errors:
+        print(*errors, sep="\n", file=sys.stderr)
+        return 1
+    print(f"Preflight manifest matches {len(manifest['checks'])} checks. 0 missing steps.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

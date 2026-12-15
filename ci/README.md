@@ -22,6 +22,18 @@ action it is the install and import check. The project's Dockerfile builds the p
 `[[setup]]` identifies provisioning, checkout, path selection, reporting, upload and cleanup steps.
 Named setup commands are also used locally. Runner disk cleanup and publishing never run locally.
 
+Run `uv run python scripts/check_preflight_manifest.py` to check the manifest against CI.
+Lint checks every `run` step in the six workflows listed in the script, including the dispatched
+stack suites and only the PR job `checkout-budget` in `load-profiles.yml`. Use the step name
+for `ci_step`, falling back to the action path, step ID or unnamed shell command. Keep each
+identifier unique within its job. List provisioning steps under `[[setup]]`.
+
+For a check inside a local composite action, `action_step` names the inner step. The SugarBun
+image already has its system libraries, so `ci_setup` records the exact CI-only prefix. Lint
+compares that prefix plus `command` to the whole inner shell block. Preflight runs only `command`.
+Comparison ignores formatting between shell words and treats `$VAR` and `${VAR}` alike.
+GitHub expressions are compared literally. The checker never executes the commands.
+
 * `always` includes the migration lock and no-extras checks even for docs. The code and quickstart
   exclusions are shell globs, including slashes. Quickstart still runs for a root README change.
   As in the change detection action, an empty or very large diff runs the code jobs.

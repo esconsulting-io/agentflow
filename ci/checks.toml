@@ -69,6 +69,15 @@ services = "none"
 command = "uv run python scripts/af_rules.py"
 
 [[checks]]
+name = "preflight-manifest"
+workflow = "ci.yml"
+ci_job = "lint"
+ci_step = "Every CI check is in the preflight manifest"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_preflight_manifest.py"
+
+[[checks]]
 name = "lifecycle"
 workflow = "ci.yml"
 ci_job = "lint"
@@ -384,6 +393,12 @@ name = "wheel"
 workflow = "ci.yml"
 ci_job = "sugarbun-wheel"
 ci_step = "./.github/actions/install-sugarbun"
+action_step = "Install SugarBun"
+ci_setup = '''
+set -euo pipefail
+timeout 120s sudo apt-get -o Acquire::Retries=2 update
+timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libjavascriptcoregtk-6.0-1
+'''
 scope = "code"
 services = "none"
 runner = "amd64"
