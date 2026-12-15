@@ -238,7 +238,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts(owned_agent_runtime
     turn must not be.
     """
     # Imported lazily to avoid the artifact_service import cycle at module load.
-    from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
+    from framework.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
 
     database = await _make_database()
     suffix = uuid4().hex

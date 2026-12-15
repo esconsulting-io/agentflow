@@ -14,6 +14,7 @@ import warnings
 
 import httpx
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import ArtifactBackendActionRoute
 from framework.artifacts.progress import require_artifact_progress_state
 from framework.attachments import ingest_bytes
@@ -29,7 +30,6 @@ from framework.first_party.xai_tts_service import (
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.utils.http_client import create_http_client
 
 

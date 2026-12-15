@@ -5,12 +5,12 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.artifact_service import ArtifactService
 from framework.attachments import ingest_bytes
 from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
 from framework.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
 from framework.llm.model_registry import ImageGenerationModelId
-from framework.services.artifact_service import ArtifactService
 from framework.tools.argument_locks import ModelArgumentUnavailableError
 from framework.tools.image_generation_service import (
     ImageGenerationOptions,

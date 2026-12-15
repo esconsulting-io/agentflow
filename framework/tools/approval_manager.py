@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from config.settings import settings, settings as config_settings
 from framework.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from framework.approvals.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.json_contract import json_values_equal
 from framework.database.base import PendingApprovalPosition
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
@@ -39,7 +40,6 @@ from framework.models.approval_models import (
     pending_approval_sort_key,
 )
 from framework.observability.enhanced_logger import get_logger
-from framework.services.artifact_service import ArtifactService
 from framework.utils.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis
 

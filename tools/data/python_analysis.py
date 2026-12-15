@@ -21,11 +21,11 @@ from pydantic import Field
 from artifacts.python_execution_result.content import PythonDatasetInput, PythonExecutionResult
 from config.database_pool import parse_env_int
 from framework import ToolRuntimeContext
+from framework.artifacts.artifact_service import ArtifactService
 from framework.dataset_store import DatasetUnavailableError, ResolvedDataset, resolve_dataset
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
 
 PYTHON_ANALYSIS_TOOL_NAME = "python_analysis"

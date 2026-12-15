@@ -24,13 +24,13 @@ import sqlalchemy as sa
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts import compute_artifact_preview
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import drain_background_tasks

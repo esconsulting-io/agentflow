@@ -352,7 +352,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             import httpx
 
             from app.endpoints import approval
-            from framework.services.artifact_service import ArtifactService
+            from framework.artifacts.artifact_service import ArtifactService
 
             assert (await ConversationService.get_run(run.id)).status == "waiting_for_user"
             [card] = await ArtifactService.list_approval_requests(conversation_id)

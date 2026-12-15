@@ -8,11 +8,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from framework.artifacts import artifact_service
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.base import PendingApprovalPosition
 from framework.database.migration_models import ArtifactInstance
 from framework.database.postgresql import PostgreSQLSessionPool
-from framework.services import artifact_service
-from framework.services.artifact_service import ArtifactService
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

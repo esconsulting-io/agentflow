@@ -23,6 +23,7 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
@@ -32,7 +33,6 @@ from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT,
 from framework.outbox_service import get_registered_handlers
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.workers.outbox_handlers import (
     _absorb_integrity_error,
     _artifact_action_follow_up,

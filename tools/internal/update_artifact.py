@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.content_edits import (
     ArtifactContentPatch,
@@ -30,7 +31,6 @@ from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.domain_errors import ToolDraftGenerationError
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import filter_runtime_resource_catalog
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.tools.draft import ToolDraftValidationUnavailableError
 
 

@@ -21,6 +21,7 @@ import pytest_asyncio
 
 from framework import conversation_part_store
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
@@ -40,7 +41,6 @@ from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware

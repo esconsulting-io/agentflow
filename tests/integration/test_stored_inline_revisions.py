@@ -15,12 +15,12 @@ import pytest
 from sqlalchemy import text
 
 from app.endpoints.conversation_views import _build_timeline_from_parts
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from scripts.sync_system_catalog import register_runtime_catalog_modules

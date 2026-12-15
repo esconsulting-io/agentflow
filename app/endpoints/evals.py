@@ -75,6 +75,7 @@ from config.settings import (
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+from framework.artifacts.artifact_service import ArtifactService
 from framework.batch.job_store import (
     PendingJobItem,
     get_status,
@@ -168,7 +169,6 @@ from framework.models.candidate_config_overrides import request_settings
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tenant_models.model_settings import resolve_model_access_availability
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service

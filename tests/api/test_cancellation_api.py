@@ -14,10 +14,10 @@ import pytest
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import conversation_part_store
+from framework.artifacts.artifact_service import ArtifactService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import tenant_context
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services.artifact_service import ArtifactService
 from framework.tools.approval_manager import ApprovalManager
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store

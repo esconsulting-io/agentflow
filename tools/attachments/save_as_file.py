@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from framework import ToolRuntimeContext
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.attachment_formats import CACHE_FORMATS, cache_source_tag
 from framework.attachments import ingest_bytes
 from framework.attachments.artifact_export import materialize_artifact_attachment, render_query_result
@@ -25,7 +26,6 @@ from framework.exceptions import ToolError
 from framework.first_party.builtins.cached_result import cached_tool_result_for_export
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
-from framework.services.artifact_service import ArtifactService
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"

@@ -21,6 +21,7 @@ from app.endpoints.artifact_action_helpers import RequireArtifact, queue_goal_pr
 from app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.action_specs import ArtifactToolActionConfig
+from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -47,7 +48,6 @@ from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.tools.artifact_actions import execute_artifact_tool
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str

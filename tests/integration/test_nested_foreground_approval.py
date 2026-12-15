@@ -54,6 +54,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from config import settings
     from framework.agents.configuration_service import AgentConfigurationService
     from framework.approval_config import ApprovalConfig
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.batch.async_job_recovery import recover_stale_async_jobs
     from framework.batch.job_store import get_status
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
@@ -62,7 +63,6 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.agent_models import AgentConfig
-    from framework.services.artifact_service import ArtifactService
     from framework.services.conversation_service import ConversationService
     from framework.tools.approval_manager import get_approval_manager
     from framework.tools.registry import tool_registry

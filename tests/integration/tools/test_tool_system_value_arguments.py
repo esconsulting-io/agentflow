@@ -33,6 +33,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import (
@@ -49,7 +50,6 @@ from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
 from framework.models.tool_data import ToolData
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.slack.identity import slack_member_identity
 from framework.tools import custom_api_runtime

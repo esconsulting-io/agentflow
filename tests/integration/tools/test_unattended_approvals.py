@@ -18,12 +18,12 @@ import pytest
 
 from config import settings
 from framework.approval_config import ApprovalConfig
+from framework.artifacts.artifact_service import ArtifactService
 from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalStatus, RequiredApproval
 from framework.models.executable import Event, EventType
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

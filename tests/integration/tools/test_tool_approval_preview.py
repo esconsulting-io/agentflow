@@ -19,6 +19,7 @@ import uuid
 import pytest
 
 from framework.approval_config import ApprovalConfig
+from framework.artifacts.artifact_service import ArtifactService
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import ArtifactInstance
@@ -30,7 +31,6 @@ from framework.models.approval_models import (
     ToolApprovalEvidence,
 )
 from framework.models.executable import EventType
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import ApprovalManager, get_approval_manager
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

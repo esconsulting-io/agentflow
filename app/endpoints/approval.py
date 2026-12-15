@@ -19,6 +19,7 @@ from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_ten
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 from framework.approvals.tool_pre_authorization import approval_contract
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
@@ -33,7 +34,6 @@ from framework.models.approval_models import (
     ApprovalStatus,
 )
 from framework.observability.enhanced_logger import get_logger
-from framework.services.artifact_service import ArtifactService
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.registry import tool_registry
 

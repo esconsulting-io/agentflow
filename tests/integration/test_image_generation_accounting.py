@@ -137,13 +137,13 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):
     from app.channel_runtime import AgentFlowChannelRuntimeService
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.attachments import get_attachment_metadata
     from framework.bootstrap.resource_catalog import sync_resource_defaults
     from framework.database.connection import get_async_session, get_database
     from framework.database.migration_models import Agent, Conversation, PersistenceOutbox
     from framework.models.executable import EventType
-    from framework.services.artifact_service import ArtifactService
     from framework.slack.turn_handler import SlackAgentTurnHandler
     from framework.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import canonical_test_user_id

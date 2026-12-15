@@ -12,6 +12,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import catalog_origins, skills, tools
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from framework.artifacts.artifact_review_markers import review_marker_id
+from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError, artifact_creator_part_id
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.audit import catalog_audit_service
 from framework.database.connection import get_current_tenant, get_database
@@ -23,7 +24,6 @@ from framework.database.migration_models import (
 )
 from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.llm.billing.pricing import apply_provider_reported_total_cost
-from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError, artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.tools.discovery import import_tool_modules
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload

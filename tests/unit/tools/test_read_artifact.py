@@ -39,7 +39,7 @@ def saved_artifact(monkeypatch):
         lookups.append(artifact_id)
         return artifact
 
-    monkeypatch.setattr("framework.services.artifact_service.ArtifactService.get_artifact", get_artifact)
+    monkeypatch.setattr("framework.artifacts.artifact_service.ArtifactService.get_artifact", get_artifact)
     monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(
         "tools.internal.read_artifact.get_database",

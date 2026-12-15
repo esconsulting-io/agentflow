@@ -9,6 +9,7 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_list_filters import (
     validate_conversation_attention_viewer_scope,
@@ -46,7 +47,6 @@ from framework.execution import run_recovery
 from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONVERSATION_RUN_AFTER
 from framework.execution.run_writes import conversation_run_store
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 
 if TYPE_CHECKING:
     from framework.database.response_write_fences import SelectedResponseWriter

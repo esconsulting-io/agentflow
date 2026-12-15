@@ -10,6 +10,7 @@ from typing import Any, Literal, Protocol, cast, get_args, overload
 from slack_sdk.errors import SlackApiError
 
 from config.settings import settings as deployment_settings
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
@@ -19,7 +20,6 @@ from framework.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_o
 from framework.database.migration_models import SlackThreadBinding
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
     SlackIntegrationService,

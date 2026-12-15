@@ -66,6 +66,7 @@ from framework.agents.new_agent_template import new_agent_default_artifact_type_
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
+from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
@@ -110,7 +111,6 @@ from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope, write_scope

@@ -24,6 +24,7 @@ import sqlalchemy as sa
 from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
 from app.api_errors import ApiError, api_error_handler
 from framework import conversation_part_store
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_part_store import ConversationPartStore
@@ -35,7 +36,6 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
 from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.models.executable import Event, EventMetadata, EventType
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools.runtime_context import build_tool_runtime_context

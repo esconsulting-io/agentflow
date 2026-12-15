@@ -17,7 +17,7 @@ on:
       - "tests/integration/test_agent_guardrail_turns.py"
       - "tests/fixtures/oauth_refresh_ownership.py"
       - "framework/memory/**"
-      - "framework/services/artifact_service.py"
+      - "framework/artifacts/artifact_service.py"
       - "framework/artifacts/**"
       - "framework/mcp/token_refresh.py"
       - "migrations/**"

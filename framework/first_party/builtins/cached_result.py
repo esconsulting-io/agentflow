@@ -18,6 +18,7 @@ from pydantic import Field
 import sqlalchemy as sa
 
 from framework import ToolRuntimeContext
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.artifacts.result_preview import (
     get_full_tool_result,
@@ -54,7 +55,6 @@ from framework.mcp_result_view import mcp_retrieval_view
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import (
     complete_cached_result_value,

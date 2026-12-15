@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.conversations.timeline_service import TimelineBuilder
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.artifact_store import ArtifactStore
 from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
 from framework.database.connection import get_database
@@ -15,7 +16,6 @@ from framework.database.conversation_recovery import ConversationStreamStore
 from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
 from framework.execution.run_writes import conversation_run_store
 from framework.models.approval_models import ApprovalStatus
-from framework.services.artifact_service import ArtifactService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

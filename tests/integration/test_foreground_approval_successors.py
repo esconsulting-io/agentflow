@@ -125,6 +125,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from app.job_runtimes import register_app_job_runtimes
     from config import settings
     from framework.approval_config import ApprovalConfig
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.batch.async_job_recovery import recover_stale_async_jobs
     from framework.batch.job_store import (
         BatchJobDeletionConflict,
@@ -144,7 +145,6 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from framework.database.migration_models import ToolModel
     from framework.llm import litellm_service
     from framework.outbox_service import drain_outbox
-    from framework.services.artifact_service import ArtifactService
     from framework.services.conversation_service import ConversationService
     from framework.tools.approval_manager import get_approval_manager
     from framework.tools.foreground_approvals import reconcile_foreground_approval_lifecycle

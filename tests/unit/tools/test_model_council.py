@@ -19,8 +19,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.base import ArtifactData
-from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]

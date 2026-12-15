@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import tool_draft_preview as preview, tools
+from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import get_auth_principal
@@ -20,7 +21,6 @@ from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.conversation_store import ConversationStore
-from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.tools import tool_draft_preview_service as service
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils.datetime_utils import utc_now_naive

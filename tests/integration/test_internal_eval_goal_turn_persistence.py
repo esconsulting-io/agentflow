@@ -38,6 +38,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import EvalGoalTurnResponse
 from config import settings as config_settings
 from framework.agents.goal_turn_contract import goal_turn_is_declared
+from framework.artifacts.artifact_service import ArtifactService
 from framework.batch import job_store
 from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.batch.job_store import get_status
@@ -47,7 +48,6 @@ from framework.database.connection import get_database
 from framework.goal_runs.goal_service import GoalService
 from framework.goals import feature_policy
 from framework.job_control.job_metadata import parse_metadata_dict
-from framework.services.artifact_service import ArtifactService
 from framework.utils import redis_pool
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.service_registry import ServiceRegistry

@@ -29,6 +29,7 @@ from app.endpoints import (
     shared as shared_mod,
 )
 from framework import conversation_part_store
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
@@ -52,7 +53,6 @@ from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event
-from framework.services.artifact_service import ArtifactService
 from framework.tools.tool_manager import ToolManager
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from app.endpoints import conversations, runs
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
+from framework.artifacts.artifact_service import ArtifactService
 from framework.batch.job_store import create_job_in_session, mark_processing
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import start_conversation_run
@@ -36,7 +37,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.tools.approval_manager import dispatch_request_payload, get_approval_manager

@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.artifact_view_service import (
     create_view_request,
     discard_view_request,
@@ -18,7 +19,6 @@ from framework.artifacts.view_models import ViewTarget
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
-from framework.services.artifact_service import ArtifactService
 
 
 @tool(

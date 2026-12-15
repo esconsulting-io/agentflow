@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.exceptions import ToolError
 from framework.first_party.model_council.panel_artifacts import (
     complete_model_panel_artifact,
@@ -9,7 +10,6 @@ from framework.first_party.model_council.panel_artifacts import (
     update_model_panel_artifact,
 )
 from framework.first_party.model_council.tool import model_council
-from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 
 

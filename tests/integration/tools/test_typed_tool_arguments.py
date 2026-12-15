@@ -20,6 +20,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
 from framework.catalog.agent_definition_store import AgentDefinitionStore
@@ -31,7 +32,6 @@ from framework.goal_runs.goal_service import GoalService
 from framework.goals import feature_policy
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.settings.settings_service import get_settings_service
 from framework.tools.approval_manager import get_approval_manager

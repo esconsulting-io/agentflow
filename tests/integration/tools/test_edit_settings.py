@@ -389,8 +389,8 @@ async def test_settings_patch_applies_the_same_background_allowlist(edit_setting
 async def test_resource_approval_names_scope_changes_and_refuses_stale_replacement(
     edit_settings_tenant: Tenant, change_while_waiting
 ):
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.database.migration_models import SkillModel
-    from framework.services.artifact_service import ArtifactService
 
     skill_a, skill_b, skill_c = [str(uuid.uuid4()) for _ in range(3)]
     async with tenant_context(edit_settings_tenant.name):

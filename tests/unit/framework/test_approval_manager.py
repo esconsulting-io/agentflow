@@ -7,6 +7,7 @@ import pytest
 
 from framework.approval_config import ApprovalConfig
 from framework.approvals import approval_redis_coordination as approval_redis_module
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
 from framework.models.approval_models import (
     ApprovalDecisionOutcome,
@@ -18,7 +19,6 @@ from framework.models.approval_models import (
     ApprovalStatus,
     PendingApprovalPage,
 )
-from framework.services.artifact_service import ArtifactService
 from framework.tools import approval_manager as approval_manager_module
 from framework.tools.approval_manager import ApprovalManager
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
@@ -1480,7 +1480,7 @@ async def test_cleanup_expired_requests_ignores_in_memory_requests_from_other_te
         return PendingApprovalPage(approvals=[], total=0, expired=0)
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.list_pending_approval_requests",
+        "framework.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
         _no_stored_pending,
     )
 

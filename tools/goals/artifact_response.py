@@ -9,11 +9,11 @@ from pydantic import Field
 
 from framework import ToolRuntimeContext
 from framework.artifacts import get_artifact
+from framework.artifacts.artifact_service import ArtifactService
 from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
-from framework.services.artifact_service import ArtifactService
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 _TOOL_NAME = "wait_for_artifact_response"

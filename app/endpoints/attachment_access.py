@@ -14,6 +14,7 @@ from app.endpoints.principal_guards import (
     require_user_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.artifacts.artifact_service import ArtifactService
 from framework.attachment_metadata import attachment_belongs_to_conversation, metadata_conversation_id
 from framework.attachments import (
     collect_file_ids_from_artifact_content,
@@ -26,7 +27,6 @@ from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
 from framework.file_inputs.user_content import gather_attachment_contents
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject

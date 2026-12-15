@@ -14,6 +14,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.context_writer import ArtifactSystemEventPayload, build_artifact_action_event_payload
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
 from framework.context.tool_context import get_knowledge_base_scope
@@ -28,7 +29,6 @@ from framework.observability.metrics import safe_increment
 from framework.outbox_service import enqueue_outbox
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.services.artifact_service import ArtifactService
 from framework.utils.json_types import JsonObject
 
 RequireArtifact = Callable[[str], Awaitable[ArtifactData]]

@@ -1181,9 +1181,9 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
     from alembic.operations import Operations
     from sqlalchemy import text, update
 
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.database.migration_models import ArtifactInstance
     from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-    from framework.services.artifact_service import ArtifactService
 
     db = await get_database()
     owner = canonical_test_user_id("artifact-control-recovery")

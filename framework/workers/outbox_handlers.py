@@ -67,6 +67,7 @@ from framework.agents.child_message_wake_jobs import (
 )
 from framework.agents.integration_connected_follow_up import enqueue_integration_connected_follow_up
 from framework.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
+from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
 from framework.batch import artifact_follow_up as follow_up
 from framework.batch.background_follow_up_jobs import enqueue_background_follow_up_job
@@ -115,7 +116,6 @@ from framework.request_capture import (
     upsert_request_blobs,
 )
 from framework.request_snapshots.llm_request_snapshot_service import parse_request_manifest
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str

@@ -10,6 +10,7 @@ from app.artifacts.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     finalize_custom_artifact_draft,
 )
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CustomArtifactDefinition,
@@ -24,7 +25,6 @@ from framework.database.migration_models import (
     Conversation,
     ConversationGrant,
 )
-from framework.services.artifact_service import ArtifactService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

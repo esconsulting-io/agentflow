@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.approval_config import ApprovalConfig
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
@@ -22,7 +23,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import EventType
-from framework.services.artifact_service import ArtifactService
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

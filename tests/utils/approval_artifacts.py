@@ -101,8 +101,8 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         conversation_id: str | None = None,
         include_counts: bool = False,
     ) -> PendingApprovalPage:
+        from framework.artifacts.artifact_service import ArtifactService
         from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-        from framework.services.artifact_service import ArtifactService
 
         matches = [
             request
@@ -130,31 +130,31 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         )
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.create_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.create_artifact",
         _create_artifact,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifacts_by_type",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifacts_by_type",
         _get_artifacts_by_type,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.update_artifact_state",
+        "framework.artifacts.artifact_service.ArtifactService.update_artifact_state",
         _update_artifact_state,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.update_artifact_state_if_matches",
+        "framework.artifacts.artifact_service.ArtifactService.update_artifact_state_if_matches",
         _update_artifact_state_if_matches,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.update_approval_artifact_state_if_pending",
+        "framework.artifacts.artifact_service.ArtifactService.update_approval_artifact_state_if_pending",
         _update_approval_artifact_state_if_pending,
     )
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.list_pending_approval_requests",
+        "framework.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
         _list_pending_approval_requests,
     )
     return store

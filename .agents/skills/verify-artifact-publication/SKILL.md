@@ -53,7 +53,7 @@ Last synchronized product commit: `31b5c935465083f5923590a6b06950af34370a6d`, ve
 Covered production paths:
 
 - `framework/artifacts/child_drafts.py`: `ArtifactAuthoringScope.writes_drafts` and the bound authoring scope.
-- `framework/services/artifact_service.py`: `_draft_write_scope`, draft creation/revision targets, selection and `publish_selected_artifact`.
+- `framework/artifacts/writer.py`: `_draft_write_scope`, draft creation/revision targets, selection and `publish_selected_artifact`.
 - `framework/streaming/artifact_middleware.py`: owned draft writes, selected snapshots, public marker IDs, and deferred reference selection.
 - `framework/agents/_models.py`: terminal payload/result publication snapshots.
 - `framework/agents/agent.py`: private-turn scope, accepted final/tool-preamble/forced-final publication, and rejection cleanup.

@@ -89,7 +89,7 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
             )
 
         monkeypatch.setattr(
-            "framework.services.artifact_service.ArtifactService.get_artifact",
+            "framework.artifacts.artifact_service.ArtifactService.get_artifact",
             _get_artifact,
         )
         return
@@ -146,7 +146,7 @@ async def test_get_cached_result_returns_artifact_content_for_current_conversati
         )
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -258,7 +258,7 @@ async def test_get_cached_result_rejects_artifact_from_another_conversation(monk
         )
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -275,7 +275,7 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
         )
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -330,7 +330,7 @@ async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(mon
         raise AssertionError("artifact lookup should not run for malformed art_ IDs")
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.get_artifact",
+        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 

@@ -20,6 +20,7 @@ import pytest
 
 from app.endpoints import cancellation as cancellation_endpoints
 from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import artifact_id_for
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
@@ -34,7 +35,6 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.model_requests.response_formats import strict_json_schema
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (

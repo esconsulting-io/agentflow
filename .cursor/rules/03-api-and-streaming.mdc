@@ -146,7 +146,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   `framework/artifacts/follow_up.py::trigger_artifact_action_follow_up`. The action context is
   always persisted first; the follow-up uses a deterministic seed part id so duplicate POSTs
   cannot double-run the agent.
-- **Server-managed artifact state keys**: `framework/services/artifact_service.py` rejects user
+- **Server-managed artifact state keys**: `framework/artifacts/artifact_service.py` rejects user
   `PATCH /artifacts/{id}/state` updates that touch backend-owned keys via
   `ArtifactStatePermissionError`. Currently `automation` reserves
   `last_operation`, `last_operation_at`, `launched`, `paused`, `deleted`, `sync_status`, and `last_error` — these

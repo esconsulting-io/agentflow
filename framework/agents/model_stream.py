@@ -40,6 +40,7 @@ from framework.agents.turn_diagnostics import (
     _trace_diagnostic_phase_events,
 )
 from framework.artifact_authoring import ArtifactAuthoringScope
+from framework.artifacts.artifact_service import artifact_creator_part_id
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
 from framework.cancellation import OperationCancelled
 from framework.citations.authority import admitted_citation_authority
@@ -84,7 +85,6 @@ from framework.models.executable import (
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import artifact_creator_part_id
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.progress import ToolProgress
 from framework.utils.async_tasks import fire_and_forget

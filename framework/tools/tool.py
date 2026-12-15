@@ -32,6 +32,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidati
 from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
 from framework.approval_config import ApprovalConfig
 from framework.artifact_authoring import current_artifact_authoring_scope
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.child_drafts import child_scope_live_payload
 from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.artifacts.json_contract import json_values_equal
@@ -89,7 +90,6 @@ from framework.models.executable import (
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
-from framework.services.artifact_service import ArtifactService
 from framework.skills.validation import validate_required_skill_names
 from framework.tool_arguments import (
     compact_tool_schema,

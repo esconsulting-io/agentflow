@@ -20,6 +20,7 @@ from framework.agents.agent import Agent
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
+from framework.artifacts.artifact_service import ArtifactService
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
 from framework.cancellation import active_calls
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
@@ -37,7 +38,6 @@ from framework.models.approval_models import (
     RequiredApproval,
 )
 from framework.models.executable import ExecutionContext
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools import approval_manager
 from framework.tools.approval_manager import get_approval_manager, queue_resolved_dispatch_waits

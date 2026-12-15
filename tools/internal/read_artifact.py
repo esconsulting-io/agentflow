@@ -8,6 +8,7 @@ from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import Field
 
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.content_edits import ContentPath, editable_artifact_content
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
@@ -15,7 +16,6 @@ from framework.artifacts.view_controls import artifact_view_targets, view_capabi
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
-from framework.services.artifact_service import ArtifactService
 
 ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)]
 

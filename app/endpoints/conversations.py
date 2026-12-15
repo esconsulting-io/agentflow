@@ -108,6 +108,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.conversation_stream import ConversationMetadataResponse
+from framework.artifacts.artifact_service import ArtifactService
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.citations.egress import expand_visible_citation_parts
@@ -145,7 +146,6 @@ from framework.llm.llm_parameter_receipts import get_final_saved_agent_definitio
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,

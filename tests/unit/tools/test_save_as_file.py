@@ -19,12 +19,12 @@ import html5lib
 from openpyxl import load_workbook
 import pytest
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.attachment_formats import artifact_default_export_format
 from framework.artifacts.reader import ArtifactReader
 from framework.attachments import artifact_export, ingestion as ingestion_module
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
-from framework.services.artifact_service import ArtifactService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.attachments import save_as_file as save_as_file_module
 

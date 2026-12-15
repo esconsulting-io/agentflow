@@ -94,8 +94,8 @@ async def test_export_requires_current_source_and_conversation_bound_capture():
 async def test_late_browser_capture_cannot_replace_export_for_newer_source(monkeypatch):
     from types import SimpleNamespace
 
+    from framework.artifacts import artifact_service as module
     from framework.database.base import ArtifactContentConflict
-    from framework.services import artifact_service as module
 
     html = source()
     artifact = SimpleNamespace(

@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from pydantic import Field, StringConstraints
 
 from framework import ToolRuntimeContext, tool
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.plans import (
     MAX_PLAN_STEP_CONTENT_CHARS,
@@ -27,7 +28,6 @@ from framework.artifacts.plans import (
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.observability.enhanced_logger import get_logger
-from framework.services.artifact_service import ArtifactService
 
 logger = get_logger()
 

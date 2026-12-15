@@ -20,6 +20,7 @@ from sqlalchemy import text
 from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
 from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
@@ -30,7 +31,6 @@ from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goa
 from framework.goals.models import GoalCreate
 from framework.model_requests.response_formats import strict_json_schema
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant

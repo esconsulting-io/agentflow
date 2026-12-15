@@ -18,6 +18,7 @@ from framework.agents.tool_dispatch import _record_context_error
 from framework.agents.turn_diagnostics import _complete_trace_phase
 from framework.agents.turn_steps import FinalTranscriptRequest
 from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifacts.artifact_service import ArtifactService
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import response_source_hint
 from framework.citations.egress import expand_citation_arguments
@@ -78,7 +79,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_service import enqueue_outbox
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.workflow_output import (

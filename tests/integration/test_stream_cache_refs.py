@@ -16,6 +16,7 @@ import pytest
 
 from framework import conversation_part_store
 from framework.artifacts import artifact
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.defaults import get_artifact_default, register_default
 from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.specs import ArtifactContentValidationError
@@ -24,7 +25,6 @@ from framework.context.tool_context import set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.extensions.contributions import extension_contribution_registry, register_streaming_tags
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import INLINE_RESULT_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches

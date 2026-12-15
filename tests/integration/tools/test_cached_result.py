@@ -24,6 +24,7 @@ from openpyxl import load_workbook
 import pytest
 import pytest_asyncio
 
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import (
     clear_context,
@@ -40,7 +41,6 @@ from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execu
 from framework.first_party.builtins.cached_result import get_cached_result
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.observability.usage_context import get_agent_id
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import (
     count_tool_message_tokens,

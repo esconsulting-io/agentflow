@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.artifact_authoring import ArtifactAuthoringScope
+from framework.artifacts.artifact_service import ArtifactService
 from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import background_follow_up, background_follow_up_jobs, job_store
 from framework.batch.child_notice_receipts import pending_root_child_notices
@@ -30,7 +31,6 @@ from framework.execution.root_turn_authority import bind_root_turn, detached_roo
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.first_party.builtins.cached_result import get_cached_result
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context

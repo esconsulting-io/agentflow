@@ -15,11 +15,13 @@ import pytest
 from framework.artifacts import (
     Artifact,
     artifact_review_markers as artifact_review_markers_module,
+    artifact_service,
     artifact_store as artifact_store_module,
     reader as artifact_reader,
     specs as artifact_specs,
     writer as artifact_service_module,
 )
+from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
 from framework.artifacts.artifact_store import ArtifactStore
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
@@ -48,8 +50,6 @@ from framework.database.postgresql import PostgreSQLSessionPool
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services import artifact_service
-from framework.services.artifact_service import ArtifactService, ArtifactStatePermissionError
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 

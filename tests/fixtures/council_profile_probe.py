@@ -9,12 +9,12 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.catalog import list_agent_catalog
+from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import close_database, get_database, tenant_context
-from framework.services.artifact_service import ArtifactService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

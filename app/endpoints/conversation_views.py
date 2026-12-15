@@ -40,6 +40,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agent_lab.conversations import contains_agent_lab_metadata
+from framework.artifacts.artifact_service import ArtifactService
 from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
 from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.conversation_scope import (
@@ -86,7 +87,6 @@ from framework.guardrails.review import (
 from framework.identity.display import PrincipalDisplay
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.legacy_paging import DeprecatedOffset
-from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.json_types import JsonObject

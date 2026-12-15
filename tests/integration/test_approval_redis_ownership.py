@@ -124,11 +124,11 @@ async def test_competing_decisions_keep_the_first_payload(approval_redis):
 async def test_shared_poller_routes_durable_decisions_to_each_owned_tenant(
     approval_redis, processing_tenant, disposable_processing_tenant, monkeypatch
 ):
+    from framework.artifacts.artifact_service import ArtifactService
     from framework.context.tool_context import service_principal_context
     from framework.database.connection import get_database, tenant_context
     from framework.database.migration_models import Conversation
     from framework.models.approval_models import ApprovalResponse
-    from framework.services.artifact_service import ArtifactService
     from framework.tools import approval_manager as manager_module
     from framework.tools.approval_manager import ApprovalManager
 
