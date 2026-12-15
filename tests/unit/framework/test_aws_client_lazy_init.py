@@ -11,7 +11,7 @@ from tests.fixtures.process_settings import configure_process_settings, reset_pr
 
 @pytest.fixture(autouse=True)
 def declared_platform_secret_source(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
 
@@ -31,7 +31,7 @@ async def test_platform_provider_key_resolution_prefers_secrets_manager(
     provider,
     environment_name,
 ):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setenv(environment_name, "environment-key")
     manager = AsyncMock()
@@ -58,7 +58,7 @@ async def test_platform_provider_key_resolution_falls_back_to_environment(
     provider,
     environment_name,
 ):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setenv(environment_name, "environment-key")
     manager = AsyncMock()
@@ -82,7 +82,7 @@ class _FakeSecretsClient:
 
 
 def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     created_clients = []
 
@@ -98,7 +98,7 @@ def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
 
 
 def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     created_clients = []
     fake_client = object()
@@ -128,7 +128,7 @@ def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
     ],
 )
 def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix, expected_secret_id):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     if configured_prefix is None:
         monkeypatch.delenv("AGENTFLOW_SECRET_PREFIX", raising=False)
@@ -148,7 +148,7 @@ def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix
 async def test_platform_key_rotation_respects_configured_expiry(monkeypatch):
     from types import SimpleNamespace
 
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("SECRETS_CACHE_TTL_SEC", "10")
     monkeypatch.setattr(module, "settings", type(module.settings)(_env_file=None))
@@ -176,7 +176,7 @@ def _botocore_unavailable_errors():
 
 @pytest.mark.parametrize("boto_error", _botocore_unavailable_errors())
 def test_secrets_manager_raises_when_aws_unavailable(boto_error):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     class _UnavailableClient:
         def get_secret_value(self, *, SecretId: str):
@@ -192,7 +192,7 @@ def test_secrets_manager_raises_when_aws_unavailable(boto_error):
 
 @pytest.mark.parametrize("secret_value", ["sk-shared", None])
 async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch, secret_value):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     fetch_calls = []
     service = module.SecretsManagerService()
@@ -211,7 +211,7 @@ async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch
 
 
 async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation():
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     task = asyncio.create_task(asyncio.sleep(0, result="sk-stale"))
@@ -226,7 +226,7 @@ async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation(
 
 
 async def test_secrets_manager_inflight_cleanup_waits_for_lock():
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     task = asyncio.create_task(asyncio.sleep(0, result="sk-fresh"))
@@ -248,7 +248,7 @@ async def test_secrets_manager_inflight_cleanup_waits_for_lock():
 
 
 def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     class _ClosedLoop:
         def is_closed(self) -> bool:
@@ -264,7 +264,7 @@ def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
 
 
 def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     class _OpenLoop:
         def is_closed(self) -> bool:
@@ -288,7 +288,7 @@ def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine(monkeypa
 
 
 async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
     from framework.utils import async_tasks
 
     service = module.SecretsManagerService()
@@ -305,7 +305,7 @@ async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(m
 
 
 async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_request(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     started = threading.Event()
@@ -606,7 +606,7 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
 
 
 async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "")
     service = module.SecretsManagerService()
@@ -618,7 +618,7 @@ async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeyp
 
 
 async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
@@ -632,7 +632,7 @@ async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
 async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch, caplog):
     from botocore.exceptions import ClientError
 
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
@@ -655,7 +655,7 @@ async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch
 async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure(monkeypatch, caplog, failure):
     from botocore.exceptions import ClientError, EndpointConnectionError, PartialCredentialsError
 
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
@@ -704,7 +704,7 @@ async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure
 async def test_platform_secret_source_selection_and_true_absence_cache(monkeypatch, source, expected, calls):
     from botocore.exceptions import ClientError
 
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", source)
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
@@ -738,7 +738,7 @@ def _events(caplog, name):
 
 
 async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(monkeypatch, caplog):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
     monkeypatch.setattr(module, "NO_AWS_CREDENTIALS_WARNED", threading.Event())
@@ -761,7 +761,7 @@ async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(
 async def test_no_aws_credentials_stays_unavailable_without_an_allowed_environment_key(
     monkeypatch, caplog, source, environment_key
 ):
-    from framework.services import secrets_manager as module
+    from framework.llm.providers import secrets_manager as module
 
     if environment_key is None:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)

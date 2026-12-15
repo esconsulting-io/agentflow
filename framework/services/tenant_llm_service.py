@@ -113,6 +113,10 @@ from framework.llm.providers.bedrock_identity import (
     platform_aws_credentials_available,
     resolve_platform_bedrock_identity,
 )
+from framework.llm.providers.secrets_manager import (
+    SecretsManagerService,
+    resolve_platform_provider_api_key,
+)
 from framework.llm.reasoning import agent_turn_reasoning
 from framework.llm.tenant_credential_encryption import TenantCredentialEncryptionMixin
 from framework.llm.tenant_default_models import (
@@ -130,10 +134,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.security.fingerprints import credential_fingerprint
-from framework.services.secrets_manager import (
-    SecretsManagerService,
-    resolve_platform_provider_api_key,
-)
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 

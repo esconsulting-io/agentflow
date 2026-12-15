@@ -1794,7 +1794,7 @@ async def test_environment_key_source_with_one_key_treats_other_providers_as_abs
     """A quickstart with one provider key and no AWS credentials: the rest are absent, never an outage."""
     from botocore.exceptions import NoCredentialsError
 
-    from framework.services import secrets_manager as secrets_module
+    from framework.llm.providers import secrets_manager as secrets_module
 
     for name in secrets_module._PLATFORM_PROVIDER_API_KEY_ENV_NAMES.values():
         monkeypatch.delenv(name, raising=False)

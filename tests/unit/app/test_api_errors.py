@@ -332,7 +332,7 @@ def test_openapi_documents_request_validation_errors_as_api_error_body():
 
 
 def test_platform_credential_failure_maps_to_safe_retryable_503(caplog):
-    from framework.services.secrets_manager import PlatformSecretUnavailable
+    from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
 
     route_path = "/_test/platform-credential-unavailable"
 

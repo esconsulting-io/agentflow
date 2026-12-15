@@ -714,7 +714,7 @@ def test_coordination_unavailability_keeps_retry_delay_and_specific_category(tra
 
 @pytest.mark.parametrize("transported", [False, True])
 def test_platform_credential_failure_is_safe_retryable_before_provider_dispatch(transported):
-    from framework.services.secrets_manager import PlatformSecretUnavailable
+    from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
 
     exc = PlatformSecretUnavailable("private-secret-authority-marker")
     result = classify_agent_chat_error(
