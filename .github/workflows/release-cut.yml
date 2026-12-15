@@ -258,7 +258,10 @@ jobs:
           DD_TRACE_ENABLED: 'false'
           ENVIRONMENT: development
           LITELLM_LOCAL_MODEL_COST_MAP: 'true'
-        run: '"$RUNNER_TEMP/release-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+        # The check comes from the built commit too: main's copy can import modules a stable's older rc does not have.
+        run: |
+          git -C "$GITHUB_WORKSPACE" show "$SHA:tests/package_runtime.py" > package_runtime.py
+          "$RUNNER_TEMP/release-env/bin/python" -I package_runtime.py
 
       - name: Read Syncly's pin
         id: pins

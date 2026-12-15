@@ -71,7 +71,12 @@ jobs:
           DD_TRACE_ENABLED: 'false'
           ENVIRONMENT: development
           LITELLM_LOCAL_MODEL_COST_MAP: 'true'
-        run: '"$RUNNER_TEMP/preview-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
+          # The commit the build step built; the check comes from it too, since a preview of an older commit cannot
+          # import modules that only the checkout's copy of the check uses.
+          BUILT_COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git -C "$GITHUB_WORKSPACE" show "$BUILT_COMMIT:tests/package_runtime.py" > package_runtime.py
+          "$RUNNER_TEMP/preview-env/bin/python" -I package_runtime.py
 
       - name: Summarize
         env:

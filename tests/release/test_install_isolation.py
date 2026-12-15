@@ -3,6 +3,10 @@
 These steps run in the workflow's checkout, which can be newer than the commit they install. Without UV_NO_CONFIG, uv
 applies that checkout's `[tool.uv] constraint-dependencies` to the release's own pinned requirements, and a CVE floor
 added after an rc was cut makes its stable cut unresolvable (Release cut stable v0.10.0rc8, run 48849965602).
+
+For the same reason, workflows that can build a commit other than their checkout run the installed-runtime check from
+that commit: the checkout's copy can import modules the older build lacks (Release cut stable v0.10.0rc18, run
+49433783648).
 """
 
 from pathlib import Path
@@ -37,6 +41,14 @@ class InstallIsolationTest(unittest.TestCase):
         for name, block in steps:
             with self.subTest(step=name):
                 self.assertRegex(block, r"\n\s+env:\n(\s+\w+: .*\n)*\s+UV_NO_CONFIG: '1'\n")
+
+    def test_runtime_checks_of_another_commit_come_from_that_commit(self):
+        # Release cut builds a stable from its rc's commit; Preview build builds any commit it is given.
+        for name in ("release-cut.yml", "preview-build.yml"):
+            with self.subTest(workflow=name):
+                text = (WORKFLOWS / name).read_text()
+                self.assertNotIn("$GITHUB_WORKSPACE/tests/package_runtime.py", text)
+                self.assertRegex(text, r'git -C "\$GITHUB_WORKSPACE" show "\$\w+:tests/package_runtime.py"')
 
 
 if __name__ == "__main__":

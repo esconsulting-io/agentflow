@@ -170,6 +170,9 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
   run in a checkout of `main`, which can be newer than the release: without it, uv applies `main`'s `[tool.uv]`
   `constraint-dependencies` to the release's pins, and a CVE floor added after an rc was cut makes that rc's stable cut
   unresolvable (as happened to the stable cut of v0.10.0rc8). `tests/release/test_install_isolation.py` enforces it.
+- For the same reason, Release cut and Preview build run the installed-runtime check (`tests/package_runtime.py`) from
+  the commit they built, not from the checkout: `main`'s copy can import modules an older rc does not have (as happened
+  to the stable cut of v0.10.0rc18). The same test enforces it.
 - While the repo is private, everything stays in private GitHub Releases and a private GHCR package. That *is* the
   private channel; it is the same line as public, never a second branch.
 - PyPI Trusted Publishing and a public GHCR image are wired but gated by `PUBLIC_PUBLISHING_ENABLED` (default off)
