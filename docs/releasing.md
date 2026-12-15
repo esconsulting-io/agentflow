@@ -387,7 +387,10 @@ merges it, which deploys Syncly dev-next.
   `AUTO_PROMOTE_ENABLED=true`) promotes an rc once it has run for one working day on Syncly dev-next (decided
   2026-12-05). The day counts while dev-next runs the rc **or any later build that contains the rc's commit**
   (consumers keep adopting dev builds between rcs). It starts at the first successful dev-next deploy of such a build;
-  a failed dev-next deploy, or a deploy of a build without the rc, starts it again. The newest qualifying rc wins, so an
+  a failed dev-next deploy, or a deploy of a build without the rc, starts it again. Syncly runs its full composed-app
+  Dev Next E2E suite after every dev-next deploy (`SynclyUS/infrastructure` `dev-next-e2e.yml`); the day also needs one
+  passing suite, and a failed suite starts it again (decided 2026-12-15). `SYNCLY_DEV_NEXT_READ_TOKEN` therefore also
+  needs Actions read on `SynclyUS/infrastructure`. The newest qualifying rc wins, so an
   rc that a newer one supersedes is skipped. Auto promote dispatches Release cut with `channel: stable` and links the
   latest of those rollouts as `soak_evidence`; Release cut's own check, rehearsal and full e2e still decide. A failed
   stable cut of an rc stops automatic promotion of that rc until the release owner deals with it, and turns each Auto
@@ -418,7 +421,8 @@ promotion before doing it.
 
 Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, and automatic promotion with
 `AUTO_PROMOTE_ENABLED` (`true` runs it; anything else pauses). Auto promote reads Syncly's rollouts with the secret
-`SYNCLY_DEV_NEXT_READ_TOKEN` (Actions and Contents read on `SynclyUS/agentflow-extensions`). Dispatch it with
+`SYNCLY_DEV_NEXT_READ_TOKEN` (Actions and Contents read on `SynclyUS/agentflow-extensions`, Actions read on
+`SynclyUS/infrastructure`). Dispatch it with
 `dry_run: true` (the default) to see what it would promote.
 
 **Patch releases.** After `X.Y.0` ships and a fix is needed before the next minor:

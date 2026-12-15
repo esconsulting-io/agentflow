@@ -54,9 +54,7 @@ _RELEASE = (
 REASONS: dict[str, str] = {
     ".github/workflows/auto-promote.yml": _RELEASE,
     ".github/workflows/release-cut.yml": _RELEASE,
-    "scripts/release/auto_promote.py": _RELEASE,
     "scripts/release/evidence.py": _RELEASE,
-    "tests/release/test_auto_promote.py": "Fixture for the release machinery above; moves with it.",
     "tests/release/test_evidence.py": "Fixture for the release machinery above; moves with it.",
 }
 

@@ -1,12 +1,12 @@
-"""Auto promote picks the newest rc that ran one uninterrupted working day on Syncly dev-next, and nothing else."""
+"""Auto promote picks the newest rc that ran one uninterrupted working day on dev-next, and nothing else."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import subprocess
 import unittest
 from unittest import mock
 
 from scripts.release import auto_promote
-from scripts.release.auto_promote import GitHubUnavailable, PromotionBlocked, Rollout, candidates, decide
+from scripts.release.auto_promote import GitHubUnavailable, PromotionBlocked, Rollout, Suite, candidates, decide
 
 # Thursday 2026-12-03 .. Tuesday 2026-12-08.
 RELEASES = [
@@ -30,15 +30,27 @@ def _at(value: str) -> datetime:
 
 
 def _rollout(created: str, version: str, deploy: str = "success", run: int = 1) -> Rollout:
-    return Rollout(
-        f"https://github.com/SynclyUS/agentflow-extensions/actions/runs/{run}", _at(created), deploy, version
-    )
+    return Rollout(f"https://github.com/example-org/app-extensions/actions/runs/{run}", _at(created), deploy, version)
 
 
-def _decide(rollouts: list[Rollout], now: str, cut_runs: list[dict] | None = None):
+def _suite(created: str, result: str = "success", run: int = 100) -> Suite:
+    return Suite(f"https://github.com/example-org/infrastructure/actions/runs/{run}", _at(created), result)
+
+
+def _passing_suites(rollouts: list[Rollout]) -> list[Suite]:
+    """The Dev Next E2E suite that follows each successful deploy, passing (the usual case)."""
+    return [
+        Suite(f"{rollout.url}/e2e", rollout.created_at + timedelta(minutes=40), "success")
+        for rollout in rollouts
+        if rollout.deploy == "success"
+    ]
+
+
+def _decide(rollouts: list[Rollout], now: str, cut_runs: list[dict] | None = None, suites: list[Suite] | None = None):
     return decide(
         published=RELEASES,
         rollouts=rollouts,
+        suites=_passing_suites(rollouts) if suites is None else suites,
         contains=lambda tag, version: version in CONTAINS.get(tag, set()),
         cut_runs=cut_runs or [],
         now=_at(now),
@@ -187,6 +199,95 @@ class DecideTest(unittest.TestCase):
             _decide([_rollout("2026-12-04T15:00:00Z", "0.5.0rc1")], now="2026-12-08T18:00:00Z", cut_runs=failed)
 
 
+class DevNextE2eTest(unittest.TestCase):
+    """The soak counts only time on which dev-next passed its full composed-app E2E suite."""
+
+    ROLLOUTS = [_rollout("2026-12-04T17:00:00Z", "0.6.0rc1", run=1)]
+
+    def test_a_passing_suite_during_the_day_qualifies_the_rc(self) -> None:
+        decision = _decide(self.ROLLOUTS, now="2026-12-07T18:00:00Z", suites=[_suite("2026-12-04T17:40:00Z")])
+        self.assertEqual(decision.rc_tag, "v0.6.0rc1")
+        self.assertIn(
+            "E2E passed (https://github.com/example-org/infrastructure/actions/runs/100)", decision.reasons[0]
+        )
+
+    def test_no_suite_since_the_day_started_holds_promotion(self) -> None:
+        decision = _decide(self.ROLLOUTS, now="2026-12-08T18:00:00Z", suites=[])
+        self.assertIsNone(decision.rc_tag)
+        self.assertIn("no Dev Next E2E suite has passed", decision.reasons[0])
+
+    def test_a_failed_suite_restarts_the_day(self) -> None:
+        rollouts = [*self.ROLLOUTS, _rollout("2026-12-07T09:00:00Z", "0.6.0rc1", run=2)]
+        suites = [
+            _suite("2026-12-04T17:40:00Z", run=100),
+            _suite("2026-12-05T02:00:00Z", "failure", run=101),
+            _suite("2026-12-07T09:40:00Z", run=102),
+        ]
+        # Without the failure the rc would qualify Monday at 18:00; the day restarts at Monday's 09:00 deploy instead.
+        self.assertIsNone(_decide(rollouts, now="2026-12-07T18:00:00Z", suites=suites).rc_tag)
+        self.assertEqual(_decide(rollouts, now="2026-12-08T09:30:00Z", suites=suites).soak_evidence, rollouts[1].url)
+
+    def test_a_failure_before_the_rc_reached_dev_next_does_not_count_against_it(self) -> None:
+        suites = [_suite("2026-12-04T16:30:00Z", "failure", run=99), _suite("2026-12-04T17:40:00Z")]
+        self.assertEqual(_decide(self.ROLLOUTS, now="2026-12-07T18:00:00Z", suites=suites).rc_tag, "v0.6.0rc1")
+
+    def test_waits_while_a_suite_runs(self) -> None:
+        suites = [_suite("2026-12-04T17:40:00Z"), _suite("2026-12-07T17:30:00Z", "pending", run=101)]
+        decision = _decide(self.ROLLOUTS, now="2026-12-07T18:00:00Z", suites=suites)
+        self.assertIsNone(decision.rc_tag)
+        self.assertIn("E2E suite is still running", decision.reasons[0])
+
+
+def _run(run_id: int, status: str = "completed") -> dict:
+    return {
+        "id": run_id,
+        "status": status,
+        "created_at": "2026-12-07T10:00:00Z",
+        "html_url": f"https://github.com/example-org/infrastructure/actions/runs/{run_id}",
+    }
+
+
+class SuiteReadsTest(unittest.TestCase):
+    def suites(self, runs: list[dict], jobs: dict[int, list[dict]]) -> list[Suite]:
+        def fake_gh(args: list[str], token: str | None = None) -> dict:
+            if "/workflows/dev-next-e2e.yml/runs" in args[0]:
+                return {"workflow_runs": runs}
+            return {"jobs": jobs[int(args[0].split("/runs/")[1].split("/")[0])]}
+
+        with (
+            mock.patch.dict("os.environ", {auto_promote.SUITE_REPOSITORY_ENV: "example-org/infrastructure"}),
+            mock.patch.object(auto_promote, "_gh", side_effect=fake_gh),
+        ):
+            return auto_promote._suites("2026-12-07", "t")
+
+    def test_maps_the_e2e_job_to_a_result(self) -> None:
+        jobs = {
+            1: [
+                {"name": "prepare", "status": "completed", "conclusion": "success"},
+                {"name": "e2e", "status": "completed", "conclusion": "success"},
+            ],
+            2: [{"name": "e2e", "status": "completed", "conclusion": "failure"}],
+            3: [{"name": "e2e", "status": "completed", "conclusion": "skipped"}],  # a prod-next or failed deploy
+            4: [{"name": "prepare", "status": "in_progress", "conclusion": None}],
+            5: [{"name": "e2e", "status": "completed", "conclusion": "cancelled"}],
+        }
+        runs = [_run(1), _run(2), _run(3), _run(4, "in_progress"), _run(5)]
+        self.assertEqual(
+            [(suite.url[-1], suite.result) for suite in self.suites(runs, jobs)],
+            [("1", "success"), ("2", "failure"), ("4", "pending")],
+        )
+
+    def test_a_token_that_cannot_read_infrastructure_blocks_promotion(self) -> None:
+        error = subprocess.CalledProcessError(1, ["gh"], "", "gh: Not Found (HTTP 404)")
+        with (
+            mock.patch.dict("os.environ", {auto_promote.SUITE_REPOSITORY_ENV: "example-org/infrastructure"}),
+            mock.patch.object(auto_promote, "_gh", side_effect=error),
+            self.assertRaises(PromotionBlocked) as raised,
+        ):
+            auto_promote._suites("2026-12-07", "t")
+        self.assertIn("Actions: read on example-org/infrastructure", str(raised.exception))
+
+
 def _failed(stderr: str) -> mock.Mock:
     return mock.Mock(returncode=1, stdout="", stderr=stderr, args=["gh", "api"])
 
@@ -219,7 +320,15 @@ class GitHubReadsTest(unittest.TestCase):
 
     def test_an_unavailable_hour_promotes_nothing_and_passes(self) -> None:
         with (
-            mock.patch.dict("os.environ", {auto_promote.ROLLOUT_TOKEN_ENV: "t", "GITHUB_STEP_SUMMARY": ""}),
+            mock.patch.dict(
+                "os.environ",
+                {
+                    auto_promote.ROLLOUT_TOKEN_ENV: "t",
+                    auto_promote.ROLLOUT_REPOSITORY_ENV: "example-org/app-extensions",
+                    auto_promote.SUITE_REPOSITORY_ENV: "example-org/infrastructure",
+                    "GITHUB_STEP_SUMMARY": "",
+                },
+            ),
             mock.patch("sys.argv", ["auto_promote"]),
             mock.patch.object(auto_promote, "_decision", side_effect=GitHubUnavailable("rate limit")),
             mock.patch("builtins.print") as printed,
