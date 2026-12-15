@@ -84,7 +84,7 @@ from framework.services.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
-from framework.services.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
+from framework.settings.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
 from framework.tools.approval_policy import require_approval_overrides_within_policy
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_aware

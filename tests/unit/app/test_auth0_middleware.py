@@ -1253,7 +1253,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
 @pytest.mark.protected_behavior("security-0188")
 async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(dev_auth_bypass, monkeypatch):
     from framework.context.service_tier import clear_tenant_service_tier
-    from framework.services import tenant_config_service
+    from framework.settings import tenant_config_service
 
     async def _get_tenant_service_tier() -> str | None:
         raise RuntimeError("tenant context unavailable")
@@ -2182,7 +2182,7 @@ async def test_machine_token_rejects_padded_user_header(legacy_auth0, monkeypatc
 @pytest.mark.protected_behavior("security-0183")
 async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
     from framework.llm.service_tier import get_chat_service_tier
-    from framework.services import tenant_config_service
+    from framework.settings import tenant_config_service
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|user-1"),
@@ -2204,7 +2204,7 @@ async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypat
 @pytest.mark.protected_behavior("security-0194")
 async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
     from framework.llm.service_tier import get_chat_service_tier
-    from framework.services import tenant_config_service
+    from framework.settings import tenant_config_service
 
     machine_claims = {
         "sub": "svc-client@clients",

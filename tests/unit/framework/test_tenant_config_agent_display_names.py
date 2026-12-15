@@ -4,8 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.services import tenant_config_service
-from framework.settings import tenant_config_store
+from framework.settings import tenant_config_service, tenant_config_store
 
 
 class _Result:

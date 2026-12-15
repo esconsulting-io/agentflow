@@ -297,7 +297,7 @@ async def test_attention_is_member_and_agent_scoped_with_constant_read_cost(card
     from framework.database.migration_models import Agent
     from framework.integrations.attention import list_integration_attention
     from framework.integrations.failure_ledger import record_integration_failure
-    from framework.services.tenant_config_service import set_agent_display_name_override
+    from framework.settings.tenant_config_service import set_agent_display_name_override
 
     await set_agent_display_name_override(card.agent_id, "Export Specialist", updated_by=card.user_id)
 

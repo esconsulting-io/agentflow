@@ -80,7 +80,7 @@ from framework.plugins.registry import (
 from framework.security.jwks import AsyncJwksCache
 from framework.security.jwks_clients import jwks_clients as _jwks
 from framework.security.redaction import redact_text
-from framework.services.tenant_config_service import get_tenant_service_tier
+from framework.settings.tenant_config_service import get_tenant_service_tier
 from framework.utils.principal_ref import PrincipalRef
 from framework.utils.validation import is_exact_str
 

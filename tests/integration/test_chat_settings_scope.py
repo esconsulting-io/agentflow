@@ -18,9 +18,9 @@ from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
 from framework.models.settings_patch import SettingsPatch
-from framework.services import settings_service, tenant_config_service
+from framework.services import settings_service
 from framework.services.settings_service import SettingsService
-from framework.settings import reader, tenant_config_store
+from framework.settings import reader, tenant_config_service, tenant_config_store
 from framework.settings.reader import DEFAULT_SETTINGS
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

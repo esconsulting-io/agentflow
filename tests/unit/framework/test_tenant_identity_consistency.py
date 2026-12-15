@@ -167,7 +167,7 @@ async def test_warm_provider_credentials_require_matching_bound_identity(monkeyp
 
 @pytest.mark.parametrize("identity_source", ["execution", "principal"])
 async def test_warm_tenant_settings_cannot_bypass_execution_identity(monkeypatch, identity_source):
-    from framework.services import tenant_config_service
+    from framework.settings import tenant_config_service
 
     tenant = "cache_boundary_a"
     connection.set_current_tenant(tenant)

@@ -109,7 +109,7 @@ async def preparation_fixture(monkeypatch, count):
     from framework.knowledge import kb_lookup, kb_persistence
     from framework.memory import prompt_memory
     from framework.prompts import catalog_block
-    from framework.services import tenant_config_service
+    from framework.settings import tenant_config_service
     from framework.wiki import wiki_service
 
     mentions = sys.modules[prompt_block_registry.get_block("available_mention_types").builder.__module__]

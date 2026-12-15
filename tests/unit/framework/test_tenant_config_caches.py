@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.services import tenant_config_service
+from framework.settings import tenant_config_service
 
 
 def test_the_tenant_scoped_caches_are_bounded() -> None:

@@ -34,7 +34,7 @@ from framework.first_party.brand.website import (
     WebsiteSuggestion,
 )
 from framework.integrations import web_search as web_search_selection
-from framework.services.tenant_config_service import invalidate_tenant_cache
+from framework.settings.tenant_config_service import invalidate_tenant_cache
 from framework.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace

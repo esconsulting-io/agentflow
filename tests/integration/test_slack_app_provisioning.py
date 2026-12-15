@@ -22,7 +22,7 @@ from framework.connections.store import open_connection_secret, stored_workspace
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, ConnectionModel, SlackBot, SlackInstallation
 from framework.services.slack_integration_service import SlackIntegrationService
-from framework.services.tenant_config_service import set_agent_display_name_override
+from framework.settings.tenant_config_service import set_agent_display_name_override
 from framework.slack.app_provisioning import (
     AUTHORIZATION_INTEGRATION_ID,
     SlackAppCreationUncertainError,

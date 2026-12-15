@@ -45,7 +45,7 @@ from framework.integrations.web_search_providers.parallel import PARALLEL_SEARCH
 from framework.integrations.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_config_service import set_tenant_web_search_provider
+from framework.settings.tenant_config_service import set_tenant_web_search_provider
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

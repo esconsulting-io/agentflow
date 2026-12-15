@@ -18,8 +18,8 @@ from framework.personalization import (
 )
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
 from framework.security.redaction import exception_log_data
-from framework.services.tenant_config_service import update_tenant_chat_settings
 from framework.settings import reader
+from framework.settings.tenant_config_service import update_tenant_chat_settings
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.json_types import JsonObject
 
