@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents import follow_up_suggestions
+from framework.agents.follow_up_suggestions import parse_follow_up_suggestions
 from framework.context.usage import LLMUsageContext
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.services import follow_up_suggestions
-from framework.services.follow_up_suggestions import parse_follow_up_suggestions
 from framework.slack import follow_up_prompts
 from framework.slack.events import normalize_slack_event
 from framework.slack.follow_up_prompts import (

@@ -9,6 +9,7 @@ import inspect
 from typing import Any
 
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
@@ -22,7 +23,6 @@ from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.observability.enhanced_logger import get_logger
 from framework.services.conversation_service import STALE_CONVERSATION_RUN_AFTER, ConversationService
-from framework.services.conversation_title_service import ConversationTitleService
 from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
 from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
 from framework.slack.events import SlackTurn

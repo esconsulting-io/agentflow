@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.context import tool_context
 from framework.database import connection
-from framework.services.conversation_title_service import ConversationTitleService
 from framework.tenant_scope import CURRENT_TENANT
 
 

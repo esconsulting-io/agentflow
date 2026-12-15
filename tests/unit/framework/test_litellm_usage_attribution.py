@@ -24,6 +24,8 @@ import types
 import pytest
 
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.agents import conversation_title_service
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context, current_auth_principal, set_tenant_context
 from framework.context.usage import LLMUsageContext
@@ -37,8 +39,7 @@ from framework.observability.usage_context import (
     system_usage_attribution,
 )
 from framework.plugins.budget_context import budget_context_scope
-from framework.services import conversation_title_service, tenant_llm_service
-from framework.services.conversation_title_service import ConversationTitleService
+from framework.services import tenant_llm_service
 from framework.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name
 from tests.fixtures.principals import authenticated_principal_fixture
 

@@ -16,6 +16,7 @@ from app.conversations import conversation_title_generation as jobs
 from app.endpoints import conversation_streams, conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.database import conversation_title_store as store
 from framework.database.connection import (
     close_database,
@@ -27,7 +28,6 @@ from framework.database.connection import (
 from framework.database.conversation_store import ConversationStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
-from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
 
@@ -52,7 +52,7 @@ async def title_chat(requires_database, monkeypatch):
     service = ConversationTitleService(llm)
     monkeypatch.setattr(jobs, "title_service", service)
     monkeypatch.setattr(
-        "framework.services.conversation_title_service.get_tenant_llm_service",
+        "framework.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
         ),
@@ -228,7 +228,7 @@ async def test_creation_preserves_reusable_caller_metadata(title_chat):
 async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_refresh(title_chat, monkeypatch):
     identity, _, llm, client = title_chat
     monkeypatch.setattr(
-        "framework.services.conversation_title_service.get_tenant_llm_service",
+        "framework.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None)),
     )
     await jobs.generate_title_background(

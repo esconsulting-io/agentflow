@@ -78,6 +78,7 @@ from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.agent_chat_error_classifier import classify_agent_chat_error
+from framework.agents.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.connections.workspace_keys import resolve_external_api_key
 from framework.context.usage import LLMUsageContext
@@ -146,7 +147,6 @@ from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.provider_catalog.integrations import is_external_api_key_provider
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.services.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
 from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
     TenantLLMService,

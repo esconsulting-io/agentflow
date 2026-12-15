@@ -8,6 +8,7 @@ import pytest
 from app import agent_start_service as execution
 from app.conversations import conversation_title_generation
 from app.endpoints.chat_preparation import ChatRunPreparation
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.database import conversation_title_store
@@ -21,7 +22,6 @@ from framework.plugins.budget_context import (
     get_current_budget_context,
 )
 from framework.services.conversation_service import ConversationData
-from framework.services.conversation_title_service import ConversationTitleService
 
 
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
@@ -50,7 +50,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch.setattr(conversation_title_store, "claim_initial_title", AsyncMock(return_value="claim-token"))
     monkeypatch.setattr(conversation_title_store, "release_refresh", AsyncMock())
     monkeypatch.setattr(
-        "framework.services.conversation_title_service.get_tenant_llm_service",
+        "framework.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o-mini"))
         ),

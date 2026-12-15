@@ -8,6 +8,7 @@ import pytest
 
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
+from framework.agents.conversation_title_service import ConversationTitleService
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     ModelSpec,
@@ -20,7 +21,6 @@ from framework.llm.reasoning import (
 )
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
@@ -301,7 +301,7 @@ async def _generate_title_with_helper(
     principal = authenticated_principal_fixture(user_id="title-owner", tenant_name="tenant-a")
     tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=model)))
     monkeypatch.setattr(
-        "framework.services.conversation_title_service.get_tenant_llm_service",
+        "framework.agents.conversation_title_service.get_tenant_llm_service",
         lambda: tenant_service,
     )
     completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
@@ -309,7 +309,7 @@ async def _generate_title_with_helper(
     service = ConversationTitleService(llm_service=llm_service)
     monkeypatch.setattr(service, "_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.services.conversation_title_service.get_auth_principal", lambda: principal)
+    monkeypatch.setattr("framework.agents.conversation_title_service.get_auth_principal", lambda: principal)
     monkeypatch.setattr(
         "framework.database.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
     )

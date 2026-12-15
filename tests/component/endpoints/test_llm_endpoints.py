@@ -253,7 +253,7 @@ def test_chat_returns_usage_from_a_native_provider_completion():
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_follow_up_suggestions_share_the_server_generator_and_authenticated_model_policy(enabled):
-    from framework.services import follow_up_suggestions
+    from framework.agents import follow_up_suggestions
 
     service = _tenant_model_service()
     if not enabled:
