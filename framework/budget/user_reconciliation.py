@@ -1,10 +1,13 @@
 """Worker-owned historical user and run exposure reads; never called by admission."""
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 
 import sqlalchemy as sa
+from sqlalchemy import RowMapping
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
@@ -29,9 +32,70 @@ _RETIRED_JOURNAL_SQL = """
 """
 _MEMBER_AUTHORITY_JOINS_SQL = """
     LEFT JOIN funder_authorities a ON a.subject_key=b.subject_key AND a.period_start=b.period_start
-        AND a.tenant_name=p.tenant_name
+        AND a.tenant_name=:tenant
     LEFT JOIN funder_rebuild_runs r ON r.run_id=a.lease_token
 """
+# Membership in the ``budget_opening_usage`` view (migration 0388), probed per usage event. The view's two arms are
+# disjoint and each yields an event at most once, so this predicate selects exactly the view's events. Joining the
+# view instead materializes every frozen opening receipt, and pre-aggregating ``llm_usage_adjustments`` reads the
+# whole table, on every rebuild; this keeps the opening read proportional to the period's usage events.
+_OPENING_USAGE_SQL = """
+    (EXISTS (SELECT FROM budget_opening_receipts r WHERE r.usage_event_id=u.id)
+     OR EXISTS (SELECT FROM budget_opening_attempts oa WHERE oa.attempt_id=u.provider_attempt_id))
+"""
+
+
+async def read_user_exposure_rows(session: AsyncSession, *, tenant_id: str, period_start: date) -> Sequence[RowMapping]:
+    """Read the tenant month's bound-attempt and opening exposure rows that a user baseline is built from.
+
+    One row per bound attempt of the period, plus one opening row per user. ``period_bindings`` is MATERIALIZED so
+    the funding filter cannot be pushed into the evidence scan: TOASTed evidence is decoded only for this period's
+    bindings, not for every attempt the tenant has made.
+    """
+    result = await session.execute(
+        sa.text(
+            f"""
+            WITH period_bindings AS MATERIALIZED (
+                SELECT b.attempt_id, b.subject_key, b.period_start, b.enrollment_order, b.evidence_digest,
+                    b.ceiling_usd, p.evidence #> '{{dispatch_evidence,funding}}' AS funding
+                FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
+                WHERE p.tenant_name=:tenant AND b.period_start=:period
+            ), bound AS (
+                SELECT b.funding ->> 'user_id' AS user_id,
+                    b.attempt_id, b.evidence_digest, b.ceiling_usd,
+                    coalesce(e.sequence,0) AS sequence,
+                    coalesce(e.budget_charge_usd,0) AS charge,
+                    CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved,
+                    {_RETIRED_JOURNAL_SQL} AS retired_journal
+                FROM period_bindings b
+                LEFT JOIN LATERAL (
+                    SELECT sequence,budget_charge_usd FROM funder_delivery_events
+                    WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
+                ) e ON true
+                {_MEMBER_AUTHORITY_JOINS_SQL}
+                WHERE b.funding ->> 'principal_type'='human'
+                    OR (b.funding ->> 'principal_type'='service'
+                        AND b.funding ->> 'user_id' LIKE ANY(CAST(:bot_patterns AS text[])))
+            ), opening AS (
+                SELECT u.user_id, sum(u.total_cost_usd+coalesce(
+                    (SELECT sum(x.amount_usd) FROM llm_usage_adjustments x WHERE x.usage_event_id=u.id),0)) AS charge
+                FROM llm_usage_events u
+                WHERE u.tenant_name=:tenant AND u.user_id IS NOT NULL
+                    AND (u.principal_type='human' OR u.principal_type IS NULL
+                         OR (u.principal_type='service' AND u.user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
+                    AND coalesce(u.budget_period_start,
+                        date_trunc('month',u.created_at AT TIME ZONE 'UTC')::date)=:period
+                    AND {_OPENING_USAGE_SQL}
+                GROUP BY u.user_id
+            )
+            SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved,retired_journal FROM bound
+            UNION ALL
+            SELECT user_id,NULL,NULL,0,0,charge,0,false FROM opening
+            """  # noqa: S608  # QRY-5[module-constant]: `_RETIRED_JOURNAL_SQL`/`_MEMBER_AUTHORITY_JOINS_SQL`/`_OPENING_USAGE_SQL` are module-level SQL fragments
+        ),
+        {"tenant": tenant_id, "period": period_start, "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS},
+    )
+    return result.mappings().all()
 
 
 async def reconcile_users(
@@ -56,52 +120,7 @@ async def reconcile_users(
     revision = await projection.revision(scope)
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
-        rows = (
-            (
-                await session.execute(
-                    sa.text(
-                        f"""
-            WITH bound AS (
-                SELECT p.evidence #>> '{{dispatch_evidence,funding,user_id}}' AS user_id,
-                    b.attempt_id, b.evidence_digest, b.ceiling_usd,
-                    coalesce(e.sequence,0) AS sequence,
-                    coalesce(e.budget_charge_usd,0) AS charge,
-                    CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved,
-                    {_RETIRED_JOURNAL_SQL} AS retired_journal
-                FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
-                LEFT JOIN LATERAL (
-                    SELECT sequence,budget_charge_usd FROM funder_delivery_events
-                    WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
-                ) e ON true
-                {_MEMBER_AUTHORITY_JOINS_SQL}
-                WHERE p.tenant_name=:tenant AND b.period_start=:period
-                    AND (p.evidence #>> '{{dispatch_evidence,funding,principal_type}}'='human'
-                         OR (p.evidence #>> '{{dispatch_evidence,funding,principal_type}}'='service'
-                             AND p.evidence #>> '{{dispatch_evidence,funding,user_id}}'
-                                 LIKE ANY(CAST(:bot_patterns AS text[]))))
-            ), opening AS (
-                SELECT u.user_id, sum(u.total_cost_usd+coalesce(a.amount,0)) AS charge
-                FROM budget_opening_usage o JOIN llm_usage_events u ON u.id=o.usage_event_id
-                LEFT JOIN (SELECT usage_event_id,sum(amount_usd) AS amount
-                    FROM llm_usage_adjustments GROUP BY usage_event_id) a ON a.usage_event_id=u.id
-                WHERE u.tenant_name=:tenant AND u.user_id IS NOT NULL
-                    AND (u.principal_type='human' OR u.principal_type IS NULL
-                         OR (u.principal_type='service' AND u.user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
-                    AND coalesce(u.budget_period_start,
-                        date_trunc('month',u.created_at AT TIME ZONE 'UTC')::date)=:period
-                GROUP BY u.user_id
-            )
-            SELECT user_id,attempt_id,evidence_digest,ceiling_usd,sequence,charge,reserved,retired_journal FROM bound
-            UNION ALL
-            SELECT user_id,NULL,NULL,0,0,charge,0,false FROM opening
-        """  # noqa: S608  # QRY-5[module-constant]: `_RETIRED_JOURNAL_SQL`/`_MEMBER_AUTHORITY_JOINS_SQL` are module-level SQL fragments
-                    ),
-                    {"tenant": tenant_id, "period": period_start, "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS},
-                )
-            )
-            .mappings()
-            .all()
-        )
+        rows = await read_user_exposure_rows(session, tenant_id=tenant_id, period_start=period_start)
     balances = defaultdict(lambda: (Decimal(0), Decimal(0)))
     attempts = {}
     for row in rows:

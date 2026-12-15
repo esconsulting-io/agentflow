@@ -32,8 +32,6 @@ RETAINED_EVIDENCE_TABLES: dict[str, str] = {
 # Live tables no application code names: database triggers maintain them.
 UNREFERENCED_TABLE_ALLOWLIST: dict[str, str] = {
     "budget_cutover_rebuild_receipts": "trigger-maintained: 0388 cutover evidence; financial_cohort_immutable guard",
-    "budget_opening_attempts": "trigger-maintained: 0388 financial cohort; financial_cohort_immutable guards it",
-    "budget_opening_receipts": "trigger-maintained: 0388 financial cohort; financial_cohort_immutable guards it",
     "icon_asset_references": "trigger-maintained: sync_icon_asset_references (0448) on every icon-bearing table",
 }
 
