@@ -43,6 +43,7 @@ class _CatalogDb:
         self.children: dict[str, list[str]] = {}
         self.sessions = 0
         self.tool_rows = []
+        self.tool_rows_by_agent: dict[str, list] = {}
 
     @asynccontextmanager
     async def async_session_factory(self):
@@ -64,7 +65,7 @@ class _CatalogDb:
             [
                 {
                     **row.model_dump(),
-                    "tool_rows": self.tool_rows,
+                    "tool_rows": self.tool_rows_by_agent.get(row.id, self.tool_rows),
                     "child_names": self.children.get(row.id, []),
                     "parent_ids": [],
                     "kb_count": 0,
@@ -206,6 +207,73 @@ async def test_listing_skips_only_the_parent_whose_child_availability_check_fail
     assert "Skipping agent 'parent'" in caplog.text
     assert "synthetic-secret-do-not-log" not in caplog.text
     assert not any(record.exc_info for record in caplog.records if "Skipping agent" in record.message)
+
+
+def _record_skip_metrics(monkeypatch) -> list[list[str]]:
+    tags: list[list[str]] = []
+    monkeypatch.setattr(
+        catalog,
+        "safe_increment",
+        lambda metric, **kwargs: tags.append(kwargs["tags"]) if metric == "agent_catalog.listing.row_skipped" else None,
+    )
+    return tags
+
+
+async def test_a_system_agent_this_release_does_not_register_is_skipped_as_release_skew(monkeypatch, caplog):
+    """A row another release seeded (rolling deploy) or a reverted agent left is not an ERROR per listing."""
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
+    db.rows = [
+        AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
+        AgentConfig(id="newer", name="AgentOfANewerRelease", is_system_agent=True),
+    ]
+    tags = _record_skip_metrics(monkeypatch)
+
+    listed = await catalog.list_agent_catalog(_ReadyRegistry())
+
+    assert [entry.name for entry, _payload in listed] == ["MainAgent"]
+    assert tags == [["reason:system_agent_not_in_release"]]
+    skipped = [record for record in caplog.records if "AgentOfANewerRelease" in record.getMessage()]
+    assert [record.levelname for record in skipped] == ["WARNING"]
+    assert "(newer)" in skipped[0].getMessage()
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+async def test_a_malformed_tool_assignment_is_skipped_as_an_error_naming_the_agent_and_cause(monkeypatch, caplog):
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
+    db.rows = [
+        AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
+        AgentConfig(id="broken", name="custom_broken", is_system_agent=False),
+    ]
+    db.tool_rows_by_agent["broken"] = [
+        {"name": "stored-tool-name-do-not-log", "source": "custom", "assignment_valid": False, "catalog_valid": True}
+    ]
+    tags = _record_skip_metrics(monkeypatch)
+
+    listed = await catalog.list_agent_catalog(_ReadyRegistry())
+
+    assert [entry.name for entry, _payload in listed] == ["MainAgent"]
+    assert tags == [["reason:malformed_tool_authority_metadata"]]
+    errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    assert errors == ["Skipping agent 'broken' ('custom_broken') in /agents listing: malformed_tool_authority_metadata"]
+    assert "stored-tool-name-do-not-log" not in caplog.text
+
+
+async def test_a_malformed_sub_agent_approval_setting_is_named_without_its_value(monkeypatch, caplog):
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
+    db.rows = [
+        AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
+        AgentConfig(
+            id="approval", name="custom_approval", is_system_agent=False, metadata={"require_approval": "secret-ish"}
+        ),
+    ]
+    tags = _record_skip_metrics(monkeypatch)
+
+    listed = await catalog.list_agent_catalog(_ReadyRegistry())
+
+    assert [entry.name for entry, _payload in listed] == ["MainAgent"]
+    assert tags == [["reason:invalid_sub_agent_approval_setting"]]
+    assert "invalid_sub_agent_approval_setting" in caplog.text
+    assert "secret-ish" not in caplog.text
 
 
 async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch):

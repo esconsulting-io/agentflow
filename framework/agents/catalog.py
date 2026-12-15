@@ -83,16 +83,46 @@ class AgentCatalogEntry:
         return getattr(self.implementation, "integration_dependencies", ())
 
 
+class CatalogRowRejected(ValueError):
+    """A stored agent row this process cannot list, with a stable code that names the cause without stored values."""
+
+    reason_code: str = "rejected"
+
+
+class SystemAgentNotInRelease(CatalogRowRejected):
+    """A system agent row whose implementation this process's release does not register.
+
+    During a rolling deploy an older task reads rows a newer release seeded (and the
+    reverse on a step-back), so this is release skew, not a corrupt row. A system
+    agent removed from code is retired by a migration, which ends the skew for good.
+    """
+
+    reason_code = "system_agent_not_in_release"
+
+
+class InvalidSubAgentApprovalSetting(CatalogRowRejected):
+    reason_code = "invalid_sub_agent_approval_setting"
+
+
+class MalformedToolAuthorityMetadata(CatalogRowRejected):
+    reason_code = "malformed_tool_authority_metadata"
+
+
 def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
     if config.is_system_agent:
         AgentFactory.ensure_implementations_registered()
         implementation = AgentFactory._implementations.get(config.name)
         if implementation is None:
-            raise ValueError(f"Invariant violation: missing implementation for system agent '{config.name}'")
+            raise SystemAgentNotInRelease(
+                f"Invariant violation: missing implementation for system agent '{config.name}'"
+            )
     else:
         # Same boundary as the execution build: validate the tenant approval
         # setting here so a malformed row fails before it reaches dispatch.
-        AgentFactory.sub_agent_approval_config(config)
+        try:
+            AgentFactory.sub_agent_approval_config(config)
+        except ValueError as exc:
+            raise InvalidSubAgentApprovalSetting(str(exc)) from exc
         implementation = SubAgent
     defaults = getattr(implementation, "_agent_config", None)
     return AgentCatalogEntry(
@@ -145,6 +175,15 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
         ) from exc
 
 
+def _skip_reason_code(exc: Exception) -> str:
+    """A stable, value-free code for the metric tag and the log's ``data``."""
+    if isinstance(exc, CatalogRowRejected):
+        return exc.reason_code
+    if isinstance(exc, ValidationError):
+        return "invalid_stored_configuration"
+    return type(exc).__name__
+
+
 def _skip_reason(exc: Exception) -> str:
     """Name what failed without echoing stored values: a validation message quotes its input."""
     if isinstance(exc, ValidationError):
@@ -153,7 +192,7 @@ def _skip_reason(exc: Exception) -> str:
             for error in exc.errors(include_url=False, include_context=False, include_input=False)
         )
         return f"{exc.error_count()} validation error(s) for {exc.title} ({fields})"
-    return type(exc).__name__
+    return _skip_reason_code(exc)
 
 
 def _catalog_row_config(row: Any) -> AgentConfig:
@@ -200,7 +239,7 @@ def _catalog_row_tool_names(row: Any) -> list[str]:
         if tool["source"] == "mcp_server" and parse_mcp_tool_configuration(tool["mcp"]).catalog_status != "active":
             continue
         if not tool["assignment_valid"] or not tool["catalog_valid"]:
-            raise ValueError("malformed tool authority metadata")
+            raise MalformedToolAuthorityMetadata("malformed tool authority metadata")
         tool_names.append(tool["name"])
     return tool_names
 
@@ -346,16 +385,31 @@ def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
             agent_id=row["id"],
             agent_name=row["name"],
         ) from exc
+    reason_code = _skip_reason_code(exc)
+    data = {"agent_id": row["id"], "agent_name": row["name"], "reason": reason_code}
+    safe_increment("agent_catalog.listing.row_skipped", tags=[f"reason:{reason_code}"])
+    if isinstance(exc, SystemAgentNotInRelease):
+        # Release skew while tasks of two releases share a tenant: expected, and
+        # it ends with the rollout. An error here would page on every deploy.
+        logger.warning(
+            redact_text(
+                f"Skipping system agent '{row['name']}' ({row['id']}) in /agents listing: "
+                "this release does not register its implementation"
+            ),
+            event="agent_catalog.system_agent_not_in_release",
+            data=data,
+        )
+        return
     # A row main's whole-row validation would have failed the request on
     # is left out instead, so say so where it can be alerted on.
     # No traceback: it ends in the exception's own message, which for a
     # validation error quotes the stored value the summary leaves out.
     logger.error(
-        redact_text(f"Skipping agent '{row['id']}' in /agents listing: {_skip_reason(exc)}"),
+        redact_text(f"Skipping agent '{row['id']}' ('{row['name']}') in /agents listing: {_skip_reason(exc)}"),
         exc_info=False,
         event="agent_catalog.row_skipped",
+        data=data,
     )
-    safe_increment("agent_catalog.listing.row_skipped", tags=[f"reason:{type(exc).__name__}"])
 
 
 async def list_agent_catalog(

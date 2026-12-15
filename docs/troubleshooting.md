@@ -74,13 +74,21 @@ first user request.
 `GET /api/v1/agents` leaves out an active agent whose per-agent enrichment fails
 (for example malformed assigned-tool metadata) and returns the rest. Stored
 configuration validation still fails the request rather than hiding a corrupt row.
-Each row left out logs at ERROR
-`Skipping agent '<id>' in /agents listing: ...` (for a validation failure: the
-failing field and error type, without the stored value and without a
-traceback) and increments the DogStatsD counter
-`agentflow.agent_catalog.listing.row_skipped` (tags `reason:<exception class>`,
-`tenant:<tenant>`). Alert on that counter being non-zero; repair or deactivate
-the row to clear it. The required `MainAgent` is never left out: if its row is
+Each row left out increments the DogStatsD counter
+`agentflow.agent_catalog.listing.row_skipped` (tags `reason:<code>`,
+`tenant:<tenant>`) and logs with `data.reason` set to the same code:
+
+| `reason` | Log | Cause |
+|---|---|---|
+| `system_agent_not_in_release` | WARNING `agent_catalog.system_agent_not_in_release` | A system agent row whose implementation this process does not register. Expected while tasks of two releases serve one tenant during a rolling deploy or step-back; it stops when the rollout finishes. If it persists, the agent was removed from code without a migration retiring its rows (see `0511_retire_agentflow_designer`). |
+| `malformed_tool_authority_metadata` | ERROR `agent_catalog.row_skipped` | An assigned tool's catalog or assignment metadata is invalid. |
+| `invalid_sub_agent_approval_setting` | ERROR `agent_catalog.row_skipped` | A custom sub-agent's `require_approval` setting is malformed. |
+| exception class name | ERROR `agent_catalog.row_skipped` | Any other per-agent enrichment failure. |
+
+ERROR lines read `Skipping agent '<id>' ('<name>') in /agents listing: <reason>`
+(for a validation failure: the failing field and error type, without the stored
+value and without a traceback). Alert on the ERROR event; repair or retire the
+row to clear it. The required `MainAgent` is never left out: if its row is
 invalid the request fails.
 
 ## OpenAPI Route Looks Missing
