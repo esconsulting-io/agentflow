@@ -14,7 +14,7 @@ from framework.job_admission import JobMetadata
 from framework.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.services.goal_service import GoalContinuationRequestRecord
+    from framework.goals.service_support import GoalContinuationRequestRecord
 
 GOAL_CONTINUATION_FOLLOW_UP_OPERATION = "goal_continuation_follow_up"
 logger = get_logger()

@@ -12,6 +12,7 @@ import pytest
 
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+from framework.batch.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION
 from framework.batch.job_store import SubmittedProviderJobClaim
@@ -23,7 +24,6 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.observability.metrics import MetricsClient
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import (
     BatchJobWorker,

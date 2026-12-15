@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from framework.batch.goal_continuation_jobs import enqueue_goal_continuation_follow_up
 from framework.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.batch.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
 from framework.batch.job_cancellation import mark_cancelled
@@ -85,7 +86,6 @@ from framework.goals.transition_events import GoalTransitionState, render_goal_t
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
 from framework.models.system_events import OpenConversationGoalSystemEventAction, SystemEventKind
 from framework.observability.enhanced_logger import get_logger
-from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str

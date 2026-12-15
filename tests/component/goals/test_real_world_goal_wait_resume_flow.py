@@ -16,14 +16,14 @@ from framework.agents.goal_follow_up_context import GoalFollowUpContext
 from framework.agents.goal_wake import WakeResult
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.batch import internal_wake_jobs
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks
-import framework.services.goal_continuation_jobs as continuation_jobs
-from framework.services.goal_continuation_jobs import (
+import framework.batch.goal_continuation_jobs as continuation_jobs
+from framework.batch.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
     goal_continuation_follow_up_job_id,
 )
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
+from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 import framework.workers.agent_jobs as processor_module
 from tests.fixtures.batch_jobs import make_batch_job_ownership
