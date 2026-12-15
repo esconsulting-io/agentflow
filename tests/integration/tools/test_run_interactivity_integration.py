@@ -35,8 +35,8 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,

@@ -17,7 +17,7 @@ from framework.models.question_models import (
     QuestionRequest,
     QuestionResponse,
 )
-from framework.services.approval_manager import ApprovalManager
+from framework.tools.approval_manager import ApprovalManager
 
 
 @pytest.fixture(autouse=True)

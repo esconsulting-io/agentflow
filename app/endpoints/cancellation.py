@@ -71,8 +71,8 @@ from framework.models.retained_run_cancellation import RetainedRunCancellationRe
 from framework.models.system_events import SystemEventKind
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import get_approval_manager
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.principal_ref import parse_canonical_principal_id

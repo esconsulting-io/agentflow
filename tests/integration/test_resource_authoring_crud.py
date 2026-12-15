@@ -187,9 +187,9 @@ async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_sel
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
     from framework.models.executable import EventType
-    from framework.services.approval_manager import get_approval_manager
     from framework.services.conversation_service import ConversationService
     from framework.tools import executable_approval
+    from framework.tools.approval_manager import get_approval_manager
     from framework.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import set_full_context_fixture
     from tools.settings.edit_settings import edit_settings

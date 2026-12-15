@@ -46,9 +46,9 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools import executable_approval
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.argument_locks import (
     ModelArgumentUnavailableError,
     chat_model_choices,

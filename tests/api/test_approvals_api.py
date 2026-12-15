@@ -14,8 +14,8 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalStatus,
 )
-from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
+from framework.tools.approval_manager import ApprovalManager
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory

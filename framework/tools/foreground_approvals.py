@@ -48,7 +48,7 @@ from framework.models.approval_models import ApprovalRequest
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event, ExecutionContext
 from framework.models.turn_budget import parse_turn_budget_checkpoint
-from framework.services.approval_manager import (
+from framework.tools.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
     ensure_dispatch_approval_card,

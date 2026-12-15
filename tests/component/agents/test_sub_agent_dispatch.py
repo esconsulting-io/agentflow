@@ -36,7 +36,7 @@ from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.usage_context import get_agent_id
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.approval_manager import get_approval_manager
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

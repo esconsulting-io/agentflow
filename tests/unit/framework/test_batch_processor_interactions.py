@@ -22,7 +22,7 @@ from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.approval_manager import get_approval_manager
+from framework.tools.approval_manager import get_approval_manager
 from framework.workers import agent_jobs as processor, background_execution
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401

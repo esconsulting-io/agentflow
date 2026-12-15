@@ -332,7 +332,7 @@ set of tool calls the LLM emits each turn.
   `background_tasks`.
 - **Approvals.** Tools declared with `@tool(require_approval=True)`
   (or overridden per-tenant) run through `ApprovalManager` in
-  `framework/services/approval_manager.py`. The executor emits an
+  `framework/tools/approval_manager.py`. The executor emits an
   `APPROVAL_REQUIRED` event and awaits a future resolved by
   `POST /api/v1/approvals/{id}/respond`. Approval events always
   emit regardless of `verbose=False` — they are re-parented to the

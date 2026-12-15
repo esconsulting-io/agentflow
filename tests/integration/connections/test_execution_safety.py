@@ -30,8 +30,8 @@ from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.provider_catalog.connections import ConnectionCapability
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content, require_write_operation
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

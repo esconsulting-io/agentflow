@@ -15,8 +15,8 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.models.approval_models import ApprovalStatus
-from framework.services.approval_manager import get_approval_manager
 from framework.tools import executable_approval
+from framework.tools.approval_manager import get_approval_manager
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

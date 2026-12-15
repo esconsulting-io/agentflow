@@ -63,10 +63,10 @@ from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_name
-from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
 from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
+from framework.tools.approval_manager import ensure_dispatch_approval_card
 from framework.tools.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool

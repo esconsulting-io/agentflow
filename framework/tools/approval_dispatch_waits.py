@@ -24,7 +24,7 @@ from framework.database.migration_models import (
 from framework.database.response_write_fences import seal_job_writer_in_session
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import ExecutionContext
-from framework.services.approval_manager import (
+from framework.tools.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
     ensure_dispatch_approval_card,

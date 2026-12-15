@@ -36,10 +36,10 @@ from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
 from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.services.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal
+from framework.tools.approval_manager import dispatch_request_payload, get_approval_manager
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 

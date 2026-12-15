@@ -33,8 +33,8 @@ from framework.models.approval_models import (
     ApprovalStatus,
 )
 from framework.observability.enhanced_logger import get_logger
-from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.registry import tool_registry
 
 logger = get_logger()

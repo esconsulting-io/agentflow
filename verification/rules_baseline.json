@@ -8,7 +8,7 @@
       "tests/release/test_evidence.py": 1
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 7
+      "framework/services/__init__.py": 6
     }
   }
 }

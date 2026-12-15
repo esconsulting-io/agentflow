@@ -41,7 +41,7 @@ def test_metrics_client_get_cache_clear_creates_fresh_instance():
 
 
 def test_get_approval_manager_returns_singleton():
-    from framework.services.approval_manager import get_approval_manager
+    from framework.tools.approval_manager import get_approval_manager
 
     get_approval_manager.cache_clear()
     try:
@@ -53,7 +53,7 @@ def test_get_approval_manager_returns_singleton():
 
 
 def test_get_approval_manager_cache_clear_creates_fresh_instance():
-    from framework.services.approval_manager import get_approval_manager
+    from framework.tools.approval_manager import get_approval_manager
 
     get_approval_manager.cache_clear()
     try:

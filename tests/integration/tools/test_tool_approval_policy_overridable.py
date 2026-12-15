@@ -22,8 +22,8 @@ from framework.decorators.tool import _process_approval_config
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

@@ -49,7 +49,7 @@ from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.tool_data import ToolData
 from framework.security.url_safety import UnsafeUrlError
-from framework.services.approval_manager import get_approval_manager
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.mcp_runtime import McpTool
 from framework.tools.persistence import _validate_tool_runtime_contract
 from framework.tools.runtime_context import build_tool_runtime_context

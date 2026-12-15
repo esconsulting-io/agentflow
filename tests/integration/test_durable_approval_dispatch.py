@@ -37,10 +37,10 @@ from framework.models.approval_models import (
     RequiredApproval,
 )
 from framework.models.executable import ExecutionContext
-from framework.services import approval_manager
-from framework.services.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.tools import approval_manager
+from framework.tools.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.redis_pool import close_shared_redis

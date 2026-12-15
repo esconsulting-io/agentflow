@@ -18,9 +18,9 @@ from framework.models.approval_models import (
     ApprovalStatus,
     PendingApprovalPage,
 )
-from framework.services import approval_manager as approval_manager_module
-from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
+from framework.tools import approval_manager as approval_manager_module
+from framework.tools.approval_manager import ApprovalManager
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.utils.approval_artifacts import install_approval_artifact_store
@@ -1081,7 +1081,7 @@ async def test_response_without_live_waiter_marks_durable_request_orphaned(monke
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.services.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
 
@@ -1110,7 +1110,7 @@ async def test_response_loads_legacy_persisted_timeout_before_orphaning(monkeypa
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.services.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
     store[request.id].content["timestamp"] = (request.timestamp - timedelta(minutes=10)).isoformat()
@@ -1411,7 +1411,7 @@ async def test_cancel_without_live_waiter_marks_durable_request_orphaned(monkeyp
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.services.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
 

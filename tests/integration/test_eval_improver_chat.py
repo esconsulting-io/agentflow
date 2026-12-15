@@ -72,8 +72,8 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.prompts.prompt_config_service import get_prompt_config_service
 from framework.request_capture import _redacted_canonical_bytes, _sha256
-from framework.services.approval_manager import get_approval_manager
 from framework.tools import executable_approval
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content
 from framework.tools.tool_service import ToolService

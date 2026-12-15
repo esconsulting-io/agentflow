@@ -107,7 +107,6 @@ from framework.models.tool_data import ToolData
 from framework.observability.enhanced_logger import get_logger
 from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.approval_manager import get_approval_manager
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tool_auth import validate_tool_execution_policy
 from framework.tool_catalog import (
@@ -121,6 +120,7 @@ from framework.tool_catalog import (
     is_default_for_new_agent,
     required_for_resource_labels,
 )
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.approval_policy import (
     ApprovalWaiverDenied,
     require_approval_overrides_within_policy,

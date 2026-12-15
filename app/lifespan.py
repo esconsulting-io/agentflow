@@ -43,9 +43,9 @@ from framework.observability.backend import start_observability
 from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import OutboxQueue
 from framework.security.redaction import exception_log_data
-from framework.services.approval_manager import get_approval_manager
 from framework.streaming.capacity import mark_sse_shutting_down
 from framework.tenant_discovery import resolve_business_tenants
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.result_cache import get_result_cache
 from framework.tools.sandbox.probe import customer_sandbox_required, customer_toolkits_enabled, probe_sandbox_runner
 from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools

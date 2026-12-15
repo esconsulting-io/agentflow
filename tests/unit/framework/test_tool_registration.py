@@ -25,8 +25,8 @@ from framework.integrations.dependency_metadata import (
 )
 from framework.models.executable import EventType, ExecutionContext
 from framework.runtime_resources.dependencies import resource_dependencies
-from framework.services.approval_manager import ApprovalManager
 from framework.tool_catalog import registered_tools, tool_resource_declarations
+from framework.tools.approval_manager import ApprovalManager
 from framework.tools.registry import GlobalToolRegistry, tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

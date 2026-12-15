@@ -38,8 +38,8 @@ from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import get_approval_manager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
 from framework.wiki.wiki_service import wiki_version_token

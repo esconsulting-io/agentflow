@@ -30,9 +30,9 @@ from framework.models.approval_models import (
     ToolApprovalEvidence,
 )
 from framework.models.executable import EventType
-from framework.services.approval_manager import ApprovalManager, get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.tools.approval_manager import ApprovalManager, get_approval_manager
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

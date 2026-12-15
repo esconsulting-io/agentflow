@@ -46,8 +46,8 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_name
 from framework.security.redaction import exception_log_data, redact_text, redact_value
-from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.tools.approval_dispatch_waits import prepare_dispatch_approval
+from framework.tools.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 

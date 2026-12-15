@@ -44,9 +44,9 @@ from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_id
-from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools import executable_approval
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,

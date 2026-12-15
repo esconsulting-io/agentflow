@@ -49,11 +49,11 @@ from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
 from framework.models.tool_data import ToolData
-from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.slack.identity import slack_member_identity
 from framework.tools import custom_api_runtime
+from framework.tools.approval_manager import get_approval_manager
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.custom_api_service import get_custom_api_integration_service
 from framework.tools.runtime_context import build_tool_runtime_context

@@ -50,9 +50,9 @@ from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services import approval_manager
 from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
+from framework.tools import approval_manager
 from framework.tools.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,
