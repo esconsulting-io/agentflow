@@ -58,7 +58,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
         lambda: dict.fromkeys(names.values(), SubAgent),
     )
     # Exercise real seed row locks/config persistence with an intentionally empty catalog.
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.build_agent_prompt_block_catalog", lambda **_kwargs: [])
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.build_prompt_block_catalog", lambda **_kwargs: [])
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [])
     async with db.async_session_factory() as session:
         session.add_all([Agent(id=agent_id, name=name, is_system_agent=True) for agent_id, name in names.items()])

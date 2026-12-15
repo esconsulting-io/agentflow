@@ -68,7 +68,8 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
+from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.prompts.prompt_config_service import invalidate_prompt_block_caches
 from framework.security.redaction import exception_log_data
 from framework.settings.tenant_config_store import get_persisted_brand_assets
@@ -417,22 +418,32 @@ def _prompt_snapshot_seeds(
     agent_rows: Sequence[Row[Any]], prompt_rows: Sequence[PromptBlockDefinition], system_roles: dict[str, str]
 ) -> list[PromptSnapshotSeed]:
     """Derive the same desired snapshots for preflight and locked convergence."""
+    # Bootstrap has no caller scope. Preserve each agent's existing private snapshots
+    # with their ownership intact, but never seed scoped shared definitions into other agents.
+    shared = []
+    owned: dict[str, dict[str, PromptBlockDefinition]] = {}
+    for block in prompt_rows:
+        if block.owner_agent_id is not None:
+            owned.setdefault(block.owner_agent_id, {})[block.name] = block
+        elif block.owner_scope is None:
+            shared.append(block)
     seeds: list[PromptSnapshotSeed] = []
     for row in agent_rows:
         if row.is_system_agent and row.name not in system_roles:
             # Another release or extension may own this persisted agent during a rolling deployment.
             continue
         role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
-        catalog_rows = [
-            block
-            for block in prompt_rows
-            if row.configuration_source != "system_default" or block.owner_agent_id != row.id
-        ]
-        catalog = build_agent_prompt_block_catalog(
+        rows = {
+            block.name: block for block in filter_db_prompt_blocks_for_agent(shared, row.name, include_unavailable=True)
+        }
+        if row.configuration_source != "system_default":
+            rows.update(owned.get(row.id, {}))
+        catalog_rows = list(rows.values())
+        catalog = build_prompt_block_catalog(
             agent_name=row.name,
-            owner_agent_id=row.id,
             role=role,
             db_prompt_blocks=catalog_rows,
+            prompt_block_overrides=registered_prompt_block_overrides(catalog_rows),
         )
         if row.block_ids is None and row.configuration_source is not None:
             raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")

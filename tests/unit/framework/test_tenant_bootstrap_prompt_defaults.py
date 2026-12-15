@@ -5,9 +5,13 @@ from types import SimpleNamespace
 import pytest
 
 from framework.bootstrap.tenant_bootstrap import (
+    _prompt_snapshot_seeds,
     _retire_removed_system_skills,
 )
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.database.base import PromptBlockDefinition
+from framework.prompts.catalog import build_agent_prompt_block_catalog
+from framework.prompts.errors import PromptBlockContractError
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -85,3 +89,39 @@ async def test_retire_removed_system_skills_skips_empty_active_skill_ids():
     assert retired == 0
     assert fake_session.execute_calls == []
     assert fake_session.commit_count == 0
+
+
+def test_bootstrap_preserves_private_instructions_only_for_their_existing_agent():
+    agent = SimpleNamespace(
+        id="advisor",
+        name="Advisor",
+        is_system_agent=False,
+        configuration_source="tenant_custom",
+        block_ids=["instructions"],
+    )
+    scope = {"provider": "standalone", "scope_type": "division", "scope_id": "west"}
+    block = PromptBlockDefinition(
+        name="instructions",
+        description="Role",
+        message="system",
+        type="static",
+        mode="cached",
+        scope="conversation",
+        tags=[],
+        order=100,
+        ttl=None,
+        agents=[],
+        owner_agent_id=agent.id,
+        owner_scope=scope,
+        body="West only",
+        available=True,
+        revision=1,
+    )
+    catalog = build_agent_prompt_block_catalog(agent_name=agent.name, owner_agent_id=agent.id, db_prompt_blocks=[block])
+    assert all(item.id != block.name for item in catalog)
+    for other in ("someone-else", None):
+        with pytest.raises(PromptBlockContractError, match="unavailable"):
+            _prompt_snapshot_seeds([agent], [block.model_copy(update={"owner_agent_id": other})], {})
+    (seed,) = _prompt_snapshot_seeds([agent], [block], {})
+    saved = next(row for row in seed["snapshot_blocks"] if row["block_id"] == block.name)
+    assert (saved["body"], saved["owner_scope"]) == (block.body, scope)
