@@ -16,8 +16,8 @@ from framework.database.migration_models import (
 )
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeRef
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("active_catalog_owner_writes")]

@@ -12,7 +12,7 @@ from framework.catalog_authoring.catalog_ownership_activation import (
     parse_drain_receipt,
 )
 from framework.catalog_ownership import catalog_owners
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import drain_receipt
 
 

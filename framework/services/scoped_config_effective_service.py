@@ -11,7 +11,7 @@ from framework.plugins.registry import scoped_resource_remove_is_terminal, scope
 from framework.scoping._scoped_storage_common import validate_json_object, validate_key, validate_scope_path
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_override_service import ScopedConfigOverride, ScopedConfigOverrideService
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.utils.json_merge import merge_json_objects
 from framework.utils.json_types import JsonObject
 

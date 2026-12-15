@@ -110,7 +110,7 @@ async def test_unclassified_receipts_cannot_be_reset_before_activation(
     from framework.catalog_authoring.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
-    from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+    from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
     table, resource_type = ("artifacts", "artifact_type") if kind == "artifact" else ("skills", "skill")
@@ -211,7 +211,7 @@ async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenan
     )
     from framework.database.connection import get_database
     from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-    from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+    from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 
     db = await get_database()
     leaf = uuid4().hex

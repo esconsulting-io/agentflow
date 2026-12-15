@@ -10,8 +10,8 @@ from sqlalchemy.dialects import postgresql
 
 from framework.plugins.contracts import ScopeRef
 from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.scoping.tenant_mapping_service import TenantMappingService
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
 
 class _ScalarRows:

@@ -43,8 +43,8 @@ from framework.plugins.registry import plugin_registry
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.scoping.tenant_mapping_service import TenantMappingService
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import drain_receipt
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.prerequisites import require_env

@@ -20,7 +20,7 @@ from framework.knowledge.knowledge_base_scope_service import knowledge_base_scop
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.asyncio

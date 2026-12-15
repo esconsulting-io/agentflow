@@ -46,6 +46,7 @@ from framework.scoping.scoped_config_override_service import (
     ScopedConfigOverride,
     ScopedConfigOverrideService,
 )
+from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.scoping.tenant_mapping_service import TenantMapping, TenantMappingService
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
@@ -53,7 +54,6 @@ from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])
