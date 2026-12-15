@@ -405,6 +405,11 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
+The PR job and local preflight use `run_local.sh --enforce-budget --serial-only`. This seeds 51 conversations,
+enough to fill the default 50-row page and return a cursor for the next page. Each conversation still has three
+real turns against the stand-in provider. The serial measurements use the same routes, sample sizes and budgets
+as the full run. Runs with a load phase still seed 200 conversations.
+
 `GET /agents/{agent_id}/context` is allowed 7 and should stay there: one session for the agent's configuration,
 assignments and catalogs, one for integration readiness, and the five reads a chat turn's own preparation makes, which
 the context runs because it renders the prompt and tools exactly as a turn does. The count does not grow with the

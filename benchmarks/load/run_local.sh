@@ -130,7 +130,16 @@ done
 curl -sf -o /dev/null "$BASE_URL/health" || { echo "AgentFlow did not become healthy"; tail -40 "$LOG_DIR/server.log"; exit 1; }
 
 DATASET="${RESULTS_DIR}/datasets/${RUN_ID}.json"
-uv run python benchmarks/load/seed.py --base-url "$BASE_URL" --manifest "$DATASET" >"$LOG_DIR/seed.log" 2>&1 ||
+seed_args=(--base-url "$BASE_URL" --manifest "$DATASET")
+for arg in "$@"; do
+  if [[ "$arg" == --serial-only ]]; then
+    # Fill the default 50-conversation page and leave a next page. Only the load phase
+    # needs the larger dataset. Keep the same three real turns in each conversation.
+    seed_args+=(--conversations 51)
+    break
+  fi
+done
+uv run python benchmarks/load/seed.py "${seed_args[@]}" >"$LOG_DIR/seed.log" 2>&1 ||
   { tail -40 "$LOG_DIR/seed.log"; exit 1; }
 tail -1 "$LOG_DIR/seed.log"
 
