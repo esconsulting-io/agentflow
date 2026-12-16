@@ -121,9 +121,14 @@ CREATE_KB_ROW = (
     "    await close_database()\n"
     "asyncio.run(main())\n"
 )
+# Runs inside the baseline release, so it must import S3Service from wherever that release keeps it:
+# framework.storage since 0.11.0rc1, framework.services before.
 ENSURE_BUCKET = (
     "import asyncio, os\n"
-    "from framework.storage.s3_service import S3Service\n"
+    "try:\n"
+    "    from framework.storage.s3_service import S3Service\n"
+    "except ImportError:\n"
+    "    from framework.services.s3_service import S3Service\n"
     "asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())\n"
 )
 # Fixed, development-only key for the seeded tenant's encrypted columns (the stack e2e uses the same).
