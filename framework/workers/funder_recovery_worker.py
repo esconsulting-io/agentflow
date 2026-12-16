@@ -186,10 +186,26 @@ async def reconcile_run_counters(tenant_id: str, *, only_missing: bool = False) 
 async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     """Reconcile counters, enroll missing budgets, roll over and reconcile funders, and report initialization.
 
-    Each step is isolated: a failed enrollment or diagnostic is logged and reported in the result without
+    Each step is isolated: a failed generation retirement, enrollment or diagnostic is logged and reported without
     undoing the steps around it.
     """
-    generations = await retire_due_funder_generations(get_async_session, _authority.get())
+    try:
+        generations = await retire_due_funder_generations(get_async_session, _authority.get())
+    except (AuthorityUnavailable, PermissionError) as exc:
+        logger.warning(
+            "Generation retirement unavailable; independent recovery continues",
+            event="budget_generation_retirement_unavailable",
+            data={"tenant": tenant_id, "error": redact_text(str(exc))},
+        )
+        generations = "unavailable"
+    except Exception as exc:  # noqa: BLE001 - retirement must not block independent financial recovery
+        logger.error(
+            "Generation retirement failed; independent recovery continues",
+            event="budget_generation_retirement_failed",
+            data={"tenant": tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            exc_info=True,
+        )
+        generations = "unavailable"
     if generations == "reclaiming":
         return {"generation_retirement": generations}
     users = await reconcile_user_counters(tenant_id)
