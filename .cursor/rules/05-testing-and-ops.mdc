@@ -6,10 +6,6 @@ alwaysApply: false
 ---
 # Testing & Operations
 
-Run `make preflight` before every push and fix any failures before pushing.
-Use `make preflight FULL=1` for the first push of a PR and for changes to migrations, database sessions,
-CI configuration, dependencies, or end-to-end paths, as described in the [verification skill](../../.agents/skills/agentflow-code-change-verification/SKILL.md).
-
 ## Test Directory Structure
 `tests/README.md` is the canonical test guide; this tree is generated from the same source.
 

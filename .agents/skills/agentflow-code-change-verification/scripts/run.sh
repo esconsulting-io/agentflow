@@ -9,9 +9,6 @@ run() {
 }
 
 case "$profile" in
-  preflight)
-    run make preflight
-    ;;
   quick)
     run uv run ruff check .
     run uv run ruff format --check .
@@ -38,7 +35,7 @@ case "$profile" in
     ;;
   *)
     cat >&2 <<'USAGE'
-Usage: bash .agents/skills/agentflow-code-change-verification/scripts/run.sh [preflight|quick|full|lint|unit|ci]
+Usage: bash .agents/skills/agentflow-code-change-verification/scripts/run.sh [quick|full|lint|unit|ci]
 USAGE
     exit 2
     ;;
