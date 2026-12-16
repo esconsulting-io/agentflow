@@ -105,6 +105,39 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
             Path(temp_path).unlink()  # noqa: ASYNC240  # ASYNC-1[cancellation-cleanup]: unlink temp_path in finally synchronously so a re-cancel cannot leak it
 
 
+_MAX_LOGGED_UNREADABLE_LOCATIONS = 50
+
+
+def _image_text_receipt_key(image_text: Mapping[str, Any]) -> str:
+    """Whole-page policies record one receipt per page; region policies one per image region."""
+    return "pages" if image_text["version"] == "pdf-page-v1" else "regions"
+
+
+def _warn_partly_unreadable_images(source_file: str, extraction_metadata: Mapping[str, Any]) -> None:
+    """Log one warning for a file whose extracted image receipts include partly unreadable images."""
+    image_text = extraction_metadata.get("image_text")
+    if image_text is None:
+        return
+    receipt_key = _image_text_receipt_key(image_text)
+    receipts = image_text[receipt_key]
+    flagged = [receipt for receipt in receipts if receipt.get("partly_unreadable") is True]
+    if not flagged:
+        return
+    location_keys = ("page_number",) if receipt_key == "pages" else ("page_number", "region_number")
+    logger.warning(
+        "Knowledge-base source has partly unreadable images",
+        event="kb_image_partly_unreadable",
+        data={
+            "source_file": source_file,
+            "partly_unreadable_image_count": len({receipt["image_sha256"] for receipt in flagged}),
+            "distinct_image_count": len({receipt["image_sha256"] for receipt in receipts}),
+            "locations": [
+                {key: receipt[key] for key in location_keys} for receipt in flagged[:_MAX_LOGGED_UNREADABLE_LOCATIONS]
+            ],
+        },
+    )
+
+
 @dataclass(frozen=True)
 class _SourceFile:
     """Stable document identity paired with the local file that supplies its bytes."""
@@ -248,6 +281,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 )
                 continue
 
+            _warn_partly_unreadable_images(source_file.source_file, extraction_metadata)
             files_to_process.append(
                 await self._file_to_process(source_file, content, extraction_metadata, document_type)
             )
@@ -416,7 +450,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         image_metadata = file_data["metadata"].get("image_text")
         receipts_by_page = defaultdict(list)
         if image_metadata is not None:
-            receipt_key = "pages" if image_metadata["version"] == "pdf-page-v1" else "regions"
+            receipt_key = _image_text_receipt_key(image_metadata)
             for receipt in image_metadata[receipt_key]:
                 receipts_by_page[receipt["page_number"]].append(receipt)
         documents: list[Document] = []

@@ -25,7 +25,7 @@ from framework.document_parsing.image_text_policy import (
 )
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import file as file_source
+from framework.knowledge.sources import file as file_source, pdf as pdf_source
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
 from framework.knowledge.sources.image_text import file_image_text_config
 from framework.knowledge_errors import IndexingError
@@ -485,8 +485,8 @@ async def test_processing_versions_reject_ambiguous_budget_units(policy):
     ("content", "finish", "refusal", "message"),
     [
         (IMAGE_TEXT, "length", None, "did not finish"),
-        ("GV.SC-10 [unreadable]", "stop", None, "unreadable"),
         ("", "stop", None, "did not finish"),
+        (" \n\t", "stop", None, "did not finish"),
         (IMAGE_TEXT, "stop", "refused", "not completed"),
     ],
 )
@@ -538,3 +538,185 @@ async def test_budget_rejection_keeps_its_operational_error_contract(tmp_path, m
     with pytest.raises(BudgetEnforcementUnavailable) as error:
         [document async for document in _source(path).load()]
     assert error.value is rejection
+
+
+REGION_POLICY = PdfRegionImageTextConfig(model="openai/gpt-5.4-mini")
+PAGE_POLICY = PdfPageImageTextConfig(model="openai/gpt-5.4-mini")
+CLEAN_TEXT = "Control GV.SC-11 | Review supplier incident response."
+UNREADABLE_TEXT = "Control GV.SC-10 | Plan activities after the [unreadable] relationship ends."
+PARTLY_UNREADABLE_WARNING = "Knowledge-base source has partly unreadable images"
+
+
+def _distinct_image_pdf(path: Path, *, images: int) -> None:
+    """One page per image, every image visibly different so no two share a transcription."""
+    pages = []
+    for index in range(images):
+        image = Image.new("RGB", (120, 60), (index % 256, 0, 17))
+        ImageDraw.Draw(image).text((5, 5), f"Region {index}", font_size=12, fill="white")
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        pages.append(
+            Page(
+                [Text((10, 20), f"Native requirement {index}"), Picture((20, 40, 140, 100), buffer.getvalue())],
+                size=(160, 140),
+            )
+        )
+    path.write_bytes(build_pdf(pages))
+
+
+def _completion(content: str):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=content, refusal=None))]
+    )
+
+
+def _managed_source(path: Path, policy: ImageTextConfig) -> FileKnowledgeSource:
+    return FileKnowledgeSource(
+        paths=[str(path)],
+        file_sources={str(path): SourceFileInput(document_id="guide", object_key="guide.pdf", source_file="guide.pdf")},
+        chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
+        image_text=policy,
+        tenant_id="contoso",
+    )
+
+
+@pytest.fixture
+def partly_unreadable_warnings(caplog):
+    return lambda: [record for record in caplog.records if record.message == PARTLY_UNREADABLE_WARNING]
+
+
+@pytest.mark.parametrize("policy", [REGION_POLICY, PAGE_POLICY], ids=["region", "page"])
+@pytest.mark.parametrize(
+    "unreadable_reply",
+    [
+        "Plan activities after the Te[unreadable] relationship ends.",
+        "[unreadable]",
+        "Plan activities after the [UNREADABLE] relationship ends.",
+        "    if [unreadable]:\n        keep_readable_text()",
+    ],
+    ids=["mid-word", "marker-only", "upper-case", "indented"],
+)
+async def test_partly_unreadable_image_is_indexed_flagged_and_does_not_fail_the_file(
+    tmp_path, monkeypatch, policy, unreadable_reply
+):
+    path = tmp_path / "partly-unreadable.pdf"
+    _distinct_image_pdf(path, images=2)
+    service = _model(monkeypatch)
+    service.create_chat_completion.side_effect = [_completion(unreadable_reply), _completion(CLEAN_TEXT)]
+
+    documents = [document async for document in _source(path, policy=policy).load()]
+
+    assert service.create_chat_completion.await_count == 2
+    assert [document.metadata["page_number"] for document in documents] == [1, 2]
+    assert unreadable_reply in documents[0].content  # kept verbatim, marker included
+    assert CLEAN_TEXT in documents[1].content
+    key = "regions" if policy is REGION_POLICY else "pages"
+    (flagged,), (clean,) = (document.metadata["image_text"][key] for document in documents)
+    assert flagged["partly_unreadable"] is True and flagged["page_number"] == 1
+    assert "partly_unreadable" not in clean and clean["page_number"] == 2
+    if key == "regions":
+        assert flagged["region_number"] == 1 and clean["region_number"] == 1
+
+
+async def test_corrupt_capture_still_fails_the_file_even_when_the_reply_would_have_been_flagged(tmp_path, monkeypatch):
+    path = tmp_path / "corrupt-capture.pdf"
+    _pdf(path, image_pages=1)
+    service = _model(monkeypatch, content=UNREADABLE_TEXT)
+    run_with_timeout = pdf_source.run_with_timeout
+
+    async def read_back_with_one_flipped_byte(function, *args, **kwargs):
+        result = await run_with_timeout(function, *args, **kwargs)
+        if function.__name__ != "read_captured_image":
+            return result
+        return bytes([result[0] ^ 1]) + result[1:]
+
+    monkeypatch.setattr(pdf_source, "run_with_timeout", read_back_with_one_flipped_byte)
+
+    with pytest.raises(IndexingError, match="captured PDF image is corrupt"):
+        [document async for document in _source(path, policy=REGION_POLICY).load()]
+    assert service.create_chat_completion.await_count == 0
+
+
+@pytest.mark.parametrize(
+    ("policy", "kind", "images", "unreadable_calls", "expected"),
+    [
+        pytest.param(
+            REGION_POLICY,
+            "distinct",
+            3,
+            {1},
+            {
+                "partly_unreadable_image_count": 1,
+                "distinct_image_count": 3,
+                "locations": [{"page_number": 2, "region_number": 1}],
+            },
+            id="one-of-three",
+        ),
+        pytest.param(
+            PAGE_POLICY,
+            "distinct",
+            3,
+            {1},
+            {"partly_unreadable_image_count": 1, "distinct_image_count": 3, "locations": [{"page_number": 2}]},
+            id="whole-page-has-no-region",
+        ),
+        pytest.param(
+            REGION_POLICY,
+            "identical",
+            2,
+            {0},
+            {
+                "partly_unreadable_image_count": 1,
+                "distinct_image_count": 1,
+                "locations": [{"page_number": 2, "region_number": 1}, {"page_number": 3, "region_number": 1}],
+            },
+            id="repeated-image-counts-once-and-lists-both-places",
+        ),
+        pytest.param(
+            REGION_POLICY,
+            "distinct",
+            51,
+            set(range(51)),
+            {
+                "partly_unreadable_image_count": 51,
+                "distinct_image_count": 51,
+                "locations": [{"page_number": page, "region_number": 1} for page in range(1, 51)],
+            },
+            id="locations-capped-at-50-counts-stay-exact",
+        ),
+    ],
+)
+async def test_one_warning_per_file_names_the_source_counts_and_bounded_locations(
+    tmp_path, monkeypatch, partly_unreadable_warnings, policy, kind, images, unreadable_calls, expected
+):
+    path = tmp_path / "guide.pdf"
+    if kind == "identical":
+        _pdf(path, image_pages=images)  # One native page, then the same image on every later page.
+    else:
+        _distinct_image_pdf(path, images=images)
+    calls = images if kind == "distinct" else 1
+    service = _model(monkeypatch)
+    service.create_chat_completion.side_effect = [
+        _completion(UNREADABLE_TEXT if index in unreadable_calls else CLEAN_TEXT) for index in range(calls)
+    ]
+
+    documents = [document async for document in _managed_source(path, policy).load()]
+
+    assert len(documents) == (images + 1 if kind == "identical" else images)
+    assert service.create_chat_completion.await_count == calls
+    assert [record.data for record in partly_unreadable_warnings()] == [{"source_file": "guide.pdf", **expected}]
+
+
+async def test_a_pdf_without_partly_unreadable_images_has_no_flag_and_no_warning(
+    tmp_path, monkeypatch, partly_unreadable_warnings
+):
+    path = tmp_path / "clean.pdf"
+    _pdf(path, image_pages=1)
+    service = _model(monkeypatch)
+
+    documents = [document async for document in _managed_source(path, REGION_POLICY).load()]
+
+    assert service.create_chat_completion.await_count == 1 and IMAGE_TEXT in documents[1].content
+    receipts = [receipt for document in documents for receipt in document.metadata["image_text"]["regions"]]
+    assert receipts and all("partly_unreadable" not in receipt for receipt in receipts)
+    assert partly_unreadable_warnings() == []

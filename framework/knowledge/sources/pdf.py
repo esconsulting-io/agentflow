@@ -87,6 +87,7 @@ async def read_pdf(
                         "page_number": page_number + 1,
                         "image_sha256": result.image_sha256,
                         "usage_event_key": result.usage_event_key,
+                        **({"partly_unreadable": True} if result.partly_unreadable else {}),
                     }
                 )
             metadata["image_text"] = {"version": image_text.version, "model": image_text.model, "pages": receipts}
@@ -123,6 +124,7 @@ async def read_pdf(
                         "bbox": region.bbox,
                         "image_sha256": result.image_sha256,
                         "usage_event_key": result.usage_event_key,
+                        **({"partly_unreadable": True} if result.partly_unreadable else {}),
                     }
                 )
             metadata["image_text"] = {"version": image_text.version, "model": image_text.model, "regions": receipts}

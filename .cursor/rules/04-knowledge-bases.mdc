@@ -101,7 +101,14 @@ Regions render at up to 300 DPI, bounded by 3,072 pixels per side and 4M pixels 
 checked before any provider dispatch. Page/region/bbox, image hash and usage receipt accompany each image occurrence;
 chunks carry receipts only for their physical page. Provider work is sequential and bounded by `max_regions` (64 by
 default). Long files with repeated logos or notices therefore do not consume one call per page. No image is excluded
-based on its size. Truncated, refused or unreadable output fails the file instead of publishing partial evidence.
+based on its size. Truncated, refused, empty or provider-failed output fails the file instead of publishing partial
+evidence. A transcription containing the model's `[unreadable]` marker (case-insensitive) does not fail the file: the
+text is indexed verbatim, marker included, and each affected image receipt carries `partly_unreadable: true` (the key is
+absent otherwise). The flag is derived from the text (`ImageTextResult.partly_unreadable`), so saved receipts keep their
+shape and a flagged saved receipt is reused on retry like any other. Each file with flagged images logs one
+`kb_image_partly_unreadable` warning with the source file, exact flagged and distinct image counts, and at most 50
+page/region locations. A transcription that is only the marker is indexed as-is and flagged; deciding when mostly
+unreadable output should fail is separate work.
 Distinct region renders are captured once in an anonymous temporary file, then their exact checksummed bytes are
 sent to vision. Re-rendering can produce different pixels after earlier renders on the same page even when the
 original is unchanged. The capture file closes on completion, extraction failure and cancellation; captures are
@@ -119,7 +126,8 @@ these objects; per-source reclamation and storage growth remain required recover
 Explicitly pinned `pdf-page-v1` indexes retain their whole-page rendering, prompt and `max_pages` budget until a settings
 update and source reindex. Opt-in `pdf-region-v3` expands an image crop to retain complete intersecting native words,
 including newly exposed words, within the visible unrotated page bounds. Its prompt omits signatures and decorative
-marks while requiring readable document text; unreadable document text still rejects the source. Both region policies
+marks while requiring readable document text; unreadable document text is marked `[unreadable]` and flagged as above,
+not rejected. Both region policies
 use `max_regions` and reject `max_pages`; the page policy rejects `max_regions`. All policies scope image receipts to
 their chunk's physical page. Render size, transcription prompt and output limits are versioned behavior: change the
 policy version when changing those contracts. The exact version and prompt hash also prevent reuse of a transcription

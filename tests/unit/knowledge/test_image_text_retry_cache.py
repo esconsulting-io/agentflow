@@ -99,14 +99,14 @@ def source_record(path: Path):
 
 
 @pytest.mark.parametrize(
-    "policy",
+    ("policy", "first_reply"),
     [
-        PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
-        PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"),
+        (PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"), "    Requirement [unreadable] 0"),
+        (PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"), "Requirement 0"),
     ],
 )
 async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage_receipts(
-    tmp_path, monkeypatch, storage, policy
+    tmp_path, monkeypatch, storage, policy, first_reply
 ):
     path = tmp_path / "supplier.pdf"
     pages = []
@@ -118,7 +118,7 @@ async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage
         pages.append(Page([Picture((36, 80, 560, 440), buffer.getvalue())]))
     path.write_bytes(build_pdf(pages))
     model = SimpleNamespace(
-        create_chat_completion=AsyncMock(side_effect=[completion("Requirement 0"), completion("[unreadable]")])
+        create_chat_completion=AsyncMock(side_effect=[completion(first_reply), RuntimeError("provider unavailable")])
     )
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     record = source_record(path)
@@ -135,18 +135,23 @@ async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage
 
     failed = source()
     assert [document async for document in failed.load()] == []
-    assert failed.extraction_errors == {"supplier.pdf": "Some image text is unreadable; upload a clearer copy"}
+    assert failed.extraction_errors == {"supplier.pdf": "Image text processing failed; retry processing"}
     assert len(storage.objects) == 1
     retained = json.loads(next(iter(storage.objects.values())))
     original_usage = model.create_chat_completion.await_args_list[0].kwargs["usage_event_key"]
-    assert retained["text"] == "Requirement 0" and retained["usage_event_key"] == original_usage
+    assert retained["text"] == first_reply and retained["usage_event_key"] == original_usage
 
     model.create_chat_completion.side_effect = [completion("Requirement 1"), completion("Requirement 2")]
     retried = source()
     documents = [document async for document in retried.load()]
     assert [document.metadata["page_number"] for document in documents] == [1, 2, 3]
-    assert all(f"Requirement {index}" in document.content for index, document in enumerate(documents))
-    assert documents[0].metadata["image_text"]["regions"][0]["usage_event_key"] == original_usage
+    assert first_reply in documents[0].content
+    assert all(f"Requirement {index}" in documents[index].content for index in (1, 2))
+    [receipt] = documents[0].metadata["image_text"]["regions"]
+    assert receipt["usage_event_key"] == original_usage
+    assert ("partly_unreadable" in receipt) == ("[unreadable]" in first_reply)
+    if "[unreadable]" in first_reply:
+        assert receipt["partly_unreadable"] is True
     assert retried.extraction_errors == {}
     assert model.create_chat_completion.await_count == 4  # Two attempts, one successful result reused.
     assert len(storage.objects) == 3 and len(storage.reads) == 1 and len(storage.listings) == 2
@@ -219,13 +224,14 @@ async def test_reuse_never_crosses_original_or_processing_identity(tmp_path, mon
     assert len(storage.objects) == 2 and storage.reads == []
 
 
+@pytest.mark.parametrize("reply", ["Supplier requirement", "Supplier [unreadable] requirement"])
 @pytest.mark.parametrize("corruption", ["text", "binding", "image", "receipt_shape"])
 async def test_corrupt_receipt_fails_without_spending_on_a_silent_replacement(
-    tmp_path, monkeypatch, storage, corruption
+    tmp_path, monkeypatch, storage, corruption, reply
 ):
     path = tmp_path / "supplier.pdf"
     path.write_bytes(b"original source")
-    model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion("Supplier requirement")))
+    model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion(reply)))
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
         "tenant_id": "contoso",
@@ -238,7 +244,7 @@ async def test_corrupt_receipt_fails_without_spending_on_a_silent_replacement(
     key = next(iter(storage.objects))
     receipt = json.loads(storage.objects[key])
     if corruption == "text":
-        receipt["text"] = "Fabricated fact"
+        receipt["text"] = f"Fabricated {reply}"
     elif corruption == "binding":
         receipt["binding"]["tenant_id"] = "other"
     elif corruption == "image":

@@ -102,10 +102,10 @@ def _page_text(page: str) -> str:
     return "\n".join(line.split("\t", 1)[1] for line in body.split("\n"))
 
 
-async def _ingest(owned, pipeline, tmp_path, monkeypatch):
+async def _ingest(owned, pipeline, tmp_path, monkeypatch, *, image_text=IMAGE_TEXT):
     path = tmp_path / "mixed-source.pdf"
     _pdf(path, image_pages=1, mixed=True)
-    model = _model(monkeypatch)
+    model = _model(monkeypatch, content=image_text)
     sources = _stage(owned.kb, tmp_path, [(path.name, path.read_bytes())])
     owned.jobs.append(await create_from_staged(owned.kb, sources, pipeline.storage, owned.tenant))
     async with get_async_session() as session:
@@ -116,10 +116,13 @@ async def _ingest(owned, pipeline, tmp_path, monkeypatch):
     return next(iter(sources.values())), model
 
 
+@pytest.mark.parametrize(
+    "image_text", [IMAGE_TEXT, "    " + IMAGE_TEXT + " Te[unreadable]"], ids=["clean", "partly-unreadable"]
+)
 async def test_full_document_read_reuses_complete_published_text_after_reload(
-    owned_source_kb, pipeline, tmp_path, monkeypatch
+    owned_source_kb, pipeline, tmp_path, monkeypatch, image_text
 ):
-    original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
+    original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch, image_text=image_text)
     kb = owned_source_kb.kb
     fresh = await KnowledgeBase.load_from_database(kb.id)
     assert fresh is not None
@@ -135,10 +138,27 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
         read = _page_text(read)
         assert "Native procurement overview; retained verbatim." in read
         assert "Native supplier section heading" in read
-        assert IMAGE_TEXT in read
+        assert image_text in read
         assert model.create_chat_completion.await_count == 1
         rows = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [(original.document_id, "indexed", 2)]
+        async with get_async_session() as session:
+            image_chunk = (
+                await session.execute(
+                    sa.text(
+                        "SELECT content, chunk_metadata FROM kb_documents "
+                        "WHERE kb_id=:id AND chunk_metadata->>'page_number'='2'"
+                    ),
+                    {"id": UUID(kb.id)},
+                )
+            ).one()
+        assert image_text in image_chunk.content
+        image_receipt = image_chunk.chunk_metadata["image_text"]["pages"][0]
+        assert image_receipt["page_number"] == 2
+        if "[unreadable]" in image_text:
+            assert image_receipt["partly_unreadable"] is True
+        else:
+            assert "partly_unreadable" not in image_receipt
         # Damaged extracted bytes must not become a successful partial source read.
         saved = pipeline.stored[receipt.object_key]
         pipeline.stored[receipt.object_key] = b"X" * len(saved)
@@ -312,9 +332,9 @@ async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_e
     monkeypatch.setattr(
         "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
     )
-    model = _model(monkeypatch, content="Supplier control [unreadable]")
+    model = _model(monkeypatch, finish="length")
     embedding_count = len(pipeline.embeddings)
-    with pytest.raises(IndexingError, match="Some image text is unreadable"):
+    with pytest.raises(IndexingError, match="did not finish"):
         await kb.process_file_incrementally(original.object_key, force_reprocess=True, source_record=records[0])
     assert await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None) == before
     after = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]

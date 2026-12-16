@@ -82,7 +82,6 @@ class ImageTextCache:
             receipt.binding != self.binding
             or receipt.image_sha256 != digest
             or receipt.text_sha256 != hashlib.sha256(receipt.text.encode("utf-8")).hexdigest()
-            or "[unreadable]" in receipt.text.lower()
         ):
             raise ImageTextExtractionError("Saved image transcription is invalid; reprocess the source")
         return ImageTextResult(receipt.text, receipt.image_sha256, receipt.usage_event_key)
