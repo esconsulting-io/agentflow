@@ -1184,6 +1184,12 @@ class Settings(BaseSettings):
     DOCUMENT_PARSER_CPU_SECONDS: int = Field(
         default=60, ge=1, le=600, description="CPU-time limit in seconds for each native document parser child process."
     )
+    PDF_IMAGE_CAPTURE_TIMEOUT_SECONDS: int = Field(
+        default=600,
+        ge=1,
+        le=900,
+        description="CPU and wall-clock budget for whole-PDF image capture before transcription starts.",
+    )
     DOCUMENT_PARSER_WALL_SECONDS: int = Field(
         default=120,
         ge=1,

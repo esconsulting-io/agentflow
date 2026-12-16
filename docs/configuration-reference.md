@@ -120,6 +120,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `MCP_OAUTH_COMPLETION_ORIGINS` | str | `''` |  | App origins whose pages complete MCP OAuth flows as the signed-in user; empty derives the tenant origin from AGENTFLOW_WEB_BASE_URL. |
 | `MCP_OAUTH_PUBLIC_CALLBACK_URL` | str | `''` |  | Public MCP OAuth callback URL registered with providers; empty uses AGENT_MCP_PUBLIC_BASE_URL + /api/v1/mcp/oauth/callback. |
 | `OPENAI_PROMPT_CACHE_RETENTION` | Literal['in_memory', '24h'] | `'24h'` |  | Prompt-cache retention requested for OpenAI models that support both policies: in_memory or 24h. |
+| `PDF_IMAGE_CAPTURE_TIMEOUT_SECONDS` | int | `600` |  | CPU and wall-clock budget for whole-PDF image capture before transcription starts. |
 | `PGVECTOR_FIELD_PROBE_MIN_WEIGHT` | float | `0.15` |  | Renormalized title/field blend weight at which that field gets its own ANN probe in KB semantic search. |
 | `PGVECTOR_HNSW_EF_SEARCH` | int | `200` |  | Minimum pgvector hnsw.ef_search for KB semantic search; raised to the per-probe candidate count, up to PGVECTOR_HNSW_EF_SEARCH_MAX. |
 | `PGVECTOR_HNSW_EF_SEARCH_MAX` | int | `1000` |  | Upper bound on pgvector hnsw.ef_search, and so on per-probe semantic candidates, for KB semantic search. |

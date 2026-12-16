@@ -95,6 +95,20 @@ async def _run_native_parser_admitted(
     wall_seconds: float | None = None,
     **options: Any,
 ) -> Any:
+    # Image preflight renders every occurrence before any provider work, so a
+    # supported large guide needs a whole-document budget, including CPU time.
+    cpu_seconds = (
+        settings.PDF_IMAGE_CAPTURE_TIMEOUT_SECONDS
+        if reader == "pdf_preflight"
+        else settings.DOCUMENT_PARSER_CPU_SECONDS
+    )
+    timeout = (
+        settings.PDF_IMAGE_CAPTURE_TIMEOUT_SECONDS
+        if reader == "pdf_preflight"
+        else settings.DOCUMENT_PARSER_WALL_SECONDS
+    )
+    if wall_seconds is not None:
+        timeout = min(timeout, wall_seconds)
     payload = json.dumps(
         {
             "reader": reader,
@@ -114,7 +128,7 @@ async def _run_native_parser_admitted(
             "-m",
             "framework.knowledge.parser_worker",
             str(result_path),
-            str(settings.DOCUMENT_PARSER_CPU_SECONDS),
+            str(cpu_seconds),
             str(settings.DOCUMENT_PARSER_MEMORY_MB),
             cwd=_REPO_ROOT,
             stdin=asyncio.subprocess.PIPE,
@@ -144,9 +158,7 @@ async def _run_native_parser_admitted(
             # is expected and a cap of zero holds.
             await asyncio.wait_for(
                 communicate_bounded(process, payload, max_stdout_bytes=0, max_stderr_bytes=0),
-                timeout=settings.DOCUMENT_PARSER_WALL_SECONDS
-                if wall_seconds is None
-                else min(settings.DOCUMENT_PARSER_WALL_SECONDS, wall_seconds),
+                timeout=timeout,
             )
         except BaseException:
             await _stop_parser(process)

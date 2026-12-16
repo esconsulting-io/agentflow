@@ -42,14 +42,19 @@ async def read_pdf(
     # subsequent pixels even when the source is unchanged; holding every PNG in RAM
     # would instead make peak memory grow with the region budget.
     with tempfile.NamedTemporaryFile(prefix="kb_pdf_images_") as image_buffer:
-        preflight = PdfImagePreflight.model_validate(
-            await run_native_parser(
-                "pdf_preflight",
-                file_path,
-                image_text=image_text.model_dump(mode="python"),
-                image_output_path=image_buffer.name,
+        try:
+            preflight = PdfImagePreflight.model_validate(
+                await run_native_parser(
+                    "pdf_preflight",
+                    file_path,
+                    image_text=image_text.model_dump(mode="python"),
+                    image_output_path=image_buffer.name,
+                )
             )
-        )
+        except TimeoutError as exc:
+            raise ImageTextExtractionError(
+                "PDF image capture exceeded its time limit; split the document or retry processing"
+            ) from exc
         image_buffer.seek(0, 2)
         preflight.validate_capture(image_buffer.tell())
         page_texts, image_regions, metadata = preflight.page_texts, preflight.image_regions, preflight.metadata
