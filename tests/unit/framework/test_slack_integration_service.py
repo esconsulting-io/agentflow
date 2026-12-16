@@ -20,7 +20,7 @@ from framework.integrations.shared_grants import (
     SharedIntegrationGrantReason,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.slack_integration_service import (
+from framework.slack.slack_integration_service import (
     SLACK_APP_INTEGRATION_ID,
     SlackAppNotConfiguredError,
     SlackAppSettings,
@@ -61,7 +61,7 @@ def test_slack_token_encryption_round_trips_without_plaintext(monkeypatch: pytes
 
 
 def test_slack_metadata_sanitization_removes_tokens_and_webhook_urls() -> None:
-    from framework.services.slack_integration_service import _sanitize_slack_metadata
+    from framework.slack.slack_integration_service import _sanitize_slack_metadata
 
     sanitized = _sanitize_slack_metadata(
         {
@@ -131,7 +131,7 @@ async def test_slack_availability_requires_app_credentials(monkeypatch: pytest.M
     service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
     service.list_installations = AsyncMock(return_value=[SimpleNamespace(slack_team_id="T123")])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
 
@@ -152,7 +152,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
     service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
     service.list_installations = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
 
@@ -192,7 +192,7 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
     service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
     service.list_installations = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
 
@@ -245,7 +245,7 @@ async def test_slack_availability_requires_enabled_installation(monkeypatch: pyt
     service.get_app_settings = AsyncMock(return_value=_slack_app_settings())
     service.list_installations = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
 
@@ -265,7 +265,7 @@ async def test_slack_availability_configured_with_app_credentials_and_installati
     service.get_app_settings = AsyncMock(return_value=_slack_app_settings())
     service.list_installations = AsyncMock(return_value=[SimpleNamespace(slack_team_id="T123")])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: service,
     )
 
@@ -623,7 +623,7 @@ async def test_slack_installation_connection_records_success(monkeypatch: pytest
         "bot_id": "B123",
     }
     _SlackAuthTestClient.requests = []
-    monkeypatch.setattr("framework.services.slack_integration_service.create_http_client", _SlackAuthTestClient)
+    monkeypatch.setattr("framework.slack.slack_integration_service.create_http_client", _SlackAuthTestClient)
 
     recorded_results = []
     service = SlackIntegrationService()
@@ -659,7 +659,7 @@ async def test_slack_installation_connection_records_success(monkeypatch: pytest
 async def test_slack_installation_connection_records_slack_api_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     _SlackAuthTestClient.payload = {"ok": False, "error": "invalid_auth"}
     _SlackAuthTestClient.requests = []
-    monkeypatch.setattr("framework.services.slack_integration_service.create_http_client", _SlackAuthTestClient)
+    monkeypatch.setattr("framework.slack.slack_integration_service.create_http_client", _SlackAuthTestClient)
 
     recorded_results = []
     service = SlackIntegrationService()

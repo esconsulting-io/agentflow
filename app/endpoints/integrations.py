@@ -73,7 +73,7 @@ from framework.provider_catalog.integrations import (
     integration_providers_for_capability,
 )
 from framework.security.redaction import redact_text
-from framework.services.slack_integration_service import get_slack_integration_service
+from framework.slack.slack_integration_service import get_slack_integration_service
 from framework.tools.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather

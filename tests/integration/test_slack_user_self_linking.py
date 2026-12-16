@@ -22,8 +22,8 @@ from framework.database.connection import get_async_session, parse_database_url
 from framework.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.oauth.flow_states import new_flow_state
-from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import user_links as service_module
+from framework.slack.slack_integration_service import SlackIntegrationService
 from framework.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,

@@ -157,7 +157,7 @@ def _regenerate_action() -> SlackRegenerateAction:
 
 
 class FakeIntegrationService:
-    from framework.services.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
+    from framework.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
 
     async def get_thread_binding(self, **kwargs):
         return None

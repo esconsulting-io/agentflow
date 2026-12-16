@@ -9,8 +9,8 @@ import uuid
 import pytest
 
 from framework.database.connection import get_current_tenant
-from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import user_links as service_module
+from framework.slack.slack_integration_service import SlackIntegrationService
 from framework.slack.user_links import (
     SLACK_OPENID_SCOPES,
     SlackUserLinkRedirectUriError,

@@ -21,7 +21,6 @@ from framework.connections.key_provider import get_key_provider
 from framework.connections.store import open_connection_secret, stored_workspace_connection
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, ConnectionModel, SlackBot, SlackInstallation
-from framework.services.slack_integration_service import SlackIntegrationService
 from framework.settings.tenant_config_service import set_agent_display_name_override
 from framework.slack.app_provisioning import (
     AUTHORIZATION_INTEGRATION_ID,
@@ -32,6 +31,7 @@ from framework.slack.app_provisioning import (
     SlackProvisioningError,
     SlackProvisioningNotConfiguredError,
 )
+from framework.slack.slack_integration_service import SlackIntegrationService
 from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

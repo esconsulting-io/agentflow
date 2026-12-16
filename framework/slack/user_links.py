@@ -27,7 +27,7 @@ from framework.database.slack_user_link_store import WorkspaceIdentityConflict, 
 from framework.llm.http_client import fetch_jwks
 from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
 from framework.security.jwks import AsyncJwksCache
-from framework.services.slack_integration_service import (
+from framework.slack.slack_integration_service import (
     SlackInstallationNotFoundError,
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,

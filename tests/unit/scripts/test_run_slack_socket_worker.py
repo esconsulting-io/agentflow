@@ -8,8 +8,8 @@ from psycopg import OperationalError
 from psycopg.errors import InvalidPassword
 import pytest
 
-from framework.services.slack_integration_service import SlackAppNotConfiguredError
 from framework.slack import actions
+from framework.slack.slack_integration_service import SlackAppNotConfiguredError
 from scripts import run_slack_socket_worker
 
 

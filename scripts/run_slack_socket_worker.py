@@ -20,15 +20,15 @@ from config.settings import settings
 from framework.database.connection import tenant_context
 from framework.extensions.loader import load_configured_extensions
 from framework.observability.enhanced_logger import get_logger
-from framework.services.slack_integration_service import (
+from framework.slack.commands import parse_slack_command
+from framework.slack.events import SlackTurn
+from framework.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
+from framework.slack.slack_integration_service import (
     SlackAppNotConfiguredError,
     SlackIntegrationError,
     SlackIntegrationService,
     get_slack_integration_service,
 )
-from framework.slack.commands import parse_slack_command
-from framework.slack.events import SlackTurn
-from framework.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
 from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
 from framework.tenant_discovery import resolve_business_tenants

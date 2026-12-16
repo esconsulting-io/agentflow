@@ -354,7 +354,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         window="SLACK_EVENT_RECEIPT_RETENTION_DAYS (default 7 days) once processed, failed or ignored",
     ),
     "slack_installations": Bounded(by="one row per bot per Slack workspace"),  # slack_integration_service.py:1113
-    # framework/services/slack_integration_service.py:685
+    # framework/slack/slack_integration_service.py:685
     "slack_thread_bindings": Cascade(parent="conversations"),
     "slack_user_links": Bounded(by="one row per linked Slack user"),
     "slack_workspace_access": Bounded(by="one row per Slack workspace"),

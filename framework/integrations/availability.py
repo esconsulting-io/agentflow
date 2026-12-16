@@ -35,7 +35,7 @@ from framework.integrations.tool_dependencies import (
 from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
-from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
+from framework.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 

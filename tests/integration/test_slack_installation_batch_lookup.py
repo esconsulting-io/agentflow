@@ -9,7 +9,7 @@ from sqlalchemy import event, func
 
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, SlackBot, SlackInstallation
-from framework.services.slack_integration_service import (
+from framework.slack.slack_integration_service import (
     SlackInstallationDisabledError,
     SlackIntegrationService,
 )

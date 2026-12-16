@@ -1558,7 +1558,7 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
     slack_service.test_installation_connection = AsyncMock(return_value=MagicMock(ok=True, error=None))
     monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     monkeypatch.setattr(
@@ -1599,7 +1599,7 @@ def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
     monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
     monkeypatch.setattr(integrations, "execute_shared_integration_action", shared_action, raising=False)
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     monkeypatch.setattr(

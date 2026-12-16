@@ -115,7 +115,7 @@ def _install_shared_slack_availability(
     )
     slack_service.list_installations = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "framework.services.slack_integration_service.get_slack_integration_service",
+        "framework.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     requested_capabilities: list[tuple[str, ...]] = []

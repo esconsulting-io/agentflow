@@ -19,10 +19,10 @@ from framework.context.tool_context import get_auth_principal, set_auth_principa
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent, Conversation
 from framework.services.conversation_service import ConversationService
-from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import thread_context
 from framework.slack.events import SLACK_THREAD_GRANT_SOURCE, SLACK_THREAD_REF_SYSTEM, normalize_slack_event
 from framework.slack.identity import slack_member_identity
+from framework.slack.slack_integration_service import SlackIntegrationService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

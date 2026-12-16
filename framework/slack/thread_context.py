@@ -37,7 +37,6 @@ from framework.database.connection import get_current_tenant, tenant_session_sco
 from framework.database.migration_models import Conversation, ConversationGrant, SlackThreadBinding
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.slack_integration_service import SlackIntegrationError, get_slack_integration_service
 from framework.slack.events import (
     SLACK_THREAD_GRANT_SOURCE,
     SLACK_THREAD_REF_SYSTEM,
@@ -45,6 +44,7 @@ from framework.slack.events import (
     SlackThreadRef,
     parse_slack_thread_ref_id,
 )
+from framework.slack.slack_integration_service import SlackIntegrationError, get_slack_integration_service
 from framework.slack.stream_sink import SlackStreamError, SlackStreamUnsupported, _call_slack_api, _ensure_ok
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.utils.async_tasks import bounded_gather

@@ -16,11 +16,6 @@ from framework.database.connection import get_current_tenant, tenant_context, va
 from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import enqueue_outbox, register_outbox_handler
 from framework.security.redaction import redact_value
-from framework.services.slack_integration_service import (
-    DEFAULT_SLACK_BOT_ID,
-    SlackIntegrationService,
-    get_slack_integration_service,
-)
 from framework.slack import turn_job
 from framework.slack.actions import SlackMessageAction, normalize_registered_action
 from framework.slack.commands import SlackCommand
@@ -31,6 +26,11 @@ from framework.slack.http_events import (
     interactivity_team_id,
 )
 from framework.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
+from framework.slack.slack_integration_service import (
+    DEFAULT_SLACK_BOT_ID,
+    SlackIntegrationService,
+    get_slack_integration_service,
+)
 from framework.slack.tenant_config import configured_slack_tenants
 from framework.slack.turn_job import SlackTurnJob
 from framework.utils.startup_slot import StartupSlot

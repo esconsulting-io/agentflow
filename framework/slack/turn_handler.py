@@ -21,11 +21,6 @@ from framework.database.migration_models import SlackThreadBinding
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
-from framework.services.slack_integration_service import (
-    SlackIntegrationService,
-    SlackUserLinkAssignmentConflictError,
-    get_slack_integration_service,
-)
 from framework.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
 from framework.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
@@ -67,6 +62,11 @@ from framework.slack.interactive import (
     build_regenerating_notice_blocks,
 )
 from framework.slack.mrkdwn import parse_slack_mrkdwn_mentions
+from framework.slack.slack_integration_service import (
+    SlackIntegrationService,
+    SlackUserLinkAssignmentConflictError,
+    get_slack_integration_service,
+)
 from framework.slack.stream_sink import (
     SlackStreamError,
     _call_slack_api,

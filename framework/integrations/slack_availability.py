@@ -10,8 +10,8 @@ from framework.observability.enhanced_logger import get_logger
 from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import INTEGRATION_SPECS
 from framework.security.redaction import redact_text
-from framework.services import slack_integration_service
-from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID, SLACK_SHARED_PROVIDER_ID
+from framework.slack import slack_integration_service
+from framework.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID, SLACK_SHARED_PROVIDER_ID
 
 logger = get_logger()
 SLACK_SHARED_BASE_CAPABILITIES = ("channels_read", "users_read", "message_send")

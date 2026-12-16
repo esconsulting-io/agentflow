@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, sqlstate
 from framework.database.connection import get_async_session
 from framework.database.migration_models import Agent, Conversation
-from framework.services.slack_integration_service import (
+from framework.slack.slack_integration_service import (
     SlackAppNotConfiguredError,
     SlackInstallationDisabledError,
     SlackIntegrationService,
