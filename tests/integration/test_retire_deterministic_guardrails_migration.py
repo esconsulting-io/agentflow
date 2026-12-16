@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails import evaluation_store
 from framework.guardrails.catalog import assign_agent_guardrail, get_guardrail_settings
@@ -24,7 +25,6 @@ from framework.guardrails.constants import (
 from framework.guardrails.definition import guardrail_id_for
 from framework.guardrails.execution import GuardrailEvaluation, resolve_guardrail_execution_plan
 from framework.guardrails.review import build_guardrail_evaluation_record, guardrail_review_from_run_metadata
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 

@@ -393,7 +393,7 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
         # Conversation writes admit a machine principal only with the conversations scope (route policy).
         token_scopes=["agentflow:conversations"],
     )
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
 
     await ConversationService.upsert_grant(
         conversation_id=initial.goal.conversation_id, grantee_type="user", grantee_id=owner, access_level="editor"

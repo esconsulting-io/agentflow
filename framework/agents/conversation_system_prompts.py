@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.proposed_assignments import proposed_setup_sha256
@@ -30,7 +31,6 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
 )
 from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
-from framework.services.conversation_service import ConversationService
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

@@ -33,6 +33,7 @@ from framework.context.tool_context import (
     service_principal_context,
     set_tenant_context,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
@@ -41,7 +42,6 @@ from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execu
 from framework.first_party.builtins.cached_result import get_cached_result
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.observability.usage_context import get_agent_id
-from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import (
     count_tool_message_tokens,
     dumps_tool_message,

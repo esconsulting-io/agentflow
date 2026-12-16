@@ -31,6 +31,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.writer import ArtifactDraftConflictError, ArtifactPresentationContractError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_async_session, get_database
 from framework.execution.recording import ExecutionService
@@ -42,7 +43,6 @@ from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
 from framework.request_capture import _redacted_canonical_bytes, _sha256
 from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     LiveDraftWithholder,
     load_artifact_privacy_context,

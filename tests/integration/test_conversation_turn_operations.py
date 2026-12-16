@@ -12,10 +12,10 @@ from app import agent_chat_execution
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution
 from framework import conversation_part_store
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.database.connection import get_async_session, get_database
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_failed_turn_retry import (  # noqa: F401

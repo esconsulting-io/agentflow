@@ -17,6 +17,7 @@ from app.endpoints import conversation_streams, conversations
 from app.endpoints.chat_preparation import ChatRunPreparation
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.agents.conversation_title_service import ConversationTitleService
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database import conversation_title_store as store
 from framework.database.connection import (
     close_database,
@@ -27,7 +28,6 @@ from framework.database.connection import (
 )
 from framework.database.conversation_store import ConversationStore
 from framework.execution.runtime_context import RuntimeContext
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
 
@@ -539,7 +539,7 @@ async def test_concurrent_snapshot_writes_only_fill_missing_conversation_metadat
     import asyncio
 
     from app.endpoints.chat_preparation import _persist_conversation_start_prompt_snapshots
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
 
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id("snapshot-owner"), metadata={"source": "retained"}

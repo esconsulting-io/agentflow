@@ -73,6 +73,7 @@ from framework.context.tool_context import (
     is_goal_mode_active,
     set_runtime_resources,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import stamp_user_message
 from framework.conversations.system_events import persist_built_system_event
 from framework.database import response_write_fences
@@ -142,7 +143,6 @@ from framework.runtime_resources.artifacts import list_runtime_artifacts
 from framework.runtime_resources.dependencies import ResourceGraph, resource_closure
 from framework.runtime_resources.skills import list_runtime_skills
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.skills import Skill
 from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS

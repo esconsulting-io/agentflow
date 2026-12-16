@@ -11,8 +11,8 @@ import uuid
 
 import pytest
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.guardrail_conversations import (
     conversation_messages,
     conversation_timeline,

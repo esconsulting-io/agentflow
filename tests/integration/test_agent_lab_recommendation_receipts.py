@@ -10,6 +10,7 @@ import pytest
 from app.endpoints import agent_lab
 from framework.batch.job_store import get_status
 from framework.budget.providers import tenant_budget_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import (
@@ -19,7 +20,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
 )
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers import agent_lab_recommendation_jobs as jobs, agent_lab_recommendations as recommendations
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

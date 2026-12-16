@@ -9,9 +9,9 @@ from uuid import uuid4
 from framework import cancellation
 from framework.batch import client_request_cancellation
 from framework.context.call_registration import register_call
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import set_current_tenant
 from framework.execution import root_turn, root_turn_authority, root_turn_leases
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import set_full_context_fixture
 
 

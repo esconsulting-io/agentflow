@@ -11,6 +11,7 @@ from app.endpoints.chat_preparation import ChatRunPreparation
 from framework.agents.conversation_title_service import ConversationTitleService
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.conversation_management.conversation_service import ConversationData
 from framework.database import conversation_title_store
 from framework.database.connection import tenant_context
 from framework.database.conversation_title_store import TitleState
@@ -21,7 +22,6 @@ from framework.plugins.budget_context import (
     budget_context_scope,
     get_current_budget_context,
 )
-from framework.services.conversation_service import ConversationData
 
 
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])

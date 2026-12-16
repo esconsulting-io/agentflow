@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import delete, event, select, text, update
 
 from config import settings as config_settings
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
@@ -22,7 +23,6 @@ from framework.database.migration_models import (
 from framework.execution.recording import ExecutionService
 from framework.first_party.builtins.cached_result import get_cached_result
 from framework.observability.trace_payloads import encode_trace_phase_payload
-from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
 from framework.tenant_scope import current_tenant_id
 from framework.tool_results.result_bounding import (

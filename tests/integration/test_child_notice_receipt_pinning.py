@@ -28,6 +28,7 @@ from framework.agents.memory_checkpoint import SummaryRequest
 from framework.batch import background_follow_up
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import get_auth_principal
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
 from framework.database.connection import get_database
@@ -38,7 +39,6 @@ from framework.llm import model_dispatch
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers import litellm_transport
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import set_full_context_fixture

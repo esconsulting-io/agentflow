@@ -61,6 +61,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import current_auth_principal, set_tenant_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import invalidate_history_caches
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
@@ -69,7 +70,6 @@ from framework.database.migration_models import ArtifactInstance, TenantConfigMo
 from framework.dataset_store import resolve_dataset
 from framework.mention_resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
 from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import get_result_cache

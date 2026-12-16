@@ -24,6 +24,7 @@ from sqlalchemy import event, text
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
@@ -37,7 +38,6 @@ from framework.memory.auto_recall import auto_recall_conversations
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.models.settings_patch import SettingsPatch
-from framework.services.conversation_service import ConversationService
 from framework.settings.settings_service import SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

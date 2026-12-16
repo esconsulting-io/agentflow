@@ -27,6 +27,7 @@ from app.middleware.auth0_middleware import (
 )
 from framework.budget.contributed_context import resolve_budget_context
 from framework.conversation_access import verify_conversation_access
+from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
 from framework.identity.plugin_adapter import to_plugin_auth_principal
@@ -45,7 +46,6 @@ from framework.plugins.contracts import PluginProviderUnavailableError, ScopePat
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.registry import PluginProviderNotFoundError
 from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
-from framework.services.conversation_service import ConversationService
 
 KnowledgeBaseIdPath = Annotated[uuid.UUID, Path(description="The knowledge base id")]
 

@@ -20,6 +20,7 @@ from sqlalchemy import text
 from framework.cancellation import cancelled_outcome, deregister_call
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.call_registration import register_call
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.guardrails import llm_evaluator, prompt_block, settlement
@@ -34,7 +35,6 @@ from framework.guardrails.execution import (
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
 from framework.guardrails.prompt_block import PromptGuardrailJob
 from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY, claim_block_application
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.guardrail_conversations import (
     conversation_messages,

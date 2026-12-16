@@ -15,6 +15,7 @@ from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError, artifact_creator_part_id
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.audit import catalog_audit_service
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     Agent,
@@ -24,7 +25,6 @@ from framework.database.migration_models import (
 )
 from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.llm.billing.pricing import apply_provider_reported_total_cost
-from framework.services.conversation_service import ConversationService
 from framework.tools.discovery import import_tool_modules
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

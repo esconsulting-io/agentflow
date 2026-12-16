@@ -23,6 +23,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import build_sub_agent_scoped_history, rebuild
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -37,7 +38,6 @@ from framework.mcp.service import McpService
 from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.models.executable import EventType, ExecutionContext
 from framework.models.tool_data import ToolData
-from framework.services.conversation_service import ConversationService
 from framework.tool_results.response_content import format_tool_response_content
 from framework.tool_results.result_bounding import (
     count_tool_message_tokens,

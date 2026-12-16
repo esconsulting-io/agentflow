@@ -100,9 +100,9 @@ def write_format(request, monkeypatch):
 @pytest.fixture
 def conversation_turns():
     """Open successive root turns on one conversation, as the turns of a chat."""
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
-    from framework.services.conversation_service import ConversationService
     from tests.fixtures.principals import canonical_test_user_id
 
     user_id = canonical_test_user_id("auth0|snapshot-storage")

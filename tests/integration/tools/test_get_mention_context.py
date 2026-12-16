@@ -476,7 +476,7 @@ async def test_mention_catalog_outage_is_a_typed_provider_failure(seeded: Seeded
 async def test_core_mention_batches_bound_catalog_metadata_and_grant_reads(seeded: Seeded) -> None:
     """Ten distinct KB and conversation-file refs cost the same five SQL reads as one of each."""
     from framework.context.entity_resolvers import resolve_entities
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
 
     async with tenant_context(seeded.tenant):
         db = await get_database()

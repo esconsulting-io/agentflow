@@ -7,9 +7,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.evals.evaluation_lab import AgentLabPromotionEvidence
-from framework.services.conversation_service import ConversationService
 
 PROMOTION_EVIDENCE_EVENT = "promotion_evidence"
 

@@ -50,6 +50,7 @@ from framework.batch.provider_batches import (
     captured_provider_batch_credentials,
 )
 from framework.cancellation import cancel_call
+from framework.conversation_management.conversation_service import ConversationService
 from framework.error_codes import ErrorCode
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.listing_cursor import (
@@ -62,7 +63,6 @@ from framework.listing_cursor import (
 from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.conversation_service import ConversationService
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 
 router = APIRouter(

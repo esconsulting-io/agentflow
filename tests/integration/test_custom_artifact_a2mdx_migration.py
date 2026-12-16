@@ -20,8 +20,8 @@ from framework.artifacts.custom_renderer import CustomArtifactDefinition, valida
 from framework.artifacts.history import artifact_definition_document
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import current_auth_principal
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

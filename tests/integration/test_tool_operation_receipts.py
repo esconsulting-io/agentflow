@@ -12,12 +12,12 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.batch import async_job_recovery, job_store
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.job_admission import JobMetadata
-from framework.services.conversation_service import ConversationService
 from framework.tools.operation_receipts import operation_key
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.integration import test_root_turn_ownership as ownership

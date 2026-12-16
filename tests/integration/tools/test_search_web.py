@@ -34,6 +34,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.citations.handles import citation_handle_ordinal
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.context.tool_context import clear_context, current_request_cache
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.migration_models import ConversationCitationHandle
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -44,7 +45,6 @@ from framework.integrations.web_search_providers.exa import EXA_SEARCH_ENDPOINT
 from framework.integrations.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
 from framework.integrations.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.settings.tenant_config_service import set_tenant_web_search_provider
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

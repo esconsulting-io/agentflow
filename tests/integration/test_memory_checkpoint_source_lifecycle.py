@@ -17,6 +17,7 @@ from framework.agents.response_write_fences import bind_response_root, standalon
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.history_rebuilder import rebuild
 from framework.database import conversation_part_queries
@@ -26,7 +27,6 @@ from framework.database.migration_models import Agent, Conversation, Conversatio
 from framework.execution.recording import ExecutionService
 from framework.llm.memory_config import MemoryConfig
 from framework.models.system_events import SystemEventKind, build_system_event
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import set_full_context_fixture
 

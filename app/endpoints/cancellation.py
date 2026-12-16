@@ -42,6 +42,7 @@ from framework.cancellation import (
     wait_for_call_inactive,
 )
 from framework.chat_runs.agent_chat_runtime import conversation_interaction_marker_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.retained_run_cancellation import stop_retained_run
 from framework.conversations.system_events import write_system_event
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
@@ -71,7 +72,6 @@ from framework.models.retained_run_cancellation import RetainedRunCancellationRe
 from framework.models.system_events import SystemEventKind
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
-from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope

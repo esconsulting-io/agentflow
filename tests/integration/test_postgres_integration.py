@@ -22,13 +22,13 @@ from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import ExecutionType
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 

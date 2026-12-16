@@ -41,6 +41,7 @@ from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRo
 from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.context.system_context import escape_context_body, is_system_event_message
 from framework.context.usage import LLMUsageContext
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import write_system_event
 from framework.database import response_write_fences
 from framework.database.connection import tenant_session_scope
@@ -66,7 +67,6 @@ from framework.model_requests.message_seq import message_seq, strip_seq_keys
 from framework.models.system_events import SystemEventKind
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import fit_tool_messages_to_model
 
 logger = get_logger()

@@ -183,11 +183,11 @@ async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_sel
 ):
     """A newly authored KB can be assigned through approval without first granting it to the authoring agent."""
     from framework.context.tool_context import get_knowledge_bases, set_knowledge_bases
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.connection import get_database
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
     from framework.models.executable import EventType
-    from framework.services.conversation_service import ConversationService
     from framework.tools import executable_approval
     from framework.tools.approval_manager import get_approval_manager
     from framework.tools.runtime_context import build_tool_runtime_context

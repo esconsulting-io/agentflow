@@ -24,6 +24,7 @@ from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
@@ -40,7 +41,6 @@ from framework.models.agent_lab_recommendations import (
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.services.conversation_service import ConversationService
 from framework.tools.tool_service import ToolService
 from framework.utils.invariants import present
 from framework.workers.agent_lab_recommendations import (

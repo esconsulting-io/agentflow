@@ -37,11 +37,11 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe

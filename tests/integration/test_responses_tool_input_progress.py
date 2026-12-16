@@ -8,9 +8,9 @@ import pytest
 
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.llm.providers import litellm_transport
-from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401

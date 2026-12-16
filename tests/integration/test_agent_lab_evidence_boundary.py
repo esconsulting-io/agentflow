@@ -3,8 +3,8 @@
 import pytest
 from sqlalchemy import text
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session
-from framework.services.conversation_service import ConversationService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

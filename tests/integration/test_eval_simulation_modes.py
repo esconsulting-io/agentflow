@@ -6,6 +6,7 @@ import json
 import pytest
 import sqlalchemy as sa
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals import dispatcher
@@ -17,7 +18,6 @@ from framework.extensions import (
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
 )
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

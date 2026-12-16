@@ -14,10 +14,10 @@ from sqlalchemy import select
 from app.agent_lab import agent_lab_comparisons as comparisons
 from app.endpoints import agent_lab_comparisons as routes
 from framework.budget.providers import tenant_budget_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ConversationPart, ConversationRun
-from framework.services.conversation_service import ConversationService
 from framework.utils.canonical_json import sorted_json_sha256
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 

@@ -49,6 +49,7 @@ from framework.attachments import (
     search_attachment_files,
 )
 from framework.attachments.ingestion import attachment_temp_path
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
@@ -56,7 +57,6 @@ from framework.image_formats import VISION_FILE_TYPES
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.models.enums import FileType
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 
 # Module-level singleton to avoid B008 linting error

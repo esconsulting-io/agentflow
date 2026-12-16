@@ -16,6 +16,7 @@ from framework import conversation_part_store
 from framework.agents import background_delivery
 from framework.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
@@ -23,7 +24,6 @@ from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.outbox_service import OutboxQueue, enqueue_outbox
-from framework.services.conversation_service import ConversationService
 from framework.utils import async_tasks
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker

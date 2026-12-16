@@ -18,6 +18,7 @@ from framework.agents import root_agent_follow_up_service
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import start_conversation_run
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -32,7 +33,6 @@ from framework.execution.run_callback_registry import read_run_callback_for_test
 from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
-from framework.services.conversation_service import ConversationService
 from framework.utils import async_tasks, redis_pool
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

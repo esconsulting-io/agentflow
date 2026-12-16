@@ -31,6 +31,7 @@ from framework.agents.conversation_system_prompts import (
 )
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.batch.job_store import run_with_processing_lease
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
@@ -38,7 +39,6 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services.conversation_service import ConversationService
 from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 from framework.utils.async_tasks import fire_and_forget

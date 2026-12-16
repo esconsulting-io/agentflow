@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import CONVERSATION_ORIGIN_TYPES, SLACK_THREAD_ORIGIN_TYPE
 from framework.integrations.availability import (
     get_integration_availability,
@@ -19,7 +20,6 @@ from framework.integrations.shared_grants import (
     SharedIntegrationGrant,
     SharedIntegrationGrantReason,
 )
-from framework.services.conversation_service import ConversationService
 from framework.slack.slack_integration_service import (
     SLACK_APP_INTEGRATION_ID,
     SlackAppNotConfiguredError,
@@ -579,8 +579,8 @@ async def test_slack_thread_origin_type_is_valid_for_conversations() -> None:
     db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with (
-        patch("framework.services.conversation_service.ConversationStore", return_value=db),
-        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.conversation_management.conversation_service.ConversationStore", return_value=db),
+        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
     ):
         conversation = await ConversationService.create_conversation(
             owner_user_id="auth0|alice",

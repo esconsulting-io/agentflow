@@ -34,6 +34,7 @@ from framework.agents.question_answer_follow_up import (
 )
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.tenant_model_policy import TenantModelPolicy
@@ -42,7 +43,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
 from framework.outbox_service import drain_outbox
-from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

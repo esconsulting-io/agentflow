@@ -7,10 +7,10 @@ import pytest
 
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints.chat_message_persistence import _persist_user_message
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import AttachmentData
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 
 # The reused-attachment retry re-persists the message; it must keep the instant the caller chose.

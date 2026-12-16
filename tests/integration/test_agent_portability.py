@@ -550,7 +550,7 @@ async def test_authored_thinking_history_survives_save_reload_and_native_chat(
     fake_lab_provider,  # noqa: F811
     monkeypatch,
 ):
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
 
     client, owner, _actor, db = portable_api
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-context-policy-key")

@@ -137,6 +137,7 @@ from framework.agents.agent_lab_source_changes import (
 )
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database import row_mapping
 from framework.database.agent_lab_rows import (
@@ -183,7 +184,6 @@ from framework.models.candidate_config_overrides import (
 )
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.tools.tool import Tool
 from framework.utils.db_session import write_scope
 from framework.utils.invariants import present

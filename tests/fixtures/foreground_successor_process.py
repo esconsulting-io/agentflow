@@ -107,8 +107,8 @@ async def main() -> None:
         await asyncio.gather(*worker._async_job_tasks.values())
         import sqlalchemy as sa
 
+        from framework.conversation_management.conversation_service import ConversationService
         from framework.database.connection import get_async_session
-        from framework.services.conversation_service import ConversationService
 
         async with get_async_session() as session:
             run_id = await session.scalar(

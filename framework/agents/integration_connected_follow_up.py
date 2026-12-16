@@ -11,6 +11,7 @@ from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, t
 from framework.batch.job_store import create_job
 from framework.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.context.tool_context import get_user_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import visible_root_message_sql
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
@@ -26,7 +27,6 @@ from framework.integrations.action_requests import parse_action_request_id
 from framework.integrations.integration_follow_up_tasks import _running_follow_ups
 from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
 from framework.job_admission import JobMetadata
-from framework.services.conversation_service import ConversationService
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject

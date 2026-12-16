@@ -24,9 +24,9 @@ from app.endpoints import shared as shared_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_service import ConversationService
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.tools.kb_files_world import in_memory_s3, isolated_provider_environment

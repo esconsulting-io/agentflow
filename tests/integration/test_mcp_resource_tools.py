@@ -30,6 +30,7 @@ from sqlalchemy import text
 
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context, set_tools
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.database.migration_models import Agent
 from framework.mcp import client as mcp_client_module
@@ -37,7 +38,6 @@ from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools

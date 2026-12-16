@@ -19,6 +19,7 @@ from framework.agents.child_message_wake_jobs import child_message_wake_job_id, 
 from framework.agents.response_write_fences import standalone_conversation_writer
 from framework.batch import job_store
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
 from framework.database.job_control import job_claim, job_identity
@@ -28,7 +29,6 @@ from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.job_admission import JobMetadata
-from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture

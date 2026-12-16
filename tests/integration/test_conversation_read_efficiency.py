@@ -13,6 +13,7 @@ from app.endpoints import conversations
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_store import ConversationStore
@@ -23,7 +24,6 @@ from framework.database.migration_models import (
     ConversationPart,
     ConversationRun,
 )
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

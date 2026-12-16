@@ -2,8 +2,8 @@
 
 import pytest
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.evals.dispatcher import EvalEnvironmentDispatchError, dispatch_eval_environment_tool
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

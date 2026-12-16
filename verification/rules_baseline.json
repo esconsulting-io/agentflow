@@ -6,9 +6,6 @@
       ".github/workflows/release-cut.yml": 17,
       "scripts/release/evidence.py": 3,
       "tests/release/test_evidence.py": 1
-    },
-    "ORG-2/services-files": {
-      "framework/services/__init__.py": 1
     }
   }
 }

@@ -143,13 +143,13 @@ async def main():
                 },
             )
             if phase == "shutdown":
-                from framework.services.conversation_service import ConversationService
+                from framework.conversation_management.conversation_service import ConversationService
 
                 [run] = await ConversationService.list_runs(conversation_id)
                 assert run.status == "running", run.error_info
                 os._exit(74)  # Cleanup already ran; preserve its resulting durable state for the successor.
             if phase == "user-catalog":
-                from framework.services.conversation_service import ConversationService
+                from framework.conversation_management.conversation_service import ConversationService
 
                 [run] = await ConversationService.list_runs(conversation_id)
                 assert run.status == "completed", run.error_info

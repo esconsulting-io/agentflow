@@ -31,13 +31,13 @@ from app.endpoints.chat_configuration_events import (
 )
 from app.endpoints.shared import BaseAgentRequest
 from framework import conversation_part_store
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData, ExecutionMetricData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.execution_contract import ExecutionType
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 

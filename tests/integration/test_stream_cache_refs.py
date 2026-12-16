@@ -22,10 +22,10 @@ from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.extensions.contributions import extension_contribution_registry, register_streaming_tags
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import INLINE_RESULT_REVISION_UNSUPPORTED, ArtifactMiddleware
 from framework.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches
 from framework.tools import result_summarizers

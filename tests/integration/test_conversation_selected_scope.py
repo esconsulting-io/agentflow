@@ -10,6 +10,7 @@ import pytest
 from app.endpoints import conversations, scope_selection
 from app.endpoints.scope_payload import scope_path_payload
 from framework.context.tool_context import set_auth_principal
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import (
@@ -19,7 +20,6 @@ from framework.execution.runtime_partition import (
 )
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
 

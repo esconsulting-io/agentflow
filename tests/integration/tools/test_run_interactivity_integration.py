@@ -28,6 +28,7 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session
 from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.execution.recording import ExecutionService
@@ -35,7 +36,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import (
     ToolRuntimeContext,

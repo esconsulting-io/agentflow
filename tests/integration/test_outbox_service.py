@@ -499,9 +499,9 @@ class TestHandlerRegistry:
 @pytest.fixture
 def protected_writer():
     """The actual nullable-message execution run; never seed private authority JSON."""
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
-    from framework.services.conversation_service import ConversationService
 
     @asynccontextmanager
     async def opened():
@@ -634,8 +634,8 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
 async def test_protected_intent_survives_its_real_normal_settlement(
     protected_writer, monkeypatch, producer, kind, outcome
 ):
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.services.conversation_service import ConversationService
 
     terminal_outcome = "failed" if outcome == "unexpected" else outcome
     if producer == "root":
@@ -953,8 +953,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["text", "reasoning", "execution_part", "snapshot"])
 async def test_sealed_intent_cannot_restore_a_discarded_response(protected_writer, monkeypatch, kind):
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution_contract import build_execution_response_part_id
-    from framework.services.conversation_service import ConversationService
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
@@ -1015,9 +1015,9 @@ async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_succes
     with pytest.raises(RootTurnAuthorityLost):
         await enqueue_outbox("record_text_segment", payload, apply_inline=False)
     # A new run on that same conversation cannot make the old envelope valid.
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
-    from framework.services.conversation_service import ConversationService
 
     successor = await ConversationService.create_run(
         conversation_id=writer.conversation_id,
@@ -1116,8 +1116,8 @@ async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_pat
 @pytest.mark.asyncio
 async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(protected_writer, monkeypatch):
     """The unlocked hint cannot turn genuine normal completion into lost authority."""
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database import response_write_fences
-    from framework.services.conversation_service import ConversationService
 
     hint_read = asyncio.Event()
     continue_replay = asyncio.Event()

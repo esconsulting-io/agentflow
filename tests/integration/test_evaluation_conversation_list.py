@@ -10,11 +10,11 @@ from sqlalchemy import update
 
 from app.endpoints import evals
 from app.endpoints.shared import CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import CONVERSATION_TENANT_GRANTEE_ID, EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Conversation
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.services.conversation_service import ConversationService
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

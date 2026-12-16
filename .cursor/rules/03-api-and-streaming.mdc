@@ -214,7 +214,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - `/api/v1/conversations/search` accepts the same `exclude_source` query parameter, plumbed
   through `ConversationService.search_conversations`.
 - Day at a Glance runs (`source == "day-at-a-glance"`, exposed as
-  `framework.services.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
+  `framework.conversation_management.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
   conversations: the chat handler in `app/endpoints/execution.py` skips title generation,
   long-term memory creation, and conversation-run memory scheduling for these sessions, and
   `framework/tools/builtins/search_past_conversations.py` excludes them from past-conversation search

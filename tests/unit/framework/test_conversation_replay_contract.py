@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
+import framework.conversation_management.conversation_service as conversation_service_module
 from framework.conversations import history_reads
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
-import framework.services.conversation_service as conversation_service_module
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

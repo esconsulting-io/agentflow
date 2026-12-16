@@ -30,6 +30,7 @@ from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, t
 from framework.batch.job_store import create_job
 from framework.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.context.tool_context import get_user_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -38,7 +39,6 @@ from framework.job_admission import JobMetadata
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception
-from framework.services.conversation_service import ConversationService
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()

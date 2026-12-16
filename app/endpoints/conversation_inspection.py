@@ -43,6 +43,7 @@ from framework.context_usage import (
     context_usage_value_contains_sensitive_data,
     public_context_usage_from_metrics,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE
 from framework.database.connection import get_database
@@ -50,7 +51,6 @@ from framework.database.execution_metric_store import ExecutionMetricStore
 from framework.error_codes import ErrorCode
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_model_messages,

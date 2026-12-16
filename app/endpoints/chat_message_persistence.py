@@ -15,6 +15,7 @@ from app.endpoints.shared import (
 )
 from framework import conversation_part_store
 from framework.context.turn_input import build_turn_input_artifact
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
@@ -37,7 +38,6 @@ from framework.prompts.runtime_blocks import (
     extract_persisted_runtime_user_context_blocks,
     merge_prompt_block_groups,
 )
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.json_types import JsonObject
 

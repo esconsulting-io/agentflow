@@ -22,6 +22,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.message_roles import MessageRole, normalize_role
 from framework.context.tool_context import set_conversation_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
@@ -30,7 +31,6 @@ from framework.llm.model_dispatch import _strip_internal_message_keys
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including current_conversation
-from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

@@ -21,9 +21,9 @@ from app.endpoints import execution as execution_routes, shared as shared_endpoi
 from app.middleware.auth0_middleware import get_current_user
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import rebuild as rebuild_history
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

@@ -98,7 +98,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | block | visitor |
 | [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | block | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
-| [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
+| [ORG-2/services-files](#org_2_services_files) | new module under framework/services | block | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | block | visitor |
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | block | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
@@ -4660,11 +4660,11 @@ def by_keyword(response) -> float | None:
 
 ## ORG-2/services-files: new module under framework/services
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/org_2_services_files.py`
 - Scope: framework/services/**; excluding **/__pycache__/**
 - Waiver: none
-- Fix: Put new code in the domain package it belongs to (framework/execution, framework/evals, ...) rather than framework/services; moving a module out lowers the count.
+- Fix: Put the module in its domain package, such as framework/execution, framework/evals or framework/goals.
 - Good example in the tree: `framework/job_control/job_metadata.py:1`
 
 <a id="qry_1_mixed_session_styles"></a>

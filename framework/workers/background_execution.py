@@ -61,6 +61,7 @@ from framework.context.call_registration import register_call
 from framework.context.tool_context import (
     get_user_id,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import (
     get_database,
@@ -107,7 +108,6 @@ from framework.observability.llm_stream_diagnostics import summarize_llm_stream_
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tool_arguments import (
     parse_tool_input_to_args,

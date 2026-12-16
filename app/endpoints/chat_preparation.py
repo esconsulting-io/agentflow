@@ -62,6 +62,7 @@ from framework.context.tool_context import (
 )
 from framework.context.turn_input import build_turn_input_artifact
 from framework.context_aggregation import build_llm_input_with_context_tags
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.conversation_records import format_conversation_recall_best_effort
 from framework.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
@@ -125,7 +126,6 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.services.conversation_service import ConversationService
 from framework.settings.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.inline_prompt_block import InlinePromptBlock

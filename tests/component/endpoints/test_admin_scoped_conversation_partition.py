@@ -24,6 +24,7 @@ from app.endpoints import conversation_read_scope, conversations, execution_prin
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_access
 from framework.context.tool_context import clear_context, set_auth_principal
+from framework.conversation_management import conversation_service
 from framework.database.base import ConversationData
 from framework.database.connection import set_current_tenant
 from framework.database.conversation_pages import ConversationPage
@@ -31,7 +32,6 @@ from framework.execution import runtime_partition
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig
-from framework.services import conversation_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _TENANT = "fabrikam_fitness"

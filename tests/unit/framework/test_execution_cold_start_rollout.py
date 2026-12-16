@@ -14,6 +14,7 @@ from app.endpoints import (
 from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.context.tool_context import set_auth_principal
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -26,7 +27,6 @@ from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture

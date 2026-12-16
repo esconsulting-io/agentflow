@@ -34,6 +34,7 @@ from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_delivery import fence_from_row
 from framework.context.message_roles import MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
@@ -51,7 +52,6 @@ from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.outbox_service import drain_outbox
-from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import tool_result_budget_tokens
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

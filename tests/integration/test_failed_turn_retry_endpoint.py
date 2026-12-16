@@ -7,8 +7,8 @@ import pytest
 import sqlalchemy as sa
 
 from app import agent_chat_execution
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_async_session
-from framework.services.conversation_service import ConversationService
 from tests.integration.test_failed_turn_retry import (  # noqa: F401
     _body,
     _failed_turn,

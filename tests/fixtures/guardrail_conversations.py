@@ -19,10 +19,10 @@ from sqlalchemy import text
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

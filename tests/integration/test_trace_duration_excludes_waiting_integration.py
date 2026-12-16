@@ -41,6 +41,7 @@ from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import create_job, mark_processing, save_results
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
@@ -53,7 +54,6 @@ from framework.execution_contract import (
 from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
-from framework.services.conversation_service import ConversationService
 from framework.tools import executable_approval
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import build_tool_runtime_context

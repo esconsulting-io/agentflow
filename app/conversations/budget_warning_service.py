@@ -14,13 +14,13 @@ from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.partitions import next_month_reset_utc
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import BudgetWarningDelivery
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:

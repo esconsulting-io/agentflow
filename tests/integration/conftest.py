@@ -490,9 +490,9 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.context.tool_context import clear_context
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.runtime_partition import bound_scope_partition
     from framework.models.agent_models import AgentConfig
-    from framework.services.conversation_service import ConversationService
     from framework.utils import redis_pool
     from framework.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

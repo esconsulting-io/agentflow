@@ -180,7 +180,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         clock="expires_at",
         window="_WAKE_COUNT_TTL_SECONDS (960 s after the last wake)",
     ),
-    # framework/services/conversation_service.py:972
+    # framework/conversation_management/conversation_service.py:972
     "conversations": Keep(reason="User conversations: grow with use, deleted by the owner; dependents cascade."),
     "core_memory_withdrawals": Bounded(by="one row per memory scope (revision upserted)"),
     # framework/tools/custom_api_service.py:295

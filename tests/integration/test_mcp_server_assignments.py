@@ -206,8 +206,8 @@ async def test_connection_add_assigns_only_declared_provider_tools_to_requested_
 
 
 async def test_add_with_card_for_another_agent_rolls_back_assignments_and_audit(owned_tenant):
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.migration_models import IntegrationActionRequest
-    from framework.services.conversation_service import ConversationService
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="card-owner", tenant_name=owned_tenant)
@@ -353,8 +353,8 @@ async def test_pending_add_assigns_the_first_catalog_once_and_preserves_later_to
 
 
 async def test_card_adds_uncatalogued_oauth_server_before_connecting_without_resolving_card(owned_tenant):
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.migration_models import IntegrationActionRequest
-    from framework.services.conversation_service import ConversationService
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="first-connect-owner", tenant_name=owned_tenant)

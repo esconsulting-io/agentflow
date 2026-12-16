@@ -187,7 +187,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
         assert len(listed.conversations) == 1
         chat = listed.conversations[0]
         assert chat.title == "Remember the teal otter."
-        from framework.services.conversation_service import ConversationService
+        from framework.conversation_management.conversation_service import ConversationService
 
         parts, _ = await ConversationService.list_conversation_message_parts(chat.id)
         assert [(part.part_type, part.content) for part in parts] == [

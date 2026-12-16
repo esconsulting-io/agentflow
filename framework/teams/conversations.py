@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import TEAMS_THREAD_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
-from framework.services.conversation_service import ConversationService
 from framework.teams.events import TeamsChannelMessage
 from framework.utils.db_session import session_scope
 

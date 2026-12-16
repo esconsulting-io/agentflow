@@ -58,6 +58,7 @@ from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs import agent_chat_runtime
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.conversation_access import verify_conversation_access
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_store import ConversationStore
@@ -65,7 +66,6 @@ from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

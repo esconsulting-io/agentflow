@@ -112,6 +112,7 @@ from framework.artifacts.artifact_service import ArtifactService
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.base import (
@@ -146,7 +147,6 @@ from framework.llm.llm_parameter_receipts import get_final_saved_agent_definitio
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     withhold_drafts_from_parts,

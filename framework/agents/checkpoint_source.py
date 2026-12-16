@@ -25,6 +25,7 @@ from framework.agents.memory_checkpoint import (
 )
 from framework.artifacts.json_contract import json_values_equal
 from framework.citations.egress import expand_owned_citation_messages
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import rebuild_in_session
 from framework.conversations.system_events import SystemEventStore
 from framework.database._root_memory_checkpoint_source import (
@@ -42,7 +43,6 @@ from framework.execution_contract import RootTurnAuthorityLost
 from framework.llm.memory_config import MemoryConfig
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 

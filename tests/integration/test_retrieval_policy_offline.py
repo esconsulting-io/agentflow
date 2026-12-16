@@ -18,12 +18,12 @@ from app.endpoints import chat_preparation, execution, shared
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ConversationPart
 from framework.llm.providers import litellm_transport
 from framework.models.settings_patch import SettingsPatch
-from framework.services.conversation_service import ConversationService
 from framework.settings.settings_service import SettingsService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture

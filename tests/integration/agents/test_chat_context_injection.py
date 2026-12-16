@@ -1105,10 +1105,10 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
     from app import agent_start_service as exec_mod
     from framework.agents.agent import Agent
     from framework.attachments import ingestion
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.base import AttachmentData
     from framework.database.connection import get_database
     from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.services.conversation_service import ConversationService
     from framework.utils.datetime_utils import utc_now_aware
     from tests.utils.unified_test_utils import TestServiceFactory
 

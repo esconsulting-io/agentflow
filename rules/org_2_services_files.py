@@ -1,4 +1,4 @@
-"""ORG-2/services-files: framework/services is closed to new modules; its file count only shrinks."""
+"""ORG-2/services-files: keep Python modules out of framework/services."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from rules.engine.api import Finding, Rule, Scope, Script
 
 RULE_ID = "ORG-2/services-files"
 SERVICES = Scope(include=("framework/services/**",), exclude=("**/__pycache__/**",))
-# One counter for the whole package, recorded on its __init__ so a new module anywhere under it raises the count.
+# Group findings under the same key for any depth in the former package.
 COUNT_KEY = "framework/services/__init__.py"
 
 
@@ -19,12 +19,9 @@ RULE = Rule(
     id=RULE_ID,
     title="new module under framework/services",
     detector=Script(run),
-    mode="ratchet",
+    mode="block",
     waivers="none",
     scope=SERVICES,
-    fix=(
-        "Put new code in the domain package it belongs to (framework/execution, framework/evals, ...) rather than "
-        "framework/services; moving a module out lowers the count."
-    ),
+    fix="Put the module in its domain package, such as framework/execution, framework/evals or framework/goals.",
     example="framework/job_control/job_metadata.py:1",
 )

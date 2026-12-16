@@ -17,10 +17,10 @@ from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMEN
 from framework.attachments import collect_file_ids_from_artifact_content
 from framework.channels.runtime import ChannelRuntimeService
 from framework.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.migration_models import SlackThreadBinding
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
 from framework.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,

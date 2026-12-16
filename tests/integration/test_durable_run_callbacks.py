@@ -13,6 +13,7 @@ import sqlalchemy as sa
 
 from app.agent_run_callbacks import _register_completion_callback
 from app.endpoints.shared import BaseAgentRequest
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database import conversation_run_store as run_rows
 from framework.database.connection import get_async_session, get_database
 from framework.database.job_control.root_turn_authority import RootTurnLease
@@ -26,7 +27,6 @@ from framework.execution.run_callback_registry import (
 )
 from framework.execution.run_writes import conversation_run_store
 from framework.outbox_service import drain_outbox
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.integration import (

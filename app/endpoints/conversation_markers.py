@@ -25,12 +25,12 @@ from app.endpoints.conversation_views import (
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.conversation_stream import ConversationMarkerResponse
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import (
     ConversationMarkerKind,
     ConversationMarkerState,
 )
 from framework.error_codes import ErrorCode
-from framework.services.conversation_service import ConversationService
 
 router = APIRouter()
 

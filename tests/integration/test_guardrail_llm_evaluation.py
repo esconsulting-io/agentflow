@@ -24,6 +24,7 @@ from sqlalchemy import text
 
 from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import RuntimeModelPolicyOverlay
 from framework.guardrails import catalog as guardrail_catalog, prompt_block
@@ -48,7 +49,6 @@ from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig, resolve_reasoning
 from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.services.conversation_service import ConversationService
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry

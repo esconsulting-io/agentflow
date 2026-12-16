@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from framework import conversation_part_store
 from framework.context.usage import LLMUsageContext
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Conversation,
@@ -34,7 +35,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.budget_context import budget_context_scope
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

@@ -14,11 +14,11 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.context.message_roles import MessageRole
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import tenant_context
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs

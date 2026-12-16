@@ -528,7 +528,7 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
     from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.workers import agent_jobs as processor
     from tests.fixtures.principals import canonical_test_user_id
 

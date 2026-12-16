@@ -34,6 +34,7 @@ from framework.context.tool_context import (
     set_auth_principal,
     set_tenant_context,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control.job_identity import sub_agent_async_job_id
@@ -41,7 +42,6 @@ from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.principal_ref import canonical_principal_id

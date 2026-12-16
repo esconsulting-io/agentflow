@@ -9,6 +9,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from framework.conversation_management import conversation_service as conversation_service_module
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database import clock as database_clock
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
@@ -18,8 +20,6 @@ from framework.goal_runs.goal_service import GoalService
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.errors import GoalAttentionEpisodeConflictError
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
-from framework.services import conversation_service as conversation_service_module
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from framework.workers import goal_continuation_reconciliation as reconciliation
 

@@ -35,6 +35,7 @@ from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import conversation_part_store
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.request_lock import RequestLockLease
@@ -46,7 +47,6 @@ from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig
-from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

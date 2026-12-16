@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
+from framework.conversation_management import conversation_service as conversation_service_module
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database import clock as database_clock
 from framework.goal_runs import goal_service as goal_service_module, session_writes
 from framework.goal_runs.goal_service import GoalService
@@ -49,8 +51,6 @@ from framework.goals.transition_events import (
     render_goal_transition,
 )
 from framework.goals.wake_types import WakeReason, continuation_wake_event_type
-from framework.services import conversation_service as conversation_service_module
-from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 

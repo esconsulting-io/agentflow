@@ -42,6 +42,7 @@ from framework.context.tool_context import (
     get_auth_principal,
     get_user_id,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
@@ -50,7 +51,6 @@ from framework.mcp.service import McpService
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
 from framework.models.tool_data import ToolData
-from framework.services.conversation_service import ConversationService
 from framework.slack.identity import slack_member_identity
 from framework.tools import custom_api_runtime
 from framework.tools.approval_manager import get_approval_manager

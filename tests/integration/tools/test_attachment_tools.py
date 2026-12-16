@@ -33,12 +33,12 @@ from framework.citations.authority import admitted_citation_authority
 from framework.citations.egress import prepare_citation_invocation
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.first_party.builtins import attachment_reads as attachment_tools
 from framework.first_party.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
 from framework.line_pages import READ_PAGE_CHARS
 from framework.models.executable import ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import tool_result_to_json_string

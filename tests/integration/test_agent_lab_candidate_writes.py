@@ -11,10 +11,10 @@ from sqlalchemy.exc import DBAPIError
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
-from framework.services.conversation_service import ConversationService
 from framework.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request

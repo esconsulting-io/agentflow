@@ -764,7 +764,7 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
 
 
 async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocation(processing_tenant, monkeypatch):
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
     from tests.fixtures.principals import canonical_test_user_id
 
     owner, viewer = (canonical_test_user_id(name) for name in ("stream-owner", "stream-viewer"))

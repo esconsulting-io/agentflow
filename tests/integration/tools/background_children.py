@@ -42,6 +42,7 @@ from framework.budget import funder_runtime
 from framework.budget.funder_authority import FunderRedisAuthority
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.errors import DatabaseBusyError
@@ -51,7 +52,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.job_admission import JobMetadata
 from framework.models.executable import EventType
 from framework.security.redaction import redact_value
-from framework.services.conversation_service import ConversationService
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context

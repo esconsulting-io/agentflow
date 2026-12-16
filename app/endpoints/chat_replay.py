@@ -13,6 +13,7 @@ from framework.artifacts.summarizers import artifact_title
 from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
 from framework.chat_runs.agent_chat_runtime import terminal_error_response_flags
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_RUN_TERMINAL_STATUSES,
@@ -20,7 +21,6 @@ from framework.database.base import (
     ConversationRunData,
 )
 from framework.observability import runtime_events
-from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 from framework.workflow_output import materialize_workflow_output

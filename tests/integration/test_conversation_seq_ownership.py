@@ -35,12 +35,12 @@ from framework.agents.response_write_fences import standalone_conversation_write
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import get_user_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
 from framework.execution.recording import ExecutionService
 from framework.observability.usage_context import get_agent_id
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.integration.tools.background_children import (
     TASK_ID_RE,

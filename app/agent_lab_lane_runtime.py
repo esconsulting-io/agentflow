@@ -30,6 +30,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.context.tool_context import set_full_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.access_control_service import require_conversation_access
 from framework.database.connection import get_database, tenant_context
 from framework.database.job_control.job_claim import (
@@ -49,7 +50,6 @@ from framework.models.proposed_setup import ProposedSetup
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject

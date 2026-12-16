@@ -22,12 +22,12 @@ from framework.catalog.evaluation_config_integrity import (
     configuration_fingerprint,
     require_configuration_fingerprint,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
-from framework.services.conversation_service import ConversationService
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 

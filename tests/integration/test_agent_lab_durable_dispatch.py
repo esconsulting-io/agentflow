@@ -13,11 +13,11 @@ from app.job_runtimes import register_app_job_runtimes
 from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch.job_store import get_status
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import BatchJob
 from framework.llm.providers import litellm_transport
-from framework.services.conversation_service import ConversationService
 from framework.workers import agent_lab_dispatch_jobs
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import authenticated_principal_fixture

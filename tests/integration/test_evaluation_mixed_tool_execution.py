@@ -25,12 +25,12 @@ from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.integrations import web_search_client
 from framework.job_control.job_metadata import parse_metadata_dict
-from framework.services.conversation_service import ConversationService
 from framework.utils.service_registry import ServiceRegistry
 from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules

@@ -59,6 +59,7 @@ from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.citations.handles import build_kb_citation, citation_handle_ordinal
 from framework.citations.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import (
     _build_tenant_database_url,
     close_database,
@@ -78,7 +79,6 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_models import SearchParams
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 from framework.tool_results.response_content import format_tool_response_content
 from framework.tool_results.result_bounding import (

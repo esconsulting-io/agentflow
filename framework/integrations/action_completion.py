@@ -15,6 +15,7 @@ from framework import cancellation
 from framework.chat_runs import agent_chat_runtime
 from framework.chat_runs.agent_chat_runtime import start_conversation_run
 from framework.context import tool_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.access_control_service import require_conversation_access
 from framework.conversations.system_events import write_system_event_in_session
 from framework.database import connection
@@ -39,7 +40,6 @@ from framework.integrations.states import UnknownIntegrationEntry, resolve_integ
 from framework.models.system_events import SystemEventKind
 from framework.outbox_service import enqueue_outbox_in_session
 from framework.provider_catalog.directory import get_integration_directory
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 

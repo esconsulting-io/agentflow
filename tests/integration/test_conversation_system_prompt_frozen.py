@@ -45,6 +45,7 @@ from framework.catalog.evaluation_config_integrity import capture_configuration,
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -65,7 +66,6 @@ from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
-from framework.services.conversation_service import ConversationService
 from framework.utils.inline_prompt_block import InlinePromptBlock
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules

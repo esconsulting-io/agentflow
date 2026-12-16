@@ -25,13 +25,13 @@ from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, set_current_tenant
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
 from framework.model_requests.response_formats import strict_json_schema
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, bootstrapped_agents, root_answers

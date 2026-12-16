@@ -118,6 +118,7 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
@@ -152,7 +153,6 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability import runtime_events
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.settings.run_preferences import load_user_settings
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease

@@ -14,7 +14,7 @@ import pytest
 
 from app.agent_start_service import _ExecutionLifecycle, guard_conversation_turn_serialization
 from framework.channels.runtime import ChannelRuntimeRequest
-from framework.services.conversation_service import ConversationService
+from framework.conversation_management.conversation_service import ConversationService
 from framework.slack import agent_bridge
 from framework.slack.agent_bridge import SLACK_QUEUED_TURN_EXPIRED_TEXT, SLACK_QUEUED_TURN_STATUS, SlackAgentBridge
 from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS

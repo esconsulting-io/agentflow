@@ -24,8 +24,8 @@ from framework.agent_catalog import shared_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
 from framework.utils.service_registry import ServiceRegistry
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

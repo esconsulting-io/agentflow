@@ -32,13 +32,13 @@ from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import PersonalScopePartition
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page

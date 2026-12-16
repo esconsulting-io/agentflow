@@ -21,9 +21,9 @@ from framework.citations.assignment import assign_web_search_citations
 from framework.citations.authority import CitationAuthority
 from framework.citations.handles import build_web_citation, render_cite_tag
 from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request

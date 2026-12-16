@@ -57,10 +57,10 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         start_funder_runtime,
     )
     from framework.budget.user_reconciliation import reconcile_users
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.connection import get_async_session, get_database
     from framework.database.migration_models import ToolModel
     from framework.llm.litellm_service import LiteLLMService
-    from framework.services.conversation_service import ConversationService
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool

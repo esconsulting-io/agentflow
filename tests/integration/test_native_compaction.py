@@ -20,6 +20,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import rebuild
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.job_control.root_turn_authority import current_root_turn
@@ -27,7 +28,6 @@ from framework.database.migration_models import Agent, Conversation, Conversatio
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_responses_store_gate import (
     _errors,

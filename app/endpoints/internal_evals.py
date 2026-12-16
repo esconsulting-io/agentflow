@@ -36,6 +36,7 @@ from framework.agents.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.batch.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.batch.job_store import get_status
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
@@ -45,7 +46,6 @@ from framework.goal_runs.goal_service import GoalService
 from framework.goals.errors import GoalServiceError
 from framework.goals.wake_types import WakeReason
 from framework.job_control.job_metadata import parse_metadata_dict
-from framework.services.conversation_service import ConversationService
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
 from framework.utils.display_name import resolve_agent_display_name

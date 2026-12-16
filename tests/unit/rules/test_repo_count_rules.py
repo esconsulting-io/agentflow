@@ -66,4 +66,5 @@ def test_services_files_count_every_module_on_the_package_init(tmp_path: Path) -
 
     findings = list(org_2_services_files.run(repo))
 
+    assert org_2_services_files.RULE.mode == "block"
     assert Counter(finding.baseline_key for finding in findings) == {"framework/services/__init__.py": 3}

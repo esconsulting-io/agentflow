@@ -16,6 +16,7 @@ from framework.artifacts.artifact_service import ArtifactService, ArtifactStateP
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget import tenant_budget_context
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_database
@@ -25,7 +26,6 @@ from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm.providers import litellm_transport
-from framework.services.conversation_service import ConversationService
 from framework.skills.draft import SkillDraftContent
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker

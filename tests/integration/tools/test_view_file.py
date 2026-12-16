@@ -41,6 +41,7 @@ from framework.budget.funder_runtime import close_funder_runtime, start_funder_r
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.citations.citation_locator import build_kb_document_locator
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.document_parsing import slide_archive
 from framework.execution.runtime_context import RuntimeContext
@@ -49,7 +50,6 @@ from framework.knowledge.sources import slide_deck
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.knowledge_bases import make_knowledge_base

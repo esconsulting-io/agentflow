@@ -10,6 +10,7 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.batch.background_follow_up import build_background_completion_follow_up_payload
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ConversationPart
@@ -19,7 +20,6 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent

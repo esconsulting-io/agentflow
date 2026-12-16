@@ -5,12 +5,12 @@ import contextlib
 from typing import Any
 
 from app.endpoints.chat_replay import existing_chat_response_payload
+from framework.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
 from framework.database.base import CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.utils.json_types import JsonObject
 
 # The longest an evaluation waits for a chat's next commit before it reads the chat's run again.

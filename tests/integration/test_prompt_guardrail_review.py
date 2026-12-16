@@ -23,6 +23,7 @@ import pytest
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
 from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail
@@ -43,7 +44,6 @@ from framework.guardrails.settlement import (
     recover_stale_settlements,
     renew_block_application,
 )
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

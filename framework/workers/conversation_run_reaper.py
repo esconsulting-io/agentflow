@@ -15,15 +15,15 @@ a run that is never coming back.
 The staleness test is a missed-heartbeat test, not a duration test. A live run
 refreshes ``updated_at`` on a timer for as long as it executes, so a
 legitimately long agent run is never swept; only one that stopped stamping is.
-See ``framework.services.conversation_service.STALE_CONVERSATION_RUN_AFTER``.
+See ``framework.conversation_management.conversation_service.STALE_CONVERSATION_RUN_AFTER``.
 """
 
 from __future__ import annotations
 
+from framework.conversation_management.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
 from framework.database.connection import tenant_context
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
 
 logger = get_logger()
 

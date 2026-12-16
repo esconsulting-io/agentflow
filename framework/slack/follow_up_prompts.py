@@ -11,9 +11,9 @@ from framework.agents.follow_up_suggestions import (
     generate_follow_up_suggestions,
 )
 from framework.citations.egress import expand_visible_citation_parts
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.slack.events import SlackTurn
 
 logger = get_logger()

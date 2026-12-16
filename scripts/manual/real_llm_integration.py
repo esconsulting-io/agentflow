@@ -27,9 +27,9 @@ from dotenv import load_dotenv
 
 # Core imports
 from framework.agents.agent import Agent
+from framework.conversation_management.conversation_service import ConversationService
 from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
-from framework.services.conversation_service import ConversationService
 from framework.tenant_models.tenant_llm_service import install_model_resolution
 from framework.utils.service_registry import ServiceRegistry
 

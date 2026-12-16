@@ -21,6 +21,7 @@ import pytest
 
 from app.endpoints.chat_replay import _workflow_run_record_payload
 from framework.context.tool_context import clear_context, get_user_id
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel
@@ -33,7 +34,6 @@ from framework.plugins.workflow_events import (
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.conversation_history import insert_historical_conversation_parts

@@ -69,6 +69,7 @@ from framework.context.tool_context import (
     set_full_context,
 )
 from framework.conversation_access import verify_conversation_access
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationData
 from framework.database.connection import (
     get_current_tenant,
@@ -100,7 +101,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.services.conversation_service import ConversationService
 from framework.utils.validation import require_trimmed_str
 from framework.workers.background_execution import process_sub_agent_job, process_tool_job
 

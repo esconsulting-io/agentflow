@@ -17,12 +17,12 @@ import pytest
 
 from framework.approval_config import ApprovalConfig
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import tenant_context
 from framework.decorators.tool import _process_approval_config
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
-from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

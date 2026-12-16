@@ -162,7 +162,7 @@ async def main():
     # Test conversation service
     print("Testing conversation service...")
     try:
-        from framework.services.conversation_service import ConversationService
+        from framework.conversation_management.conversation_service import ConversationService
 
         # Test creating conversation
         test_conv = await ConversationService.create_conversation(

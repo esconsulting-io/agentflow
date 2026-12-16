@@ -49,6 +49,7 @@ from framework.context.message_roles import (
     MessageRole,
     active_turn_system_message,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_reads import attach_child_notice_result
 from framework.conversations.history_rebuilder import stamp_user_message
 from framework.conversations.system_events import persist_built_system_event
@@ -105,7 +106,6 @@ from framework.observability.usage_context import get_agent_id
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.outbox_service import enqueue_outbox
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.tools.foreground_approvals import (
     AgentApprovalContinuation,
     AgentApprovalInvocation,

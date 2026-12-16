@@ -47,6 +47,7 @@ from app.schemas.conversation_stream import (
 from app.sse_admission import acquire_sse_slot_or_503
 from framework.citations.egress import expand_visible_citation_parts
 from framework.conversation_access import verify_conversation_access
+from framework.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
 from framework.conversations.conversation_tail_projection import incremental_tail_parts, tail_scope
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
@@ -74,7 +75,6 @@ from framework.guardrails.settlement import recover_stale_settlements, run_has_p
 from framework.observability import runtime_events
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.streaming.artifact_draft_projection import (
     artifact_control_parts_changed,
     load_artifact_privacy_context,

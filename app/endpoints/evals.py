@@ -96,6 +96,7 @@ from framework.budget.provider_dispatch_attempt import (
 )
 from framework.catalog.evaluation_config_integrity import require_configuration_fingerprint
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.access_control_service import ConversationAccessDenied
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
@@ -169,7 +170,6 @@ from framework.models.candidate_config_overrides import request_settings
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.tenant_models.model_settings import resolve_model_access_availability
 from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import bounded_gather, queue_items

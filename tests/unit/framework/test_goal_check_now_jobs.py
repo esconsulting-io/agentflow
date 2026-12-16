@@ -12,9 +12,9 @@ from framework.agents.goal_check_now_jobs import (
     enqueue_goal_check_now,
 )
 from framework.budget.providers import tenant_budget_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import ConversationData
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.conversation_service import ConversationService
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory

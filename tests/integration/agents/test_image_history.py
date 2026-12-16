@@ -45,6 +45,7 @@ from framework.context.attached_document import attached_document
 from framework.context.tool_context import clear_context
 from framework.context.turn_input import build_turn_input_artifact
 from framework.context_aggregation import build_llm_input_with_context_tags
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
@@ -73,7 +74,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
 from framework.request_capture import record_llm_request_snapshot
 from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
-from framework.services.conversation_service import ConversationService
 from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry

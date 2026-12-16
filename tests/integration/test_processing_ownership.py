@@ -864,6 +864,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     """A reclaimed child retires interrupted waits without overwriting durable completions or siblings."""
     from uuid import uuid4
 
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.base import ConversationPartData
     from framework.database.job_control.job_identity import (
         TOOL_ASYNC_JOB_ID_PREFIX,
@@ -876,7 +877,6 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, build_execution_response_part_id
     from framework.outbox_service import _apply_with_claim, enqueue_outbox
-    from framework.services.conversation_service import ConversationService
     from framework.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
@@ -1263,6 +1263,7 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
 ) -> None:
     monkeypatch.setattr("config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
     from framework.budget import tenant_budget_context
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.recording import ExecutionService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
@@ -1270,7 +1271,6 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.models.agent_models import AgentConfig
-    from framework.services.conversation_service import ConversationService
     from framework.tools.runtime_context import ToolRuntimeSnapshot
 
     agent_id = f"recovery-{batch_job_id}"

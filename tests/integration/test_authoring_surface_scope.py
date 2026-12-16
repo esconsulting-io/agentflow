@@ -149,8 +149,8 @@ async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(pro
 async def test_populated_author_cutover_preserves_user_grants_and_old_history(
     _legacy_lifecycle_database, processing_tenant, monkeypatch
 ):
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.migration_models import Agent
-    from framework.services.conversation_service import ConversationService
 
     db = await get_database()
     await bootstrap_tenant(db)

@@ -141,11 +141,11 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     )
     from framework.budget.user_reconciliation import reconcile_users
     from framework.budget.user_redis import UserCounter, UserRedisCounter
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.connection import get_async_session
     from framework.database.migration_models import ToolModel
     from framework.llm import litellm_service
     from framework.outbox_service import drain_outbox
-    from framework.services.conversation_service import ConversationService
     from framework.tools.approval_manager import get_approval_manager
     from framework.tools.foreground_approvals import reconcile_foreground_approval_lifecycle
     from framework.tools.registry import tool_registry

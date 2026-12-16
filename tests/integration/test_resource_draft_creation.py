@@ -20,9 +20,9 @@ from framework.agents import resource_drafts
 from framework.artifacts.artifact_review_markers import review_marker_id
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, Attachment, ConversationMarker
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_kb_source_creation import pipeline as pipeline

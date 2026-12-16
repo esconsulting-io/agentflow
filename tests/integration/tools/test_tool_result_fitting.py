@@ -28,6 +28,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
@@ -35,7 +36,6 @@ from framework.first_party.builtins.cached_result import get_cached_result
 from framework.memory.store import MemoryStore
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.tool_results.response_content import format_tool_response_content
 from framework.tool_results.result_bounding import (
     SEARCH_MATCHED_VALUES_CHARS,

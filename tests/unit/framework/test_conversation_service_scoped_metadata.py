@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.services.conversation_service import ConversationService
+from framework.conversation_management.conversation_service import ConversationService
 
 
 @pytest.mark.parametrize(

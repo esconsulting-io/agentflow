@@ -18,8 +18,8 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.artifacts.artifact_service import ArtifactService
 from framework.attachments import save_attachment_metadata
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [

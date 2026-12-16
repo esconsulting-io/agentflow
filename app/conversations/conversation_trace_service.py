@@ -18,6 +18,7 @@ import sqlalchemy as sa
 
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.saved_agent_definition import SavedAgentDefinition
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -30,7 +31,6 @@ from framework.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
-from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_request_snapshot_payload,

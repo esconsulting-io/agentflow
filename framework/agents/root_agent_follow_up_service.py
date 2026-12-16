@@ -19,6 +19,10 @@ from framework.chat_runs.agent_chat_runtime import (
     settle_conversation_run,
 )
 from framework.context.tool_context import get_tenant_context
+from framework.conversation_management.conversation_service import (
+    ConversationService,
+    is_duplicate_conversation_part_error,
+)
 from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.connection import resolved_tenant_name
@@ -34,7 +38,6 @@ from framework.model_requests.message_seq import without_input_seq
 from framework.models.executable import reserve_owned_seq_block
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception
-from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id

@@ -18,6 +18,7 @@ from framework import conversation_part_store
 from framework.agents import message_queue
 from framework.chat_runs import agent_chat_runtime
 from framework.chat_runs.agent_chat_runtime import record_conversation_run_event_markers
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import retained_run_cancellation
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
@@ -26,7 +27,6 @@ from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.execution.run_writes import conversation_run_store
 from framework.job_admission import JobMetadata
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory

@@ -58,12 +58,12 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     from framework.batch.async_job_recovery import recover_stale_async_jobs
     from framework.batch.job_store import get_status
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.database.connection import get_async_session, get_database
     from framework.database.migration_models import ToolModel
     from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
     from framework.llm.litellm_service import LiteLLMService
     from framework.models.agent_models import AgentConfig
-    from framework.services.conversation_service import ConversationService
     from framework.tools.approval_manager import get_approval_manager
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext

@@ -12,6 +12,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import conversation_summary_event
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.execution.trace_phases import TracePhaseRecorder
 from framework.llm.memory_config import MemoryConfig
@@ -21,7 +22,6 @@ from framework.llm.reasoning import (
 )
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.executable import ExecutionContext
-from framework.services.conversation_service import ConversationService
 
 
 class _FakeLLMService:

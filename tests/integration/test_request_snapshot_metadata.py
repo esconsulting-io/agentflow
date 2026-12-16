@@ -41,6 +41,7 @@ from app.endpoints import (
 from config.settings import settings
 from framework import request_capture as snapshot_service
 from framework.artifacts.json_contract import canonical_json_bytes
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.outbox_service import drain_outbox
 from framework.request_capture import (
@@ -54,7 +55,6 @@ from framework.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
-from framework.services.conversation_service import ConversationService
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.request_snapshot_payloads import compress_b64

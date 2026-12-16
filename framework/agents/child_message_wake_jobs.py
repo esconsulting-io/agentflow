@@ -23,6 +23,7 @@ from framework.batch.job_store import create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
 from framework.context.system_context import data_provenance_disclosure, named_context_block
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
@@ -35,7 +36,6 @@ from framework.job_admission import JobMetadata
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.services.conversation_service import ConversationService
 from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
@@ -25,7 +26,6 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
 from framework.guardrails.prompt_block import resolve_prompt_guardrail_turn
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.guardrail_chat import (
     ChatHarness,

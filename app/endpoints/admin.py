@@ -23,6 +23,7 @@ from framework.batch.provider_batch_recovery import (
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.admin_audit_store import count_audit_events, list_audit_events
 from framework.database.base import ConversationRunStatus
 from framework.error_codes import ErrorCode
@@ -37,7 +38,6 @@ from framework.models.legacy_paging import DeprecatedOffset
 from framework.observability.enhanced_logger import get_logger
 from framework.outbox_service import get_outbox_queue_depth
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin", tags=["admin"])

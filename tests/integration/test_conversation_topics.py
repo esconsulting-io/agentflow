@@ -347,7 +347,7 @@ async def test_run_deadline_cancels_stalled_preflight_without_dispatch(
 
 
 async def test_topic_filter_matches_count_pagination_and_archived_assignments(topic_conversation):
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
 
     await store.save_topic(TopicWrite(name="Archived topic", description="Historical support", active=False))
     topic = (await sql("SELECT id FROM conversation_topics WHERE name='Archived topic'"))[0]["id"]

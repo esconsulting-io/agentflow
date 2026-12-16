@@ -48,6 +48,7 @@ from framework.catalog.evaluation_config_integrity import (
     agent_in_use,
     require_person_editable_configuration,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import tenant_session_scope
 from framework.error_codes import ErrorCode
@@ -69,7 +70,6 @@ from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.tools.execution_safety import conversation_untrusted_sources
 
 API_PREFIX = "/api/v1"

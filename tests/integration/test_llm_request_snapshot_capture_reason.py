@@ -20,12 +20,12 @@ import pytest
 import sqlalchemy as sa
 
 from framework import request_capture as snapshot_service
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations import history_rebuilder
 from framework.database.connection import get_current_tenant, get_database
 from framework.model_requests.message_seq import strip_seq_keys
 from framework.request_capture import record_llm_request_snapshot
 from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
-from framework.services.conversation_service import ConversationService
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("processing_tenant")]

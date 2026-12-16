@@ -8,13 +8,13 @@ import pytest
 from framework import conversation_access
 from framework.artifacts import writer as artifact_service
 from framework.artifacts.artifact_store import ArtifactStore
+from framework.conversation_management import conversation_service
 from framework.conversations import recall
 from framework.database.conversation_read_store import ConversationReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services import conversation_service
 from framework.utils.principal_ref import PrincipalRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 from tests.utils.principal_fakes import principal_namespace

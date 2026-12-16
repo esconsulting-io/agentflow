@@ -83,10 +83,10 @@ async def _cleanup_tables(processing_tenant):
 
 @pytest.fixture
 def snapshot_writer():
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.recording import ExecutionService
     from framework.execution.root_turn import hold_root_turn
     from framework.execution.root_turn_authority import bind_root_turn
-    from framework.services.conversation_service import ConversationService
     from tests.fixtures.principals import canonical_test_user_id
 
     @asynccontextmanager
@@ -413,7 +413,7 @@ class TestRecordLlmRequestSnapshotHandler:
 
     @pytest.mark.asyncio
     async def test_conversation_call_outside_any_turn_records_no_snapshot(self):
-        from framework.services.conversation_service import ConversationService
+        from framework.conversation_management.conversation_service import ConversationService
         from tests.fixtures.principals import canonical_test_user_id
 
         conversation = await ConversationService.create_conversation(

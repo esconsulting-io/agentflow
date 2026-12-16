@@ -24,13 +24,13 @@ import sqlalchemy as sa
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM
 from framework.memory_policy import MemoryPolicy
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.serialization import safe_json_serialize

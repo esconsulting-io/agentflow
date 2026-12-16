@@ -34,6 +34,7 @@ from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.chat_runs.agent_chat_runtime import settle_conversation_run
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
@@ -46,7 +47,6 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.services.conversation_service import ConversationService
 from framework.tools import executable_approval
 from framework.tools.approval_manager import get_approval_manager
 from framework.tools.argument_locks import (

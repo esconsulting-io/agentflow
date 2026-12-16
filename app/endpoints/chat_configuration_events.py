@@ -17,6 +17,7 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
 )
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationPartData
 from framework.error_codes import ErrorCode
@@ -28,7 +29,6 @@ from framework.llm.reasoning import (
 )
 from framework.llm.utils import extract_provider
 from framework.security.redaction import redact_value
-from framework.services.conversation_service import ConversationService
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.display_name import resolve_agent_display_name
 

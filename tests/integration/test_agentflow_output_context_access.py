@@ -18,8 +18,8 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.discovery import import_context_modules
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database, tenant_context
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from framework import conversation_part_store
-from framework.services.conversation_service import ConversationService
+from framework.conversation_management.conversation_service import ConversationService
 
 pytestmark = [
     pytest.mark.usefixtures("requires_database", "fresh_database_instance"),

@@ -18,6 +18,7 @@ from framework.batch.job_store import is_terminal_async_job_status, public_async
 from framework.batch.subtree_cancellation import has_unfinished_background_descendants
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.prompt_text import sanitize_assistant_artifacts
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.sub_agent_messaging_service import (
     RuntimeScope,
     delegated_conversation_stop_call_id,
@@ -33,7 +34,6 @@ from framework.execution_contract import (
     build_execution_response_part_id,
 )
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.tools.content_trust import SUB_AGENT_OUTPUT
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.json_types import JsonObject

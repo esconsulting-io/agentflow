@@ -11,11 +11,11 @@ from app.conversations.timeline_service import TimelineBuilder
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
 from framework.context.system_context import system_event_block
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationPartData
 from framework.llm.memory_config import MemoryConfig
 from framework.model_requests.message_seq import SEQ_KEY
-from framework.services.conversation_service import ConversationService
 
 
 class _FakeLLMService:

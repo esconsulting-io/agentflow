@@ -295,7 +295,7 @@ async def native_scenario(
                             harness.agent_ids["MainAgent"],
                             auth_principal=principal,
                         )
-                        from framework.services.conversation_service import ConversationService
+                        from framework.conversation_management.conversation_service import ConversationService
 
                         conversation = await ConversationService.create_conversation(
                             owner_user_id=harness.user_id,
@@ -468,7 +468,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         assert inspected.json()["state"] == "bound"
         assert inspected.json()["job_status"] == "processing"
         identity = inspected.json()["runtime_identity"]
-        from framework.services.conversation_service import ConversationService
+        from framework.conversation_management.conversation_service import ConversationService
 
         (root,) = await ConversationService.list_runs(harness.conversation_id, message_id=body["message_id"])
         assert identity["root_call_id"] == root.root_call_id and identity["admitting_call_id"] == root.root_call_id
@@ -704,7 +704,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
 async def test_retained_stop_drains_the_actual_producer_and_its_descendants_without_stopping_another_root(
     monkeypatch, stop_mode
 ):
-    from framework.services.conversation_service import ConversationService
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.utils.async_tasks import drain_background_tasks
 
     scenario = NativeScenario(mode="stop", root_failed=stop_mode == "legacy_failed")

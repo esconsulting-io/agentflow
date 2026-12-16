@@ -215,8 +215,8 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
 
     from framework.batch.client_request_cancellation import cancel_client_request_scope
     from framework.cancellation import _active_key
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.runtime_partition import bound_scope_partition
-    from framework.services.conversation_service import ConversationService
 
     state = funded_agent_runtime
     with bound_scope_partition(None):
@@ -338,8 +338,8 @@ async def test_stop_recovers_admission_lost_before_execution_and_permanently_sup
         cancel_client_request_scope,
         prepare_client_request_scope,
     )
+    from framework.conversation_management.conversation_service import ConversationService
     from framework.execution.runtime_partition import bound_scope_partition
-    from framework.services.conversation_service import ConversationService
 
     state = funded_agent_runtime
     with bound_scope_partition(None):

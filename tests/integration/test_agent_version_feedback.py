@@ -16,11 +16,11 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework import request_capture as snapshots
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm import llm_parameter_receipts as receipts
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.outbox_service import drain_outbox
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401

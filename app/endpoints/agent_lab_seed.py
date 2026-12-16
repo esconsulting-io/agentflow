@@ -18,6 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.saved_agent_definition import SavedAgentDefinition
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.history_rebuilder import drop_superseded_compare_variants
 from framework.database.admin_audit_store import record_audit_event
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
@@ -32,7 +33,6 @@ from framework.model_requests.parameters import response_format_digest
 from framework.models.agent_models import AgentConfig
 from framework.models.recorded_tool_call import RecordedToolCall
 from framework.security.redaction import redact_text, redact_value
-from framework.services.conversation_service import ConversationService
 from framework.stored_tool_results import complete_cached_result_value
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject

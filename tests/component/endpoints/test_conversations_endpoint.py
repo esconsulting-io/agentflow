@@ -46,6 +46,7 @@ from framework.context_usage import (
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     DEBUG_CAPTURE_METRIC_KEY,
 )
+from framework.conversation_management import conversation_service
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.conversations.conversation_info_service import ConversationInfo
 from framework.database import clock as database_clock
@@ -76,7 +77,6 @@ from framework.goals.metadata import (
 )
 from framework.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
 from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.services import conversation_service
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

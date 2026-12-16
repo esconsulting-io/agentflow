@@ -49,6 +49,7 @@ from framework.agent_lab.conversations import (
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.agents.conversation_system_prompts import get_system_prompt_uses
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.database import conversation_title_store
 from framework.database.agent_lab_rows import list_lab_created_agents
@@ -76,7 +77,6 @@ from framework.models.tool_data import ToolData
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.tool_catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.registry import tool_registry

@@ -25,6 +25,7 @@ from framework import ToolRuntimeContext, tool
 from framework.citations.assignment import assign_kb_search_citations
 from framework.citations.citation_locator import parse_kb_document_locator
 from framework.context.tool_context import get_knowledge_bases
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
 from framework.exceptions import ToolError, ToolValidationError
@@ -44,7 +45,6 @@ from framework.knowledge.search_models import SearchParams
 from framework.models.agent_models import RetrievalResult
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.validation import is_unpadded_str
 

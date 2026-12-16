@@ -9,10 +9,10 @@ from sqlalchemy import select, text
 
 from app.conversations import root_turn
 from app.endpoints import conversations
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationPart
 from framework.execution.root_turn import hold_root_turn
-from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]

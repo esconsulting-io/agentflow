@@ -18,6 +18,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.context.tool_context import service_principal_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.conversations.system_events import SystemEventStore
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
@@ -35,7 +36,6 @@ from framework.models.agent_lab_recommendations import (
 from framework.observability.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import redact_text
-from framework.services.conversation_service import ConversationService
 from framework.utils.json_types import JsonObject
 from framework.workers.agent_lab_recommendations import (
     agent_lab_auto_state,

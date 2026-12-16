@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
-from framework.services.conversation_service import ConversationService
+from framework.conversation_management.conversation_service import ConversationService
 
 
 async def test_mark_read_returns_timestamp_on_success():
@@ -21,9 +21,9 @@ async def test_mark_read_returns_timestamp_on_success():
     mock_db.mark_conversation_read = AsyncMock(return_value=stamped)
 
     with (
-        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch("framework.conversation_management.conversation_service.ConversationGrantStore", return_value=mock_db),
         patch(
-            "framework.services.conversation_service.get_database",
+            "framework.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=mock_db),
         ),
     ):
@@ -38,9 +38,9 @@ async def test_mark_read_returns_none_when_not_owned():
     mock_db.mark_conversation_read = AsyncMock(return_value=None)
 
     with (
-        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch("framework.conversation_management.conversation_service.ConversationGrantStore", return_value=mock_db),
         patch(
-            "framework.services.conversation_service.get_database",
+            "framework.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=mock_db),
         ),
     ):
@@ -55,9 +55,9 @@ async def test_mark_read_returns_none_when_missing():
     mock_db.mark_conversation_read = AsyncMock(return_value=None)
 
     with (
-        patch("framework.services.conversation_service.ConversationGrantStore", return_value=mock_db),
+        patch("framework.conversation_management.conversation_service.ConversationGrantStore", return_value=mock_db),
         patch(
-            "framework.services.conversation_service.get_database",
+            "framework.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=mock_db),
         ),
     ):

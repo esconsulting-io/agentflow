@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS, GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS
 from framework.batch.goal_timer_jobs import enqueue_goal_timer
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database import clock as database_clock
 from framework.database.connection import get_database
 from framework.goal_runs.goal_service import GoalService
@@ -16,7 +17,6 @@ from framework.goals.errors import GoalNotFoundError
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
 from framework.goals.wake_types import WakeReason
 from framework.observability.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:

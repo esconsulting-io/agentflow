@@ -64,10 +64,10 @@ import sqlalchemy as sa
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
+from framework.conversation_management.conversation_service import ConversationService
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database, set_current_tenant, tenant_context
 from framework.models.executable import Event, EventType
-from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
