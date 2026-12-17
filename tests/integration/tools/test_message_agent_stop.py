@@ -107,8 +107,19 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
     root_done = asyncio.Event()
     child_release = asyncio.Event()
     attempt_done = asyncio.Event()
+    stage_reached = asyncio.Event()
     stopped = asyncio.Event()
+    fence_done = asyncio.Event()
     harness: BackgroundChildren | None = None
+
+    async def pause_delivery() -> None:
+        stage_reached.set()
+        # Only the late fence lets the delivery resume on its own. A prompt
+        # fence must interrupt the suspended delivery, even inside a consumer.
+        if stop_job == "prompt":
+            await attempt_done.wait()
+        else:
+            await stopped.wait()
 
     async def stop_child() -> None:
         assert harness is not None
@@ -148,13 +159,15 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
     real_cancel = subtree_cancellation.cancel_background_descendants
 
-    async def late_fence(*args: Any, **kwargs: Any) -> None:
-        # The worst case for the Stop job: it fences only after the delivery attempt has finished.
-        await attempt_done.wait()
+    async def ordered_fence(*args: Any, **kwargs: Any) -> None:
+        # The subtree runs in a separate job. The test can signal stopped and
+        # let the attempt finish while this job waits to fence descendants.
+        if stop_job == "late":
+            await attempt_done.wait()
         await real_cancel(*args, **kwargs)
+        fence_done.set()
 
-    if stop_job == "late":
-        monkeypatch.setattr(subtree_cancellation, "cancel_background_descendants", late_fence)
+    monkeypatch.setattr(subtree_cancellation, "cancel_background_descendants", ordered_fence)
 
     real_run = message_delivery.run_internal_wake_job
 
@@ -164,18 +177,29 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         finally:
             # An earlier attempt may defer to a foreground run that is still settling; only the attempt the
             # stop landed in counts.
-            if stopped.is_set():
+            if stage_reached.is_set():
                 attempt_done.set()
 
     monkeypatch.setattr(message_delivery, "run_internal_wake_job", run_attempt)
+
+    first_write = asyncio.Event()
+    if stop_at in {"mid_stream", "event_handler"}:
+        real_apply = agent_module.enqueue_outbox_and_apply
+
+        async def observe_write(handler, payload, **kwargs):
+            result = await real_apply(handler, payload, **kwargs)
+            if handler == agent_module.HANDLER_RECORD_AGENT_TEXT_SEGMENT and payload.get("content") == REPLY:
+                first_write.set()
+            return result
+
+        monkeypatch.setattr(agent_module, "enqueue_outbox_and_apply", observe_write)
 
     if stop_at == "before_prepare":
         real_check = message_delivery.require_background_source_not_stopped
 
         async def check_after_stop(*args: Any, **kwargs: Any) -> None:
             if not stopped.is_set():
-                # The user's Stop arrives from another request, not from inside this delivery's session.
-                await asyncio.create_task(stop_child())
+                await pause_delivery()
             await real_check(*args, **kwargs)
 
         monkeypatch.setattr(message_delivery, "require_background_source_not_stopped", check_after_stop)
@@ -184,7 +208,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
         async def yield_after_stop(*, call_id: str) -> None:
             if call_id.startswith("agent_message") and not stopped.is_set():
-                await stop_child()
+                await pause_delivery()
             await real_yield(call_id=call_id)
 
         monkeypatch.setattr(turn_loop, "yield_to_foreground", yield_after_stop)
@@ -198,14 +222,8 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
                 and event.type == EventType.END
                 and event.metadata.additional_data.get("phase_name") == "stream_model_response"
             ):
-                assert harness is not None
-                # Let the producer's asynchronous first checkpoint commit before stopping it. The agent is
-                # suspended at its yield throughout; cancellation must close it before releasing its writer.
-                async with asyncio.timeout(SETTLE_TIMEOUT_SECONDS):
-                    while not any(p.content == REPLY and p.status == "streaming" for p in await harness.parts()):
-                        await asyncio.sleep(0.01)
-                await stop_child()
-                await asyncio.Event().wait()  # The prompt Stop job cancels this consumer, not an agent anext().
+                await first_write.wait()
+                await pause_delivery()
             await real_record(**kwargs)
 
         monkeypatch.setattr(
@@ -217,8 +235,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         async def stop_during_flush(**kwargs: Any) -> Any:
             if kwargs["content"] == REPLY and kwargs["stream_state"] == "streaming" and not stopped.is_set():
                 # The first write has committed. The provider is done but the reply is still partial.
-                await stop_child()
-                await asyncio.Event().wait()
+                await pause_delivery()
             return await real_checkpoint(**kwargs)
 
         monkeypatch.setattr(agent_module.ExecutionService, "checkpoint_assistant_message_state", stop_during_flush)
@@ -229,14 +246,21 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
             async def stop_mid_stream(call: ProviderCall) -> None:
                 if "<agent_message" in call.last_user_text() and not stopped.is_set():
-                    await stop_child()
+                    await first_write.wait()
+                    await pause_delivery()
 
             harness.provider.mid_stream = stop_mid_stream
         await harness.root_turn("Start a background watcher.")
         root_done.set()
 
         async with asyncio.timeout(SETTLE_TIMEOUT_SECONDS):
+            await stage_reached.wait()
+            if stop_at in {"mid_stream", "event_handler", "final_flush"}:
+                assert [p.status for p in await harness.parts() if p.content == REPLY] == ["streaming"]
+            await stop_child()
+            child_release.set()
             await attempt_done.wait()
+            await fence_done.wait()
         delivery = await _delivery()
         assert delivery["status"] == "cancelled", delivery
         assert delivery["items"] == ["cancelled"], delivery
@@ -249,7 +273,7 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         replies = [p for p in await harness.parts() if p.content == REPLY]
         assert all(p.status != "completed" and (p.extra_metadata or {}).get("partial") for p in replies), replies
         assert replies == [] or stop_at in {"mid_stream", "event_handler", "final_flush"}, replies
-        if stop_at in {"event_handler", "final_flush"}:
+        if stop_at in {"mid_stream", "event_handler", "final_flush"}:
             assert [(p.status, p.extra_metadata["stream_state"]) for p in replies] == [
                 ("cancelled_partial", "cancelled_partial")
             ]
@@ -284,6 +308,8 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
         while (state := await _open_attempt_state(delivery["id"])) != {"outbox": [], "budget": []}:
             assert loop.time() < deadline, state
             await asyncio.sleep(0.25)
+        # Re-read after settlement so a late writer cannot escape the first snapshot.
+        assert [p for p in await harness.parts() if p.content == REPLY] == replies
         harness.assert_clean()
     finally:
         root_done.set()

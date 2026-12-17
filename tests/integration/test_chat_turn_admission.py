@@ -317,49 +317,65 @@ async def test_postgres_admission_rejects_concurrent_input_without_the_redis_pre
         await release_root_turn(holder.authority)
 
 
-async def test_stream_announces_a_wait_only_when_acquisition_waits(chat, lease_released, monkeypatch):
+@pytest.mark.parametrize("release_before_attempt", [True, False], ids=["free-on-arrival", "blocked"])
+async def test_stream_announces_a_wait_only_when_acquisition_waits(
+    chat, lease_released, monkeypatch, release_before_attempt
+):
     client, agent_id, conversation_id = chat
     _fail_last_pre_handoff_step(monkeypatch, RuntimeError("stop after preparation"))
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
-    # The holder is released only once the request has announced its wait, however long the request's work
-    # before acquisition takes; a fixed delay from here could end the wait before the announcement threshold.
-    acquisition_began: list[float] = []
+    # Order release against the actual database attempt, independent of pre-admission work.
+    released = False
+    contended = False
     announced_after: list[float] = []
+    real_acquire = root_turn.acquire_root_turn
     real_hold = execution_endpoint.hold_root_turn
 
+    async def release_holder():
+        nonlocal released
+        await asyncio.wait_for(release_root_turn(holder.authority), 5)
+        released = True
+
+    async def acquire(*args, **kwargs):
+        nonlocal contended
+        if release_before_attempt and not released:
+            await release_holder()
+        grant = await real_acquire(*args, **kwargs)
+        if grant is None:
+            contended = True
+        return grant
+
     def observed_hold(*args, on_wait=None, **kwargs):
-        assert on_wait is not None, "a streamed chat turn must be able to announce its wait"
-        acquisition_began.append(time.monotonic())
+        assert on_wait is not None
+        began = time.monotonic()
 
         async def announce() -> None:
+            assert contended
+            announced_after.append(time.monotonic() - began)
             await on_wait()
-            announced_after.append(time.monotonic() - acquisition_began[0])
+            await release_holder()
 
         return real_hold(*args, on_wait=announce, **kwargs)
 
+    monkeypatch.setattr(root_turn, "acquire_root_turn", acquire)
     monkeypatch.setattr(execution_endpoint, "hold_root_turn", observed_hold)
-
-    async def release_once_announced() -> None:
-        while not announced_after:
-            await asyncio.sleep(0.05)
-        await release_root_turn(holder.authority)
-
-    releaser = asyncio.create_task(release_once_announced())
     message_id = f"up_{uuid.uuid4().hex[:12]}"
     try:
         response = await asyncio.wait_for(_post(client, agent_id, conversation_id, message_id, stream=True), 60)
-        await asyncio.wait_for(releaser, 5)
     finally:
-        if not releaser.done():
-            releaser.cancel()
-            await release_root_turn(holder.authority)
+        if not released:
+            await release_holder()
 
     assert response.status_code == 200, response.text
-    assert len(_wait_events(response)) == 1
-    # Announced only after acquisition had actually waited the threshold, never on entry.
-    [waited] = announced_after
-    assert waited >= root_turn._WAIT_STATUS_AFTER_SECONDS
+    if release_before_attempt:
+        assert not contended
+        assert announced_after == []
+        assert _wait_events(response) == []
+    else:
+        assert len(_wait_events(response)) == 1
+        [waited] = announced_after
+        assert waited >= root_turn._WAIT_STATUS_AFTER_SECONDS
     await asyncio.wait_for(lease_released.wait(), timeout=5)
     run = await _run_row(conversation_id, message_id)
     assert run.status == "failed" and run.error_info["error_type"] == "RuntimeError"
