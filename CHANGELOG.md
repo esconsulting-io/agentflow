@@ -16,6 +16,35 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.15.0rc1] - 2026-12-17
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.15.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.14.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3583
+* fix(knowledge): give PDF image capture a dedicated timeout by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/3313
+* fix: isolate generation retirement failures from funder recovery by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/2983
+* [ES-155] Keep partly unreadable PDFs indexable by @alecjuknievich in https://github.com/esconsulting-io/agentflow/pull/3584
+* [ES-1042]: Move Markdown report previews beside attachment rendering by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3585
+* Release 0.13.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3586
+* [ES-1042]: Move Slack installation and routing into the Slack package by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3588
+* Revert "[ES-1096]: Require AgentFlow agents to run preflight before every push" by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3589
+* [ES-1042]: Move conversation management and block new service modules by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3590
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.14.0rc1...v0.15.0rc1
+
 ## [0.13.0] - 2026-12-16
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
