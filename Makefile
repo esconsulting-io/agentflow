@@ -445,7 +445,6 @@ SDK_TS := packages/sdk-ts
 SDK_PY := packages/sdk-python
 SDK_ARTIFACTS := $(CURDIR)/.scratch/packages
 SDK_GEN_BIN := scripts/sdk/generator/node_modules/.bin
-ARGS ?= --help
 
 .PHONY: sdk-gen sdk-gen-ts sdk-gen-python sdk-typescript-client sdk-python-client sdk-generated-check
 sdk-gen: sdk-gen-ts sdk-gen-python ## Refresh spec and both checked-in clients
@@ -479,6 +478,7 @@ sdk-ts-build: ## Build the generated SDK for ESM and CommonJS
 	npm run build --workspace @es-agentflow/sdk
 cli-build: sdk-ts-build ## Build the CLI against the local TypeScript SDK
 	npm run build --workspace @es-agentflow/cli
+cli-run: ARGS ?= --help
 cli-run: cli-build ## Run the local CLI (ARGS="agents list")
 	node cli/dist/cli.js $(ARGS)
 cli-test: cli-build ## Exercise the CLI in isolated profiles against a local HTTP fixture

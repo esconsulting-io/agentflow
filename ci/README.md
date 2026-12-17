@@ -41,8 +41,8 @@ GitHub expressions are compared literally. The checker never executes the comman
   Full mode runs all six mutation shards and every PR suite. Collection includes the on-demand
   `live-e2e` suite, which needs paid providers and is outside PR execution.
 * `[changed]` replaces the full test jobs and their aggregate in default mode. Its result only
-  covers `make test-changed`. It cannot attest to full test coverage. Explicit ARGS prevents
-  the Makefile's global `--help` default from reaching pytest.
+  covers `make test-changed`. It cannot attest to full test coverage. For changes to guarded paths,
+  the selector includes the catalog tests that check each mutation has exactly one target.
 * The runner binds the base and head, paths, job status and matrix values locally. It assumes
   no migration-history exception label. It reserves separate ports for the load harness, health
   check and README example. The quickstart runs in a second disposable copy to isolate its .env.

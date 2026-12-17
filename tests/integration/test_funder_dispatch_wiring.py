@@ -21,9 +21,9 @@ from framework.llm.billing import dispatch_admission
 from framework.llm.billing.provider_charge_plan import ProviderChargePlan
 from framework.llm.providers import litellm_transport
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
+from tests.fixtures.prewarm import prewarm_principal
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
-from tests.utils.principal_fakes import human_principal
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -233,7 +233,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
     from framework.context.tool_context import set_tenant_context
     from framework.utils.async_tasks import drain_background_tasks
     from tests.component.llm.test_litellm_service_core import _resolved_credentials
-    from tests.unit.endpoints.test_prewarm_cache import _FakeAgent, _patch_prewarm_dependencies
+    from tests.fixtures.prewarm import FakePrewarmAgent, patch_prewarm_dependencies
 
     model = "anthropic/claude-opus-4-8"
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, authority):
@@ -257,13 +257,13 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=RuntimeError("disposable provider boundary"))
         monkeypatch.setattr(httpx.AsyncClient, "send", provider)
-        agent = _FakeAgent(model)
+        agent = FakePrewarmAgent(model)
         agent.llm_service = llm.LiteLLMService()
-        _patch_prewarm_dependencies(monkeypatch, agent)
+        patch_prewarm_dependencies(monkeypatch, agent)
         set_tenant_context("budget-disposable")
         # A real principal: the prewarm binds it as the request's auth principal, and dispatch reads its
         # derived fields (such as ``principal_kind``), which a field-only namespace does not carry.
-        user = human_principal(subject="qa", tenant_name="budget-disposable", runtime_budget_context=context)
+        user = prewarm_principal("budget-disposable", context, subject="qa")
 
         assert await prewarm_agent_cache(id="agent-db-id", current_user=user, credentials=None) == {
             "status": "scheduled",

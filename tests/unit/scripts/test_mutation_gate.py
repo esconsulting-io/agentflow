@@ -168,3 +168,33 @@ def test_every_mutation_still_targets_exactly_one_expression_in_its_source():
         if mutation_gate.mutated_source(mutation, Path(mutation.path).read_bytes()) is None
     ]
     assert unmatched == []
+
+
+def test_changed_tests_follow_catalog_reads_even_when_the_source_was_removed(tmp_path):
+    from scripts.changed_tests import related_tests
+
+    gate = tmp_path / "scripts/mutation_gate.py"
+    gate.parent.mkdir()
+    gate.touch()
+    check = "tests/unit/scripts/test_mutation_gate.py"
+    (tmp_path / check).parent.mkdir(parents=True)
+    (tmp_path / check).write_text("from scripts import mutation_gate\n")
+    assert related_tests(["framework/unrelated.py"], tmp_path) == []
+    assert related_tests(["framework/workers/outbox_handlers.py"], tmp_path) == [check]
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_history_gate_reports_missing_or_duplicate_invalidation(copies, tmp_path, monkeypatch, capsys):
+    mutation = next(entry for entry in mutation_gate.MUTATIONS if entry.id == "M11-history-delete-invalidation")
+    path = tmp_path / mutation.path
+    path.parent.mkdir(parents=True)
+    call = "    await history_rebuilder.invalidate_history_caches(conversation_id)\n"
+    path.write_text("async def cleanup(conversation_id):\n    pass\n" + call * copies)
+    monkeypatch.setattr(mutation_gate, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["mutation_gate.py", "--id", mutation.id])
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/unused")
+    monkeypatch.setattr(mutation_gate, "_baseline", lambda _selected: None)
+    with pytest.raises(SystemExit) as failure:
+        mutation_gate.main()
+    assert failure.value.code == 1
+    assert f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}" in capsys.readouterr().out

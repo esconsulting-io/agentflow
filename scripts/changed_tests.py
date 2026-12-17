@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts import mutation_gate  # noqa: E402 - the repo root must be importable first
 from scripts.check_cold_imports import first_party_modules  # noqa: E402 - the repo root must be importable first
 
 SERVICE_FREE_ROOTS = ("tests/unit/", "tests/component/")
@@ -40,7 +41,7 @@ def changed_files(base: str, root: Path = ROOT) -> list[str]:
         return [line for line in result.stdout.splitlines() if line]
 
     merge_base = git("merge-base", base, "HEAD")[0]
-    files = set(git("diff", "--name-only", merge_base))
+    files = set(git("diff", "--no-renames", "--name-only", merge_base))
     files.update(git("ls-files", "--others", "--exclude-standard"))
     return sorted(files)
 
@@ -109,6 +110,9 @@ def related_tests(changed: list[str], root: Path = ROOT) -> list[str]:
         return {modules[name].relative_to(root).as_posix() for name in names}
 
     changed_modules = {by_path[path] for path in changed if path in by_path}
+    # Catalog tests read source bytes without importing the target. Include removed paths too.
+    if "scripts.mutation_gate" in known and set(changed).intersection(mutation_gate.guarded_paths()):
+        changed_modules.add("scripts.mutation_gate")
     affected_paths = paths(importers_of(changed_modules))
     # A conftest's fixtures reach every test below it, but conftests import much of production, so following
     # production changes through them would select everything. They count only when test-side code changed.
