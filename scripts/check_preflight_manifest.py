@@ -87,8 +87,7 @@ def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str
             seen.add(key)
             record = entries.pop(key, None)
             if record is None:
-                if "run" in step:
-                    errors.append(f"{label}: missing manifest entry")
+                errors.append(f"{label}: missing manifest entry")
                 continue
             section, entry = record
             if section == "setup" and "command" not in entry:

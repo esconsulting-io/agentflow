@@ -27,12 +27,20 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
+      # One decision for both shards and the aggregate. Independent timeouts could leave half a report.
+      tests_covered: ${{ steps.receipt.outputs.covered }}
       code: ${{ steps.diff.outputs.code }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            scripts
+            ci
       - id: diff
         uses: ./.github/actions/code-changed
         with:
@@ -41,30 +49,54 @@ jobs:
             docs/*
             .cursor/*
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.diff.outputs.code != 'false'
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: |
+            test / unit
+            test / integration
+            test
+
   security:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: security
+
       - name: Set up Python
+        if: steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
+        if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Secret scan
+        if: steps.receipt.outputs.covered != 'true'
         # Rules + allowlist live in .gitleaks.toml; mark a confirmed-fake fixture
         # line with `pragma: allowlist secret`.
         env:
@@ -78,58 +110,83 @@ jobs:
           "$RUNNER_TEMP/gitleaks" dir . --no-banner --redact --exit-code 1
 
       - name: Dependency vulnerability scan
+        if: steps.receipt.outputs.covered != 'true'
         run: |
           uv export --locked --all-groups --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/security-requirements.txt"
           uv run pip-audit --strict --no-deps --disable-pip --desc --requirement "$RUNNER_TEMP/security-requirements.txt"
 
       - name: Static security scan
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run bandit -r . -x './tests,./migrations,./.venv' --severity-level high --confidence-level high
 
   lint:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           fetch-depth: 0
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: lint
+
       - name: Set up Python
+        if: steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Verify uv.lock is up to date
+        if: steps.receipt.outputs.covered != 'true'
         run: uv lock --check
 
       - name: Sync project environment
+        if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: No new import cycles (LAYER-2; the cold-imports job imports every module)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_cold_imports.py --static-only
       - name: Import contracts (config leaf, foundation leaves, endpoints without SQLAlchemy, vendor confinement)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_import_contracts.py
       - name: The example extension imports Core only through the public API (LAYER-3 default-deny, the shipped checker)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension
       - name: Dead-code candidates only shrink (ORG-3, vulture)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_dead_code.py
       - name: Code rules (rules/; one shrink-only baseline; AF002-AF005, ERR-1 envelope, NEUT-1, MIG-2 lock, LAYER-3 extension API, CFG-1 reference, ratchets)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/af_rules.py
       - name: Every CI check is in the preflight manifest
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_preflight_manifest.py
       - name: Rule tests that replay release tags (MIG-6 against v0.8.0; needs this job's full history)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run pytest tests/unit -m release_history -o "addopts=--strict-markers" --no-cov -q
       - name: Every table declares how it stops growing (DATA-7; unbounded tables only shrink)
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_table_lifecycle.py
 
       - name: Lint and format all Python files
+        if: steps.receipt.outputs.covered != 'true'
         run: |
           uv run ruff check --output-format=github .
           uv run ruff format --check .
@@ -137,14 +194,14 @@ jobs:
       # Pull-request-only repository policy. These run even when an earlier lint step fails so
       # each finding still shows; lint's full-history checkout covers both diffs.
       - name: Reject silent reverts from a stale base
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uv run python scripts/check_stale_base_revert.py --base "refs/remotes/origin/${BASE_REF}" --head "$HEAD_SHA"
 
       - name: Require the latest base migrations for migration changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
         shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -223,7 +280,7 @@ jobs:
           exit 1
 
       - name: Report deployment file changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.receipt.outputs.covered != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -267,31 +324,41 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         if: needs.changes.outputs.code != 'false'
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.code != 'false'
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: cold imports
+
       - name: Set up Python
-        if: needs.changes.outputs.code != 'false'
+        if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
-        if: needs.changes.outputs.code != 'false'
+        if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
-        if: needs.changes.outputs.code != 'false'
+        if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Cold-import every production module (LAYER-2)
-        if: needs.changes.outputs.code != 'false'
+        if: needs.changes.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_cold_imports.py
 
   no-extras:
@@ -360,26 +427,40 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: typecheck
+
       - name: Set up Python
+        if: steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
+        if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Run pyright (regression gate)
+        if: steps.receipt.outputs.covered != 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=3072
         run: |
@@ -388,6 +469,7 @@ jobs:
           uv run python scripts/check_pyright_baseline.py /tmp/agentflow-pyright.json
 
       - name: Check extension, transport, streaming and tool type contracts
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run pyright --project pyright-contracts.json
 
   # Builds the pinned SugarBun wheel once into the cache the test jobs restore (.github/actions/install-sugarbun).
@@ -425,19 +507,27 @@ jobs:
     permissions:
       contents: read
     env:
+      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # One worker per core. Fork pull requests get a 4-core GitHub runner.
       WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '8' || '4' }}
 
     steps:
+      - name: Summarize covered shard
+        if: env.TESTS_COVERED == 'true'
+        run: echo "Bugspray covered this shard. See the changes job for the receipt and author." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@v6
+        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/test-environment
+        if: env.TESTS_COVERED != 'true'
 
       - name: Run unit and component tests across ${{ env.WORKERS }} workers
+        if: env.TESTS_COVERED != 'true'
         env:
           CI_TEST_SHARD: unit
           # C30 gate: unit and component runs must ignore a configured database. Port 1 refuses, so any
@@ -457,7 +547,7 @@ jobs:
           echo "Unit and component tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload unit reports
-        if: always()
+        if: always() && env.TESTS_COVERED != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-unit
@@ -478,17 +568,24 @@ jobs:
     permissions:
       contents: read
     env:
+      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
       # About one worker per core, leaving room for PostgreSQL. Fork pull requests get a 4-core GitHub runner.
       WORKERS: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '28' || '4' }}
       REDIS_PORT_BASE: '6400'
     steps:
+      - name: Summarize covered shard
+        if: env.TESTS_COVERED == 'true'
+        run: echo "Bugspray covered this shard. See the changes job for the receipt and author." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@v6
+        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
 
       - name: Start PostgreSQL and Redis
+        if: env.TESTS_COVERED != 'true'
         # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
         # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
         run: |
@@ -507,11 +604,13 @@ jobs:
           exit 1
 
       - uses: ./.github/actions/test-environment
+        if: env.TESTS_COVERED != 'true'
         with:
           restartable-redis: 'true'
           redis-service-container: redis
 
       - name: Start one redis-server per worker
+        if: env.TESTS_COVERED != 'true'
         # tests/conftest.py also offsets the budget Redis database by the worker number, hence --databases.
         run: |
           # The test-environment action copies only redis-server out of the redis container; the checks need redis-cli.
@@ -528,6 +627,7 @@ jobs:
           done
 
       - name: Run database tests across ${{ env.WORKERS }} workers
+        if: env.TESTS_COVERED != 'true'
         env:
           # Locates the server only: the controller migrates one template, every worker clones its own database.
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
@@ -552,11 +652,11 @@ jobs:
           echo "Database tests: $((SECONDS - start)) s on $WORKERS workers" >> "$GITHUB_STEP_SUMMARY"
 
       - name: PostgreSQL log
-        if: failure()
+        if: failure() && env.TESTS_COVERED != 'true'
         run: docker logs postgres 2>&1 | tail -200
 
       - name: Upload reports
-        if: always()
+        if: always() && env.TESTS_COVERED != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-integration
@@ -573,6 +673,7 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-4' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
+      id-token: write
       contents: read
     services:
       postgres:
@@ -597,12 +698,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: schema drift
+
       - name: Set up Python
+        if: steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           version: "0.13.4"
@@ -610,12 +720,15 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
+        if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Migrate an empty database to head
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run alembic upgrade head
 
       - name: Compare the migrated schema to migration metadata
+        if: steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_alembic_autogenerate.py
 
   test:
@@ -627,19 +740,28 @@ jobs:
       contents: read
       # Posts the merged report on same-repository pull requests (fork tokens stay read-only).
       pull-requests: write
+    env:
+      TESTS_COVERED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.tests_covered == 'true' }}
     steps:
+      - name: Summarize covered tests
+        if: env.TESTS_COVERED == 'true'
+        run: echo "Bugspray covered both test shards and test. No reports to merge or coverage to upload." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@v6
+        if: env.TESTS_COVERED != 'true'
         with:
           persist-credentials: false
           # Diff coverage compares the pull request merge commit with its first parent (the base).
           fetch-depth: 2
 
       - name: Set up Python
+        if: env.TESTS_COVERED != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Download shard reports
+        if: env.TESTS_COVERED != 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -647,6 +769,7 @@ jobs:
           path: test-reports/shards
 
       - name: Merge shard reports
+        if: env.TESTS_COVERED != 'true'
         id: merge-reports
         continue-on-error: true
         shell: bash
@@ -674,7 +797,7 @@ jobs:
       # coverage problems never fail the test job.
       - name: Combine shard coverage
         id: coverage
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && env.TESTS_COVERED != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -702,7 +825,7 @@ jobs:
 
       # C30: changed-line coverage, reported in the job summary. Warning-only until the campaign sets a floor.
       - name: Report diff coverage
-        if: always() && steps.coverage.outcome == 'success'
+        if: always() && steps.coverage.outcome == 'success' && env.TESTS_COVERED != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -713,7 +836,7 @@ jobs:
           cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage for Bugspray merge risk
-        if: always() && steps.coverage.outcome == 'success'
+        if: always() && steps.coverage.outcome == 'success' && env.TESTS_COVERED != 'true'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
@@ -723,7 +846,7 @@ jobs:
           retention-days: 7
 
       - name: Publish test summary
-        if: always()
+        if: always() && env.TESTS_COVERED != 'true'
         run: |
           python <<'PY'
           import os
@@ -889,7 +1012,7 @@ jobs:
           PY
 
       - name: Upload test reports
-        if: always()
+        if: always() && env.TESTS_COVERED != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports
@@ -900,7 +1023,7 @@ jobs:
           retention-days: 14
 
       - name: Post test report comment on PR
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && env.TESTS_COVERED != 'true'
         # The comment is a convenience copy of the job summary; a GitHub API failure (rate limit, outage) must never
         # turn the required `test` check red.
         continue-on-error: true
@@ -958,7 +1081,7 @@ jobs:
             }
 
       - name: Enforce blocking shard results
-        if: always()
+        if: always() && (env.TESTS_COVERED != 'true' || needs.test-unit.result != 'success' || needs.test-integration.result != 'success')
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           INTEGRATION_RESULT: ${{ needs.test-integration.result }}

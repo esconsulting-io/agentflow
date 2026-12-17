@@ -51,7 +51,6 @@ command = "verify --strict"
 jobs:
   lint:
     steps:
-      - uses: actions/checkout@v6
       - id: prepare
         run: install
       - name: Scan
@@ -80,6 +79,7 @@ jobs:
       - name: Scan
         run: scan "$BASE" ${{ matrix.other }}
       - run: check new-file
+      - uses: ./.github/actions/new-check
   other:
     steps:
       - id: prepare
@@ -89,6 +89,7 @@ jobs:
     assert main(manifest_repo, ("ci.yml",)) == 1
     assert set(capsys.readouterr().err.splitlines()) == {
         "ci.yml / lint / Scan: command differs from ci/checks.toml",
+        "ci.yml / lint / ./.github/actions/new-check: missing manifest entry",
         "ci.yml / lint / check new-file: missing manifest entry",
         "ci.yml / other / prepare: missing manifest entry",
         "ci.yml / build / ./.github/actions/build: manifest entry has no matching workflow step",

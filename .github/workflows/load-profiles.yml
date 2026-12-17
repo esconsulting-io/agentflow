@@ -134,34 +134,48 @@ jobs:
     timeout-minutes: 30
     env:
       AGENTFLOW_LOAD_OVERLAY: ${{ vars.LOAD_PROFILES_OVERLAY }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: checkout-budget
+
       - name: Set up Python
+        if: steps.receipt.outputs.covered != 'true'
         uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
 
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Sync project environment
+        if: steps.receipt.outputs.covered != 'true'
         run: uv sync --locked
 
       - name: Count checkouts (serial phase only)
+        if: steps.receipt.outputs.covered != 'true'
         run: benchmarks/load/run_local.sh --enforce-budget --serial-only --environment ci
 
       - name: Summarise results
-        if: always()
+        if: always() && steps.receipt.outputs.covered != 'true'
         run: uv run python benchmarks/load/run.py summary tests/results/load >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload results and logs
-        if: always()
+        if: always() && steps.receipt.outputs.covered != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: checkout-budget-${{ github.sha }}-${{ github.run_attempt }}

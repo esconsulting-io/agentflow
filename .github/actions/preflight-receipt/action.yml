@@ -1,0 +1,35 @@
+name: Preflight receipt
+description: Ask Bugspray whether a receipt covers all requested checks on this merge tree.
+inputs:
+  checks:
+    description: GitHub check names, one per line
+    required: true
+  origin:
+    description: Trusted HTTPS workspace origin
+    required: true
+  audience:
+    description: GitHub OIDC audience
+    default: bugspray-preflight
+outputs:
+  covered:
+    description: True only for a verified match
+    value: ${{ steps.lookup.outputs.covered }}
+runs:
+  using: composite
+  steps:
+    - id: lookup
+      shell: bash
+      env:
+        CHECK_NAMES: ${{ inputs.checks }}
+        WORKSPACE_ORIGIN: ${{ inputs.origin }}
+        OIDC_AUDIENCE: ${{ inputs.audience }}
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        # Bound the entire exchange, including DNS and token issuance.
+        covered=false
+        if timeout 10s python3 -I scripts/preflight_receipt.py; then
+          covered=true
+        else
+          echo "No confirmed Bugspray receipt. Running CI."
+        fi
+        echo "covered=$covered" >> "$GITHUB_OUTPUT"
