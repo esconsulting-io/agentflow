@@ -152,6 +152,9 @@ constraint-dependencies = [
     "multidict>=6.9.1",
     # CVE-2026-114603: bound W3C tracestate parsing reached through ddtrace.
     "opentelemetry-api>=1.45.2",
+    # PYSEC-2026-4403, PYSEC-2026-4405 and PYSEC-2026-4406 together affect
+    # 2.0.10 through 3.13.0 inclusive. Guard any future transitive path.
+    "orjson>3.13.0",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
