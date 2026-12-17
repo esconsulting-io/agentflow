@@ -36,7 +36,8 @@ NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS: frozenset[str] = frozenset()
 
 # Generic resource defaults. Extensions add their own through resource policies.
 NEW_AGENT_DEFAULT_ARTIFACT_TYPES: tuple[str, ...] = (
-    "html_canvas",
+    "chart",
+    "table",
     "report",
     "spreadsheet",
 )

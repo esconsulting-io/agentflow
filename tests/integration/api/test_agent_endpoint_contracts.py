@@ -207,7 +207,9 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(
     assert template["parent_ids"] == [main_id]
     assert template["knowledge_base_ids"] == []
     # Core alone registers no extension artifact types, so the template keeps its core types in template order.
-    assert template["artifact_type_ids"] == [artifact_id_for(name) for name in ("html_canvas", "report", "spreadsheet")]
+    assert template["artifact_type_ids"] == [
+        artifact_id_for(name) for name in ("chart", "table", "report", "spreadsheet")
+    ]
 
     created = await _create(agent_contract_client)
     assert [parent["id"] for parent in created["agents"]] == [main_id]

@@ -175,7 +175,7 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
         set_tools(previous_tools)
 
 
-async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_with_dependencies(custom_agent):
+async def test_new_agents_can_load_inline_visuals_and_document_specs(custom_agent):
     from framework.agents.new_agent_template import (
         default_artifact_ids_for_new_agents,
         default_skill_ids_for_new_agents,
@@ -196,12 +196,10 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
         )
         await session.commit()
     resources = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id)
-    assert {artifact.name for artifact in resources.artifacts} == {"html_canvas", "report", "spreadsheet"}
+    assert {artifact.name for artifact in resources.artifacts} == {"chart", "table", "report", "spreadsheet"}
     # New agents keep brand and rich-ui beside the selected artifacts' required playbooks.
     assert {skill.name for skill in resources.skills} == {
         "brand",
-        "html-canvas",
-        "html-template-registry",
         "report-preparation",
         "rich-ui",
     }
@@ -213,6 +211,8 @@ async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_wit
     assert "read_kb_document" not in configured.list_tools()
     for name, arguments in [
         ("load_skill", {"skill_name": "report-preparation"}),
+        ("load_artifact_spec", {"name": "chart"}),
+        ("load_artifact_spec", {"name": "table"}),
         ("load_artifact_spec", {"name": "report"}),
         ("load_artifact_spec", {"name": "spreadsheet"}),
     ]:
