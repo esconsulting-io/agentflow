@@ -18,6 +18,9 @@ WORKFLOWS = (
     "migration-lock.yml",
     "stack-e2e.yml",
 )
+# The manifest scope equal to each workflow's code-changed `non-code` globs: preflight skips what CI skips.
+CHANGE_SCOPES = {"ci.yml": "code", "quickstart-e2e.yml": "quickstart"}
+CODE_CHANGED = "./.github/actions/code-changed"
 
 
 def normalized(command: str) -> str:
@@ -81,6 +84,12 @@ def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str
     for filename in workflows:
         seen = set()
         for job, name, step in workflow_steps(root, filename):
+            if step.get("uses") == CODE_CHANGED:
+                scope = CHANGE_SCOPES.get(filename)
+                globs = step["with"]["non-code"].split()
+                exclude = manifest.get("scope", {}).get(scope, {}).get("exclude")
+                if globs != exclude:
+                    errors.append(f"{filename} / {job}: non-code globs {globs} differ from scope {scope!r} {exclude}")
             if step.get("uses") == "./.github/actions/preflight-receipt":
                 receipt = receipts.pop((filename, job), None)
                 if receipt is not None and step["with"]["checks"].splitlines() != [receipt]:

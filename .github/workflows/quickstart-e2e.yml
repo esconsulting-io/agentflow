@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   changes:
-    # Always runs so the required quickstart check always reports; docs-only changes skip the quickstart job.
+    # Always runs so the required quickstart check always reports; docs-only and web/-only changes skip the
+    # quickstart job.
     # README and other markdown outside docs/ still run it: the quick start is the README.
     name: changes
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
@@ -38,6 +39,7 @@ jobs:
             docs/*
             docs-site/*
             .cursor/*
+            web/*
 
   quickstart:
     name: quickstart / first chat without AWS

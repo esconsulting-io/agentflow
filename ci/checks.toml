@@ -17,9 +17,9 @@ quickstart = "quickstart / first chat without AWS"
 wheel = "wheel"
 
 [scope.code]
-exclude = ["*.md", "docs/*", "docs-site/*", ".cursor/*"]
+exclude = ["*.md", "docs/*", "docs-site/*", ".cursor/*", "web/*"]
 [scope.quickstart]
-exclude = ["docs/*", "docs-site/*", ".cursor/*"]
+exclude = ["docs/*", "docs-site/*", ".cursor/*", "web/*"]
 [scope.budget]
 include = ["app/**", "framework/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
 [scope.guarded]

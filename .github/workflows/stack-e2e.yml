@@ -31,6 +31,7 @@ on:
       - "docs/**"
       - "docs-site/**"
       - ".cursor/**"
+      - "web/**"
   workflow_dispatch:
     inputs:
       profile:

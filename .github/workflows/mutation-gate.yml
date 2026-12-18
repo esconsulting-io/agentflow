@@ -15,6 +15,7 @@ on:
       - "docs/**"
       - "docs-site/**"
       - ".cursor/**"
+      - "web/**"
 
 permissions:
   contents: read

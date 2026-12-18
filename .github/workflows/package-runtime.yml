@@ -1,10 +1,14 @@
 name: Package runtime
 
+# Not a required check: web/-only changes (the standalone web app, never part of the Core wheel) skip the workflow.
 on:
   pull_request:
     branches: [main]
+    paths-ignore: &web
+      - "web/**"
   push:
     branches: [main]
+    paths-ignore: *web
 
 permissions:
   contents: read

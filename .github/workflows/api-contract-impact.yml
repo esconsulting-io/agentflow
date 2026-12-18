@@ -4,6 +4,10 @@ on:
   pull_request:
     # labeled/unlabeled re-run the error-wire label check below.
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    # Not a required check, so skipping the whole workflow leaves nothing pending. The standalone web app under web/
+    # cannot change the Core API; a PR touching anything else still runs both exports.
+    paths-ignore:
+      - "web/**"
 
 permissions:
   contents: read

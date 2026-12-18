@@ -114,3 +114,26 @@ def test_rejects_changed_composite_command(manifest_repo, capsys):
     action.write_text(action.read_text().replace("verify --strict", "verify"))
     assert main(manifest_repo, ("ci.yml",)) == 1
     assert capsys.readouterr().err == "ci.yml / build / ./.github/actions/build: command differs from ci/checks.toml\n"
+
+
+@pytest.mark.parametrize(("scope_globs", "ok"), [('["*.md", "web/*"]', True), ('["*.md"]', False)])
+def test_code_scope_must_match_the_workflow_non_code_globs(manifest_repo, capsys, scope_globs, ok):
+    manifest = manifest_repo / "ci/checks.toml"
+    manifest.write_text(
+        f"[scope.code]\nexclude = {scope_globs}\n"
+        + manifest.read_text()
+        + '\n[[setup]]\nworkflow = "ci.yml"\nci_job = "changes"\nci_step = "./.github/actions/code-changed"\n'
+    )
+    workflow = manifest_repo / ".github/workflows/ci.yml"
+    changes = """  changes:
+    steps:
+      - uses: ./.github/actions/code-changed
+        with:
+          non-code: |
+            *.md
+            web/*
+"""
+    workflow.write_text(workflow.read_text() + changes)
+    assert main(manifest_repo, ("ci.yml",)) == (0 if ok else 1)
+    err = "" if ok else "ci.yml / changes: non-code globs ['*.md', 'web/*'] differ from scope 'code' ['*.md']\n"
+    assert capsys.readouterr().err == err

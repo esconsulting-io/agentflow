@@ -19,8 +19,8 @@ concurrency:
 
 jobs:
   changes:
-    # The workflow runs on every push and pull request so the required checks always report. Docs-only changes
-    # skip the code jobs: a job skipped by its `if` reports success. Matrix jobs that are required by name skip
+    # The workflow runs on every push and pull request so the required checks always report. Docs-only and web/-only
+    # changes skip the code jobs: a job skipped by its `if` reports success. Matrix jobs that are required by name skip
     # their steps instead (a skipped matrix job reports one unexpanded name), and a failed `changes` job runs
     # everything.
     name: changes
@@ -49,6 +49,7 @@ jobs:
             docs/*
             docs-site/*
             .cursor/*
+            web/*
 
       - id: receipt
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.diff.outputs.code != 'false'

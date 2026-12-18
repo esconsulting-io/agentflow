@@ -148,7 +148,26 @@ GitHub expressions are compared literally. The checker never executes the comman
 
 * `always` includes the migration lock and no-extras checks even for docs. The code and quickstart
   exclusions are shell globs, including slashes. Quickstart still runs for a root README change.
-  As in the change detection action, an empty or very large diff runs the code jobs.
+  As in the change detection action, an empty or very large diff runs the code jobs. Lint requires
+  `[scope.code]` and `[scope.quickstart]` to equal the `non-code` globs in `ci.yml` and
+  `quickstart-e2e.yml`.
+
+## Paths outside Core CI
+
+`web/` holds the standalone web app. It is not part of the Core package. A change only under
+`web/` (or other non-code paths) skips the Core jobs. Required checks still report:
+
+* `ci.yml` and `quickstart-e2e.yml` list `web/*` in their `code-changed` gate. The jobs are skipped
+  by `if`, so the required checks report success. Bash `[[ == ]]` lets `*` match `/`, so `web/*`
+  matches `web/src/App.vue`. Preflight's `fnmatchcase` treats the same globs the same way. A diff of
+  300 files or more still runs everything.
+* `stack-e2e.yml`, `mutation-gate.yml`, `api-contract-impact.yml` and `package-runtime.yml` are
+  not required checks. They use `paths-ignore: web/**` to skip the whole workflow. Use the gate
+  pattern instead if any of them becomes required. Otherwise its check stays pending.
+* Client package releases ignore `web/`. The `package*.json` filter in `client-packages.yml` uses
+  GitHub's `*`, which does not match `/`, so it matches only root files. `scripts/sdk/prepare-release.mjs`
+  passes plain git pathspecs (`package-lock.json`, `packages/sdk-ts`, `cli`, ...), which are anchored at the
+  repository root. `web/package.json` and `web/pnpm-lock.yaml` change neither.
 * The budget paths, mutation catalog and registered suite change paths select the other checks.
   Full mode runs all six mutation shards and every PR suite. Collection includes the on-demand
   `live-e2e` suite, which needs paid providers and is outside PR execution.
