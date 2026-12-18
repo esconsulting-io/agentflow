@@ -36,6 +36,16 @@ agent's composition decides which blocks are included and in what order. The
 runtime then resolves dynamic context, such as a retrieved knowledge-base
 snippet or the current user's profile, when it is needed.
 
+The composition does not start empty. An agent begins with the platform default
+blocks, untargeted (global) static blocks (such as `soul`), plus any
+configurable, default-enabled block the deployment registered for that agent by
+name, so **Prompt order** may already list blocks that another agent does not
+have. Your block is added to that starting point; **Reset** returns the agent to
+it. (In the API, `GET /api/v1/agents/new-agent-template` and
+`GET /api/v1/agents/new-agent-template/prompt-blocks` expose the pre-create
+defaults and catalog; `GET /api/v1/agents/{agent_id}/prompt-blocks` includes
+blocks targeted to that existing agent.)
+
 ## Choose the right layer
 
 Use the narrowest layer that owns the behavior you want to change:

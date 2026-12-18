@@ -13,4 +13,9 @@ Request contract: request body: `SettingsUpdateRequest` required.
 
 Success: `200` `SettingsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
 
+`personalization.detectedTimezone` is read-only and user-owned (even when shared
+tenant chat settings are enabled): the server records it from the timezone a
+client's own requests carry, and a patch that names it is rejected. Everything
+else in `personalization` is writable.
+
 This is a state-changing operation; validate the target tenant and identifier before retrying.

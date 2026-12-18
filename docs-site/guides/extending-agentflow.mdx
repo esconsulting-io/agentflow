@@ -22,6 +22,20 @@ dynamic prompt blocks, skills, artifact types, and knowledge-base definitions.
 These changes ship with the application image and are bootstrapped into each
 tenant; they are not created by importing backend modules in an SDK client.
 
+A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}`
+allows tenants to edit all bundled configuration fields (`additional_context`,
+`available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`,
+`max_turns`, `memory_policy`, `prompt_chips`, `retrieval_mode`, `style`,
+`verbosity`, `voice`) plus editable metadata (`label`, `require_approval`,
+`icon_color`, `animation_type`) regardless of `tenant_configurable_llm`; saved
+overrides are tracked in `system_agent_overridden_fields` and preserved across
+deploys. Edits to `name` or other internal fields return HTTP `409`
+(`AGENT_SYSTEM_READONLY`). Both `@agent` and `@sub_agent` (except the main
+agent) accept `tenant_configurable_llm=True`; when present on both the
+decorator and existing agent metadata, tenant bootstrap preserves the full saved
+`llm_config`. In API responses, `AgentDetail.tenant_configurable_llm` is
+currently set to `config.is_system_agent`.
+
 ## Use tenant APIs when behavior is customer-managed
 
 Use the SDK or REST resources for durable tenant configuration:

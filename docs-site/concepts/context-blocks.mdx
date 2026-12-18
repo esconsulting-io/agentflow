@@ -52,6 +52,8 @@ async def render(ctx: PromptContext) -> str:
 
 The registry accepts an async builder with no argument, an `agent_name` argument, or a `PromptContext` argument. It wraps unwrapped output in the block’s XML tag. A builder can return `None` or blank text, or raise `PromptBlockEmpty`, to omit the block. Builders have a two-second runtime timeout and execute in parallel.
 
+A dynamic block registered with `agents=[...]` targets those agents by name. When such a registration is also `configurable=True` and default-enabled, it joins the default composition of each agent it names, placed at its own catalog position; an untargeted dynamic block stays out of the default unless it is one of the platform defaults (untargeted static blocks, such as `soul`, do join when configurable and default-enabled). See [Default composition](/concepts/prompt-system#default-composition).
+
 Prompt Builder owns whether an assigned block participates in an agent’s ordered composition. Request resource filters can narrow catalog blocks, but they never grant access to an unassigned resource.
 
 ## Current built-ins
@@ -68,6 +70,8 @@ The deployment discovers built-ins from code; do not hard-code this list in a cl
 | `user_memory` | Current core user/agent memory snapshot |
 
 Each registration publishes its actual scope, mode, TTL, tags, and agent eligibility. Some blocks are deliberately real-time or no-cache; clients should use returned metadata instead of assuming all dynamic blocks are conversation-cached.
+
+When an agent runs at root position (`DIRECT`), AgentFlow emits a `<current_user>` envelope containing the current user's profile: name, nickname, email, company, role, department, whether they manage a team, timezone, location, and `aboutUser`, each line present only when that field has a value (it is not emitted during delegated sub-agent runs). The `Timezone:` line follows the resolution order in [Personalization](/concepts/personalization#detected-timezone) — the request's own `client_timezone`, then the timezone AgentFlow detected for that user, then no line at all. A headless run or an SDK call that sends no timezone still gets one this way, so the agent does not have to guess or assume UTC.
 
 ## Inspect, build, and optionally preload
 

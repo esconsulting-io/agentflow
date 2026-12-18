@@ -9,6 +9,23 @@ Get settings for the authenticated user.
 Returns defaults + user overrides.
 Requires authentication.
 
-Request contract: no additional parameters.
+Request contract: query parameters: `client_timezone` optional.
 
 Success: `200` `SettingsResponse`.
+
+## Recording the caller's timezone
+
+`client_timezone` is an IANA zone name such as `America/New_York`. Clients load
+settings on login, before any chat turn, so this is the first place a caller's
+timezone is seen; chat, run, and prompt-preview requests
+(`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`,
+`POST /api/v1/agents/preview`) carry the same field.
+
+On `GET /api/v1/settings`, `client_timezone` is advisory: an empty or non-IANA
+value is ignored rather than rejected, so a bootstrap read never fails over it.
+By contrast, chat, run, and prompt-preview requests strictly validate
+`client_timezone`. When valid and different from the stored value, it is saved
+as the read-only `personalization.detectedTimezone` field — which remains
+user-owned even when shared tenant chat settings are enabled. See
+[Personalization](/concepts/personalization#detected-timezone) for how a run
+resolves it.

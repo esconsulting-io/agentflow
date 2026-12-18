@@ -55,6 +55,42 @@ PUT /api/v1/agents/{agent_id}/tools/{tool_id}
 
 Omitted fields clear the corresponding agent-level override.
 
+## Delegating to a sub-agent
+
+A parent's delegation to a sub-agent can be gated the same way. That gate is a
+tenant setting on every sub-agent, code-defined ones included:
+
+```bash
+PATCH /api/v1/agents/{agent_id}
+{
+  "require_approval": true
+}
+```
+
+A system-managed sub-agent accepts `require_approval` alongside its other
+tenant-editable configuration and metadata fields (saved overrides are preserved
+across deploys; editing `name` or other internal fields returns `409`
+`AGENT_SYSTEM_READONLY`). For a code-defined sub-agent,
+`@sub_agent(require_approval=...)` supplies the default the tenant starts from —
+a tenant can turn the gate on where the deployment left it off, or off where the
+deployment turned it on — and the tenant's choice survives later deploys.
+
+Enabling the gate keeps the approval terms the deployment declared for that
+sub-agent, such as its timeout, rather than resetting them to the platform
+defaults.
+
+The resolved value is what the runtime enforces when the parent proposes the
+delegation, and it is what `GET /api/v1/agents/{agent_id}` and
+`PATCH /api/v1/agents/{agent_id}` report as `require_approval`, so what a
+console shows is what a run enforces.
+
+A sub-agent is not a tool catalog entry, so the tool approval routes do not
+reach it: `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` configures assigned
+tools, and a per-agent tool override cannot turn a delegation gate on or off.
+
+Once approved, the run continues through the same request, response, and expiry
+contract as a gated tool call.
+
 ## Approval API
 
 ### List pending approvals

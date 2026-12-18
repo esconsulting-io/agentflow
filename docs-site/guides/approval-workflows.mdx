@@ -48,6 +48,44 @@ from framework.decorators import tool
 async def delete_record(record_id: str) -> dict: ...
 ```
 
+Gate a sub-agent delegation on the sub-agent itself. In a deployment, declare the
+default:
+
+```python
+from framework.agents.sub_agent import SubAgent
+from framework.decorators import sub_agent
+
+
+@sub_agent(
+    name="ContractReviewAgent",
+    description="Reviews commercial terms and renewal risk.",
+    parents=["MainAgent"],
+    icon="document_magnifying_glass",
+    require_approval=True,
+)
+class ContractReviewAgent(SubAgent):
+    pass
+```
+
+An administrator can change it for their tenant, on this sub-agent and on any
+other (or pass `require_approval` when creating an agent with
+`POST /api/v1/agents`):
+
+```bash
+PATCH /api/v1/agents/{agent_id}
+{
+  "require_approval": false
+}
+```
+
+The tenant setting wins over the decorator default and survives later deploys
+alongside other editable bundled-agent fields; enabling it keeps the approval
+terms the deployment declared, such as the timeout. The resolved value is what
+the runtime enforces when a parent delegates and what
+`GET /api/v1/agents/{agent_id}` reports. The tool approval settings below
+(`PUT /api/v1/agents/{agent_id}/tools/{tool_id}`) apply to assigned tools, not
+to a delegation.
+
 ## Approval Flow
 
 1. The agent decides to call an approval-gated tool

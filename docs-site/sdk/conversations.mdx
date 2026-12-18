@@ -29,7 +29,7 @@ for (const conversation of page.conversations) {
 
 `page.total` is the full count matching the list filters, not just the number returned on the current page.
 
-Use `agent_id`, `scope`, `origin_type`, and `exclude_origin_type` to narrow list results. `scope="visible"` is the customer-safe default; `scope="tenant"` requires tenant-scope access. To filter by an external context, provide `context_ref_system`, `context_ref_type`, and `context_ref_id` together.
+Use `agent_id`, `scope`, `origin_type`, and `exclude_origin_type` to narrow list results; the two origin filters take a comma-separated list. When both `origin_type` and `exclude_origin_type` are omitted, `experiment` is excluded by default. Passing `exclude_origin_type` overrides that default, so a list shown to a person that also hides experiments should pass `exclude_origin_type="agent_chat,system_chat,experiment"` (see [Origin types](/concepts/conversations#origin-types)). `scope="visible"` is the customer-safe default; `scope="tenant"` requires tenant-scope access. To filter by an external context, provide `context_ref_system`, `context_ref_type`, and `context_ref_id` together.
 
 ## Searching conversations
 

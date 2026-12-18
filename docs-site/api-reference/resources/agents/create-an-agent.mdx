@@ -10,4 +10,6 @@ Request contract: request body: `AgentCreateRequest` required.
 
 Success: `201` `AgentDetail`. Other documented outcomes: `403` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
 
+`require_approval` is the agent's delegation gate: when `true`, a parent delegating to this agent pauses for human approval the way an approval-gated tool call does. It is stored on the agent itself, not on a tool, so `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` does not configure it. Use `PATCH /api/v1/agents/{agent_id}` to change the gate later, on a system-managed agent too.
+
 This is a state-changing operation; validate the target tenant and identifier before retrying.

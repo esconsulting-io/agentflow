@@ -6,7 +6,7 @@ api: GET /api/v1/agents/new-agent-template/prompt-blocks
 
 The catalog Prompt Builder composes from before an agent exists.
 
-The template's ordered ``prompt_block_ids`` are on ``GET /agents/new-agent-template``.
+The template's ordered `prompt_block_ids` are on `GET /api/v1/agents/new-agent-template`. That default composition contains platform defaults and untargeted (global) static blocks only; blocks registered for one agent by name appear once the agent exists on `GET /api/v1/agents/{agent_id}/prompt-blocks`.
 
 Request contract: no additional parameters.
 

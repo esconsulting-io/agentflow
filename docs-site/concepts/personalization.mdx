@@ -25,6 +25,42 @@ AgentFlow separates two concerns:
 
 Update this through `PATCH /api/v1/settings` or `client.settings.patch(...)`. Settings patches reject response-shaping and custom-instruction fields. `aboutUser` is rendered through the assigned user-context prompt block.
 
+## Detected timezone
+
+The settings document also carries one field the user does not write:
+
+```json
+{
+  "personalization": {
+    "detectedTimezone": "America/New_York"
+  }
+}
+```
+
+AgentFlow records it from the IANA `client_timezone` a caller's own requests
+carry — `GET /api/v1/settings` on login, and each chat, run, and prompt-preview
+request (`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`,
+`POST /api/v1/agents/preview`) — and stores it only when it changes. A patch
+that names `detectedTimezone` is rejected.
+
+Unlike `GET /api/v1/settings` (which is advisory and ignores empty or non-IANA
+values so bootstrap reads never fail), chat, run, and prompt-preview requests
+strictly validate `client_timezone`. `detectedTimezone` always remains
+user-owned, even when shared tenant chat settings are enabled.
+
+A run resolves the user's timezone in this order:
+
+1. the `client_timezone` on the request itself;
+2. the stored `detectedTimezone`;
+3. none.
+
+There is no UTC fallback. When a zone resolves and the agent runs at root
+position (`DIRECT`), the `<current_user>` block renders a `Timezone:` line; when
+none does (or during delegated sub-agent execution), the line is absent. The
+stored value is what gives a timezone to the runs that send none of their own —
+headless agent runs, SDK calls, and scheduled jobs — once any client has
+reported one for that user.
+
 ## Agent response preferences
 
 <CodeGroup>

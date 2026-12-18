@@ -58,6 +58,55 @@ for item in page.conversations:
     print(item.id, item.title, item.message_count)
 ```
 
+## Origin types
+
+Every conversation records how it was started, as `origin_type`. It is fixed at
+creation and is a filter on the list, search, and inbox-count operations; both
+`origin_type` and `exclude_origin_type` accept a comma-separated list.
+
+| `origin_type` | Started by |
+|---|---|
+| `user_chat` | A person chatting with an agent |
+| `embedded_chat` | An embedded chat surface |
+| `workflow_chat` | A workflow node, openable and continuable by the delegated user |
+| `slack_thread` | A Slack thread |
+| `teams_thread` | A Microsoft Teams thread |
+| `agent_lab` | An Agent Lab session |
+| `experiment` | An evaluation or experiment run |
+| `system_chat` | A platform background job |
+| `agent_chat` | A headless agent run — an agent started by a scheduler or a service |
+| `direct_tool_chat` | A direct tool execution |
+| `direct_sub_agent_chat` | A direct sub-agent run |
+
+### Headless origins
+
+`system_chat` and `agent_chat` are the headless origins: the turn has no live
+human client. They are separate types so a client can list or exclude one
+without the other. A headless agent run owns a conversation only so that its
+parts, run record, and artifacts persist — nobody is waiting on the other end.
+
+Both behave the same way at runtime:
+
+- The run resolves as non-interactive, so a step that would prompt a person
+  in-turn is not offered.
+- The conversation is not a user-visible chat, so AgentFlow does not generate a
+  title for it.
+- The kickoff message is machine-authored, so the turn writes no memory by
+  default.
+- Automatic conversation recall and past-conversation search skip them, so a
+  background run cannot leak into a later chat as recalled context.
+
+When both `origin_type` and `exclude_origin_type` are omitted, list and
+inbox-count endpoints exclude `experiment` by default (search also excludes
+`experiment` when `exclude_origin_type` is omitted). Passing
+`exclude_origin_type` overrides that default exclusion, so a user-facing list or
+inbox count that also hides experiments includes all three:
+
+```http
+GET /api/v1/conversations?exclude_origin_type=agent_chat,system_chat,experiment
+GET /api/v1/conversations/counts?exclude_origin_type=agent_chat,system_chat,experiment
+```
+
 ## Stable message IDs
 
 The chat request requires a client-owned `message_id`. Generate one for each user submission and reuse it only when retrying that same submission after a timeout or disconnect. A new user action needs a new ID.

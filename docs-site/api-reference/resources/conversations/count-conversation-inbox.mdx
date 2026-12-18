@@ -9,3 +9,5 @@ Return aggregate inbox counts with one API request.
 Request contract: query parameters: `agent_id` optional, `scope` optional, `origin_type` optional, `context_ref_system` optional, `context_ref_type` optional, `context_ref_id` optional, `context_ref_relationship` optional, `exclude_origin_type` optional, `access_level` optional, `unread` optional.
 
 Success: `200` `ConversationCountsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+When both `origin_type` and `exclude_origin_type` are omitted, `experiment` is excluded by default. Passing `exclude_origin_type` overrides that default exclusion. An inbox badge that should match a user-facing list passes the same filter — `exclude_origin_type=agent_chat,system_chat,experiment` when hiding headless origins and experiments too — otherwise headless agent runs and background jobs are counted. See [Origin types](/concepts/conversations#origin-types).

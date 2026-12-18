@@ -8,4 +8,6 @@ Use this operation when you need to get the new-agent template
 
 Request contract: no additional parameters.
 
+`prompt_block_ids` is the default composition a `POST /api/v1/agents` call is seeded with when `prompt_block_ids` is omitted: platform default blocks and untargeted (global) static blocks (for example `soul`) that are configurable and `default_enabled=True`. Blocks the deployment registered for a specific agent by name (`agents=[...]`) join that agent's own defaults, which no prospective agent has yet, so they are absent here and appear once the agent exists on `GET /api/v1/agents/{agent_id}/prompt-blocks`.
+
 Success: `200` `NewAgentTemplateResponse`. Other documented outcomes: `403` `ApiErrorBody`.

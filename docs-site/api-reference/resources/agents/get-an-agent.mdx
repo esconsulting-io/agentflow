@@ -9,3 +9,7 @@ Use this operation when you need to get an agent
 Request contract: path parameters: `agent_id` required.
 
 Success: `200` `AgentDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+`require_approval` is the effective delegation gate the runtime enforces when a parent delegates to this agent: the saved tenant setting when present, otherwise the default a code-defined sub-agent declares in source.
+
+`tenant_configurable_llm` in `AgentDetail` is currently set to `config.is_system_agent` (it is `true` for code-defined/system agents and `false` for tenant-created agents, rather than gated on the decorator flag).

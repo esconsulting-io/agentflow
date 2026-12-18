@@ -31,7 +31,7 @@ const reset = await client.settings.reset();
 ```
 </CodeGroup>
 
-Settings patches are partial. Omit an unchanged section or field. Personal response `voice`, `style`, and `verbosity` belong to agent configuration or per-run options; they are not user-settings mutation fields. Tool selection belongs to per-run `selected_tools`.
+Settings patches are partial. Omit an unchanged section or field. Personal response `voice`, `style`, and `verbosity` belong to agent configuration or per-run options; they are not user-settings mutation fields. Tool selection belongs to per-run `selected_tools`. `personalization.detectedTimezone` is readable, user-owned (even when shared tenant chat settings are enabled), and not writable — AgentFlow records it from the timezone a client's own requests carry, and a patch that names it is rejected.
 
 Both SDKs expose the idiomatic `about_user` input and serialize it to the backend's exact `settings.personalization.aboutUser` wire field.
 

@@ -10,7 +10,9 @@ description: "Search conversation titles and flat chat history"
 |---|---|---|---|
 | `q` | `string` | yes | Search text |
 | `limit` | `integer` | no | Maximum conversations to return, 1-100 |
-| `exclude_origin_type` | `string` | no | Exclude conversations whose `origin_type` exactly matches this value |
+| `exclude_origin_type` | `string` | no | Exclude conversations with these origin types; comma-separate multiple values |
+
+When `exclude_origin_type` is omitted, `experiment` is excluded by default. Passing `exclude_origin_type` overrides that default exclusion — when displaying results to a person and hiding experiments too, pass `exclude_origin_type=agent_chat,system_chat,experiment` (passing only `exclude_origin_type=agent_chat,system_chat` includes `experiment` conversations). See [Origin types](/concepts/conversations#origin-types).
 
 ## Response
 

@@ -22,7 +22,9 @@ description: "List conversations visible to the caller"
 | `access_level` | `owner \| editor \| viewer` | Filter by the caller's highest active grant. |
 | `unread` | `boolean` | Filter by the caller's read state relative to the latest user-visible message. |
 
-Omitted optional filters do not constrain the result set. An explicit empty string is not a substitute for omission.
+Omitted optional filters do not constrain the result set, except for `origin_type` / `exclude_origin_type`: when both are omitted, `experiment` is excluded by default. An explicit empty string is not a substitute for omission.
+
+Passing `exclude_origin_type` overrides that default exclusion. For a user-facing list that hides headless origins alongside experiments, pass `exclude_origin_type=agent_chat,system_chat,experiment` (passing only `exclude_origin_type=agent_chat,system_chat` includes `experiment` conversations). See [Origin types](/concepts/conversations#origin-types) for all values and what each one means.
 
 ## Response
 
