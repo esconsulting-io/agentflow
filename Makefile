@@ -46,8 +46,9 @@ help: ## Show this help message
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: preflight
+PREFLIGHT_SCRIPT ?= scripts/preflight.py
 preflight: ## Check the merged tree against origin/main (FULL=1 runs all PR checks)
-	@uv run --no-project --python 3.11 python scripts/preflight.py $(if $(filter 1,$(FULL)),--full)
+	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" $(if $(filter 1,$(FULL)),--full)
 
 .PHONY: local local-stop
 local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)

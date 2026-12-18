@@ -14,6 +14,68 @@ The first run downloads the same dependencies, sandbox
 source and model assets as CI. Allow substantial time and disk space for the Docker builds.
 There is no upload or receipt submission.
 
+## Optional timing benchmark
+
+With the prerequisites above, a complete Git history and Docker Buildx with the
+`docker-container` driver's `default-load` support, run this from the repository root
+on Linux or Apple Silicon. Review the pinned revisions first. They run trusted code
+and need the same network access as normal preflight.
+
+```sh
+uv run --locked python scripts/benchmark_preflight.py
+```
+
+Allow hours. Each mode gets a new temporary uv cache and a disposable BuildKit
+builder. The benchmark never prunes shared caches. Docker daemon images (including
+Compose service images), OS page cache, installed toolchains and upstream registry
+caches can be warm throughout. “Fresh” refers to the two isolated caches only.
+Changed runs first, then full. Each mode runs these cases in order against each
+commit's first parent, then repeats the last case. All twelve invocations do
+a new checkout and run all selected commands. There is no pass reuse, receipt
+lookup, submission or change to the version 1 result. The benchmark uses this
+checkout's Makefile and instrumentation with the historical tree's manifest and
+check implementations. See `CASES` in [the driver](../scripts/benchmark_preflight.py)
+for full Git IDs.
+
+| Case | Input | Cache state |
+| --- | --- | --- |
+| python | #3582 rehearsal script | fresh |
+| docs | only the configuration reference change from #3313 | warm, new tree |
+| guarded | all of #3313 including config/settings.py | warm, new tree |
+| suite | #3590, including registered suite paths | warm, new tree |
+| migration | #3545, migration 0511 | warm, new tree and same-tree repeat |
+
+For a shorter experiment, append e.g. `--cases python migration --modes full`.
+Compare like trees between modes. The first case and last repeat differ in workload
+by default, so their difference alone does not measure cache savings. To measure
+a particular change fresh and repeated, select it alone with `--cases`.
+
+The parent measures wall seconds around each make process with a monotonic clock,
+including uv startup, the merged checkout, log and result writes and cleanup.
+Preparing the historical input and disposing of the benchmark caches are outside
+that interval. Results are under `.scratch/preflight-<UTC>/`. Reprint a saved
+table with `uv run python scripts/benchmark_preflight.py --summary DIRECTORY`.
+A failed command still contributes diagnostics and makes the benchmark exit nonzero.
+Do not interpret partial runs as passing schedules.
+
+* `host.json` records hardware and Docker capacity. Each run JSON includes its
+  UTC start, monotonic start/end, cache state, identities, exit status and spans.
+  Check spans include nested operations. Their `execution` subtracts only the
+  same check's setup, reporting and teardown. The Linux environment build appears
+  once as setup. Commands that internally build and test (such as first chat)
+  remain intact. Worker counts describe configured concurrency, not utilization.
+* `pytest` sums worker seconds for setup, call and teardown across the main Linux
+  pytest jobs. It lists the 15 most expensive modules and fixture setups by
+  cumulative duration. Fixture times are included in setup. Neither these totals
+  nor overlapping spans can be added to estimate parent wall time.
+* `host_samples` contains approximately one-second samples of host used RAM
+  (total minus available, bytes), cumulative user plus system CPU seconds and
+  cumulative disk bytes read/written. Difference the counters for a window.
+  `peak_used` is the largest sample. Docker kill and OOM events are daemon-wide.
+  A normal shutdown can generate a kill event. Use an idle machine when possible.
+  Other activity affects these readings. Diagnostics omit logs, command lines,
+  test parameters and environment values.
+
 ## Manifest
 
 Each `[[checks]]` entry identifies a workflow, job and step. Names are stable log and result keys.

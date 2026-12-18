@@ -15,6 +15,7 @@ import time
 import tomllib
 
 from preflight_local import LocalRun
+from preflight_trace import span
 
 BASE = "origin/main"
 MANIFEST = "ci/checks.toml"
@@ -109,7 +110,8 @@ def selected(root: Path, manifest: dict, paths: list[str], full: bool):
 
 
 def run(source: Path, root: Path, output: Path, full: bool) -> int:
-    identity = checkout(source, root)
+    with span("checkout"):
+        identity = checkout(source, root)
     raw = (root / MANIFEST).read_bytes()
     manifest = tomllib.loads(raw.decode())
     if manifest["version"] != 1:
@@ -120,7 +122,8 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
     if not names or len(set(names)) != len(names) or not all(name.replace("-", "").isalnum() for name in names):
         raise ValueError("Expected a nonempty manifest with unique check names")
     paths = git(root, "diff", "--name-only", "-z", BASE, "HEAD").split("\0")[:-1]
-    checks = list(selected(root, manifest, paths, full))
+    with span("selection"):
+        checks = list(selected(root, manifest, paths, full))
     if not checks:
         raise ValueError("No checks selected")
     results = []
@@ -143,7 +146,8 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
             log = output / f"{name}.log"
             with log.open("wb") as stream:
                 try:
-                    code = local.execute(check, stream)
+                    with span("check", name):
+                        code = local.execute(check, stream)
                 except (OSError, subprocess.CalledProcessError, ValueError) as exc:
                     stream.write(f"{exc}\n".encode())
                     code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 1
@@ -173,10 +177,15 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
     if failures:
         print("Failed checks: " + ", ".join(failures), file=sys.stderr)
     result["passed"] = not failures
+    with span("publication"):
+        publish(output, result)
+    return int(bool(failures))
+
+
+def publish(output, result):
     pending = output / "result.tmp"
     pending.write_text(json.dumps(result, indent=2) + "\n")
     pending.replace(output / "result.json")
-    return int(bool(failures))
 
 
 def main() -> int:
@@ -189,8 +198,12 @@ def main() -> int:
     for filename in ("result.json", "lcov.info"):
         (output / filename).unlink(missing_ok=True)
     try:
-        with TemporaryDirectory(prefix="agentflow-") as temp:
-            return run(source, Path(temp) / "merge", output, args.full)
+        directory = TemporaryDirectory(prefix="agentflow-")
+        try:
+            return run(source, Path(directory.name) / "merge", output, args.full)
+        finally:
+            with span("teardown", "checkout"):
+                directory.cleanup()
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Preflight stopped: {exc}", file=sys.stderr)
         return 1

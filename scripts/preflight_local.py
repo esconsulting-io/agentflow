@@ -12,6 +12,8 @@ import socket
 import subprocess
 from typing import BinaryIO
 
+from preflight_trace import span
+
 BASH = ["bash", "-eo", "pipefail", "-c"]
 COMPOSE = ["docker", "compose", "-f", "compose.local.yml", "-f", "ci/preflight.compose.yml"]
 CI_DB = "postgresql://agentflow:agentflow@localhost:5432"
@@ -51,6 +53,11 @@ class LocalRun(ExitStack):
             for k in ("PATH", "HOME", "LANG", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT")
             if k in os.environ
         }
+        self.profile = os.getenv("PREFLIGHT_PROFILE") == "1"
+        if self.profile:
+            for key in ("UV_CACHE_DIR", "BUILDX_BUILDER"):
+                if key in os.environ:
+                    self.env[key] = os.environ[key]
         self.env.update(
             BASE_REF="main",
             HEAD_SHA=head,
@@ -71,6 +78,10 @@ class LocalRun(ExitStack):
         self.started = False
         self.status = {}
         self.log: BinaryIO
+
+    def __exit__(self, *args):
+        with span("teardown", "services"):
+            return super().__exit__(*args)
 
     def read(self, args):
         return subprocess.check_output(args, cwd=self.root, env=self.env, text=True).strip()
@@ -111,12 +122,14 @@ class LocalRun(ExitStack):
         if name in ("no-vendors", "health"):
             slim = self.temp / "slim"
             if not slim.exists():
-                self.call([*BASH, self.setup["slim"]], env={"UV_PROJECT_ENVIRONMENT": str(slim)})
+                with span("setup", "slim"):
+                    self.call([*BASH, self.setup["slim"]], env={"UV_PROJECT_ENVIRONMENT": str(slim)})
             if name == "health":
                 compose = ["docker", "compose", "-p", self.project + "-slim", "-f", "compose.local.yml"]
                 env["AGENTFLOW_LOCAL_REDIS_PORT"] = "0"
                 try:
-                    self.call([*compose, "up", "-d", "--wait", "redis"], env=env)
+                    with span("setup", "health"):
+                        self.call([*compose, "up", "-d", "--wait", "redis"], env=env)
                     address = self.read([*compose, "port", "redis", "6379"])
                     env["REDIS_URL"] = f"redis://{address}/0"
                     self.versions["redis"] = self.read([*compose, "exec", "-T", "redis", "redis-server", "--version"])
@@ -125,7 +138,8 @@ class LocalRun(ExitStack):
                     )
                     return self.call([*BASH, command.replace(".venv/", f'"{slim}"/')], env=env, check=False)
                 finally:
-                    self.call([*compose, "down", "-v"], env=env)
+                    with span("teardown", "health"):
+                        self.call([*compose, "down", "-v"], env=env)
             command = command.replace(".venv/", f'"{slim}"/')
         elif name == "first-chat":
             return self.quickstart(command)
@@ -145,7 +159,8 @@ class LocalRun(ExitStack):
             libraries.write_text("DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib:/usr/lib\n")
             env["UV_ENV_FILE"] = str(libraries)
         if name not in ("no-vendors", "health", "migration-lock", "lock") and not venv.exists():
-            self.call(["uv", "sync", "--locked"])
+            with span("setup", "host"):
+                self.call(["uv", "sync", "--locked"])
         env["PATH"] = f"{venv}/bin:{self.env['PATH']}"
         command = command.replace("/tmp/agentflow-pyright.json", '"$RUNNER_TEMP/agentflow-pyright.json"')
         command = command.replace(
@@ -168,7 +183,8 @@ class LocalRun(ExitStack):
         try:
             return self.call([*BASH, command], env=env, cwd=path, check=False)
         finally:
-            self.call(["docker", "compose", "--profile", "*", "down", "-v", "--rmi", "local"], env=env, cwd=path)
+            with span("teardown", "quickstart"):
+                self.call(["docker", "compose", "--profile", "*", "down", "-v", "--rmi", "local"], env=env, cwd=path)
 
     def build(self, target):
         dockerfile = self.temp / "Dockerfile"
@@ -213,6 +229,17 @@ class LocalRun(ExitStack):
         self.call([*COMPOSE, "exec", "-T", "postgres", "createdb", "-U", "agentflow", "schema_drift"])
         self.linux("make test-env")
         self.linux("uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
+        if self.profile:
+            self.linux("mkdir /tmp/profiles")
+            plugin = Path(__file__).with_name("preflight_pytest.py")
+            self.call([*COMPOSE, "cp", str(plugin), "runner:/tmp/preflight_pytest.py"])
+            self.callback(
+                subprocess.run,
+                [*COMPOSE, "cp", "runner:/tmp/profiles", str(Path.cwd() / ".preflight/profiles")],
+                env=self.env,
+                cwd=self.root,
+                check=True,
+            )
         self.ready = True
 
     def integration(self, command, env, partitions):
@@ -229,13 +256,15 @@ class LocalRun(ExitStack):
                 CI_REPORT_DIR=directory,
                 COVERAGE_FILE=f"{directory}/.coverage",
             )
-            codes.append(self.linux(command, partition, check=False))
+            with span("partition", "integration", index=index, workers=int(env["WORKERS"])):
+                codes.append(self.linux(command, partition, check=False))
 
         # Require evidence from every partition before publishing a job report.
         junit = " ".join(f"{directory}/pytest-junit.xml" for directory in directories)
         coverage = " ".join(f"{directory}/.coverage" for directory in directories)
-        self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
-        self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
+        with span("reports", "integration"):
+            self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
+            self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
         return next((code for code in codes if code), 0)
 
     def reports(self):
@@ -250,11 +279,14 @@ class LocalRun(ExitStack):
 
     def tests(self, check):
         if not self.ready:
-            self.provision()
+            with span("setup", "linux"):
+                self.provision()
         name = check["name"]
         command = check["command"]
         # Unit tests inspect unconfigured settings, including the Redis default.
         env = TEST_ENV.copy()
+        if self.profile and name in ("unit", "integration", "changed"):
+            env.update(PYTHONPATH="/app:/tmp", PYTEST_PLUGINS="preflight_pytest", PREFLIGHT_PROFILES="/tmp/profiles")
         if check["services"] != "none":
             env.update(SERVICE_ENV)
         env.update(check.get("env", {}))
@@ -266,13 +298,15 @@ class LocalRun(ExitStack):
             env["CI_REDIS_WORKER_PORT_BASE"] = env["REDIS_PORT_BASE"]
             # The image already includes redis-cli and redis-server.
             workers = self.setup["workers"].splitlines()
-            self.linux("\n".join(line for line in workers if not line.startswith("docker cp ")), env)
+            with span("setup", "workers", workers=int(env["WORKERS"])):
+                self.linux("\n".join(line for line in workers if not line.startswith("docker cp ")), env)
         if name in ("unit", "integration"):
             command = 'ci_tests() { make test-ci-local CI_TEST_ARGS="$*"; }\n' + command.replace(
                 "uv run bash scripts/run_ci_tests.sh", "ci_tests"
             )
         if name == "diff-coverage":
-            self.reports()
+            with span("reports", "coverage"):
+                self.reports()
         if name == "shards":
             env.update(self.status)
         if name == "mutations":
@@ -291,8 +325,9 @@ class LocalRun(ExitStack):
         if "suites" in check:
             env.update(SUITES=" ".join(check["suites"]), HARNESS="/app", SUITE_APP_DIR="/app")
             if check["stack"]:
-                self.call([*COMPOSE, "--profile", "stack", "up", "-d", "storage"])
-                self.call([*COMPOSE, "--profile", "stack", "run", "--rm", "site"])
+                with span("setup", "stack"):
+                    self.call([*COMPOSE, "--profile", "stack", "up", "-d", "storage"])
+                    self.call([*COMPOSE, "--profile", "stack", "run", "--rm", "site"])
                 env.update(
                     E2E_PUBLIC_SITE_HOST="11.22.33.44",
                     E2E_APP_DIR="/app",
@@ -309,11 +344,13 @@ class LocalRun(ExitStack):
                     DEV_AUTH_BYPASS="true",
                     LOCAL_DEVELOPMENT="true",
                 )
-                self.linux(self.setup["tenant"], env)
+                with span("setup", "tenant"):
+                    self.linux(self.setup["tenant"], env)
         if name == "integration":
             code = self.integration(command, env, check["partitions"])
         else:
-            code = self.linux(command, env, check=False)
+            with span("linux", name, workers=int(env["WORKERS"]) if name in ("changed", "unit") else 1):
+                code = self.linux(command, env, check=False)
         if name in ("unit", "integration"):
             self.status[name.upper() + "_RESULT"] = "failure" if code else "success"
         return code
@@ -324,7 +361,8 @@ class LocalRun(ExitStack):
         env = check.get("env", {}).copy()
         command = check["command"]
         if check.get("runner") == "amd64":
-            image = self.build("scan" if name == "secrets" else "wheel")
+            with span("setup", "amd64"):
+                image = self.build("scan" if name == "secrets" else "wheel")
             args = ["docker", "run", "--rm", "--platform", "linux/amd64", "-e", "RUNNER_TEMP=/tmp"]
             if name == "secrets":
                 args.extend(["-v", f"{self.root}:/app:ro", "-w", "/app"])

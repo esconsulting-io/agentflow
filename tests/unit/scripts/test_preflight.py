@@ -96,3 +96,72 @@ def test_failed_command_is_reported_and_later_checks_still_run(diverged_repo):
     result = json.loads((diverged_repo / ".preflight/result.json").read_text())
     assert result["passed"] is False
     assert [(r["name"], r["exit_code"]) for r in result["checks"]] == [("lock", 7), ("migration-lock", 0)]
+
+
+def test_profile_records_cleanup_outside_result_without_copying_secrets(diverged_repo, monkeypatch):
+    monkeypatch.setenv("PREFLIGHT_PROFILE", "1")
+    monkeypatch.setenv("API_TOKEN", "private-test-value")
+    assert run(diverged_repo).returncode == 0
+    folder = diverged_repo / ".preflight"
+    trace = (folder / "spans.jsonl").read_text()
+    assert "private-test-value" not in trace
+    rows = [json.loads(line) for line in trace.splitlines()]
+    assert [(row["phase"], row["name"]) for row in rows] == [
+        ("checkout", ""),
+        ("selection", ""),
+        ("check", "lock"),
+        ("teardown", "services"),
+        ("publication", ""),
+        ("teardown", "checkout"),
+    ]
+    times = [row[key] for row in rows for key in ("start", "end")]
+    assert times == sorted(times)
+    result = json.loads((folder / "result.json").read_text())
+    assert result["version"] == 1
+    assert set(result["checks"][0]) == {"name", "command", "exit_code", "duration_seconds", "log_sha256"}
+
+
+def test_benchmark_excludes_provisioning_and_preserves_overlapping_wall_time(tmp_path):
+    from scripts.benchmark_preflight import summarize
+
+    spans = [
+        {"phase": "setup", "check": "migrate", "name": "linux", "start": 1, "end": 5},
+        {"phase": "check", "name": "migrate", "start": 1, "end": 8},
+        {"phase": "check", "name": "unit", "start": 6, "end": 10},
+    ]
+    (tmp_path / "spans.jsonl").write_text("\n".join(map(json.dumps, spans)))
+    record = {"seconds": 11}
+    summarize(tmp_path, record)
+    assert record["seconds"] == 11
+    assert [row["execution"] for row in record["spans"] if row["phase"] == "check"] == [3, 4]
+
+
+def test_profile_counts_worker_phases_once_and_excludes_case_values(tmp_path, monkeypatch):
+    from scripts.benchmark_preflight import summarize
+
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "test_sample.py").write_text("""
+import pytest
+
+@pytest.fixture
+def owned_data():
+    return 1
+
+@pytest.mark.parametrize("value", [1, 2], ids=["private-one", "private-two"])
+def test_case(owned_data, value):
+    assert value >= owned_data
+""")
+    monkeypatch.setenv("PREFLIGHT_PROFILES", str(tmp_path / "profiles"))
+    monkeypatch.setenv("PYTHONPATH", str(RUNNER.parent))
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-n", "2", "-p", "preflight_pytest", "-q"], cwd=tmp_path, check=True
+    )
+    files = list((tmp_path / "profiles").glob("*.json"))
+    assert len(files) == 2
+    run = {}
+    summarize(tmp_path, run)
+    profile = run["pytest"]
+    assert set(profile["phases"]) == {"call", "setup", "teardown"}
+    assert profile["modules"] == {"test_sample.py": pytest.approx(sum(profile["phases"].values()))}
+    assert "owned_data" in profile["fixtures"]
+    assert "private-" not in json.dumps(run)
