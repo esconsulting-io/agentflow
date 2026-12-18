@@ -1,0 +1,13 @@
+---
+title: "Run Sub Agent"
+description: "Run a sub-agent directly with the given message (tenant-scoped with bearer token)."
+api: POST /api/v1/agent/{id}/subagents/{subagent_id}/run
+---
+
+Run a sub-agent directly with the given message (tenant-scoped with bearer token).
+
+Request contract: path parameters: `id` required, `subagent_id` required; request body: `SubAgentCallRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

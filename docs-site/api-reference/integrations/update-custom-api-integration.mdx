@@ -1,0 +1,13 @@
+---
+title: "Update Custom Api Integration"
+description: "Get or manage one native integration and its tenant configuration."
+api: PATCH /api/v1/integrations/{integration_id}
+---
+
+Update mutable custom API metadata with optimistic concurrency.
+
+Request contract: path parameters: `integration_id` required; request body: `CustomApiIntegrationUpdateRequest` required.
+
+Success: `200` `IntegrationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

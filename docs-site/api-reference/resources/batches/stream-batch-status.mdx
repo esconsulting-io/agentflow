@@ -1,0 +1,11 @@
+---
+title: "Stream Batch Status"
+description: "Stream durable batch/background job status until it reaches a terminal state."
+api: GET /api/v1/batches/{batch_id}/stream
+---
+
+Stream durable batch/background job status until it reaches a terminal state.
+
+Request contract: path parameters: `batch_id` required; query parameters: `poll_interval` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

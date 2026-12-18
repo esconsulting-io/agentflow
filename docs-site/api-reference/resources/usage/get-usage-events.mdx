@@ -1,0 +1,11 @@
+---
+title: "Get Usage Events"
+description: "Return paginated durable LLM usage events for admin drilldown."
+api: GET /api/v1/admin/usage/events
+---
+
+Return paginated durable LLM usage events for admin drilldown.
+
+Request contract: query parameters: `range` optional, `limit` optional, `offset` optional, `user_id` optional, `agent_id` optional, `provider` optional, `model` optional, `success` optional.
+
+Success: `200` `UsageEventsResponse`. Other documented outcomes: `422` `HTTPValidationError`.

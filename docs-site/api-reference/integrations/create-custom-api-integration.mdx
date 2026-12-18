@@ -1,0 +1,15 @@
+---
+title: "Create Custom Api Integration"
+description: "List native integrations with their tenant configuration, credential mode, availability, and provisioning status."
+api: POST /api/v1/integrations
+---
+
+Create a tenant API definition and project its reviewed operations into tools.
+
+Request contract: request body: `CustomApiIntegrationCreateRequest` required.
+
+Success: `201` `IntegrationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Use `credential_mode` to choose the supported lifecycle. Secret field values are never returned.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

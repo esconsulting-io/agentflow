@@ -1,0 +1,13 @@
+---
+title: "Cancel Background Task"
+description: "Cancel a queued or running background async task (tool_async / sub_agent_async)."
+api: POST /api/v1/cancel/background-task/{task_id}
+---
+
+Cancel a queued or running background async task (tool_async / sub_agent_async).
+
+Request contract: path parameters: `task_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

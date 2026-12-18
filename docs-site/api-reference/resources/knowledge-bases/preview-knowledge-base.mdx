@@ -1,0 +1,14 @@
+---
+title: "Preview Knowledge Base"
+description: "Preview chunking/enrichment on a small subset of uploaded files without persisting a KB."
+api: POST /api/v1/knowledge-bases/preview
+---
+
+Preview chunking/enrichment on a small subset of uploaded files without persisting a KB.
+Returns sample chunks with metadata and lightweight suggestions.
+
+Request contract: request body: `Body_preview_knowledge_base_api_v1_knowledge_bases_preview_post` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

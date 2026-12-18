@@ -1,0 +1,17 @@
+---
+title: "Autocomplete Prompt"
+description: "Generate AI-powered autocomplete suggestions for chat input."
+api: POST /api/v1/llm/autocomplete
+---
+
+Generate AI-powered autocomplete suggestions for chat input.
+
+Provides inline completion suggestions as users type, optimized for low latency
+and concise responses. Uses a fast model (gpt-5.4-nano by default) with short
+max_tokens for quick suggestions.
+
+Request contract: request body: `AutocompleteRequest` required.
+
+Success: `200` `AutocompleteResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

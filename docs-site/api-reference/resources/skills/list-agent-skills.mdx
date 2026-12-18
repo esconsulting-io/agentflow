@@ -1,0 +1,11 @@
+---
+title: "List Agent Skills"
+description: "List Agent Skills in the authenticated tenant API."
+api: GET /api/v1/agents/{id}/skills
+---
+
+Use this operation when you need to list Agent Skills
+
+Request contract: path parameters: `id` required; query parameters: `include_disabled` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

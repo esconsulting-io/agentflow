@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Timeline"
+description: "Get a canonical UI-ready conversation timeline."
+api: GET /api/v1/conversations/{conversation_id}/timeline
+---
+
+Get a canonical UI-ready conversation timeline.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationTimelineResponse`. Other documented outcomes: `422` `HTTPValidationError`.

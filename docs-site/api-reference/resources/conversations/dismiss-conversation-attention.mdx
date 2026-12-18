@@ -1,0 +1,13 @@
+---
+title: "Dismiss Conversation Attention"
+description: "Dismiss visible conversation attention banners for the current user."
+api: POST /api/v1/conversations/{conversation_id}/attention/dismiss
+---
+
+Dismiss visible conversation attention banners for the current user.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationAttentionDismissRequest` required.
+
+Success: `200` `ConversationAttentionDismissResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

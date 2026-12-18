@@ -1,0 +1,13 @@
+---
+title: "Upsert Conversation Grant"
+description: "Create or update a direct user share or tenant-wide read grant."
+api: PUT /api/v1/conversations/{conversation_id}/grants
+---
+
+Create or update a direct user share or tenant-wide read grant.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationGrantRequest` required.
+
+Success: `200` `ConversationGrantResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

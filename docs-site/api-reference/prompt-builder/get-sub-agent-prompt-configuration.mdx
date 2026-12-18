@@ -1,0 +1,11 @@
+---
+title: "Get Sub-agent Prompt Configuration"
+description: "Get current prompt configuration for a sub-agent."
+api: GET /api/v1/agent/{id}/subagents/{subagent_id}/prompts/config
+---
+
+Get current prompt configuration for a sub-agent.
+
+Request contract: path parameters: `id` required, `subagent_id` required.
+
+Success: `200` `PromptConfigurationResponse`. Other documented outcomes: `422` `HTTPValidationError`.

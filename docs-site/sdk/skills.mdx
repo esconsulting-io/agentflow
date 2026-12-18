@@ -1,0 +1,57 @@
+---
+title: "SDK: Skills"
+description: "Discover, inspect, and assign agent playbooks with the Python and TypeScript SDKs"
+---
+
+# Skills
+
+Use `client.skills` to work with the tenant skill catalog. Read operations are available to authenticated customers; catalog mutations require the appropriate tenant-admin scope.
+
+## List, retrieve, and read content
+
+<CodeGroup>
+```python Python
+skills = await client.skills.list()
+skill = await client.skills.retrieve(skills[0].id)
+main_content = await client.skills.content(skill.id)
+reference = await client.skills.content(
+    skill.id,
+    file_path="references/response-shapes.md",
+)
+```
+
+```ts TypeScript
+const skills = await client.skills.list();
+const skill = await client.skills.retrieve(skills[0].id);
+const mainContent = await client.skills.content(skill.id);
+const reference = await client.skills.content(skill.id, {
+  file_path: "references/response-shapes.md",
+});
+```
+</CodeGroup>
+
+## Assign skills to an agent
+
+<CodeGroup>
+```python Python
+await client.skills.attach_to_agent(agent_id, skill.id)
+assigned = await client.skills.list_for_agent(agent_id)
+await client.skills.detach_from_agent(agent_id, skill.id)
+```
+
+```ts TypeScript
+await client.skills.attach_to_agent(agentId, skill.id);
+const assigned = await client.skills.list_for_agent(agentId);
+await client.skills.detach_from_agent(agentId, skill.id);
+```
+</CodeGroup>
+
+The catalog also supports import preview, create, update, delete, availability, and per-agent registration operations. When creating a skill programmatically, supply its required `name` and `description`; `body`, `tags`, and support `files` are optional.
+
+The TypeScript client exposes availability and per-agent registration toggles;
+the Python client currently exposes attach/detach but not these toggle helpers:
+
+```ts TypeScript
+await client.skills.set_enabled(skill.id, { enabled: false });
+await client.skills.set_agent_registration(agentId, skill.id, { enabled: true });
+```

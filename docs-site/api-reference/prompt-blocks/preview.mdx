@@ -1,0 +1,33 @@
+---
+title: Preview Prompt Block
+api: POST /api/v1/prompt-blocks/{name}/preview
+description: "Render one prompt block and return wrapped model-visible output"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | `string` | Prompt block name |
+
+## Request
+
+```json
+{
+  "agent_name": "MainAgent",
+  "body": "Temporary preview body."
+}
+```
+
+`body` is optional and applies to static block preview only.
+
+## Response
+
+```json
+{
+  "name": "workspace_guidance",
+  "status": "ok",
+  "body": "Temporary preview body.",
+  "wrapped": "<workspace_guidance>\nTemporary preview body.\n</workspace_guidance>"
+}
+```

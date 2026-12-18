@@ -1,0 +1,40 @@
+---
+title: "SDK: Settings"
+description: "Read and update current-user settings with the Python and TypeScript SDKs"
+---
+
+# Settings
+
+Use `client.settings` to read defaults, apply partial updates, or reset the authenticated user's settings.
+
+<CodeGroup>
+```python Python
+settings = await client.settings.get()
+defaults = await client.settings.defaults()
+
+updated = await client.settings.patch(
+    {"personalization": {"about_user": "I lead the customer success team."}}
+)
+
+reset = await client.settings.reset()
+```
+
+```ts TypeScript
+const settings = await client.settings.get();
+const defaults = await client.settings.defaults();
+
+const updated = await client.settings.patch({
+  personalization: { about_user: "I lead the customer success team." },
+});
+
+const reset = await client.settings.reset();
+```
+</CodeGroup>
+
+Settings patches are partial. Omit an unchanged section or field. Personal response `voice`, `style`, and `verbosity` belong to agent configuration or per-run options; they are not user-settings mutation fields. Tool selection belongs to per-run `selected_tools`.
+
+Both SDKs expose the idiomatic `about_user` input and serialize it to the backend's exact `settings.personalization.aboutUser` wire field.
+
+`client.settings` also exposes tenant guardrail, service-tier, and agent-display-name operations when the caller has the required administrative scope. See [SDK: Guardrails](/sdk/guardrails) for the guardrail policy and assignment workflow.
+
+Persistent personalization memory is exposed through `client.memory`; see [SDK: Memory](/sdk/memory).

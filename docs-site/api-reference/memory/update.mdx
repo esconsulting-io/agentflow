@@ -1,0 +1,35 @@
+---
+title: Update Memory
+api: PATCH /api/v1/memories/{memory_id}
+description: "Patch one persistent memory row"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `memory_id` | `UUID` | Memory row id |
+
+## Request Body
+
+```json
+{
+  "content": "Prefers concise summaries with explicit next actions."
+}
+```
+
+Send `kind`, `content`, or both. At least one field is required. `scope` and `agent_id` are fixed after creation.
+
+## Response
+
+```json
+{
+  "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "kind": "core",
+  "content": "Prefers concise summaries with explicit next actions.",
+  "scope": "user",
+  "agent_id": null,
+  "created_at": "2026-04-30T16:00:00",
+  "updated_at": "2026-04-30T16:35:00"
+}
+```

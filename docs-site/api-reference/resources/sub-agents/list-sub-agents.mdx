@@ -1,0 +1,11 @@
+---
+title: "List Sub Agents"
+description: "List the system-managed and tenant-created sub-agents available to the selected parent agent."
+api: GET /api/v1/agent/{id}/subagents
+---
+
+List the system-managed and tenant-created sub-agents available to the selected parent agent.
+
+Request contract: path parameters: `id` required; query parameters: `include_disabled` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

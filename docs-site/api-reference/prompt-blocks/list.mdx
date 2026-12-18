@@ -1,0 +1,27 @@
+---
+title: List Prompt Blocks
+api: GET /api/v1/prompt-blocks
+description: "List registered static prompt blocks and local dynamic prompt blocks"
+---
+
+## Response
+
+```json
+{
+  "blocks": [
+    {
+      "name": "workspace_guidance",
+      "description": "Relevant workspace guidance for this conversation.",
+      "message": "system",
+      "type": "dynamic",
+      "mode": "cached",
+      "scope": "conversation",
+      "tags": ["workspace", "context"],
+      "order": 40,
+      "ttl": 1800,
+      "agents": ["MainAgent"],
+      "enabled": true
+    }
+  ]
+}
+```

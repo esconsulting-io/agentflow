@@ -1,0 +1,13 @@
+---
+title: "Delete Llm Configuration"
+description: "Delete (soft delete) a tenant API key configuration."
+api: DELETE /api/v1/llm/config/{config_uuid}
+---
+
+Delete (soft delete) a tenant API key configuration.
+
+Request contract: path parameters: `config_uuid` required.
+
+Success: `200` `SuccessResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

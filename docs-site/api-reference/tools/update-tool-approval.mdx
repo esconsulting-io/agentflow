@@ -1,0 +1,13 @@
+---
+title: "Update Tool Approval"
+description: "Update Tool Approval in the authenticated tenant API."
+api: PUT /api/v1/agent/{id}/tools/{tool_identifier}/approval
+---
+
+Use this operation when you need to update Tool Approval
+
+Request contract: path parameters: `id` required, `tool_identifier` required; request body: `ToolApprovalUpdate` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

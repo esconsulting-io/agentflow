@@ -1,0 +1,13 @@
+---
+title: "Detach Knowledge Base from Agent"
+description: "Detach Knowledge Base from Agent in the authenticated tenant API."
+api: DELETE /api/v1/agents/{id}/knowledge-bases/{knowledge_base_id}
+---
+
+Use this operation when you need to detach Knowledge Base from Agent
+
+Request contract: path parameters: `id` required, `knowledge_base_id` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

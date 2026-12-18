@@ -1,0 +1,13 @@
+---
+title: "Update MCP Server"
+description: "Update MCP Server in the authenticated tenant API."
+api: PATCH /api/v1/mcp/servers/{server_id}
+---
+
+Use this operation when you need to update MCP Server
+
+Request contract: path parameters: `server_id` required; request body: `McpServerUpdateRequest` required.
+
+Success: `200` `McpServerResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

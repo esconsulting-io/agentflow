@@ -1,0 +1,60 @@
+---
+title: View Document Content
+api: GET /api/v1/documents/viewer
+description: "Fetch parsed text for an attachment or knowledge-base document"
+---
+
+Use the document viewer endpoint when a UI needs the full parsed text for a file preview. The endpoint returns a single standard response shape for tenant attachments and knowledge-base documents.
+
+## Query Parameters
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `source` | `knowledge_base \| attachment` | yes | Document source type |
+| `file_id` | `string` | for attachments | Attachment file ID |
+| `agent_id` | `string` | no | Optional agent scope for attachment authorization |
+| `kb_id` | `string` | for KB documents | Knowledge base ID |
+| `document_id` | `string` | preferred for KB documents | Indexed KB document ID |
+| `file_path` | `string` | alternative for KB documents | Source file path or filename when a document ID is not available |
+
+For knowledge-base documents, prefer `document_id` from `GET /api/v1/knowledge-bases/{kb_id}/files` or `GET /api/v1/knowledge-bases/{kb_id}/documents`. Use `file_path` only when the caller has a source path but no indexed document ID.
+
+## Attachment Example
+
+```bash
+curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" \
+  "https://customer-agentflow-endpoint.example.com/api/v1/documents/viewer?source=attachment&file_id=file_abc123"
+```
+
+## Knowledge Base Example
+
+```bash
+curl -H "Authorization: Bearer $AGENTFLOW_TOKEN" \
+  "https://customer-agentflow-endpoint.example.com/api/v1/documents/viewer?source=knowledge_base&kb_id=kb_abc123&document_id=doc_abc123"
+```
+
+## Response
+
+```json
+{
+  "filename": "handbook.md",
+  "file_path": "handbook.md",
+  "content": "# Handbook\n\nFull parsed text...",
+  "size": 2048,
+  "last_modified": "2026-04-28T10:00:00+00:00",
+  "file_type": "MD",
+  "encoding": "utf-8",
+  "summary": "Optional attachment summary"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `filename` | `string` | Display filename |
+| `file_path` | `string` | Source path or viewer path |
+| `content` | `string` | Full parsed text |
+| `size` | `integer` | Source file size in bytes when available |
+| `last_modified` | `string \| null` | Last modified timestamp when available |
+| `file_type` | `string` | File extension/type label |
+| `encoding` | `string` | Text encoding, usually `utf-8` |
+| `summary` | `string \| null` | Attachment summary when available |

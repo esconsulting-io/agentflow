@@ -1,0 +1,11 @@
+---
+title: "List Artifacts"
+description: "List Artifacts in the authenticated tenant API."
+api: GET /api/v1/artifacts
+---
+
+Use this operation when you need to list Artifacts
+
+Request contract: query parameters: `artifact_type` optional, `state` optional, `limit` optional, `offset` optional.
+
+Success: `200` `ArtifactListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

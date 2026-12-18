@@ -1,0 +1,32 @@
+---
+title: List Agents
+api: GET /api/v1/agents
+description: "Retrieve all agents for the current tenant"
+---
+
+Returns a list of all configured agents.
+
+## Response
+
+```json
+[
+  {
+    "id": "agent_abc123",
+    "name": "my-assistant",
+    "display_name": "My Assistant",
+    "description": "A helpful assistant",
+    "icon": "sparkles",
+    "icon_type": "heroicon",
+    "icon_url": null,
+    "icon_display": "sparkles",
+    "tool_count": 2,
+    "sub_agent_count": 1,
+    "capabilities": {
+      "reflection": true
+    },
+    "prompt_chips": [],
+    "prompt_chips_source": "default",
+    "default_prompt_chips": []
+  }
+]
+```

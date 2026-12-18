@@ -1,0 +1,293 @@
+---
+title: "Prompt Builder and Prompt System"
+description: "Compose agent prompt blocks and understand how AgentFlow assembles model-visible context"
+---
+
+# Prompt Builder and Prompt System
+
+> **What it is:** A prompt is the model-visible instructions and context assembled for a turn. Prompt Builder stores and orders reusable prompt blocks; the prompt system combines that published composition with current-turn context, reminders, and durable system events at runtime.
+
+AgentFlow standardizes model-visible context around five surfaces:
+
+| Name | What it is | Examples |
+|---|---|---|
+| `prompt_blocks` | Reusable prompt/context definitions, plus inline request-time blocks | `role`, `tool_guidance`, `workspace_guidance`, `available_skills`, `selected_context` |
+| `request_context` | Temporary system context for one model request | current datetime, mutable goal/wiki state, request-only runtime state |
+| `turn_context` | Hidden model-only context attached to the current user turn | resolved mentions, KB snippets, attachments, page/selection context, inline turn blocks |
+| `system_reminders` | Hidden current-turn reminders supplied by the system | automatic archival memory recall, bounded current-run reminders |
+| `system_events` | Durable system-authored facts/actions between turns | artifact actions, artifact summaries, conversation compaction notices |
+
+Everything still ends up in the model prompt. The names describe **how it is authored, stored, and replayed**.
+
+## Assembly Diagram
+
+```mermaid
+flowchart TD
+    PB["Registered prompt_blocks<br/>tenant-managed body or system renderer"]
+    Inline["Inline prompt_blocks<br/>SDK request body"]
+    Resolver["Runtime resolvers<br/>KBs, files, refs, page, selection"]
+    Reminders["Runtime reminders<br/>auto archival recall"]
+    Events["Persisted system_events<br/>artifact actions, summaries, compaction"]
+    History["Conversation history"]
+    System["System message<br/>cached conversation prompt"]
+    Request["Temporary request_context<br/>trailing system message"]
+    User["Active user message<br/>turn_context + system_reminders + user text"]
+    LLM["Model request"]
+
+    PB --> System
+    Events --> History
+    History --> LLM
+    Inline --> User
+    Resolver --> User
+    Reminders --> User
+    System --> LLM
+    User --> LLM
+    Request --> LLM
+```
+
+Recommended assembly order:
+
+1. Cached system conversation prompt blocks
+2. Conversation history, including prior hidden context and system events
+3. Active user text plus hidden current-turn `turn_context` and `system_reminders`
+4. Temporary request-scoped `request_context` after the active user turn
+
+Volatile turn context stays out of the cached system prefix so provider prompt caching remains useful.
+
+## Prompt Blocks
+
+A prompt block is the reusable unit that Prompt Builder composes into an agent's instructions and context.
+
+```text
+name
+description
+message        # system | user
+type           # static | dynamic
+mode           # cached | real_time
+scope          # conversation | turn
+tags
+order
+ttl
+agents
+body           # static and inline only
+enabled
+```
+
+Static blocks have a stored editable `body`. Dynamic blocks are system functions that return body text at runtime. Inline blocks are request-time bodies supplied by an SDK/client.
+
+AgentFlow validates, wraps, caches, orders, and injects the rendered body:
+
+```text
+renewal risk: high
+next step: schedule executive follow-up
+```
+
+becomes:
+
+```xml
+<workspace_guidance>
+renewal risk: high
+next step: schedule executive follow-up
+</workspace_guidance>
+```
+
+Use `body` for prompt text. Do not use `content`, `template`, `source`, `kind`, remote renderer URLs, or uploaded code bundles.
+
+## Placement
+
+`message` controls where the block is injected:
+
+| `message` | Placement |
+|---|---|
+| `system` | System message |
+| `user` | Active user-message envelope |
+
+`scope` controls cadence:
+
+| `scope` | Cadence |
+|---|---|
+| `conversation` | Stable conversation/session context |
+| `turn` | Current model request |
+
+`mode` controls freshness:
+
+| `mode` | Behavior |
+|---|---|
+| `cached` | Cache when eligible |
+| `real_time` | Build for the current request |
+
+Most behavioral instructions are `message="system"`, `scope="conversation"`, `mode="cached"`. Most current-screen or selected-record context is `message="user"`, `scope="turn"`, `mode="real_time"`.
+
+## Request Context and Turn Context
+
+`request_context` is temporary context needed only to assemble the current
+model request. It is appended as a trailing system message after conversation
+history and is not persisted as conversation input.
+
+`turn_context` is hidden context attached to the active user turn. It is not
+the user’s visible message.
+
+Examples:
+
+```xml
+<turn_context>
+  <resolved_mention>Selected project details...</resolved_mention>
+  <retrieval_result>Relevant renewal policy excerpt...</retrieval_result>
+  <selected_context>Selected document: Q3 operating review; owner: Finance</selected_context>
+</turn_context>
+```
+
+This is where AgentFlow places resolved `context_refs`, KB retrieval snippets,
+attachments, page/selection context, and inline turn prompt blocks. Only the
+explicit replay-safe subset is written into hidden turn input; currently that
+is page and selection context. Normal chat UIs should render
+`conversation_parts.content`, not the hidden model input. Older diagnostic data
+may still contain the historical `system_context` tag.
+
+## System Reminders
+
+The `system_reminders` envelope holds hidden current-turn context that should read like reminders from the system rather than evidence or source material.
+
+Example:
+
+```xml
+<system_reminders>
+  <archival_memory>Past project notes that matched this request...</archival_memory>
+</system_reminders>
+```
+
+The first built-in use is automatic archival memory recall when
+`memory_policy.archival_auto_recall` is `true`. Related prior-conversation recall
+uses `conversation_auto_recall`. Core memory remains stable context;
+explicit memory-tool results remain tool results. Reminders are regenerated from
+current state and are not replayed from hidden turn input by default.
+
+## System Events
+
+`system_events` are durable system-authored facts that happened between user turns. They are part of conversation history and should replay on future turns.
+
+Examples:
+
+```xml
+<system_events>
+  <artifact_action>report approved at 2026-04-28T14:03:00Z</artifact_action>
+</system_events>
+```
+
+```xml
+<system_events>
+  <conversation_summary>Earlier discussion focused on the operating review...</conversation_summary>
+</system_events>
+```
+
+Use system events for artifact actions/summaries, conversation compaction notices, and other system-owned updates that must persist independently of a specific visible user message. Conversation summary text is tracked in the conversation memory checkpoint; the durable event alerts the agent that earlier history was compacted.
+
+## Progressive Disclosure
+
+Catalog prompt blocks should introduce what is available without loading full content:
+
+| Catalog | Prompt block |
+|---|---|
+| Knowledge bases | `available_knowledge_bases` |
+| Skills | `available_skills` |
+| Artifacts | `available_artifacts` |
+
+Catalog items should stay small and consistent:
+
+```yaml
+name: revenue_playbook
+description: Renewal and expansion workflow guidance.
+when_to_use: Use when planning the next project steps.
+how_to_use: Search the knowledge base before answering policy-specific questions.
+```
+
+The catalog tells the agent what exists and how to load more detail. The full file, skill, KB result, or asset content should only be fetched when useful.
+
+## Authoring
+
+Static registered block:
+
+```python
+await client.prompt_blocks.create(
+    name="workspace_guidance",
+    description="Guidance for workspace analysis.",
+    message="system",
+    type="static",
+    mode="cached",
+    scope="conversation",
+    tags=["workspace", "guidance"],
+    body="When preparing a report, cite the assigned sources and call out uncertainty.",
+)
+```
+
+Dynamic local block:
+
+```python
+from framework.prompts.block_registry import PromptContext, prompt_block
+
+
+@prompt_block(scope="conversation", tags=["workspace", "context"], ttl=1800)
+async def workspace_guidance(ctx: PromptContext) -> str | None:
+    """Relevant workspace context for this conversation."""
+    context = await get_workspace_context(ctx)
+    if not context:
+        return None
+    return format_workspace_context(context)
+```
+
+Inline request block:
+
+```python
+from agentflow import InlinePromptBlock, RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="What should I do next?",
+    options=RunOptions(
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="selected_context",
+                body="Selected document: Q3 operating review; owner: Finance",
+                tags=["selection", "context"],
+            )
+        ]
+    ),
+)
+```
+
+## Routes
+
+```http
+GET    /api/v1/prompt-blocks
+POST   /api/v1/prompt-blocks
+GET    /api/v1/prompt-blocks/{name}
+PATCH  /api/v1/prompt-blocks/{name}
+DELETE /api/v1/prompt-blocks/{name}
+POST   /api/v1/prompt-blocks/{name}/preview
+POST   /api/v1/prompt-blocks/{name}/invalidate-cache
+POST   /api/v1/prompt-blocks/{name}/override/revert
+```
+
+Agent Prompt Builder composition:
+
+```http
+GET    /api/v1/agent/prompts/block-defaults
+GET    /api/v1/agent/{id}/prompts/blocks
+GET    /api/v1/agent/{id}/prompts/blocks/{block_id}
+GET    /api/v1/agent/{id}/prompts/config
+PUT    /api/v1/agent/{id}/prompts/config
+DELETE /api/v1/agent/{id}/prompts/config
+POST   /api/v1/agent/{id}/prompts/validate
+POST   /api/v1/agent/{id}/prompts/preview
+POST   /api/v1/agent/{id}/prompts/full-preview
+```
+
+Sub-agent composition uses the corresponding `/api/v1/agent/{id}/subagents/{subagent_id}/prompts/*` routes.
+
+Runtime helper routes retain the historical `context/blocks` name. They list, build, and preload assigned dynamic Prompt Blocks; they are not a separate authoring API:
+
+```http
+GET  /api/v1/agent/{id}/context/blocks
+POST /api/v1/agent/{id}/context/blocks/build
+POST /api/v1/agent/{id}/context/preload
+```

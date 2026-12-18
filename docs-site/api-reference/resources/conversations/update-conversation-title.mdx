@@ -1,0 +1,13 @@
+---
+title: "Update Conversation Title"
+description: "Update the title for a specific conversation."
+api: PUT /api/v1/agent/conversations/{conversation_id}/title
+---
+
+Update the title for a specific conversation.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationTitleUpdateRequest` required.
+
+Success: `200` `ConversationTitleResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

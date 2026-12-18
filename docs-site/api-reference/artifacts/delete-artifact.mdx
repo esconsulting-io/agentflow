@@ -1,0 +1,13 @@
+---
+title: "Delete Artifact"
+description: "Delete Artifact in the authenticated tenant API."
+api: DELETE /api/v1/artifacts/{artifact_id}
+---
+
+Use this operation when you need to delete Artifact
+
+Request contract: path parameters: `artifact_id` required.
+
+Success: `204`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

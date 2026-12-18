@@ -1,0 +1,13 @@
+---
+title: "Delete Batch"
+description: "Delete a completed batch job and its stored results."
+api: DELETE /api/v1/batches/{batch_id}
+---
+
+Delete a completed batch job and its stored results.
+
+Request contract: path parameters: `batch_id` required.
+
+Success: `204`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Persist Tool"
+description: "Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."
+api: POST /api/v1/agent/{id}/tools/persist
+---
+
+Persist tool code to tools/user/ as a decorated module for auto-discovery on restart.
+
+Request contract: path parameters: `id` required; request body: `ToolPersistenceRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

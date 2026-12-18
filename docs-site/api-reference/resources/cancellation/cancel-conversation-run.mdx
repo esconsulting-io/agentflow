@@ -1,0 +1,13 @@
+---
+title: "Cancel Conversation Run"
+description: "Cancel an active conversation run by run ID."
+api: POST /api/v1/cancel/run/{run_id}
+---
+
+Cancel an active conversation run by run ID.
+
+Request contract: path parameters: `run_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

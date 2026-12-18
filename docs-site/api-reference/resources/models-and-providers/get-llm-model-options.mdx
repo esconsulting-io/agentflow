@@ -1,0 +1,11 @@
+---
+title: "Get Llm Model Options"
+description: "Return model ids admins can include in the tenant BYO policy."
+api: GET /api/v1/llm/config/model-options
+---
+
+Return model ids admins can include in the tenant BYO policy.
+
+Request contract: query parameters: `refresh` optional.
+
+Success: `200` `BYOModelOptionsResponse`. Other documented outcomes: `422` `HTTPValidationError`.

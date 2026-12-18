@@ -1,0 +1,36 @@
+---
+title: "SDK: Attachments"
+description: "Upload, inspect, download, and delete AgentFlow attachments"
+---
+
+Both SDKs mount tenant- or agent-scoped file operations on
+`client.attachments`. Uploads require a conversation ID so the attachment can
+be associated with a turn or conversation.
+
+<CodeGroup>
+```python Python
+from pathlib import Path
+
+attachment = await client.attachments.upload(
+    file=Path("quarterly-report.pdf"),
+    conversation_id=conversation.id,
+)
+details = await client.attachments.retrieve(attachment.id)
+content = await client.attachments.content(attachment.id)
+downloaded = await client.attachments.download(attachment.id)
+```
+
+```ts TypeScript
+const attachment = await client.attachments.upload({
+  file: "quarterly-report.pdf",
+  conversation_id: conversation.id,
+});
+const details = await client.attachments.retrieve(attachment.id);
+const content = await client.attachments.content(attachment.id);
+const downloaded = await client.attachments.download(attachment.id);
+```
+</CodeGroup>
+
+Use `list({ conversation_id, limit, offset })` to page attachments and
+`delete(file_id)` to remove one. Pass `agent` when using an agent-scoped
+attachment route.

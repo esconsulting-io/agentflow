@@ -1,0 +1,13 @@
+---
+title: "Uninstall Toolkit"
+description: "Remove all tools imported from a customer toolkit module."
+api: DELETE /api/v1/toolkits/{module_name}
+---
+
+Remove all tools imported from a customer toolkit module.
+
+Request contract: path parameters: `module_name` required.
+
+Success: `200` `ToolkitUninstallResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

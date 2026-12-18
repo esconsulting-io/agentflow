@@ -1,0 +1,13 @@
+---
+title: "Update User Budget"
+description: "Upsert a user's monthly LLM budget override."
+api: PUT /api/v1/admin/budget/users
+---
+
+Upsert a user's monthly LLM budget override.
+
+Request contract: request body: `UserBudgetUpdateRequest` required.
+
+Success: `200` `UserBudgetResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

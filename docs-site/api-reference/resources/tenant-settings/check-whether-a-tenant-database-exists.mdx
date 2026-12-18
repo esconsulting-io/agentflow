@@ -1,0 +1,11 @@
+---
+title: "Check whether a tenant database exists"
+description: "Return tenant database readiness without opening a tenant-scoped DB connection."
+api: GET /api/v1/tenants/{tenant}/provisioning-status
+---
+
+Return tenant database readiness without opening a tenant-scoped DB connection.
+
+Request contract: path parameters: `tenant` required.
+
+Success: `200` `TenantProvisionStatusResponse`. Other documented outcomes: `422` `HTTPValidationError`.

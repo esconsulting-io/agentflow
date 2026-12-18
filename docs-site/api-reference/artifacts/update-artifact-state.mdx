@@ -1,0 +1,17 @@
+---
+title: "Update Artifact State"
+description: "Update an artifact's state."
+api: PATCH /api/v1/artifacts/{artifact_id}/state
+---
+
+Update an artifact's state.
+
+This endpoint is called when users interact with artifacts (e.g., clicking "Send"
+on a report, approving a plan, or confirming a generated file. The state is
+merged with existing state.
+
+Request contract: path parameters: `artifact_id` required; request body: `ArtifactStateUpdate` required.
+
+Success: `200` `ArtifactStateUpdateResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

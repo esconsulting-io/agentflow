@@ -1,0 +1,15 @@
+---
+title: "Update Global Tool Enabled"
+description: "Enable or disable a tool for the whole tenant environment."
+api: PATCH /api/v1/agent/tools/catalog/{tool_identifier}/enabled
+---
+
+Enable or disable a tool for the whole tenant environment.
+
+Request contract: path parameters: `tool_identifier` required; request body: `ToolAvailabilityUpdate` required.
+
+Success: `200` `ToolInfo`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

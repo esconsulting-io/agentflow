@@ -1,0 +1,15 @@
+---
+title: "Update Sub Agent Enabled"
+description: "Enable or disable a sub-agent relationship for this parent agent."
+api: PATCH /api/v1/agent/{id}/subagents/{subagent_id}/enabled
+---
+
+Enable or disable a sub-agent relationship for this parent agent.
+
+Request contract: path parameters: `id` required, `subagent_id` required; request body: `SubAgentAvailabilityUpdate` required.
+
+Success: `200` `SubAgentResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

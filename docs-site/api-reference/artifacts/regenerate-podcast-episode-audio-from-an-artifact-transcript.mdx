@@ -1,0 +1,13 @@
+---
+title: "Regenerate podcast episode audio from an artifact transcript."
+description: "Regenerate a podcast_episode artifact's MP3 from its transcript."
+api: POST /api/v1/artifacts/{artifact_id}/podcast-episode/regenerate
+---
+
+Regenerate a podcast_episode artifact's MP3 from its transcript.
+
+Request contract: path parameters: `artifact_id` required; request body: `RegeneratePodcastEpisodeAudioRequest` required.
+
+Success: `200` `RegeneratePodcastEpisodeAudioResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,16 @@
+---
+title: "Delete Kb Document"
+description: "Delete a specific document from a knowledge base."
+api: DELETE /api/v1/knowledge-bases/{id}/documents/{document_id}
+---
+
+Delete a specific document from a knowledge base.
+
+Removes all chunks for the document. For PGVector KBs, also deletes
+from S3 if possible.
+
+Request contract: path parameters: `id` required, `document_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

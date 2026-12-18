@@ -1,0 +1,17 @@
+---
+title: "Select Compare Variant"
+description: "Keep one compare variant and supersede the rest."
+api: POST /api/v1/conversations/{conversation_id}/compare/select
+---
+
+Keep one compare variant and supersede the rest.
+
+Selection has to be durable. Both chat clients used to drop the losing
+variants from local state only, so every discarded variant stayed in
+``conversation_parts`` and came back on reload.
+
+Request contract: path parameters: `conversation_id` required; request body: `CompareVariantSelectRequest` required.
+
+Success: `200` `CompareVariantSelectResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

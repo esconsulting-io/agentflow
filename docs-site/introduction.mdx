@@ -1,0 +1,219 @@
+---
+title: "Introduction"
+description: "The production-grade harness for multi-agent AI systems"
+---
+
+# AgentFlow
+
+AgentFlow is a platform for building and operating AI agents. It combines the
+model with instructions, trusted context, assigned capabilities, safety
+policies, and durable state so a useful response does not depend on one prompt
+or one model call.
+
+In these docs, a **workspace** is the signed-in environment where your
+organization's users, agents, data, and settings live. An **agent** is a
+configured AI worker with a job, instructions, and assigned capabilities. The
+organization boundary around that workspace is called a **tenant**.
+
+## New to AgentFlow?
+
+Start with the user experience before the implementation details: open an
+existing workspace, send one message, and confirm that the provisioned root
+agent responds. Then add one specialist, one small knowledge base, and one
+capability at a time.
+
+<CardGroup cols={2}>
+  <Card title="Hello world" icon="message" href="/getting-started/hello-world">
+    Send your first message without writing code.
+  </Card>
+  <Card title="Follow the beginner path" icon="route" href="/getting-started/first-agent">
+    Build an agent, add trusted knowledge, customize it, and test the result.
+  </Card>
+  <Card title="Personalize your workspace" icon="user-gear" href="/getting-started/personalize-your-workspace">
+    Choose chat options and manage your About You profile, memory, and Wiki.
+  </Card>
+  <Card title="Set up a workspace as an admin" icon="sliders" href="/getting-started/admin-workspace">
+    Choose model access, configure shared chat defaults, and set spending caps.
+  </Card>
+</CardGroup>
+
+AgentFlow can coordinate a root agent with specialized sub-agents. Each agent
+has its own instructions, model settings, assignments, and knowledge. A root
+agent may answer directly or delegate when a configured specialist owns the
+work; delegation does not grant an unassigned capability.
+
+## How one request works
+
+```mermaid
+flowchart LR
+  Message["User message"] --> Context["Instructions + assigned context"]
+  Context --> Root["Root agent"]
+  Root --> Specialist["Specialist or tool"]
+  Specialist --> Policy["Approval or guardrail"]
+  Policy --> Result["Response, artifact, and durable events"]
+```
+
+The root agent is the deployment's main entry point. It can answer directly or
+delegate to a specialist; tools perform actions, knowledge bases provide
+searchable evidence, memories and Wiki pages provide durable user context, and
+approvals or guardrails constrain side effects. The conversation and execution
+events remain available for later turns and recovery.
+
+## Built like a team, not a chatbot
+
+The root agent routes work through the agents and capabilities configured for
+the deployment. A specialist is not a hard-coded product feature: it is an
+agent you configure with its own instructions, model settings, knowledge bases,
+tools, skills, and guardrails.
+
+For example, you might create a document specialist with a knowledge base and
+read-only search tool, then attach it to the root agent. A request that needs
+that capability can be delegated to the specialist; a request outside its
+assignments stays with the root agent or is declined clearly.
+
+Multi-part requests can be decomposed into several agent or tool calls. Every
+call remains part of the same durable execution tree, so clients can show
+progress, recover after a disconnect, and attribute the result to the
+capability that produced it.
+
+## Everything is composable
+
+Agents, tools, knowledge bases, and capabilities are independent building blocks. Wire them together in a few lines:
+
+```python
+from agentflow import AsyncAgentFlow, RunOptions
+
+async with AsyncAgentFlow.from_profile("prod") as client:
+    # Replace this with your deployment's configured root-agent name.
+    agent_id = (await client.agents.by_name("your-root-agent-name")).id
+
+    # Inspect composable building blocks
+    tools = await client.agents.tools.list(agent_id)
+    knowledge_bases = await client.agents.knowledge_bases.list(agent_id)
+
+    # Chat - the agent uses assigned tools and knowledge automatically
+    response = await client.agents.run(
+        agent_id=agent_id,
+        message="What's the status of order #4821?",
+        options=RunOptions(knowledge_bases=[kb.id for kb in knowledge_bases]),
+    )
+```
+
+## Production is the problem. AgentFlow solves it.
+
+Prototypes are easy. Production is the problem. AgentFlow includes the operational layer most teams spend 6-12 months building themselves:
+
+**Security and isolation**
+
+- **JWT authentication** with Auth0 bearer tokens, M2M support, and tenant isolation
+- **Database-per-tenant** architecture on Aurora/PostgreSQL
+- **Human-in-the-loop approvals** — gate sensitive tool executions with user confirmation
+
+**Reliability**
+
+- **Cooperative cancellation** — cancel any running execution without corrupting state
+- **Chat-history compaction** — intelligent pruning with LLM summarization
+- **Background workers** — async batch processing, scheduled jobs, stale call cleanup
+- **Health probes** — `/health` (liveness) and `/ready` (readiness with DB check)
+
+**Observability**
+
+- **Structured SSE streaming** with call hierarchies and sequence-ordered events
+- **Full execution traces** — every agent delegation, tool call, and result is tracked
+- **Context window metrics** — token usage, model, and cost data on every request
+
+## Deploy anywhere. Own everything.
+
+AgentFlow ships as a self-contained system — not a SaaS dependency, not a vendor lock-in. Install it on AWS, GCP, Azure, or your own hardware. Fork it, extend it, white-label it. Your agents, your data, your infrastructure.
+
+Every layer is replaceable: swap the model provider, plug in a different vector store, add your own tools without touching the core. The orchestration layer, the RAG pipeline, the streaming engine — you own the source, you control the roadmap.
+
+Most agent platforms charge you to use their harness. You're renting infrastructure you can't inspect, can't modify, and can't take with you. AgentFlow is the alternative: a production-grade harness you install once and own outright.
+
+## Platform capabilities
+
+<CardGroup cols={3}>
+  <Card title="Python SDK" icon="python" href="/sdk/python">
+    Async-first Python client with profiles, resources, streaming, and typed request models
+  </Card>
+  <Card title="REST API" icon="code" href="/api-reference/overview">
+    Full REST + SSE API with OpenAPI spec and interactive documentation
+  </Card>
+  <Card title="Knowledge Bases" icon="book-open" href="/concepts/knowledge-bases">
+    Document processing, vector storage, hybrid search with configurable retrieval
+  </Card>
+  <Card title="Artifacts" icon="file-lines" href="/concepts/artifacts">
+    Structured, interactive outputs that users can review and act on
+  </Card>
+  <Card title="Tool Registry" icon="wrench" href="/concepts/tools">
+    Composable tool system with approval gates, result caching, and shared instances
+  </Card>
+  <Card title="Guardrails" icon="shield" href="/concepts/guardrails">
+    Tenant safety policies with explicit per-agent assignment and review diagnostics
+  </Card>
+  <Card title="Mentions" icon="at" href="/concepts/mentions">
+    Typed entity selection resolved into trusted, model-visible turn context
+  </Card>
+  <Card title="MCP Servers" icon="plug" href="/concepts/mcp-servers">
+    Remote MCP discovery, scoped credentials, OAuth, and selective tool import
+  </Card>
+  <Card title="Integrations" icon="puzzle-piece" href="/concepts/integrations">
+    Native manifest-backed capabilities with tenant credential management
+  </Card>
+  <Card title="Toolkits" icon="toolbox" href="/concepts/toolkits">
+    Validate and import reusable JavaScript or TypeScript tool modules
+  </Card>
+  <Card title="Streaming" icon="signal-stream" href="/concepts/streaming">
+    Real-time SSE with call hierarchies, sequencing, and cooperative cancellation
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/concepts/approvals">
+    Human-in-the-loop approval workflows with audit trail and bulk operations
+  </Card>
+  <Card title="Authentication" icon="key" href="/guides/authentication">
+    Auth0 bearer tokens, machine clients, local dev bypass, and tenant binding
+  </Card>
+  <Card title="Usage & Budgets" icon="chart-line" href="/guides/usage-and-budgets">
+    Admin dashboard, spend tracking, monthly caps, and shared LLM rate controls
+  </Card>
+  <Card title="Batch Processing" icon="layer-group" href="/concepts/batch-processing">
+    Bulk classification, extraction, summarization, and enrichment at scale
+  </Card>
+  <Card title="Multi-Model" icon="microchip" href="/concepts/models">
+    Deployment-approved model catalogs with vision, reasoning controls, and provider credentials
+  </Card>
+  <Card title="Personalization" icon="user-gear" href="/concepts/personalization">
+    User identity context, agent-owned response preferences, and adaptive memory
+  </Card>
+  <Card title="Memory and Wiki" icon="brain" href="/concepts/memory">
+    Durable user facts and living user-owned notes, with clear retrieval boundaries
+  </Card>
+  <Card title="Prompt Builder" icon="sliders" href="/concepts/prompt-system">
+    Ordered prompt-block composition with preview, validation, and optimistic publishing
+  </Card>
+  <Card title="Context Blocks" icon="database" href="/concepts/context-blocks">
+    Runtime context assembled from assigned resources and the current turn
+  </Card>
+  <Card title="Skills" icon="book" href="/concepts/skills">
+    Curated operational playbooks that teach agents domain-specific workflows
+  </Card>
+  <Card title="Voice" icon="phone" href="/api-reference/resources/voice/get-call-status">
+    Voice channel integration with real-time transcripts and post-call reports
+  </Card>
+</CardGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Beginner path" icon="route" href="/getting-started/hello-world">
+    Follow a no-code sequence from first chat to tools, skills, artifacts, and guardrails.
+  </Card>
+  <Card title="Mental model" icon="diagram-project" href="/concepts/mental-model">
+    Learn how catalogs, assignments, runs, and durable events fit together.
+  </Card>
+  <Card title="Developer quickstart" icon="rocket" href="/quickstart">
+    Connect a Python, TypeScript, or REST client to an existing deployment.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    Understand the multi-agent orchestration model
+  </Card>
+</CardGroup>

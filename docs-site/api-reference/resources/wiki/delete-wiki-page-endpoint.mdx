@@ -1,0 +1,13 @@
+---
+title: "Delete Wiki Page Endpoint"
+description: "Delete Wiki Page Endpoint in the authenticated tenant API."
+api: DELETE /api/v1/wiki/page
+---
+
+Use this operation when you need to delete Wiki Page Endpoint
+
+Request contract: query parameters: `path` required, `expected_updated_at` required.
+
+Success: `200` `WikiDeleteResponse`. Other documented outcomes: `404` `WikiPageNotFoundResponse`, `409` `WikiPageConflictResponse`, `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

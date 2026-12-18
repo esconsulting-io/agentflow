@@ -1,0 +1,212 @@
+---
+title: "SDK: Batch Processing"
+description: "Submit, monitor, export, and cancel durable batch jobs"
+---
+
+# Batch Processing
+
+Both SDKs manage durable batch jobs under `client.batches`.
+
+| Method group | Use for |
+|---|---|
+| `client.batches.submit/retrieve/wait/output/cancel` | Jobs that run in the background |
+| `client.batches.upload_file(...)` | CSV, JSON, or JSONL files that create jobs |
+
+Use `operation="label"` for classification, `operation="extract"` for structured extraction, `operation="summarize"` for summaries, `operation="enrich"` for schema-driven enrichment, and `operation="run"` for a custom prompt/template job.
+
+## Submit Jobs
+
+<CodeGroup>
+```python Python
+from agentflow import AgentFlow
+
+with AgentFlow.from_profile("prod") as client:
+    batch = client.batches.submit(
+        operation="label",
+        items=[
+            {"content": "The product is amazing, but delivery was slow."},
+            {"content": "Terrible support experience. I waited three hours."},
+        ],
+        categories=["positive", "negative", "mixed"],
+    )
+
+    print(batch.id, batch.status, batch.total_items)
+```
+
+```ts TypeScript
+const batch = await client.batches.submit({
+  operation: "label",
+  items: [
+    { content: "The product is amazing, but delivery was slow." },
+    { content: "Terrible support experience. I waited three hours." },
+  ],
+  extra: { categories: ["positive", "negative", "mixed"] },
+});
+
+console.log(batch.id, batch.status, batch.total_items);
+```
+</CodeGroup>
+
+`label` is the canonical batch operation name for classification. The backend prompts the model to return one of the provided categories.
+
+### Extract
+
+```python
+batch = client.batches.submit(
+    operation="extract",
+    items=[{"content": "Sarah Chen, VP Engineering at Acme Corp, wants 500 seats by Q3."}],
+    extraction_instructions="Extract contact, title, company, seat_count, and timeline.",
+)
+```
+
+### Summarize
+
+```python
+batch = client.batches.submit(
+    operation="summarize",
+    items=[{"content": transcript}],
+    summary_instructions="Summarize decisions, action items, and risks in under 200 words.",
+)
+```
+
+### Enrich
+
+```python
+batch = client.batches.submit(
+    operation="enrich",
+    items=[{"content": "Enterprise SaaS company, 500 employees, Series C"}],
+    fields=[
+        {
+            "name": "company_segment",
+            "type": "categorical",
+            "valid_values": ["enterprise", "mid-market", "smb"],
+            "description": "Market segment",
+        }
+    ],
+    include_context=True,
+)
+```
+
+### Custom Run
+
+```python
+batch = client.batches.submit(
+    operation="run",
+    items=[{"content": "Customer feedback text..."}],
+    system_prompt="You analyze customer feedback for product teams.",
+    user_prompt_template="Analyze this feedback:\n\n{content}",
+    response_format={"type": "json_object"},
+)
+```
+
+Submit jobs with `client.batches.submit(...)`. The request accepts `operation`, `items`, optional `model`, and operation-specific fields used by the backend batch completion contract. TypeScript places operation-specific fields in `extra`.
+
+Use `submit_and_wait` when you want the SDK to poll until the job reaches a terminal status:
+
+```python
+batch = client.batches.submit_and_wait(
+    operation="extract",
+    items=[{"content": "Sarah Chen, VP Engineering at Acme Corp, wants 500 seats by Q3."}],
+    extraction_instructions="Extract contact, title, company, seat_count, and timeline.",
+    timeout=300,
+)
+```
+
+### Retrieve Status
+
+<CodeGroup>
+```python Python
+batch = client.batches.retrieve("batch_abc123")
+print(batch.status, batch.progress)
+```
+
+```ts TypeScript
+const batch = await client.batches.retrieve("batch_abc123");
+console.log(batch.status, batch.progress);
+```
+</CodeGroup>
+
+For an existing job, `wait` polls until the batch completes, fails, is cancelled, or reaches the optional timeout:
+
+```python
+batch = client.batches.wait("batch_abc123", timeout=300)
+```
+
+### Read Output
+
+JSON output returns one page with `id`, `status`, `offset`, `limit`, and `results`.
+
+<CodeGroup>
+```python Python
+page = client.batches.output("batch_abc123", format="json", offset=0, limit=1000)
+
+for row in page.results:
+    print(row["result"])
+```
+
+```ts TypeScript
+const page = await client.batches.output("batch_abc123", {
+  format: "json",
+  offset: 0,
+  limit: 1000,
+});
+
+for (const row of page.results) {
+  console.log(row.result);
+}
+```
+</CodeGroup>
+
+Iterate all JSON output rows without managing offsets:
+
+```python
+for row in client.batches.iter_output("batch_abc123", page_size=1000):
+    print(row["result"])
+```
+
+For `jsonl` or `csv`, `output` returns the response text:
+
+```python
+jsonl_text = client.batches.output("batch_abc123", format="jsonl")
+csv_text = client.batches.output("batch_abc123", format="csv")
+```
+
+Write output directly to disk:
+
+```python
+client.batches.download_output("batch_abc123", "batch-output.jsonl", format="jsonl")
+client.batches.download_output("batch_abc123", "batch-output.csv", format="csv")
+```
+
+### Upload a File
+
+Use `upload_file` when the batch input already lives in a local file:
+
+```python
+batch = client.batches.upload_file(
+    "reviews.jsonl",
+    operation="run",
+    system_prompt="Classify each review as positive, negative, or mixed.",
+    user_prompt_template="{content}",
+)
+```
+
+### Cancel
+
+```python
+client.batches.cancel("batch_abc123")
+```
+
+## Methods
+
+| Method | Description |
+|---|---|
+| `client.batches.submit(...)` | Submit an async job |
+| `client.batches.submit_and_wait(...)` | Submit a job and poll until completion, failure, or cancellation |
+| `client.batches.retrieve(batch_id)` | Retrieve one job |
+| `client.batches.wait(batch_id, ...)` | Poll an existing job until it reaches a terminal status |
+| `client.batches.output(batch_id, ...)` | Read one JSON page or raw JSONL/CSV export |
+| `client.batches.iter_output(batch_id, ...)` | Iterate all JSON output rows across pages |
+| `client.batches.download_output(batch_id, path, ...)` | Save JSON, JSONL, or CSV output to a local file |
+| `client.batches.upload_file(...)` | Upload a batch input file and create a job |
+| `client.batches.cancel(batch_id)` | Cancel queued or running work |

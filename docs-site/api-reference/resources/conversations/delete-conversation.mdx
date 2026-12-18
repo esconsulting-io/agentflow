@@ -1,0 +1,19 @@
+---
+title: "Delete Conversation"
+description: "Delete a conversation and all associated data."
+api: DELETE /api/v1/conversations/{conversation_id}
+---
+
+Delete a conversation and all associated data.
+
+Deletes:
+- Conversation metadata
+- All messages
+- All tool calls
+- All attachments
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationDeleteResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

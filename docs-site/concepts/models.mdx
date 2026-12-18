@@ -1,0 +1,129 @@
+---
+title: "Models"
+description: "Discover available models and apply validated per-agent or per-run overrides"
+---
+
+AgentFlow publishes the deployment's model catalog through `/api/v1/models` and applies tenant allowlists through the model-configuration APIs. Do not hard-code a provider's public model list; use the catalog returned by your deployment.
+
+## Discover the catalog
+
+<CodeGroup>
+```python Python
+models = await client.models.list()
+for model in models:
+    print(model.id, model.display_name, model.available)
+```
+
+```ts TypeScript
+const models = await client.models.list();
+for (const model of models) {
+  console.log(model.id, model.display_name, model.available);
+}
+```
+</CodeGroup>
+
+Catalog model and capability fields are typed. Preserve nullable values as returned; absence of capability metadata is not the same as `false`.
+
+## Choose a model
+
+Set a durable root-agent default with `llm_config`:
+
+<CodeGroup>
+```python Python
+await client.agents.update(
+    agent_id,
+    llm_config={"model": "openai/gpt-5.4-mini"},
+)
+```
+
+```ts TypeScript
+await client.agents.update(agentId, {
+  llm_config: { model: "openai/gpt-5.4-mini" },
+});
+```
+</CodeGroup>
+
+Override it for one run:
+
+<CodeGroup>
+```python Python
+from agentflow import RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="Analyze the risk factors in this deal.",
+    options=RunOptions(
+        model="openai/gpt-5.4-mini",
+        reasoning_effort="high",
+        reasoning_summary="concise",
+    ),
+)
+```
+
+```ts TypeScript
+const result = await client.agents.run({
+  agent_id: agentId,
+  message: "Analyze the risk factors in this deal.",
+  options: {
+    model: "openai/gpt-5.4-mini",
+    reasoning_effort: "high",
+    reasoning_summary: "concise",
+  },
+});
+```
+</CodeGroup>
+
+The chat contract rejects model IDs outside the current supported enum/tenant allowlist. Current examples include `openai/gpt-5.4-mini`; always confirm availability in your own catalog.
+
+## Reasoning controls
+
+The run contract accepts `none`, `low`, `medium`, `high`, `xhigh`, and `max`, but an individual model may support only a subset. Send only values advertised by that model. `reasoning_summary` is `auto`, `concise`, or `detailed`.
+
+Reasoning summaries are separate from visible text and are exposed through typed events and final run results where the provider supports them.
+
+## Structured output
+
+The SDKs expose `response_model` for client-side typed parsing. Native provider
+`response_format` is a raw REST request field, not a `RunOptions` field.
+
+Strict JSON Schema defines the exact fields and preserves descriptions and
+allowed values:
+
+```python
+from agentflow import RunOptions
+from pydantic import BaseModel
+from typing import Literal
+
+class DealAnalysis(BaseModel):
+    risk_level: Literal["low", "medium", "high"]
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="Analyze the Acme renewal.",
+    options=RunOptions(response_model=DealAnalysis),
+)
+print(result.structured.risk_level)
+```
+
+Python `response_model` adds a schema-shaped prompt instruction and parses the
+returned JSON into a Pydantic model. Use the generated REST operation pages for
+native provider-side `response_format` enforcement.
+
+## Vision
+
+Attach uploaded file IDs and use `image_detail` values `low`, `high`, or `auto`:
+
+```python
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="What does this chart show?",
+    options=RunOptions(
+        attachment_ids=[attachment.id],
+        image_detail="high",
+    ),
+)
+```
+
+## Tenant provider policy
+
+Tenant admins can save provider credentials, `allowed_models`, and `model_preferences` through `client.models` or `/api/v1/llm/config`. The backend save contract does not accept `default_models`. Credentials are write-only; read responses expose metadata, never the secret value.

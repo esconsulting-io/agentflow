@@ -1,0 +1,90 @@
+---
+title: "Backend Extension Decorators"
+description: "Define source-controlled agents, sub-agents, and tools in an AgentFlow deployment"
+---
+
+<Info>
+Decorators are a backend extension surface. SDK applications create tenant runtime resources through HTTP and do not register backend code by importing these modules.
+</Info>
+
+## Root agents
+
+```python
+from framework.agents.agent import Agent
+from framework.decorators import agent
+
+@agent(
+    name="RevenueAgent",
+    label="Revenue",
+    description="Analyzes pipeline and forecast risk.",
+    llm_config={"model": "openai/gpt-5.4-mini"},
+    enable_reflection=True,
+    voice="professional",
+    style="balanced",
+    verbosity="medium",
+    icon="insights",
+)
+class RevenueAgent(Agent):
+    pass
+```
+
+The current `@agent` contract supports identity/presentation fields, `llm_config`, response preferences, `additional_context_for_prompt`, reflection controls, and an optional stable `agent_id`. It does not accept `system_prompt`, `role`, block-selection fields, or `enable_planning`. Source-controlled prompt composition belongs in prompt content files.
+
+## Sub-agents
+
+```python
+from framework.agents.sub_agent import SubAgent
+from framework.decorators import sub_agent
+
+@sub_agent(
+    name="ContractReviewAgent",
+    label="Contract review",
+    description="Reviews commercial terms and renewal risk.",
+    parents=["RevenueAgent", "MainAgent"],
+    llm_config={"model": "openai/gpt-5.4-mini"},
+    enable_reflection=True,
+    require_approval=True,
+    voice="professional",
+    style="step-by-step",
+    verbosity="medium",
+)
+class ContractReviewAgent(SubAgent):
+    pass
+```
+
+`parents` accepts a name or list of names and is the only parent-topology spelling. The decorator also supports an optional Pydantic `input_model`, progress phrases, approval configuration, and evictability.
+
+## Tools
+
+```python
+from framework import tool
+
+@tool(
+    name="calculate_roi",
+    description="Calculate return on investment.",
+    auth="user",
+    supports_async=False,
+    cache="never",
+)
+async def calculate_roi(
+    investment: float,
+    returns: float,
+) -> dict:
+    return {"roi": (returns - investment) / investment}
+```
+
+Tool definitions do not name consuming agents. Deployment content/default assignments and tenant configuration own those relationships. Supported cache modes are `never`, `threshold`, and `always`; cached tools require a registered result summarizer.
+
+Declare a required keyword-only `runtime: ToolRuntimeContext` parameter only when the implementation uses runtime capabilities such as the current tenant, user, agent execution, or authenticated provider access. Plain tools do not inherit ambient runtime state. Code-defined tools may not use `**kwargs`.
+
+`supports_async` describes whether AgentFlow may run the tool in its asynchronous/background execution path; it does not require the Python callable itself to be synchronous.
+
+## Prompt blocks and content
+
+- Static blocks live in `prompts/static/<name>/PROMPT.md`.
+- Dynamic blocks live in `prompts/dynamic/<name>/PROMPT.py` and use `@prompt_block`.
+- Skills use `skills/<name>/SKILL.md` or a deployment-rendered template.
+- Artifact types use `artifacts/<type>/ARTIFACT.py` and `@artifact`.
+- System-managed knowledge bases use `knowledge_bases/<name>/KB.yaml`.
+
+Folder names are canonical identifiers. Prompt folder numeric prefixes define order and are removed from the block name.

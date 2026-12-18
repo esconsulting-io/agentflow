@@ -1,0 +1,13 @@
+---
+title: "Dry Run Tool"
+description: "Execute provided tool code in a sandbox with arguments and return results (no registration)."
+api: POST /api/v1/agent/{id}/tools/dry-run
+---
+
+Execute provided tool code in a sandbox with arguments and return results (no registration).
+
+Request contract: path parameters: `id` required; request body: `ToolDryRunRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

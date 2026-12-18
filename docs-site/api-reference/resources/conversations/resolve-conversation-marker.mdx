@@ -1,0 +1,13 @@
+---
+title: "Resolve Conversation Marker"
+description: "Resolve an action marker owned by or visible to the current user."
+api: POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve
+---
+
+Resolve an action marker owned by or visible to the current user.
+
+Request contract: path parameters: `conversation_id` required, `marker_id` required.
+
+Success: `200` `ConversationMarkerResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

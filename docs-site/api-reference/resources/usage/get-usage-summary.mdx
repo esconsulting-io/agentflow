@@ -1,0 +1,11 @@
+---
+title: "Get Usage Summary"
+description: "Return the authenticated tenant's durable usage totals and monthly cap settings."
+api: GET /api/v1/admin/usage/summary
+---
+
+Return the authenticated tenant's durable usage totals and monthly cap settings.
+
+Request contract: query parameters: `range` optional.
+
+Success: `200` `UsageSummaryResponse`. Other documented outcomes: `422` `HTTPValidationError`.

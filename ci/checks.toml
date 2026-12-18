@@ -2,9 +2,9 @@
 version = 1
 
 [scope.code]
-exclude = ["*.md", "docs/*", ".cursor/*"]
+exclude = ["*.md", "docs/*", "docs-site/*", ".cursor/*"]
 [scope.quickstart]
-exclude = ["docs/*", ".cursor/*"]
+exclude = ["docs/*", "docs-site/*", ".cursor/*"]
 [scope.budget]
 include = ["app/**", "framework/**", "agents/**", "tools/**", "migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
 [scope.guarded]

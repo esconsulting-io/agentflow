@@ -1,0 +1,15 @@
+---
+title: "Prewarm Agent Cache"
+description: "Asynchronously warm the selected agent's stable provider prompt prefix. The endpoint returns `202` after validating the agent, model, and assembled prefix; the warm-up result is not part of a conversation."
+api: POST /api/v1/agent/{id}/prewarm
+---
+
+Asynchronously warm the selected agent's stable provider prompt prefix. The endpoint returns `202` after validating the agent, model, and assembled prefix; the warm-up result is not part of a conversation.
+
+Request contract: path parameters: `id` required.
+
+Success: `202`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

@@ -1,0 +1,15 @@
+---
+title: "Set whether a guardrail is offered for per-agent assignment"
+description: "Set whether a guardrail is offered for per-agent assignment in the authenticated tenant API."
+api: PATCH /api/v1/tenant/guardrails/{guardrail_id}/available
+---
+
+Use this operation when you need to set whether a guardrail is offered for per-agent assignment
+
+Request contract: path parameters: `guardrail_id` required; request body: `TenantGuardrailAvailabilityUpdateRequest` required.
+
+Success: `200` `TenantGuardrailSetting`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

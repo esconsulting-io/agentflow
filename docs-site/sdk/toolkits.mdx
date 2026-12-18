@@ -1,0 +1,63 @@
+---
+title: "SDK: Toolkits"
+description: "Validate and manage reusable toolkit modules"
+---
+
+Use a toolkit when several related custom tools should be versioned and
+managed together. The backend contract is source-based: it accepts a
+JavaScript/TypeScript `source`, a `module_name`, and an optional `filename`.
+
+<Warning>
+The checked-in Python and TypeScript toolkit resources are not currently in
+parity with that backend contract. Their validation/import signatures expect a
+`manifest` object, and the TypeScript resource does not expose export or
+uninstall helpers. Do not copy a manifest-shaped SDK call into a production
+integration; use the REST operations below until the SDK contract is aligned.
+</Warning>
+
+## Validate before import
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/toolkits/validate" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @- <<'JSON'
+{
+  "source": "export function lookup_domain({ domain }) { return { domain }; }",
+  "module_name": "domain_tools",
+  "filename": "module.ts"
+}
+JSON
+```
+
+Validation parses the module and returns discovered definitions and diagnostics
+without importing or assigning tools. Validation and execution require the
+deployment's Deno sandbox runtime.
+
+## Import and manage
+
+```bash
+curl -sS -X POST "$AGENTFLOW_ENDPOINT/api/v1/toolkits/import" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d @toolkit-request.json
+
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/toolkits" \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -sS "$AGENTFLOW_ENDPOINT/api/v1/toolkits/$MODULE_NAME/export" \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -sS -X DELETE "$AGENTFLOW_ENDPOINT/api/v1/toolkits/$MODULE_NAME" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Import is tenant-admin scoped and adds the parsed definitions to the tenant
+catalog; assign them to agents afterward. Uninstall removes all tools owned by
+the module, so inspect agent assignments and other dependencies first.
+
+See the [validate](/api-reference/toolkits/validate-toolkit),
+[import](/api-reference/toolkits/import-toolkit),
+[export](/api-reference/toolkits/export-toolkit), and
+[uninstall](/api-reference/toolkits/uninstall-toolkit) operation references for
+the complete request and response schemas.

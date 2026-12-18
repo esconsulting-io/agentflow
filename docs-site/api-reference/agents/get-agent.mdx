@@ -1,0 +1,36 @@
+---
+title: Get Agent
+api: GET /api/v1/agent/{id}
+description: "Get basic agent information"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | The agent's unique identifier |
+
+## Response
+
+```json
+{
+  "id": "agent_abc123",
+  "name": "my-assistant",
+  "display_name": "My Assistant",
+  "description": "A helpful assistant",
+  "icon": "sparkles",
+  "icon_type": "heroicon",
+  "icon_url": null,
+  "icon_display": "sparkles",
+  "tool_count": 2,
+  "sub_agent_count": 1,
+  "capabilities": {
+    "reflection": true
+  },
+  "prompt_chips": [],
+  "prompt_chips_source": "default",
+  "default_prompt_chips": []
+}
+```
+
+Render `display_name`; it already reflects any tenant display-name override.

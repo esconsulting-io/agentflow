@@ -1,0 +1,11 @@
+---
+title: "List User Budgets"
+description: "Return the resolved tenant and user caps for requested users."
+api: GET /api/v1/admin/budget/users
+---
+
+Return the resolved tenant and user caps for requested users.
+
+Request contract: query parameters: `user_id` optional.
+
+Success: `200` `UserBudgetListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

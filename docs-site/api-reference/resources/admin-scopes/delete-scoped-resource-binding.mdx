@@ -1,0 +1,13 @@
+---
+title: "Delete Scoped Resource Binding"
+description: "Delete Scoped Resource Binding in the authenticated tenant API."
+api: DELETE /api/v1/admin/scopes/resource-bindings
+---
+
+Use this operation when you need to delete Scoped Resource Binding
+
+Request contract: query parameters: `provider_id` required, `scope_type` required, `scope_id` required, `resource_type` required, `resource_id` required.
+
+Success: `200` `DeleteResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "Get Slack Installation"
+description: "Get Slack Installation in the authenticated tenant API."
+api: GET /api/v1/admin/slack/installations/{slack_team_id}
+---
+
+Use this operation when you need to get Slack Installation
+
+Request contract: path parameters: `slack_team_id` required; query parameters: `include_disabled` optional.
+
+Success: `200` `SlackInstallationResponse`. Other documented outcomes: `422` `HTTPValidationError`.

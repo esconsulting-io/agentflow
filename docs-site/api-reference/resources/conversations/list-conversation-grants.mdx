@@ -1,0 +1,11 @@
+---
+title: "List Conversation Grants"
+description: "List active access grants for a conversation."
+api: GET /api/v1/conversations/{conversation_id}/grants
+---
+
+List active access grants for a conversation.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationGrantListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

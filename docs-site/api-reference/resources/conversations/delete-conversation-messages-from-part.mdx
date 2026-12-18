@@ -1,0 +1,13 @@
+---
+title: "Delete Conversation Messages From Part"
+description: "Remove a user message and every later message from the active timeline."
+api: DELETE /api/v1/conversations/{conversation_id}/parts/{part_id}
+---
+
+Remove a user message and every later message from the active timeline.
+
+Request contract: path parameters: `conversation_id` required, `part_id` required.
+
+Success: `204`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

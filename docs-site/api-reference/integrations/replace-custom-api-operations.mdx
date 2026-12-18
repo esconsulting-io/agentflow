@@ -1,0 +1,13 @@
+---
+title: "Replace Custom Api Operations"
+description: "Atomically replace reviewed operations while preserving stable tool rows."
+api: PUT /api/v1/integrations/{integration_id}/operations
+---
+
+Atomically replace reviewed operations while preserving stable tool rows.
+
+Request contract: path parameters: `integration_id` required; request body: `CustomApiOperationsReplaceRequest` required.
+
+Success: `200` `IntegrationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

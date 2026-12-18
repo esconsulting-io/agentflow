@@ -1,0 +1,11 @@
+---
+title: "Get Batch Output"
+description: "Get batch job results."
+api: GET /api/v1/batches/{batch_id}/output
+---
+
+Get batch job results.
+
+Request contract: path parameters: `batch_id` required; query parameters: `format` optional, `offset` optional, `limit` optional.
+
+Success: `200` `JobResultsResponse`. Other documented outcomes: `400`, `422` `HTTPValidationError`.

@@ -1,0 +1,11 @@
+---
+title: "Get Universal Attachment Excerpt"
+description: "Get a bounded text excerpt for a transient attachment citation preview."
+api: GET /api/v1/attachments/{file_id}/excerpt
+---
+
+Get a bounded text excerpt for a transient attachment citation preview.
+
+Request contract: path parameters: `file_id` required.
+
+Success: `200` `AttachmentExcerptResponse`. Other documented outcomes: `422` `HTTPValidationError`.

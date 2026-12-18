@@ -1,0 +1,13 @@
+---
+title: "Get Prompt Preview"
+description: "Generate prompt preview."
+api: POST /api/v1/agent/{id}/prompts/preview
+---
+
+Generate prompt preview.
+
+Request contract: path parameters: `id` required; request body: `PromptConfigurationDraft` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

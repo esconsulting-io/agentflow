@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Call Request Snapshot"
+description: "Return the stored provider request snapshot for one call."
+api: GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot
+---
+
+Return the stored provider request snapshot for one call.
+
+Request contract: path parameters: `conversation_id` required, `call_id` required.
+
+Success: `200` `ConversationRequestSnapshotResponse`. Other documented outcomes: `422` `HTTPValidationError`.

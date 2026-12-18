@@ -1,0 +1,123 @@
+---
+title: "Streaming"
+description: "Consume typed agent events, raw SSE, and durable conversation recovery"
+---
+
+AgentFlow uses Server-Sent Events (SSE) for live execution and a separate durable conversation stream for reconnects. Closing a live subscriber does not cancel the run.
+
+## Live execution and recovery
+
+```mermaid
+stateDiagram-v2
+  [*] --> Accepted: POST chat
+  Accepted --> Running: stream_run_started
+  Running --> Waiting: approval or question
+  Waiting --> Running: user response
+  Running --> Completed: final_response
+  Running --> Failed: error
+  Running --> Cancelled: explicit cancellation
+  Completed --> Recoverable: persisted conversation
+  Failed --> Recoverable: persisted error state
+  Cancelled --> Recoverable: persisted cancellation
+  Recoverable --> [*]: read conversation stream
+```
+
+The live SSE connection is a subscriber, not the owner of the execution. Keep
+the `conversation_id`, `conversation_run_id`, root call ID, and last event ID.
+If the connection drops, reconnect to the durable conversation stream and
+rebuild from its latest snapshot. If the user explicitly wants to stop work,
+call a cancellation endpoint; closing the socket is not cancellation.
+
+## Wire events and SDK events
+
+The REST wire contract contains structural events, execution events, and domain lifecycle events:
+
+| Wire shape | SDK projection examples |
+|---|---|
+| `stream_accepted` | `StreamAccepted` / `stream_accepted` |
+| `stream_run_started` | `StreamRunStarted` / `stream_run_started` |
+| `start` with agent role | `AgentStarted` / `agent_started` |
+| `start` with tool role | `ToolCallStarted` / `tool_call_started` |
+| string `delta` | `TextDelta` / `text_delta` |
+| structured progress `delta` | `ToolProgress`, `ToolResultDelta`, artifact progress events |
+| `end` with tool role | `ToolCallCompleted` / `tool_call_completed` |
+| root agent `end` | `FinalResponse` / `final_response` |
+| `error` | `ErrorEvent` / `error` |
+
+Approvals, questions, refinements, and artifact lifecycle events retain their dedicated wire types.
+
+## Raw lifecycle example
+
+The first events in a chat stream describe durable ownership before model output begins:
+
+```text
+data: {"type":"stream_accepted","call_id":"<root-call-id>","root_call_id":"<root-call-id>","content":{"conversation_id":"<conversation-id>","message_id":"<message-id>","recovery_stream":"/api/v1/conversations/<conversation-id>/stream"},"timestamp":"<timestamp>"}
+
+data: {"type":"stream_run_started","call_id":"<root-call-id>","root_call_id":"<root-call-id>","content":{"conversation_id":"<conversation-id>","conversation_run_id":"<run-id>","recovery_stream":"/api/v1/conversations/<conversation-id>/stream"},"timestamp":"<timestamp>"}
+
+data: {"type":"start","call_id":"<root-call-id>","parent_call_id":null,"root_call_id":"<root-call-id>","content":{"name":"MainAgent","role":"agent","input":"Use the calculator to multiply 19 by 47."},"seq":0}
+
+data: {"type":"start","call_id":"<tool-call-id>","parent_call_id":"<root-call-id>","root_call_id":"<root-call-id>","content":{"name":"calculator","role":"tool","input":"{\"number1\":19,\"number2\":47,\"operator\":\"*\"}"},"seq":1}
+
+data: {"type":"end","call_id":"<tool-call-id>","parent_call_id":"<root-call-id>","root_call_id":"<root-call-id>","content":{"name":"calculator","role":"tool","result":893,"duration":0.01},"seq":2}
+
+data: {"type":"delta","call_id":"<root-call-id>","parent_call_id":null,"root_call_id":"<root-call-id>","content":"893","seq":3,"metadata":{"content_type":"markdown"}}
+
+data: {"type":"end","call_id":"<root-call-id>","parent_call_id":null,"root_call_id":"<root-call-id>","content":{"role":"agent","result":"893"},"seq":4}
+```
+
+Fields such as timestamps, metrics, icons, and display metadata may also be present. Clients should accept additive fields.
+
+## Typed Python stream
+
+```python
+from agentflow.events import FinalResponse, TextDelta, ToolCallCompleted
+
+async for event in client.agents.stream(
+    agent_id=agent_id,
+    message="Use the calculator to multiply 19 by 47.",
+    options=RunOptions(selected_tools=["calculator"]),
+):
+    if isinstance(event, TextDelta):
+        print(event.text, end="", flush=True)
+    elif isinstance(event, ToolCallCompleted):
+        print(event.result)
+    elif isinstance(event, FinalResponse):
+        print(event.text)
+```
+
+Every typed Python event preserves the backend dictionary on `event.raw`. Use `stream_raw()` for dictionaries only.
+
+## Typed TypeScript stream
+
+```ts
+for await (const event of client.agents.stream({
+  message: "Use the calculator to multiply 19 by 47.",
+  options: { selected_tools: ["calculator"] },
+})) {
+  if (event.type === "text_delta") process.stdout.write(event.text);
+  if (event.type === "tool_call_completed") console.log(event.result);
+  if (event.type === "final_response") console.log(event.text);
+}
+```
+
+## Ordering and hierarchy
+
+`call_id` identifies one execution unit, `parent_call_id` identifies its caller, and `root_call_id` correlates the full tree. `seq` provides deterministic event ordering where present. Use the SSE transport `id` for reconnect hints.
+
+Set `verbose=true` to receive nested tool and sub-agent lifecycle events. Root events, user-interaction events, and explicit live progress can still appear when verbose mode is off.
+
+## Durable recovery
+
+After `stream_accepted`, keep the returned `conversation_id`. On network loss or navigation, connect to:
+
+```text
+GET /api/v1/conversations/{conversation_id}/stream
+Last-Event-ID: <last-sse-id>
+```
+
+The durable stream emits full `conversation_snapshot` values, changed `conversation_update` snapshots, and `conversation_stream_complete`. Rebuild from the latest snapshot rather than attempting to replay partial UI state.
+
+## Cancellation
+
+Disconnecting is not cancellation. Cancel by `call_id`, server run ID, or an existing conversation/message pair through `client.cancellations` or the `/api/v1/cancel/*` endpoints.

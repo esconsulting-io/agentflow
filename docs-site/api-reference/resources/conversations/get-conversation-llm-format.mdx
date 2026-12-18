@@ -1,0 +1,18 @@
+---
+title: "Get Conversation Llm Format"
+description: "Get conversation history in the exact format passed to the LLM."
+api: GET /api/v1/conversations/{conversation_id}/llm-format
+---
+
+Get conversation history in the exact format passed to the LLM.
+
+This endpoint returns the conversation messages exactly as they would be
+formatted and sent to the LLM, including:
+- System messages
+- User messages
+- Assistant messages with tool calls
+- Tool response messages
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationLlmFormatResponse`. Other documented outcomes: `422` `HTTPValidationError`.

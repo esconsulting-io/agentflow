@@ -1,0 +1,133 @@
+---
+title: "Python SDK"
+description: "Use AgentFlow from synchronous or asynchronous Python applications"
+---
+
+The Python SDK supports Python 3.11 through 3.14. `AgentFlow` is synchronous; `AsyncAgentFlow` is its async mirror.
+
+## Connect
+
+```bash
+agentflow login \
+  --endpoint https://customer-agentflow-endpoint.example.com \
+  --profile prod \
+  --method device \
+  --client-id <auth0-client-id> \
+  --audience <auth0-api-audience> \
+  --auth0-domain <auth0-domain>
+```
+
+Use `--method m2m` for machine clients. If you already have a valid bearer token, construct a client directly:
+
+```python
+from agentflow import AgentFlow
+
+client = AgentFlow(
+    endpoint="https://customer-agentflow-endpoint.example.com",
+    access_token="<bearer-access-token>",
+)
+```
+
+## Sync and async parity
+
+<CodeGroup>
+```python Sync
+from agentflow import AgentFlow
+
+with AgentFlow.from_profile("prod") as client:
+    agent_id = client.agents.by_name("MainAgent").id
+    result = client.agents.run(agent_id=agent_id, message="What can you do?")
+    print(result.text)
+```
+
+```python Async
+from agentflow import AsyncAgentFlow
+
+async with AsyncAgentFlow.from_profile("prod") as client:
+    agent_id = (await client.agents.by_name("MainAgent")).id
+    result = await client.agents.run(agent_id=agent_id, message="What can you do?")
+    print(result.text)
+```
+</CodeGroup>
+
+Agent methods accept the canonical agent UUID used by `/api/v1/agent/{agent_id}/...`. Resolve a name once and reuse the returned ID.
+
+## Streaming
+
+```python
+from agentflow import AsyncAgentFlow, RunOptions
+from agentflow.events import FinalResponse, TextDelta, ToolCallCompleted
+
+async with AsyncAgentFlow.from_profile("prod") as client:
+    agent_id = (await client.agents.by_name("MainAgent")).id
+
+    async for event in client.agents.stream(
+        agent_id=agent_id,
+        message="Use the calculator to multiply 19 by 47.",
+        options=RunOptions(selected_tools=["calculator"]),
+    ):
+        if isinstance(event, TextDelta):
+            print(event.text, end="", flush=True)
+        elif isinstance(event, ToolCallCompleted):
+            print(f"\nTool result: {event.result}")
+        elif isinstance(event, FinalResponse):
+            print(f"\nFinal: {event.text}")
+```
+
+Use `stream_raw()` when you need backend wire dictionaries. Typed events also preserve their source payload on `event.raw`.
+
+## Multi-turn conversations
+
+```python
+async with AsyncAgentFlow.from_profile("prod") as client:
+    agent_id = (await client.agents.by_name("MainAgent")).id
+    conversation = await client.conversations.create(agent_id=agent_id)
+
+    first = await conversation.send("Show me the pipeline")
+    second = await conversation.send("Now filter to deals over $100K")
+```
+
+Create or retrieve a conversation before reusing an explicit conversation ID. Invented IDs are not implicit create requests and return `404` on chat, direct-tool, and direct-sub-agent routes.
+
+## Row-native memory
+
+```python
+memory = await client.memory.create(
+    "The customer prefers weekly status updates.",
+    kind="core",
+    scope="user",
+)
+
+matches = await client.memory.recall("status update preference", limit=5)
+await client.memory.update(memory.id, content="The customer prefers Friday status updates.")
+await client.memory.delete(memory.id)
+```
+
+`client.memory` maps directly to `/api/v1/memories`. Memory updates accept `content` and/or `kind`; they do not accept an `expected_updated_at` field.
+
+## Structured output
+
+`RunOptions` exposes `response_model` for typed local parsing. The
+`response_format` field belongs to the raw REST and batch request contracts; it
+is not a Python SDK `RunOptions` field.
+
+```python
+from typing import Literal
+
+from agentflow import RunOptions
+from pydantic import BaseModel
+
+class Forecast(BaseModel):
+    outlook: Literal["up", "flat", "down"]
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="Forecast Q4 revenue from the current pipeline.",
+    options=RunOptions(response_model=Forecast),
+)
+print(result.structured.outlook)
+```
+
+The SDK adds a schema-shaped prompt instruction and parses the returned JSON
+into the Pydantic model. Use the generated REST operation pages when native
+provider-side `response_format` enforcement is required.

@@ -1,0 +1,13 @@
+---
+title: "Update Conversation Part Feedback"
+description: "Set or clear thumbs feedback for an assistant message."
+api: PATCH /api/v1/conversations/{conversation_id}/parts/{part_id}/feedback
+---
+
+Set or clear thumbs feedback for an assistant message.
+
+Request contract: path parameters: `conversation_id` required, `part_id` required; request body: `ConversationPartFeedbackRequest` required.
+
+Success: `200` `ConversationPartFeedbackResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

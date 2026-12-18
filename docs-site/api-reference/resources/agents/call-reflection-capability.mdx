@@ -1,0 +1,13 @@
+---
+title: "Call Reflection Capability"
+description: "Call the reflection capability of an agent."
+api: POST /api/v1/agent/{id}/capability/reflect
+---
+
+Call the reflection capability of an agent.
+
+Request contract: path parameters: `id` required; request body: `ReflectionCapabilityRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

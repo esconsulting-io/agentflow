@@ -1,0 +1,127 @@
+---
+title: "SDK: Approvals"
+description: "Review and respond to tool execution approval requests"
+---
+
+# Approvals
+
+Use `client.approvals` to review and respond to tool execution approval requests.
+
+## Listing pending approvals
+
+<CodeGroup>
+```python Python
+pending = await client.approvals.list(page=1, page_size=20)
+
+for approval in pending.approvals:
+    print(f"{approval.tool_name} - args: {approval.arguments}")
+```
+
+```ts TypeScript
+const pending = await client.approvals.list({ page: 1, page_size: 20 });
+
+for (const approval of pending.approvals) {
+  console.log(`${approval.tool_name} - args:`, approval.arguments);
+}
+```
+</CodeGroup>
+
+## Retrieving an approval
+
+<CodeGroup>
+```python Python
+approval = await client.approvals.retrieve(pending.approvals[0].id)
+
+print(approval.tool_name)
+print(approval.arguments)
+print(approval.conversation_id)
+```
+
+```ts TypeScript
+const approval = await client.approvals.retrieve(pending.approvals[0].id);
+
+console.log(approval.tool_name);
+console.log(approval.arguments);
+console.log(approval.conversation_id);
+```
+</CodeGroup>
+
+## Responding to approvals
+
+<CodeGroup>
+```python Python
+await client.approvals.respond(
+    approval.id,
+    decision="approved",
+    reason="Looks good, send it",
+    modified_arguments={"recipient": "legal@acme.example"},
+)
+
+await client.approvals.respond(
+    another_approval.id,
+    decision="denied",
+    reason="Wrong recipient",
+)
+```
+
+```ts TypeScript
+await client.approvals.respond(approval.id, {
+  decision: "approved",
+  reason: "Looks good, send it",
+  modified_arguments: { recipient: "legal@acme.example" },
+});
+
+await client.approvals.respond(anotherApproval.id, {
+  decision: "denied",
+  reason: "Wrong recipient",
+});
+```
+</CodeGroup>
+
+`modified_arguments` is optional and only applies to approved responses. When supplied, the tool runs with the reviewed arguments instead of the original proposed arguments.
+
+## Bulk responses
+
+<CodeGroup>
+```python Python
+await client.approvals.bulk_respond(
+    approval_ids=["appr_001", "appr_002"],
+    decision="approved",
+    reason="Approved as a group",
+)
+```
+
+```ts TypeScript
+await client.approvals.bulk_respond({
+  approval_ids: [firstApproval.id, secondApproval.id],
+  decision: "approved",
+  reason: "Approved as a group",
+});
+```
+</CodeGroup>
+
+## Stats and summaries
+
+<CodeGroup>
+```python Python
+stats = await client.approvals.tool_stats("tool_abc123")
+summary = await client.approvals.summary()
+```
+
+```ts TypeScript
+const stats = await client.approvals.tool_stats("tool_abc123");
+const summary = await client.approvals.summary();
+```
+</CodeGroup>
+
+## Cancelling approvals
+
+<CodeGroup>
+```python Python
+await client.approvals.cancel(approval.id, reason="No longer needed")
+```
+
+```ts TypeScript
+await client.approvals.cancel(approval.id, { reason: "No longer needed" });
+```
+</CodeGroup>

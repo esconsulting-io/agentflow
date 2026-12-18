@@ -1,0 +1,13 @@
+---
+title: "Update tenant brand asset URLs (partial)"
+description: "Update tenant brand asset URLs (partial) in the authenticated tenant API."
+api: PUT /api/v1/tenant/brand-assets
+---
+
+Use this operation when you need to update tenant brand asset URLs (partial)
+
+Request contract: request body: `TenantBrandAssets` required.
+
+Success: `200` `TenantBrandAssetsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

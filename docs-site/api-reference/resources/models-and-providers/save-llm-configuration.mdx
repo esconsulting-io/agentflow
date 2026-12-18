@@ -1,0 +1,17 @@
+---
+title: "Save Llm Configuration"
+description: "Save or update a tenant API key configuration."
+api: POST /api/v1/llm/config
+---
+
+Save or update a tenant API key configuration.
+
+This endpoint allows tenants to:
+- Provide their own LLM and tool API keys (encrypted and stored securely)
+- Set model preferences for LLM providers
+
+Request contract: request body: `SaveLLMConfigRequest` required.
+
+Success: `200` `LLMConfigResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

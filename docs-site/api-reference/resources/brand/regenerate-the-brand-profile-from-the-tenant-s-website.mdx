@@ -1,0 +1,17 @@
+---
+title: "Regenerate the brand profile from the tenant's website"
+description: "Re-scrape ``tenant_config.website_url`` and overwrite the saved profile."
+api: POST /api/v1/brand-profile/regenerate
+---
+
+Re-scrape ``tenant_config.website_url`` and overwrite the saved profile.
+
+Synchronous: blocks on the LLM call so the UI can refresh on the response.
+Returns the updated profile. ``409`` when no website URL is set, ``400``
+if the URL fails SSRF validation, ``502`` on fetch failure.
+
+Request contract: no additional parameters.
+
+Success: `200`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

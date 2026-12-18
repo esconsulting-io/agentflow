@@ -1,0 +1,13 @@
+---
+title: "Cancel Execution"
+description: "Cancel a specific execution by call ID."
+api: POST /api/v1/cancel/{call_id}
+---
+
+Cancel a specific execution by call ID.
+
+Request contract: path parameters: `call_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

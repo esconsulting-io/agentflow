@@ -1,0 +1,11 @@
+---
+title: "Get Scope Path"
+description: "Get Scope Path in the authenticated tenant API."
+api: GET /api/v1/admin/scopes/path
+---
+
+Use this operation when you need to get Scope Path
+
+Request contract: query parameters: `provider_id` required, `scope_type` required, `scope_id` required.
+
+Success: `200` `ScopePathResponse`. Other documented outcomes: `422` `HTTPValidationError`.

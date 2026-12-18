@@ -1,0 +1,13 @@
+---
+title: "Update one tenant prompt guardrail setting"
+description: "Update one tenant prompt guardrail setting in the authenticated tenant API."
+api: PUT /api/v1/tenant/guardrails/{guardrail_id}
+---
+
+Use this operation when you need to update one tenant prompt guardrail setting
+
+Request contract: path parameters: `guardrail_id` required; request body: `TenantGuardrailUpdateRequest` required.
+
+Success: `200` `TenantGuardrailSetting`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

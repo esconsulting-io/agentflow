@@ -1,0 +1,15 @@
+---
+title: "Import MCP Tool"
+description: "Import MCP Tool in the authenticated tenant API."
+api: POST /api/v1/mcp/servers/{server_id}/tools/import
+---
+
+Use this operation when you need to import MCP Tool
+
+Request contract: path parameters: `server_id` required; request body: `McpToolImportRequest` required.
+
+Success: `200` `McpToolImportResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This explicit recovery path creates one unassigned tenant tool with source `mcp_server`; assign it to an agent separately.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

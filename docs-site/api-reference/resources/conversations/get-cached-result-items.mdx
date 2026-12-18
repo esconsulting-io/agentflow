@@ -1,0 +1,11 @@
+---
+title: "Get Cached Result Items"
+description: "Retrieve just the item list from a cached tool-result reference."
+api: GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items
+---
+
+Retrieve just the item list from a cached tool-result reference.
+
+Request contract: path parameters: `conversation_id` required, `cache_id` required.
+
+Success: `200` `ConversationCachedResultItemsResponse`. Other documented outcomes: `422` `HTTPValidationError`.

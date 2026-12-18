@@ -1,0 +1,110 @@
+---
+title: "SDK Resource Index"
+description: "Complete namespace map for the Python and TypeScript AgentFlow clients"
+---
+
+This page separates namespaces mounted on the SDK root clients from public REST
+surfaces that currently have no SDK resource. It documents AgentFlow core only;
+deployment-extension namespaces and methods are intentionally omitted. Method
+names use `snake_case` in both languages unless the parity notes document a
+deliberate difference.
+
+## Mounted SDK namespaces
+
+| Namespace | Main operations | Guide |
+|---|---|---|
+| `client.agents` | discover, configure, manifests, run, stream, and context; TypeScript also exposes display-name and mention-manifest helpers | [Agents](/sdk/agents) |
+| `client.agents.subagents` | lifecycle, assignments, run, stream; TypeScript also exposes `available_tools`, `retrieve_config`, and `set_enabled` | [Agents](/sdk/agents) |
+| `client.agents.prompts` | Prompt Builder list, preview, validate, and full preview; typed publish/reset helpers are not backend-compatible yet, so use REST for those writes | [Prompt Blocks](/sdk/prompt-blocks) |
+| `client.agents.tools` | create, register, configure, assign, run, dry-run; TypeScript also exposes `generate`, `update`, `update_assignment_config`, and `set_enabled` | [Tools](/sdk/tools) |
+| `client.prompt_blocks` | reusable block CRUD, preview, cache invalidation, override revert | [Prompt Blocks](/sdk/prompt-blocks) |
+| `client.models` | model catalog, provider configuration, key tests, allowlists | [Models](/concepts/models) |
+| `client.llm` | chat, autocomplete, and model recommendation helpers; TypeScript also exposes `set_helper_models` | [Models](/concepts/models) |
+| `client.completions` | Deprecated compatibility namespace; current completion routes are not published | [Batches](/concepts/batch-processing) |
+| `client.conversations` | create, list, messages, markers, runs, watch | [Conversations](/sdk/conversations) |
+| `client.memory` | create, list, update, recall, delete; Python also exposes `get` and `retrieve` | [Memory](/sdk/memory) |
+| `client.knowledge_bases` | create, ingest, search, documents, refresh, operation status | [Knowledge Bases](/sdk/knowledge-bases) |
+| `client.documents` | safe document viewer URLs and content | [Documents](/sdk/documents) |
+| `client.attachments` | upload, list, retrieve, content, download, delete | [Attachments](/sdk/attachments) |
+| `client.cached_results` | retrieve cached tool payloads and paginated items | [Tools](/sdk/tools#cached-results) |
+| `client.artifacts` | instances, content/state, declared actions, types, schemas, and assignments; TypeScript also exposes `set_type_availability` | [Artifacts](/sdk/artifacts) |
+| `client.skills` | catalog, content, import, and assignments; TypeScript also exposes `set_enabled`, `set_availability`, and `set_agent_registration` | [Skills](/sdk/skills) |
+| `client.mention_types` | manifest, providers, search, and administration | [Mentions](/sdk/mentions) |
+| `client.wiki` | page tree and CRUD; Python also exposes `pages` | [Wiki](/concepts/wiki) |
+| `client.integrations` | configure, test, install, remove native integrations | [Integrations](/sdk/integrations) |
+| `client.mcp_servers` | servers, credentials, OAuth, test, discover, import; Python also exposes `retrieve` | [MCP](/sdk/mcp) |
+| `client.toolkits` | validate, import, and list; Python also exposes export and uninstall | [Toolkits](/sdk/toolkits) |
+| `client.tools` | tenant-global listing, approval/enabled state, permanent deletion | [Tools](/sdk/tools#global-catalog-toolkits-and-mcp-tools) |
+| `client.approvals` | pending requests, decisions, cancellation, stats, bulk response | [Approvals](/sdk/approvals) |
+| `client.questions` | respond to an agent question | [Approvals](/sdk/approvals) |
+| `client.batches` | submit, wait, stream, output, retry, cancel, delete | [Batches](/sdk/batches) |
+| `client.background` | status, output/result/message, and cancellation for background work | [Batches](/concepts/batch-processing) |
+| `client.cancellations` | cancel calls, runs, messages, background work, or all active work; TypeScript also exposes `cancel_root_call` and `cancel_task` | [Cancellation API](/api-reference/resources/cancellation/get-active-executions) |
+| `client.settings` | user settings, service tier, and display names | [Settings](/sdk/settings) |
+| `client.brand` | brand profile/assets read, update, regenerate, reset | [Brand API](/api-reference/resources/brand/get-brand-profile) |
+| `client.admin` | usage, budgets, runs, queues, wakeups, audit events | [Usage & Budgets](/guides/usage-and-budgets) |
+| `client.slack_admin` | Slack settings, OAuth, installations, health, and user links | [Slack administration](/sdk/slack-admin) |
+| `client.system` | health and version | [System API](/api-reference/resources/system/health-check) |
+
+Both current SDK clients mount the shared core namespaces listed above. TypeScript
+also mounts `client.slack_admin`; its Slack methods are documented separately
+because Python has no corresponding root resource.
+
+The TypeScript-only Slack methods are `health`, `list_installations`,
+`list_user_links`, `oauth_exchange`, `oauth_install_url`,
+`retrieve_installation`, `revoke_installation`, `save_installation`,
+`save_settings`, `set_installation_status`, `settings`, `test_installation`,
+and `upsert_user_link`.
+
+## Documented SDK aliases
+
+These aliases are mounted by both SDKs and are intentionally excluded from the
+canonical namespace comparison:
+
+| Alias | Canonical namespace | Use |
+|---|---|---|
+| `client.cache` | `client.cached_results` | Compatibility alias for cached-result operations |
+
+## Backend REST surfaces without a root SDK namespace
+
+The published OpenAPI contract includes these public REST surfaces, but neither
+SDK mounts a corresponding root resource. Use the generated operation pages for
+their request and response schemas.
+
+| REST surface | Published paths | Reference |
+|---|---|---|
+| Batch file upload | `/api/v1/files` | [Batch upload](/api-reference/resources/batches/upload-batch-file) |
+| Product metadata | `/api/v1/features` | [Product metadata](/api-reference/resources/product-metadata/get-product-feature-availability) |
+| Curated MCP catalog | `/api/v1/mcp/catalog` | [MCP catalog](/api-reference/mcp/list-mcp-catalog) |
+
+These are rootless REST helpers; use their operation pages when the SDK does
+not expose a dedicated namespace. There is no separate
+`client.knowledge_base_operations` or `client.meta`
+namespace in either SDK.
+
+## Cross-SDK method allowlist
+
+The shared root namespaces are aligned. The SDKs intentionally retain a small
+set of legacy or language-specific method differences while their supported
+public surfaces converge. The parity audit script treats only the names in this
+table as allowed differences; an unlisted difference fails validation.
+
+| Surface | Python-only methods | TypeScript-only methods |
+|---|---|---|
+| `agents` | `stream_raw` | `list_display_names`, `mention_manifest`, `set_display_name` |
+| `artifacts` | — | `regenerate_podcast_audio` (voice artifact helper) |
+| `batches` | — | `run` (legacy completion compatibility stub) |
+| `cancellations` | — | `cancel_root_call`, `cancel_task` |
+| `completions` | — | `label` (legacy compatibility stub) |
+| `conversations` | — | `recover`, `retrieve`, `watch_frames` |
+| `mcp_servers` | `retrieve` | — |
+| `memory` | `get`, `retrieve` | — |
+| `models` | — | `admin_configurations`, `admin_model_options` |
+| `skills` | — | `set_agent_registration`, `set_availability`, `set_enabled` |
+| `slack` / `slack_admin` | — | `health`, `list_installations`, `list_user_links`, `oauth_exchange`, `oauth_install_url`, `retrieve_installation`, `revoke_installation`, `save_installation`, `save_settings`, `set_installation_status`, `settings`, `test_installation`, `upsert_user_link` |
+| `toolkits` | `export`, `uninstall` | — |
+| `wiki` | `move_page`, `pages` | — |
+
+Administrative mutations still require the corresponding tenant-admin or
+machine scope. A resource being mounted on the client does not imply that every
+authenticated principal can use every method.

@@ -1,0 +1,79 @@
+---
+title: "Tenant Provisioning"
+description: "Prepare tenant storage, migrations, bootstrap, and capacity before serving requests"
+---
+
+# Tenant Provisioning
+
+Tenant provisioning is a control-plane operation. A customer request binds to
+an existing tenant database; it does not create physical storage on first use.
+Keep this workflow outside public request paths and run it with an authenticated
+operator or deployment job.
+
+## Provisioning sequence
+
+```mermaid
+sequenceDiagram
+    participant Control as Control plane
+    participant DB as Tenant database
+    participant AF as AgentFlow bootstrap
+    participant API as API service
+    Control->>DB: Create database and credentials
+    Control->>DB: Apply Alembic migrations
+    Control->>AF: Run tenant bootstrap
+    AF->>DB: Converge catalogs, agents, assignments, defaults
+    Control->>API: Register tenant and prewarm target
+    API-->>Control: /ready plus authenticated smoke test
+```
+
+The bootstrap step converges built-in agents, resource catalogs, relationships,
+prompt assignments, guardrail settings, and other system defaults without
+replacing tenant-managed decisions.
+
+## Admission state
+
+Treat provisioning as a resumable state machine. A tenant is not eligible for
+traffic until it reaches `ready`; a failed intermediate state must remain
+visible to the operator instead of being repaired by the request path.
+
+```mermaid
+stateDiagram-v2
+    [*] --> created: database allocated
+    created --> migrated: migrations complete
+    migrated --> bootstrapped: defaults converged
+    bootstrapped --> registered: tenant registry updated
+    registered --> ready: prewarm and authenticated smoke test pass
+    created --> failed
+    migrated --> failed
+    bootstrapped --> failed
+    registered --> failed
+    failed --> migrated: repair and resume
+    ready --> [*]
+```
+
+Retry the failed stage only after checking its recorded error and the migration
+revision. Do not admit a tenant because its database exists or because the API
+process is healthy; both the tenant registry and an authenticated readiness
+check are part of the serving boundary.
+
+## Before routing traffic
+
+- Create the tenant database and apply the same migration revision as the API
+  image.
+- Register the tenant with the deployment's tenant registry or configured
+  `TENANT_NAMES` source.
+- Configure issuer-bound user and M2M trust entries and the tenant claim rules.
+- Set `PREWARM_TENANTS` when startup latency matters.
+- Confirm `/ready`, list agents, and perform one authenticated read-only request.
+- Keep database pool/admission capacity within the deployment's PostgreSQL
+  connection budget before adding replicas or tenants.
+
+## Migration and rollback boundary
+
+Run tenant-aware migrations before routing traffic to an image that requires
+the new schema. Prefer backward-compatible migrations across rolling deploys.
+If migration or bootstrap fails, keep the tenant out of the serving registry,
+record the failure, and repair or roll back the deployment job before retrying.
+
+See [Deployment](/guides/deployment) for the commands and managed tenant
+database capacity rollout.

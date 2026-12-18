@@ -1,0 +1,40 @@
+---
+title: Upload Documents
+api: POST /api/v1/knowledge-bases/{id}/documents
+description: "Upload one or more documents to a knowledge base"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | Knowledge base ID |
+
+## Request
+
+`Content-Type: multipart/form-data`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `files` | `file[]` | Documents to upload (PDF, TXT, MD, DOCX, and supported text formats) |
+
+## Processing
+
+Uploaded files are saved and queued for background ingestion:
+
+1. **Chunking** — split into overlapping segments
+2. **Embedding** — vector representations generated
+3. **Storage** — persisted for retrieval
+
+## Response
+
+```json
+{
+  "kb_id": "kb_abc123",
+  "job_id": "kb_ingest_a1b2c3d4e5f6",
+  "files_queued": 1,
+  "status": "queued"
+}
+```
+
+The endpoint returns `202`. Poll `GET /api/v1/batches/{job_id}` to track ingestion progress.

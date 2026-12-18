@@ -1,0 +1,13 @@
+---
+title: "Exchange Runtime Auth"
+description: "Exchange a plugin-authenticated runtime assertion for an AgentFlow session."
+api: POST /api/v1/auth/runtime/exchange
+---
+
+Exchange a plugin-authenticated runtime assertion for an AgentFlow session.
+
+Request contract: request body: `RuntimeAuthExchangeRequest` optional.
+
+Success: `200` `RuntimeAuthExchangeResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

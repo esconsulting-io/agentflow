@@ -1,0 +1,156 @@
+---
+title: Configuration
+description: "Environment variables and default settings"
+---
+
+AgentFlow is configured through environment variables and Python config classes.
+
+## Local `.env`
+
+Create a `.env` file at the project root:
+
+```env
+# Required for LLM-backed calls
+OPENAI_API_KEY=<platform-provider-key>
+
+# Required for tenant-backed routes
+DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
+TENANT=agentflow
+TENANT_NAMES=agentflow
+PREWARM_TENANTS=agentflow
+
+# Local development auth bypass
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+DEV_USER_ID=local-dev
+
+# Runtime
+ENVIRONMENT=development          # development | staging | production
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+LOG_LEVEL=INFO                   # DEBUG | INFO | WARNING | ERROR
+ENCRYPTION_KEY=64_hex_characters # Required for encrypted tenant BYO LLM keys
+```
+
+For Docker Compose, keep `DATABASE_URL` pointed at the Compose service
+hostname `postgres`. For host-run scripts, override it with
+`postgresql://postgres:postgres@localhost:5432/agentflow`.
+
+## Deployment Matrix
+
+| Variable | Required for | Notes |
+|---|---|---|
+| `DATABASE_URL` | Readiness, migrations, all tenant-backed routes | Leave unset only with `AGENTFLOW_ALLOW_NO_DATABASE=true` for health/docs-only mode. |
+| `AGENTFLOW_ALLOW_NO_DATABASE` | Health/docs-only local boot | Set `true` only when intentionally running without PostgreSQL. |
+| `OPENAI_API_KEY` | Platform-managed OpenAI calls | Not needed for a tenant that exclusively uses BYO provider keys. |
+| Provider keys such as `ANTHROPIC_API_KEY` or `GOOGLE_API_KEY` | Platform-managed non-OpenAI calls | Use only for provider keys the deployment owns globally. |
+| `ENCRYPTION_KEY` | Tenant BYO LLM keys | Required before saving encrypted provider keys through `/api/v1/llm/config`. |
+| `REDIS_URL` | Budget reservations, enabled rate limits, caches, question wakeups, workers | Required for tenant-attributed outbound LLM calls; budget enforcement fails closed without it. |
+| `TENANT` | Single-tenant local or production jobs | Default tenant key for scripts and prewarm. |
+| `TENANT_NAMES` | Multi-tenant workers and migration jobs | Comma or whitespace separated tenant database names. |
+| `PREWARM_TENANTS` | Low-latency startup | Comma or whitespace separated tenants to bootstrap at API startup. |
+| `DEV_AUTH_BYPASS` | Local development only | Must be false or unset outside local development. |
+| `DEV_TENANT_NAME`, `DEV_USER_ID` | Local development only | Tenant/user identity used when `DEV_AUTH_BYPASS=true`. |
+| `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production human auth | Verifies issuer-bound user JWTs. Format: `issuer|audience[;audience]`, with comma-separated entries. |
+| `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES`, `AUTH0_M2M_REQUIRED_SCOPE` | Production machine auth | Verifies issuer-bound machine JWTs and the required scope. |
+| `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | Signed M2M delegation | Additional scope for verified actor claims; defaults to `agentflow:delegate`. |
+| `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Optional auth-service integration | Verifies tokens issued by the trusted AgentFlow auth service. |
+| `AGENTFLOW_RUNTIME_SESSION_*` | Optional runtime sessions | Verifies short-lived signed runtime-session tokens. |
+| `CORS_ALLOWED_ORIGINS` | Browser clients | Comma separated allowed web origins. |
+| `LOG_LEVEL` | All environments | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
+| `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Datadog observability | Keep `DD_LLMOBS_ML_APP` lowercase. |
+
+Add platform API keys for providers the deployment itself should manage.
+Tenant BYO keys are configured by admins at runtime through `/api/v1/llm/config`;
+they are encrypted with `ENCRYPTION_KEY` and are not stored in `.env`.
+
+## Auth Modes
+
+Local development can bypass Auth0:
+
+```env
+DEV_AUTH_BYPASS=true
+DEV_TENANT_NAME=agentflow
+DEV_USER_ID=local-dev
+```
+
+Production uses bearer tokens from issuer/audience trust lists. Machine clients
+use client credentials, a configured M2M scope, and tenant/user context agreed
+to during onboarding. The older standalone Auth0 issuer/audience variables do
+not replace the issuer-bound trust settings. See
+[Authentication](/guides/authentication).
+
+## Usage & Budget Controls
+
+AgentFlow tracks LLM usage through the LiteLLM gateway and enforces monthly spend caps before outbound model calls.
+
+```env
+# Per-process outbound LLM concurrency
+LLM_CONCURRENCY_LIMIT=30
+
+# Shared fixed-window request limits; 0 disables the limit
+LLM_RATE_LIMIT_RPM_PER_TENANT=0
+LLM_RATE_LIMIT_RPM_PER_USER=0
+
+# Monthly caps used when no settings override is configured
+LLM_BUDGET_PER_TENANT=100.0
+# Omit LLM_BUDGET_PER_USER to inherit the tenant default
+
+# Per-call allowance reserved until actual usage is durably enqueued
+LLM_BUDGET_RESERVATION_USD=1.0
+
+# Required for budget reservations and any enabled RPM counters
+REDIS_URL=redis://redis:6379/0
+```
+
+See [Usage Tracking & Budgets](/guides/usage-and-budgets) for the dashboard, telemetry pipeline, budget reset behavior, and rate-control model.
+
+## LLM Defaults
+
+These defaults are used when no explicit `llm_config` is provided:
+
+| Purpose | Default Behavior |
+|---------|-----------------|
+| Agent | Primary model, higher temperature for natural responses |
+| Tool | Smaller model, zero temperature for deterministic output |
+| Planning | Smaller model, moderate temperature |
+| Reflection | Smaller model, zero temperature |
+
+Override per-agent via the `llm_config` parameter in the `@agent` decorator or the management API.
+
+## Multi-Provider LLM Support
+
+AgentFlow supports multiple LLM providers. Prefix models with the provider name:
+
+```python
+"openai/gpt-5.4-mini"
+"anthropic/claude-sonnet-4-20250514"
+"gemini/gemini-2.5-flash"
+```
+
+Set the corresponding API key environment variable for each provider you use.
+
+## BYO LLM Tenant Keys
+
+Tenant admins can bring their own provider keys without exposing platform defaults. Save one provider configuration per key:
+
+```bash
+POST /api/v1/llm/config
+{
+  "provider": "anthropic",
+  "api_key": "<provider-api-key>",
+  "allowed_models": ["anthropic/claude-sonnet-4-5-20250929"]
+}
+```
+
+Switch the tenant to BYO mode separately:
+
+```bash
+PUT /api/v1/llm/config/mode
+{
+  "mode": "byo"
+}
+```
+
+When `mode` is `byo`, every tenant LLM use case must resolve to an allowed tenant model. This includes agent chat, raw LLM chat, tool calls, sub-agents, title generation, KB enrichment, follow-up questions, autocomplete, query processing, reflection, summaries, embeddings, reranking, and vision. Disallowed explicit model requests return `403`.
+
+Use `GET /api/v1/llm/config/model-options` to discover the current model ids and use-case keys before saving the policy.

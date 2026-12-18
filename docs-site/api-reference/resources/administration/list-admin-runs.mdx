@@ -1,0 +1,11 @@
+---
+title: "List Admin Runs"
+description: "List Admin Runs in the authenticated tenant API."
+api: GET /api/v1/admin/runs
+---
+
+Use this operation when you need to list Admin Runs
+
+Request contract: query parameters: `status` optional, `since` optional, `limit` optional, `offset` optional.
+
+Success: `200` `ConversationRunListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

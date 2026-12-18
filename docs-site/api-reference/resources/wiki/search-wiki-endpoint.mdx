@@ -1,0 +1,11 @@
+---
+title: "Search Wiki Endpoint"
+description: "Search Wiki Endpoint in the authenticated tenant API."
+api: GET /api/v1/wiki/search
+---
+
+Use this operation when you need to search Wiki Endpoint
+
+Request contract: query parameters: `query` required, `directory` optional, `cursor` optional, `limit` optional.
+
+Success: `200` `CompleteWikiSearchResponse or ContinuingWikiSearchResponse`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,82 @@
+---
+title: "Troubleshooting"
+description: "Diagnose authentication, tenancy, readiness, streaming, and tool failures"
+---
+
+# Troubleshooting
+
+Start with the boundary that failed. AgentFlow intentionally returns visible
+errors for invalid identifiers, missing trust configuration, unavailable
+tenants, and unsupported tool source rather than silently repairing the request.
+
+## First-response decision tree
+
+```mermaid
+flowchart TD
+  Start["No usable response"] --> Status{"What did the request return?"}
+  Status -->|401 / 403| Auth["Check token, tenant binding, and scope"]
+  Status -->|404| Identity["Re-discover canonical agent or conversation ID"]
+  Status -->|503| Ready["Check /ready, migrations, tenant registry, and Redis"]
+  Status -->|429| Limits["Inspect Retry-After, budget, RPM, and provider quota"]
+  Status -->|SSE disconnect| Recover["Use conversation_id and durable recovery stream"]
+  Status -->|approval_required| Approval["Resume approval state; do not submit a new message"]
+  Status -->|guardrail replacement| Guardrail["Inspect assigned policy and review metadata"]
+  Status -->|tool failure| Tool["Verify source contract, assignment, and tool logs"]
+  Auth --> Stop["Fix boundary, then retry the same logical request only when safe"]
+  Identity --> Stop
+  Ready --> Stop
+  Limits --> Stop
+  Recover --> Stop
+  Approval --> Stop
+  Guardrail --> Stop
+  Tool --> Stop
+```
+
+The first branch is the HTTP or wire outcome, not the text shown in the UI.
+Use the durable identifiers from the response to investigate the same
+execution; a new message can create a second run or duplicate a side effect.
+
+## Authentication and tenant resolution
+
+| Symptom | Check |
+|---|---|
+| `401 Invalid token` | Verify the token's `iss` and `aud` match one issuer-bound entry, the JWKS is reachable, and the token is not expired. |
+| `503 User token verification is not configured` | Set `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES`; a standalone issuer or audience variable is not enough. |
+| `401` on a machine request | Confirm the token is client-credentials, `snc-tenant` matches the token claim, and `snc-userid` matches the token `sub`. |
+| `403` on an admin mutation | Confirm the principal has the tenant-admin or machine scope required by the operation. |
+| `404` for an agent, conversation, or tool | Discover the canonical ID in the same tenant; do not fabricate IDs. |
+
+## Readiness and capacity
+
+```bash
+curl -i https://customer-agentflow-endpoint.example.com/health
+curl -i https://customer-agentflow-endpoint.example.com/ready
+```
+
+`/health` checks process liveness. `/ready` checks the database-backed serving
+path. If `/health` is green but `/ready` is not, inspect database connectivity,
+tenant registration, migrations, and pool admission before debugging an agent
+turn. Redis is load-bearing for budget reservations and enabled shared rate
+limits; unavailable Redis can fail an outbound LLM call closed.
+
+## Streaming and retries
+
+Persist the conversation ID, message ID, call IDs, and sequence data from the
+stream. Retry the same `message_id` only for the same logical submission. If a
+connection drops, reconnect using the documented replay/recovery path rather
+than creating a new message with a new ID.
+
+## Persisted tools
+
+Persisted customer tools require Deno JavaScript/TypeScript source and exactly
+one exported function. `sandbox_mode="auto"` and Python `function_code` belong
+to neither the persisted customer-tool contract nor the production recovery
+path. Use `client.agents.tools.register()` for an in-process Python callable.
+
+## SDK and package failures
+
+The Python and TypeScript SDKs are private packages unless onboarding says
+otherwise. Confirm the configured package index/registry, runtime version, and
+endpoint profile before treating an import or authentication failure as an API
+failure. When SDK helper names differ, use the published OpenAPI schema and the
+resource index to identify the stable wire operation.

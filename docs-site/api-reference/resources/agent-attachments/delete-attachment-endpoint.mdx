@@ -1,0 +1,13 @@
+---
+title: "Delete Attachment Endpoint"
+description: "Delete an attachment."
+api: DELETE /api/v1/agents/{id}/attachments/{file_id}
+---
+
+Delete an attachment.
+
+Request contract: path parameters: `id` required, `file_id` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

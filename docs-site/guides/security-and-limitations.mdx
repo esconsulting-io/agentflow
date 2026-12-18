@@ -1,0 +1,45 @@
+---
+title: "Security and Limitations"
+description: "Understand trust boundaries, hidden context, side effects, and unsupported shortcuts"
+---
+
+# Security and Limitations
+
+AgentFlow's safety boundary is explicit: authentication establishes principal
+and tenant context, durable assignments establish available capabilities, and
+approval/guardrail policy controls sensitive execution.
+
+## Trust boundaries
+
+- Production JWT verification uses issuer-bound audience entries. Do not treat a
+  client-selected tenant or `snc-userid` header as identity.
+- M2M headers provide authenticated machine attribution and tenant context; they
+  do not grant human impersonation.
+- Runtime-session and auth-service tokens are minted by trusted internal
+  services, not by public clients.
+- Tenant provisioning, physical database creation, migrations, and bootstrap
+  remain control-plane responsibilities.
+
+## Runtime limitations
+
+- Prompt and response guardrails may run in blocking or background mode. A
+  background audit can record a verdict without changing the visible response.
+- Hidden `request_context`, `turn_context`, `system_reminders`, and
+  `system_events` are model inputs with different lifetimes and persistence
+  rules. Normal clients should render visible conversation parts, not expose
+  hidden envelopes as user-authored text.
+- Persisted customer tools run as Deno JavaScript/TypeScript modules. Python
+  callables are an in-process SDK registration surface.
+- Per-run resource filters narrow durable assignments; they cannot grant an
+  unassigned tool, skill, artifact, knowledge base, or sub-agent.
+- Long-running knowledge-base ingestion, batches, and background work are
+  asynchronous operations. Persist the operation ID and poll/stream its status
+  before assuming the resource is ready.
+
+## Side effects
+
+Treat tool execution, artifact actions, provider integrations, deletion, and
+tenant administration as side-effecting operations. Use approval policies and
+idempotency keys where the endpoint supports them. A passing API response means
+the request was accepted at that boundary; it is not proof that a downstream
+provider completed every external side effect.

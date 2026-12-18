@@ -1,0 +1,67 @@
+---
+title: Create Knowledge Base From URL
+api: POST /api/v1/knowledge-bases/create-from-url
+description: "Create a knowledge base by crawling a website"
+---
+
+## Request
+
+`Content-Type: application/x-www-form-urlencoded`
+
+Send a stable, non-empty `Idempotency-Key` header (maximum 255 characters). It is required when the deployment uses durable asynchronous KB creation and safely identifies retries of the same crawl request.
+
+```bash
+curl -X POST "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-bases/create-from-url" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: product-docs-url-2026-03" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "name=Product Docs" \
+  -d "description=Public product documentation" \
+  --data-urlencode "website_url=https://docs.example.com" \
+  -d "chunk_size=1200" \
+  -d "overlap_percentage=0.125" \
+  -d "max_crawl_depth=2" \
+  -d "max_crawl_pages=20" \
+  --data-urlencode 'include_patterns=["/docs/*"]' \
+  --data-urlencode 'exclude_patterns=["/blog/*"]'
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `name` | `string` | yes | — | KB name |
+| `website_url` | `string` | yes | — | Website root URL to crawl |
+| `description` | `string` | no | — | What the KB contains |
+| `tags` | `string` | no | — | Comma-separated tags |
+| `group` | `string` | no | `Knowledge Bases` | Display group |
+| `chunk_size` | `int` | no | `1200` | Target chunk size |
+| `overlap_percentage` | `float` | no | `0.125` | Overlap between chunks |
+| `chunking_strategy` | `string` | no | `html` | Chunking strategy |
+| `vector_db_type` | `string` | no | `pgvector` | Vector database backend |
+| `max_crawl_depth` | `int` | no | `3` | Maximum link depth to crawl |
+| `max_crawl_pages` | `int` | no | `20` | Maximum pages to crawl |
+| `crawl_delay` | `float` | no | `1.0` | Delay in seconds between crawl requests |
+| `include_patterns` | JSON-array string | no | — | Optional include patterns, for example `["/docs/*"]` |
+| `exclude_patterns` | JSON-array string | no | — | Optional exclude patterns, for example `["/blog/*"]` |
+| `enable_llm_enrichment` | `boolean` | no | `true` | Enable configured LLM enrichment during ingestion |
+
+## Response
+
+This endpoint returns `202`. The response is either the completed URL-import result shown below or a creation-operation resource that you can inspect using its returned ID and allowed actions.
+
+```json
+{
+  "message": "Knowledge base 'Product Docs' created from website",
+  "id": "kb_abc123",
+  "name": "Product Docs",
+  "website_url": "https://docs.example.com",
+  "pages_crawled": 20,
+  "status": "completed",
+  "configuration": {
+    "id": "kb_abc123",
+    "name": "Product Docs",
+    "description": "Public product documentation",
+    "source_type": "website"
+  },
+  "source_type": "website"
+}
+```

@@ -1,0 +1,11 @@
+---
+title: "Export Toolkit"
+description: "Export an installed customer toolkit module."
+api: GET /api/v1/toolkits/{module_name}/export
+---
+
+Export an installed customer toolkit module.
+
+Request contract: path parameters: `module_name` required.
+
+Success: `200` `ToolkitExportResponse`. Other documented outcomes: `422` `HTTPValidationError`.

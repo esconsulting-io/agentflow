@@ -1,0 +1,11 @@
+---
+title: "List Tenant Mappings"
+description: "List Tenant Mappings in the authenticated tenant API."
+api: GET /api/v1/admin/scopes/tenant-mappings
+---
+
+Use this operation when you need to list Tenant Mappings
+
+Request contract: query parameters: `provider_id` optional, `external_scope_type` optional, `agentflow_tenant` optional.
+
+Success: `200` `TenantMappingListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

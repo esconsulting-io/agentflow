@@ -1,0 +1,39 @@
+---
+title: Add Message
+api: POST /api/v1/conversations/{conversation_id}/messages
+description: "Add a message to a conversation"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `conversation_id` | `string` | Conversation ID |
+
+## Request Body
+
+```json
+{
+  "role": "user",
+  "content": "What were the top products?"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `role` | `string` | yes | Must be `user` |
+| `content` | `string` | yes | Message text |
+| `message_id` | `string` | no | Stable caller-provided message id |
+| `metadata` | `object` | no | Optional message metadata |
+
+## Response
+
+```json
+{
+  "id": "msg_abc123",
+  "conversation_id": "conv_abc123",
+  "role": "user",
+  "content": "What were the top products?",
+  "timestamp": "2026-03-15T10:31:00Z"
+}
+```

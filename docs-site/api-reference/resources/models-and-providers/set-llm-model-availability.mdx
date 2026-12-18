@@ -1,0 +1,15 @@
+---
+title: "Set Llm Model Availability"
+description: "Set tenant-wide disabled LLM providers and models."
+api: PUT /api/v1/llm/config/availability
+---
+
+Set tenant-wide disabled LLM providers and models.
+
+Request contract: request body: `LLMModelAvailabilityRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

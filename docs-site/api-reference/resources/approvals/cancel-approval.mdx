@@ -1,0 +1,13 @@
+---
+title: "Cancel Approval"
+description: "Cancel a pending approval request."
+api: DELETE /api/v1/approvals/{approval_id}
+---
+
+Cancel a pending approval request.
+
+Request contract: path parameters: `approval_id` required; query parameters: `reason` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

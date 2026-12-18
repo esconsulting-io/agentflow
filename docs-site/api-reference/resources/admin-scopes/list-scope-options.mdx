@@ -1,0 +1,11 @@
+---
+title: "List Scope Options"
+description: "List Scope Options in the authenticated tenant API."
+api: GET /api/v1/admin/scopes/options
+---
+
+Use this operation when you need to list Scope Options
+
+Request contract: query parameters: `provider_id` required, `level_id` optional, `parent_level_id` optional, `parent_value` optional, `q` optional, `query` optional.
+
+Success: `200` `ScopeOptionListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

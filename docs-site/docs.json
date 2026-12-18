@@ -1,0 +1,824 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "AgentFlow",
+  "theme": "sequoia",
+  "logo": {
+    "light": "/logo/light.png",
+    "dark": "/logo/dark.png",
+    "href": "https://esconsulting.io"
+  },
+  "favicon": "/logo/light.png",
+  "colors": {
+    "primary": "#18181B",
+    "light": "#FAFAFA",
+    "dark": "#09090B"
+  },
+  "appearance": {
+    "default": "system"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "ES Consulting",
+        "href": "https://esconsulting.io"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Book a Call",
+      "href": "https://esconsulting.io"
+    }
+  },
+  "banner": {
+    "content": "AgentFlow is built by [ES Consulting](https://esconsulting.io) \u2014 production AI systems, delivered.",
+    "dismissible": true
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "introduction",
+              "choose-your-path",
+              "getting-started/hello-world",
+              "getting-started/first-agent",
+              "getting-started/first-knowledge-base",
+              "getting-started/customize-agent",
+              "getting-started/customize-system-prompt",
+              "getting-started/test-first-chat",
+              "getting-started/add-capabilities",
+              "getting-started/personalize-your-workspace",
+              "getting-started/admin-workspace",
+              "quickstart",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/agents",
+              "concepts/mental-model",
+              "concepts/guardrails",
+              "concepts/tools",
+              "concepts/toolkits",
+              "concepts/mcp-servers",
+              "concepts/integrations",
+              "concepts/sub-agents",
+              "concepts/mentions",
+              "concepts/knowledge-bases",
+              "concepts/skills",
+              "concepts/conversations",
+              "concepts/memory",
+              "concepts/wiki",
+              "concepts/streaming",
+              "concepts/artifacts",
+              "concepts/approvals",
+              "concepts/prompt-system",
+              "concepts/context-blocks",
+              "concepts/models",
+              "concepts/personalization",
+              "concepts/batch-processing"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/authentication",
+              "guides/configuration",
+              "guides/approval-workflows",
+              "guides/slack-runtime",
+              "guides/usage-and-budgets"
+            ]
+          },
+          {
+            "group": "Operate",
+            "pages": [
+              "guides/multi-tenancy",
+              "guides/tenant-provisioning",
+              "guides/deployment",
+              "guides/troubleshooting",
+              "guides/security-and-limitations"
+            ]
+          },
+          {
+            "group": "Extend AgentFlow",
+            "pages": [
+              "guides/extending-agentflow",
+              "guides/decorators"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api-reference/overview",
+              "api-reference/recipes",
+              "api-reference/rest-quickstart",
+              "api-reference/authentication"
+            ]
+          },
+          {
+            "group": "System",
+            "pages": [
+              "api-reference/resources/system/health-check",
+              "api-reference/resources/system/health-check-endpoint",
+              "api-reference/resources/system/readiness-probe-for-alb-target-health"
+            ]
+          },
+          {
+            "group": "Product Metadata",
+            "pages": [
+              "api-reference/resources/product-metadata/get-product-feature-availability",
+              "api-reference/resources/product-metadata/get-agent-registry-statistics",
+              "api-reference/resources/product-metadata/list-available-models"
+            ]
+          },
+          {
+            "group": "Agents",
+            "pages": [
+              "api-reference/agents/list-agents",
+              "api-reference/agents/create-agent",
+              "api-reference/agents/get-agent",
+              "api-reference/agents/update-agent",
+              "api-reference/agents/delete-agent",
+              "api-reference/agents/run-agent",
+              "api-reference/agents/chat",
+              "api-reference/resources/agents/call-reflection-capability",
+              "api-reference/resources/agents/preload-current-user-context",
+              "api-reference/resources/agents/prewarm-agent-cache",
+              "api-reference/resources/agents/compress-conversation-history",
+              "api-reference/resources/agents/run-sub-agent",
+              "api-reference/resources/agents/get-agent-config",
+              "api-reference/resources/agents/get-agent-manifest",
+              "api-reference/resources/agents/get-eval-conversation-run-context",
+              "api-reference/resources/agents/chat-with-agent-internal",
+              "api-reference/resources/agents/list-eval-agents-internal"
+            ]
+          },
+          {
+            "group": "Sub-agents",
+            "pages": [
+              "api-reference/resources/sub-agents/list-sub-agents",
+              "api-reference/resources/sub-agents/get-sub-agent",
+              "api-reference/resources/sub-agents/update-sub-agent",
+              "api-reference/resources/sub-agents/delete-sub-agent",
+              "api-reference/resources/sub-agents/update-sub-agent-enabled",
+              "api-reference/resources/sub-agents/get-sub-agent-config",
+              "api-reference/resources/sub-agents/get-available-tools"
+            ]
+          },
+          {
+            "group": "Guardrails",
+            "pages": [
+              "api-reference/guardrails/list-agent-guardrails",
+              "api-reference/guardrails/assign-guardrail-to-agent",
+              "api-reference/guardrails/detach-guardrail-from-agent",
+              "api-reference/guardrails/get-tenant-prompt-guardrail-settings",
+              "api-reference/guardrails/update-one-tenant-prompt-guardrail-setting",
+              "api-reference/guardrails/set-whether-a-guardrail-is-offered-for-per-agent-assignment"
+            ]
+          },
+          {
+            "group": "Prompt Blocks",
+            "pages": [
+              "api-reference/prompt-blocks/list",
+              "api-reference/prompt-blocks/create",
+              "api-reference/prompt-blocks/get",
+              "api-reference/prompt-blocks/update",
+              "api-reference/prompt-blocks/delete",
+              "api-reference/prompt-blocks/preview",
+              "api-reference/prompt-blocks/invalidate-cache",
+              "api-reference/prompt-blocks/revert-override"
+            ]
+          },
+          {
+            "group": "Prompt Builder",
+            "pages": [
+              "api-reference/prompt-builder/get-prompt-blocks",
+              "api-reference/prompt-builder/get-prompt-block-defaults",
+              "api-reference/prompt-builder/get-prompt-configuration",
+              "api-reference/prompt-builder/save-prompt-configuration",
+              "api-reference/prompt-builder/reset-prompt-configuration",
+              "api-reference/prompt-builder/get-prompt-preview",
+              "api-reference/prompt-builder/preview-system-prompt",
+              "api-reference/prompt-builder/preview-prospective-system-prompt",
+              "api-reference/prompt-builder/validate-prompt-config",
+              "api-reference/prompt-builder/get-prompt-block-details",
+              "api-reference/prompt-builder/get-sub-agent-prompt-blocks",
+              "api-reference/prompt-builder/get-sub-agent-prompt-block-details",
+              "api-reference/prompt-builder/get-sub-agent-prompt-configuration",
+              "api-reference/prompt-builder/save-sub-agent-prompt-configuration",
+              "api-reference/prompt-builder/reset-sub-agent-prompt-configuration",
+              "api-reference/prompt-builder/get-sub-agent-prompt-preview",
+              "api-reference/prompt-builder/preview-sub-agent-system-prompt"
+            ]
+          },
+          {
+            "group": "Context Blocks",
+            "pages": [
+              "api-reference/resources/context-blocks/list-context-blocks",
+              "api-reference/resources/context-blocks/build-context-blocks",
+              "api-reference/resources/context-blocks/preload-context-blocks"
+            ]
+          },
+          {
+            "group": "Tools",
+            "pages": [
+              "api-reference/tools/list-tools",
+              "api-reference/tools/register-tool",
+              "api-reference/tools/update-tool",
+              "api-reference/tools/remove-tool",
+              "api-reference/tools/execute-tool",
+              "api-reference/tools/list-global-tools",
+              "api-reference/tools/update-global-tool-enabled",
+              "api-reference/tools/update-global-tool-approval",
+              "api-reference/tools/delete-catalog-tool",
+              "api-reference/tools/get-tool-info",
+              "api-reference/tools/update-tool-approval",
+              "api-reference/tools/update-tool-assignment-config",
+              "api-reference/tools/update-tool-enabled",
+              "api-reference/tools/generate-tool-code",
+              "api-reference/tools/dry-run-tool",
+              "api-reference/tools/persist-tool",
+              "api-reference/tools/list-sub-agent-tools",
+              "api-reference/tools/assign-tool-to-sub-agent",
+              "api-reference/tools/remove-tool-from-sub-agent"
+            ]
+          },
+          {
+            "group": "Toolkits",
+            "pages": [
+              "api-reference/toolkits/validate-toolkit",
+              "api-reference/toolkits/import-toolkit",
+              "api-reference/toolkits/list-toolkits",
+              "api-reference/toolkits/export-toolkit",
+              "api-reference/toolkits/uninstall-toolkit"
+            ]
+          },
+          {
+            "group": "MCP Servers",
+            "pages": [
+              "api-reference/mcp/list-mcp-catalog",
+              "api-reference/mcp/get-mcp-catalog-item",
+              "api-reference/mcp/install-mcp-catalog-item",
+              "api-reference/mcp/list-mcp-servers",
+              "api-reference/mcp/create-mcp-server",
+              "api-reference/mcp/get-mcp-server",
+              "api-reference/mcp/update-mcp-server",
+              "api-reference/mcp/delete-mcp-server",
+              "api-reference/mcp/list-mcp-credentials",
+              "api-reference/mcp/upsert-mcp-credential",
+              "api-reference/mcp/list-self-mcp-credentials",
+              "api-reference/mcp/start-mcp-oauth",
+              "api-reference/mcp/exchange-mcp-oauth",
+              "api-reference/mcp/rotate-mcp-credential",
+              "api-reference/mcp/delete-mcp-credential",
+              "api-reference/mcp/discover-mcp-server",
+              "api-reference/mcp/test-mcp-server-connection",
+              "api-reference/mcp/import-mcp-tool"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "api-reference/integrations/list-integrations",
+              "api-reference/integrations/create-custom-api-integration",
+              "api-reference/integrations/get-integration",
+              "api-reference/integrations/save-integration",
+              "api-reference/integrations/update-custom-api-integration",
+              "api-reference/integrations/delete-integration",
+              "api-reference/integrations/test-integration",
+              "api-reference/integrations/install-integration",
+              "api-reference/integrations/replace-custom-api-operations"
+            ]
+          },
+          {
+            "group": "Mentions",
+            "pages": [
+              "api-reference/mentions/list-mention-types",
+              "api-reference/mentions/create-mention-type",
+              "api-reference/mentions/list-mention-type-providers",
+              "api-reference/mentions/get-mention-type-editor-options",
+              "api-reference/mentions/list-selectable-mention-data-objects",
+              "api-reference/mentions/list-mention-data-object-catalog-diagnostics",
+              "api-reference/mentions/preview-mention-data-object",
+              "api-reference/mentions/get-mention-type",
+              "api-reference/mentions/update-mention-type",
+              "api-reference/mentions/delete-mention-type",
+              "api-reference/mentions/set-mention-type-availability",
+              "api-reference/mentions/search-mention-type-options",
+              "api-reference/mentions/search-agent-mention-type-options",
+              "api-reference/mentions/get-agent-mention-manifest"
+            ]
+          },
+          {
+            "group": "Skills",
+            "pages": [
+              "api-reference/resources/skills/list-all-skills",
+              "api-reference/resources/skills/create-skill",
+              "api-reference/resources/skills/parse-skill-upload",
+              "api-reference/resources/skills/get-skill-details",
+              "api-reference/resources/skills/update-skill",
+              "api-reference/resources/skills/delete-skill",
+              "api-reference/resources/skills/get-skill-content",
+              "api-reference/resources/skills/set-skill-availability",
+              "api-reference/resources/skills/list-agent-skills",
+              "api-reference/resources/skills/attach-skill-to-agent",
+              "api-reference/resources/skills/detach-skill-from-agent",
+              "api-reference/resources/skills/set-agent-skill-registration"
+            ]
+          },
+          {
+            "group": "Artifacts",
+            "pages": [
+              "api-reference/artifacts/list-all-artifact-types",
+              "api-reference/artifacts/create-tenant-artifact-type",
+              "api-reference/artifacts/get-json-schemas-for-all-artifact-types",
+              "api-reference/artifacts/get-generated-artifact-manifests",
+              "api-reference/artifacts/get-artifact-type",
+              "api-reference/artifacts/update-tenant-artifact-type",
+              "api-reference/artifacts/delete-tenant-artifact-type",
+              "api-reference/artifacts/save-custom-artifact-draft",
+              "api-reference/artifacts/set-artifact-type-availability",
+              "api-reference/artifacts/list-agent-artifacts",
+              "api-reference/artifacts/attach-artifact-type-to-agent",
+              "api-reference/artifacts/detach-artifact-type-from-agent",
+              "api-reference/artifacts/list-artifacts",
+              "api-reference/artifacts/list-artifact-types",
+              "api-reference/artifacts/get-artifact",
+              "api-reference/artifacts/delete-artifact",
+              "api-reference/artifacts/update-artifact-state",
+              "api-reference/artifacts/record-artifact-action",
+              "api-reference/artifacts/update-artifact-content",
+              "api-reference/artifacts/download-artifact",
+              "api-reference/artifacts/get-conversation-artifacts",
+              "api-reference/artifacts/regenerate-podcast-episode-audio-from-an-artifact-transcript",
+              "api-reference/artifacts/list-the-built-in-xai-podcast-voices",
+              "api-reference/artifacts/stream-a-short-audio-preview-for-a-built-in-xai-podcast-voice"
+            ]
+          },
+          {
+            "group": "Knowledge Bases",
+            "pages": [
+              "api-reference/knowledge-bases/list",
+              "api-reference/knowledge-bases/create",
+              "api-reference/knowledge-bases/create-from-url",
+              "api-reference/knowledge-bases/get",
+              "api-reference/knowledge-bases/update",
+              "api-reference/knowledge-bases/delete",
+              "api-reference/knowledge-bases/add-document",
+              "api-reference/knowledge-bases/search",
+              "api-reference/resources/knowledge-bases/list-agent-knowledge-bases",
+              "api-reference/resources/knowledge-bases/attach-knowledge-base-to-agent",
+              "api-reference/resources/knowledge-bases/detach-knowledge-base-from-agent",
+              "api-reference/resources/knowledge-bases/search-a-knowledge-base-scoped-to-an-agent",
+              "api-reference/resources/knowledge-bases/browse-kb-content",
+              "api-reference/resources/knowledge-bases/set-knowledge-base-availability",
+              "api-reference/resources/knowledge-bases/get-knowledge-base-capabilities",
+              "api-reference/resources/knowledge-bases/get-chunk-details",
+              "api-reference/resources/knowledge-bases/list-kb-documents",
+              "api-reference/resources/knowledge-bases/delete-kb-document",
+              "api-reference/resources/knowledge-bases/list-kb-files",
+              "api-reference/resources/knowledge-bases/filter-kb-documents-by-metadata",
+              "api-reference/resources/knowledge-bases/get-kb-metadata-schema",
+              "api-reference/resources/knowledge-bases/search-multiple-knowledge-bases",
+              "api-reference/resources/knowledge-bases/get-knowledge-base-search-defaults",
+              "api-reference/resources/knowledge-bases/list-knowledge-base-templates",
+              "api-reference/resources/knowledge-bases/preview-knowledge-base",
+              "api-reference/resources/knowledge-bases/preview-website-knowledge-base",
+              "api-reference/resources/knowledge-bases/queue-a-durable-knowledge-base-refresh",
+              "api-reference/resources/knowledge-bases/read-durable-knowledge-base-refresh-status",
+              "api-reference/resources/knowledge-bases/refresh-single-document",
+              "api-reference/resources/knowledge-bases/get-kb-content-summary",
+              "api-reference/resources/knowledge-bases/update-kb-files",
+              "api-reference/resources/knowledge-bases/update-kb-files-json"
+            ]
+          },
+          {
+            "group": "Knowledge Base Operations",
+            "pages": [
+              "api-reference/resources/knowledge-base-operations/list-creation-operations",
+              "api-reference/resources/knowledge-base-operations/get-creation-operation",
+              "api-reference/resources/knowledge-base-operations/cancel-creation-operation",
+              "api-reference/resources/knowledge-base-operations/retry-creation-operation",
+              "api-reference/resources/knowledge-base-operations/dismiss-creation-operation"
+            ]
+          },
+          {
+            "group": "Documents",
+            "pages": [
+              "api-reference/documents/viewer",
+              "api-reference/resources/documents/upload-file"
+            ]
+          },
+          {
+            "group": "Agent Attachments",
+            "pages": [
+              "api-reference/resources/agent-attachments/list-attachments",
+              "api-reference/resources/agent-attachments/upload-attachment",
+              "api-reference/resources/agent-attachments/get-attachment-details",
+              "api-reference/resources/agent-attachments/delete-attachment-endpoint",
+              "api-reference/resources/agent-attachments/get-attachment-content-endpoint",
+              "api-reference/resources/agent-attachments/download-attachment"
+            ]
+          },
+          {
+            "group": "Attachments",
+            "pages": [
+              "api-reference/resources/attachments/list-universal-attachments",
+              "api-reference/resources/attachments/upload-universal-attachment",
+              "api-reference/resources/attachments/get-universal-attachment-details",
+              "api-reference/resources/attachments/delete-universal-attachment",
+              "api-reference/resources/attachments/get-universal-attachment-content",
+              "api-reference/resources/attachments/download-universal-attachment",
+              "api-reference/resources/attachments/get-universal-attachment-excerpt"
+            ]
+          },
+          {
+            "group": "Conversations",
+            "pages": [
+              "api-reference/conversations/list",
+              "api-reference/conversations/search",
+              "api-reference/conversations/create",
+              "api-reference/conversations/get",
+              "api-reference/conversations/add-message",
+              "api-reference/conversations/get-messages",
+              "api-reference/resources/conversations/get-conversation-title",
+              "api-reference/resources/conversations/update-conversation-title",
+              "api-reference/resources/conversations/get-all-conversation-titles",
+              "api-reference/resources/conversations/list-conversations",
+              "api-reference/resources/conversations/get-full-conversation",
+              "api-reference/resources/conversations/generate-conversation-title",
+              "api-reference/resources/conversations/list-conversation-grants",
+              "api-reference/resources/conversations/upsert-conversation-grant",
+              "api-reference/resources/conversations/revoke-conversation-grant",
+              "api-reference/resources/conversations/count-conversation-inbox",
+              "api-reference/resources/conversations/update-conversation",
+              "api-reference/resources/conversations/delete-conversation",
+              "api-reference/resources/conversations/get-cached-result",
+              "api-reference/resources/conversations/get-cached-result-items",
+              "api-reference/resources/conversations/get-conversation-timeline",
+              "api-reference/resources/conversations/stream-conversation-updates",
+              "api-reference/resources/conversations/update-conversation-part-feedback",
+              "api-reference/resources/conversations/delete-conversation-messages-from-part",
+              "api-reference/resources/conversations/mark-conversation-read",
+              "api-reference/resources/conversations/list-conversation-runs",
+              "api-reference/resources/conversations/get-conversation-run",
+              "api-reference/resources/conversations/list-conversation-markers",
+              "api-reference/resources/conversations/resolve-conversation-marker",
+              "api-reference/resources/conversations/dismiss-conversation-attention",
+              "api-reference/resources/conversations/get-conversation-llm-format",
+              "api-reference/resources/conversations/get-conversation-call-request-snapshot",
+              "api-reference/resources/conversations/get-conversation-trace-view",
+              "api-reference/resources/conversations/get-conversation-context-usage-detail",
+              "api-reference/resources/conversations/get-conversation-info-view",
+              "api-reference/resources/conversations/select-compare-variant"
+            ]
+          },
+          {
+            "group": "Memory",
+            "pages": [
+              "api-reference/memory/create",
+              "api-reference/memory/list",
+              "api-reference/memory/get",
+              "api-reference/memory/update",
+              "api-reference/memory/delete",
+              "api-reference/memory/recall"
+            ]
+          },
+          {
+            "group": "Approvals",
+            "pages": [
+              "api-reference/resources/approvals/get-pending-approvals",
+              "api-reference/resources/approvals/get-approval-request",
+              "api-reference/resources/approvals/cancel-approval",
+              "api-reference/resources/approvals/respond-to-approval",
+              "api-reference/resources/approvals/get-tool-approval-stats",
+              "api-reference/resources/approvals/get-approval-dashboard-summary",
+              "api-reference/resources/approvals/bulk-respond-to-approvals",
+              "api-reference/resources/approvals/cleanup-expired-approvals"
+            ]
+          },
+          {
+            "group": "Questions",
+            "pages": [
+              "api-reference/resources/questions/respond-to-question"
+            ]
+          },
+          {
+            "group": "Batches",
+            "pages": [
+              "api-reference/resources/batches/list-batches",
+              "api-reference/resources/batches/create-batch",
+              "api-reference/resources/batches/upload-batch-file",
+              "api-reference/resources/batches/list-background-sub-agent-tasks",
+              "api-reference/resources/batches/get-batch-status",
+              "api-reference/resources/batches/delete-batch",
+              "api-reference/resources/batches/stream-batch-status",
+              "api-reference/resources/batches/get-batch-output",
+              "api-reference/resources/batches/cancel-batch",
+              "api-reference/resources/batches/retry-failed-batch-items"
+            ]
+          },
+          {
+            "group": "Settings",
+            "pages": [
+              "api-reference/resources/settings/get-settings",
+              "api-reference/resources/settings/update-settings",
+              "api-reference/resources/settings/reset-settings",
+              "api-reference/resources/settings/get-default-settings"
+            ]
+          },
+          {
+            "group": "Tenant Settings",
+            "pages": [
+              "api-reference/resources/tenant-settings/get-tenant-brand-asset-urls",
+              "api-reference/resources/tenant-settings/update-tenant-brand-asset-urls-partial",
+              "api-reference/resources/tenant-settings/get-tenant-llm-service-tier-override",
+              "api-reference/resources/tenant-settings/update-tenant-llm-service-tier-override",
+              "api-reference/resources/tenant-settings/get-per-agent-display-name-settings",
+              "api-reference/resources/tenant-settings/get-the-display-name-setting-for-one-agent",
+              "api-reference/resources/tenant-settings/set-or-clear-the-per-tenant-display-name-override-for-one-agent",
+              "api-reference/resources/tenant-settings/provision-the-authenticated-tenant-database",
+              "api-reference/resources/tenant-settings/check-whether-a-tenant-database-exists",
+              "api-reference/resources/tenant-settings/deprovision-the-authenticated-tenant-database"
+            ]
+          },
+          {
+            "group": "Models and Providers",
+            "pages": [
+              "api-reference/resources/models-and-providers/llm-chat",
+              "api-reference/resources/models-and-providers/llm-recommend",
+              "api-reference/resources/models-and-providers/autocomplete-prompt",
+              "api-reference/resources/models-and-providers/get-llm-configurations",
+              "api-reference/resources/models-and-providers/save-llm-configuration",
+              "api-reference/resources/models-and-providers/set-llm-key-mode",
+              "api-reference/resources/models-and-providers/set-llm-model-availability",
+              "api-reference/resources/models-and-providers/get-llm-model-options",
+              "api-reference/resources/models-and-providers/discover-llm-model-options",
+              "api-reference/resources/models-and-providers/test-api-key",
+              "api-reference/resources/models-and-providers/delete-llm-configuration",
+              "api-reference/resources/models-and-providers/get-model-catalog-status",
+              "api-reference/resources/models-and-providers/refresh-model-catalog",
+              "api-reference/resources/models-and-providers/rollback-model-catalog",
+              "api-reference/resources/models-and-providers/set-llm-helper-models",
+              "api-reference/resources/models-and-providers/resolve-llm-api-key"
+            ]
+          },
+          {
+            "group": "Brand",
+            "pages": [
+              "api-reference/resources/brand/get-brand-profile",
+              "api-reference/resources/brand/update-brand-profile",
+              "api-reference/resources/brand/regenerate-the-brand-profile-from-the-tenant-s-website",
+              "api-reference/resources/brand/reset-brand-profile-to-defaults"
+            ]
+          },
+          {
+            "group": "Slack Administration",
+            "pages": [
+              "api-reference/resources/slack-administration/get-slack-settings",
+              "api-reference/resources/slack-administration/save-slack-settings",
+              "api-reference/resources/slack-administration/get-slack-health",
+              "api-reference/resources/slack-administration/get-slack-oauth-install-url",
+              "api-reference/resources/slack-administration/exchange-slack-oauth-code",
+              "api-reference/resources/slack-administration/list-slack-installations",
+              "api-reference/resources/slack-administration/get-slack-installation",
+              "api-reference/resources/slack-administration/save-slack-installation",
+              "api-reference/resources/slack-administration/set-slack-installation-status",
+              "api-reference/resources/slack-administration/revoke-slack-installation",
+              "api-reference/resources/slack-administration/test-slack-installation",
+              "api-reference/resources/slack-administration/list-slack-user-links",
+              "api-reference/resources/slack-administration/upsert-slack-user-link"
+            ]
+          },
+          {
+            "group": "Agent Lab",
+            "pages": [
+              "api-reference/resources/agent-lab/list-agent-lab-targets",
+              "api-reference/resources/agent-lab/list-agent-lab-sessions",
+              "api-reference/resources/agent-lab/create-agent-lab-session",
+              "api-reference/resources/agent-lab/get-agent-lab-session",
+              "api-reference/resources/agent-lab/create-agent-lab-message",
+              "api-reference/resources/agent-lab/update-agent-lab-message-lane",
+              "api-reference/resources/agent-lab/update-agent-lab-target-overrides"
+            ]
+          },
+          {
+            "group": "Cancellation",
+            "pages": [
+              "api-reference/resources/cancellation/cancel-all-executions",
+              "api-reference/resources/cancellation/get-active-executions",
+              "api-reference/resources/cancellation/cancel-conversation-run",
+              "api-reference/resources/cancellation/cancel-conversation-message",
+              "api-reference/resources/cancellation/cancel-background-task",
+              "api-reference/resources/cancellation/cancel-execution"
+            ]
+          },
+          {
+            "group": "Usage",
+            "pages": [
+              "api-reference/resources/usage/get-usage-events",
+              "api-reference/resources/usage/get-usage-user-breakdown",
+              "api-reference/resources/usage/export-usage-events-csv",
+              "api-reference/resources/usage/get-usage-enforcement-reconciliation",
+              "api-reference/resources/usage/get-usage-summary",
+              "api-reference/resources/usage/get-usage-metrics",
+              "api-reference/resources/usage/get-usage-latency-stages"
+            ]
+          },
+          {
+            "group": "Budgets",
+            "pages": [
+              "api-reference/resources/budgets/get-budget",
+              "api-reference/resources/budgets/update-budget",
+              "api-reference/resources/budgets/list-user-budgets",
+              "api-reference/resources/budgets/update-user-budget",
+              "api-reference/resources/budgets/query-user-budgets"
+            ]
+          },
+          {
+            "group": "Admin Scopes",
+            "pages": [
+              "api-reference/resources/admin-scopes/list-scope-providers",
+              "api-reference/resources/admin-scopes/list-scope-options",
+              "api-reference/resources/admin-scopes/get-scope-path",
+              "api-reference/resources/admin-scopes/get-effective-config",
+              "api-reference/resources/admin-scopes/post-effective-config",
+              "api-reference/resources/admin-scopes/get-scoped-config-override",
+              "api-reference/resources/admin-scopes/put-scoped-config-override",
+              "api-reference/resources/admin-scopes/delete-scoped-config-override",
+              "api-reference/resources/admin-scopes/list-scoped-resource-bindings",
+              "api-reference/resources/admin-scopes/put-scoped-resource-binding",
+              "api-reference/resources/admin-scopes/delete-scoped-resource-binding",
+              "api-reference/resources/admin-scopes/list-tenant-mappings",
+              "api-reference/resources/admin-scopes/put-tenant-mapping",
+              "api-reference/resources/admin-scopes/delete-tenant-mapping",
+              "api-reference/resources/admin-scopes/provision-tenant-mapping",
+              "api-reference/resources/admin-scopes/resolve-tenant-mapping"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "api-reference/resources/administration/list-admin-runs",
+              "api-reference/resources/administration/get-queue-depths",
+              "api-reference/resources/administration/list-admin-audit-events"
+            ]
+          },
+          {
+            "group": "Wiki",
+            "pages": [
+              "api-reference/resources/wiki/list-wiki-pages-endpoint",
+              "api-reference/resources/wiki/list-wiki-tree-endpoint",
+              "api-reference/resources/wiki/search-wiki-endpoint",
+              "api-reference/resources/wiki/get-wiki-page-endpoint",
+              "api-reference/resources/wiki/save-wiki-page-endpoint",
+              "api-reference/resources/wiki/delete-wiki-page-endpoint",
+              "api-reference/resources/wiki/move-wiki-page-endpoint"
+            ]
+          },
+          {
+            "group": "Voice",
+            "pages": [
+              "api-reference/resources/voice/lookup-call-by-phone",
+              "api-reference/resources/voice/lookup-call-by-phone-get",
+              "api-reference/resources/voice/get-call-status",
+              "api-reference/resources/voice/get-call-status-get",
+              "api-reference/resources/voice/vapi-webhook"
+            ]
+          },
+          {
+            "group": "Auth",
+            "pages": [
+              "api-reference/resources/auth/exchange-runtime-auth"
+            ]
+          },
+          {
+            "group": "Mention Types",
+            "pages": [
+              "api-reference/resources/mention-types/mention-hover-detail",
+              "api-reference/resources/mention-types/resolve-mention-badges"
+            ]
+          },
+          {
+            "group": "Runtime Context",
+            "pages": [
+              "api-reference/resources/context-blocks/list-context-blocks",
+              "api-reference/resources/context-blocks/build-context-blocks",
+              "api-reference/resources/context-blocks/preload-context-blocks"
+            ]
+          },
+          {
+            "group": "Slack",
+            "pages": [
+              "api-reference/resources/slack/receive-slack-event",
+              "api-reference/resources/slack/receive-slack-interactivity",
+              "api-reference/resources/slack/receive-tenant-slack-event",
+              "api-reference/resources/slack/receive-tenant-slack-interactivity"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "SDK",
+        "groups": [
+          {
+            "group": "Client SDKs",
+            "pages": [
+              "sdk/overview",
+              "sdk/python",
+              "sdk/javascript"
+            ]
+          },
+          {
+            "group": "Resource Reference",
+            "pages": [
+              "sdk/resource-index",
+              "sdk/agents",
+              "sdk/guardrails",
+              "sdk/prompt-blocks",
+              "sdk/tools",
+              "sdk/attachments",
+              "sdk/toolkits",
+              "sdk/mcp",
+              "sdk/integrations",
+              "sdk/mentions",
+              "sdk/knowledge-bases",
+              "sdk/documents",
+              "sdk/conversations",
+              "sdk/memory",
+              "sdk/artifacts",
+              "sdk/approvals",
+              "sdk/batches",
+              "sdk/settings",
+              "sdk/skills",
+              "sdk/slack-admin",
+              "sdk/typescript-only-resources"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "api": {
+    "openapi": "openapi.json"
+  },
+  "footer": {
+    "socials": {
+      "website": "https://esconsulting.io",
+      "linkedin": "https://linkedin.com/company/es-consulting"
+    },
+    "links": [
+      {
+        "header": "Product",
+        "items": [
+          {
+            "label": "Documentation",
+            "href": "/"
+          },
+          {
+            "label": "API Reference",
+            "href": "/api-reference/overview"
+          },
+          {
+            "label": "SDK overview",
+            "href": "/sdk/overview"
+          },
+          {
+            "label": "Quickstart",
+            "href": "/quickstart"
+          }
+        ]
+      },
+      {
+        "header": "Company",
+        "items": [
+          {
+            "label": "ES Consulting",
+            "href": "https://esconsulting.io"
+          },
+          {
+            "label": "How We Work",
+            "href": "https://esconsulting.io"
+          },
+          {
+            "label": "Use Cases",
+            "href": "https://esconsulting.io"
+          },
+          {
+            "label": "Book a Discovery Call",
+            "href": "https://esconsulting.io"
+          }
+        ]
+      }
+    ]
+  }
+}

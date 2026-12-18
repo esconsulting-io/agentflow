@@ -1,0 +1,11 @@
+---
+title: "Get Scoped Config Override"
+description: "Get Scoped Config Override in the authenticated tenant API."
+api: GET /api/v1/admin/scopes/overrides
+---
+
+Use this operation when you need to get Scoped Config Override
+
+Request contract: query parameters: `provider_id` required, `scope_type` required, `scope_id` required.
+
+Success: `200` `ScopedConfigOverrideGetResponse`. Other documented outcomes: `422` `HTTPValidationError`.

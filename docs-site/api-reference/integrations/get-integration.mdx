@@ -1,0 +1,13 @@
+---
+title: "Get Integration"
+description: "Get or manage one native integration and its tenant configuration."
+api: GET /api/v1/integrations/{integration_id}
+---
+
+Return a single integration with its per-tenant configuration status.
+
+Request contract: path parameters: `integration_id` required.
+
+Success: `200` `IntegrationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+The response includes required credential-field metadata and redacted configuration state, never plaintext secrets.

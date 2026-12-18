@@ -29,6 +29,7 @@ on:
       - "*.md"
       - "**/*.md"
       - "docs/**"
+      - "docs-site/**"
       - ".cursor/**"
   workflow_dispatch:
     inputs:

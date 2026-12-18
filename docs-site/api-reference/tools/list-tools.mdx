@@ -1,0 +1,41 @@
+---
+title: List Tools
+api: GET /api/v1/agent/{id}/tools
+description: "List the tools directly assigned to an agent"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | The agent's unique identifier |
+
+## Query Parameters
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `include_disabled` | `boolean` | no | `false` | Include disabled direct assignments |
+
+## Response
+
+```json
+[
+  {
+    "id": "tool_abc123",
+    "name": "calculator",
+    "display_name": "Calculator",
+    "description": "Perform basic arithmetic",
+    "enabled": true,
+    "source": "system",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "operation": {"type": "string"}
+      },
+      "required": ["x", "y", "operation"]
+    }
+  }
+]
+```

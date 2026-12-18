@@ -1,0 +1,13 @@
+---
+title: "Cancel Batch"
+description: "Request cancellation for a queued, processing, or submitted batch job."
+api: POST /api/v1/batches/{batch_id}/cancel
+---
+
+Request cancellation for a queued, processing, or submitted batch job.
+
+Request contract: path parameters: `batch_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

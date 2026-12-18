@@ -1,0 +1,11 @@
+---
+title: "Get Sub-agent Prompt Block Details"
+description: "Get detailed information about a specific prompt block for a sub-agent."
+api: GET /api/v1/agent/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}
+---
+
+Get detailed information about a specific prompt block for a sub-agent.
+
+Request contract: path parameters: `id` required, `subagent_id` required, `block_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

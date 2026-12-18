@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Run"
+description: "Get Conversation Run in the authenticated tenant API."
+api: GET /api/v1/conversations/{conversation_id}/runs/{run_id}
+---
+
+Use this operation when you need to get Conversation Run
+
+Request contract: path parameters: `conversation_id` required, `run_id` required.
+
+Success: `200` `ConversationRunResponse`. Other documented outcomes: `422` `HTTPValidationError`.

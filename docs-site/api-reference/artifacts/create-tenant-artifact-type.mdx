@@ -1,0 +1,13 @@
+---
+title: "Create Tenant Artifact Type"
+description: "List or create tenant artifact type definitions."
+api: POST /api/v1/artifact-types
+---
+
+Use this operation when you need to create Tenant Artifact Type
+
+Request contract: request body: `ArtifactTypeCreateRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

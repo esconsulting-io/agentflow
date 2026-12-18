@@ -1,0 +1,13 @@
+---
+title: "Import Toolkit"
+description: "Import a customer toolkit JavaScript module into the current tenant."
+api: POST /api/v1/toolkits/import
+---
+
+Import a customer toolkit JavaScript module into the current tenant.
+
+Request contract: request body: `ToolkitValidateRequest` required.
+
+Success: `200` `ToolkitImportResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

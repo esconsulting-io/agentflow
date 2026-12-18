@@ -241,7 +241,9 @@ uv lock --check    # verify the lockfile is current (CI runs this)
 
 ## Further reading
 
-- [`docs/README.md`](docs/README.md): index of the documentation.
+- [`docs/README.md`](docs/README.md): index of the internal engineering documentation.
+- [`docs-site/README.md`](docs-site/README.md): customer-facing Mintlify documentation site (`npx mintlify dev` from
+  `docs-site/`).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): development setup, checks, and pull request expectations.
 - [`docs/deployment.md`](docs/deployment.md): Docker and container deployments, environment matrix, auth modes,
   readiness.

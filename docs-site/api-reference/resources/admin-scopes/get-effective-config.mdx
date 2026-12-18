@@ -1,0 +1,11 @@
+---
+title: "Get Effective Config"
+description: "Get Effective Config in the authenticated tenant API."
+api: GET /api/v1/admin/scopes/effective-config
+---
+
+Use this operation when you need to get Effective Config
+
+Request contract: query parameters: `provider_id` required, `scope_type` optional, `scope_id` optional.
+
+Success: `200` `EffectiveConfigResponse`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,13 @@
+---
+title: "Cancel Creation Operation"
+description: "Cancel Creation Operation in the authenticated tenant API."
+api: POST /api/v1/knowledge-base-operations/{operation_id}/cancel
+---
+
+Use this operation when you need to cancel Creation Operation
+
+Request contract: path parameters: `operation_id` required; header parameters: `Idempotency-Key` optional; request body: `KnowledgeBaseCreationActionRequest` required.
+
+Success: `200` `KnowledgeBaseCreationOperationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

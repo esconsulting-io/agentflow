@@ -1,0 +1,13 @@
+---
+title: "Preview Mention Data Object"
+description: "Preview Mention Data Object in the authenticated tenant API."
+api: POST /api/v1/mention-types/data-objects/preview
+---
+
+Use this operation when you need to preview Mention Data Object
+
+Request contract: request body: `MentionDataObjectPreviewRequest` required.
+
+Success: `200` `MentionDataObjectPreviewResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

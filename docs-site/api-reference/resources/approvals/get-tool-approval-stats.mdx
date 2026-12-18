@@ -1,0 +1,11 @@
+---
+title: "Get Tool Approval Stats"
+description: "Get approval statistics for a specific tool."
+api: GET /api/v1/approvals/tools/{tool_id}/stats
+---
+
+Get approval statistics for a specific tool.
+
+Request contract: path parameters: `tool_id` required.
+
+Success: `200` `ApprovalStatsResponse`. Other documented outcomes: `422` `HTTPValidationError`.

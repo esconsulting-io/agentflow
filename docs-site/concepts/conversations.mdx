@@ -1,0 +1,92 @@
+---
+title: "Conversations"
+description: "Durable multi-turn threads, messages, timelines, and reconnectable state"
+---
+
+A conversation is the durable container for multi-turn chat. It owns visible messages, run metadata, tool/sub-agent events, artifacts, markers, feedback, and stream-recovery state.
+
+## Create before reuse
+
+```python
+agent_id = (await client.agents.by_name("MainAgent")).id
+conversation = await client.conversations.create(agent_id=agent_id)
+
+first = await conversation.send("Show me the pipeline")
+second = await conversation.send("Now filter to deals over $100K")
+```
+
+The REST create request may omit every field; `agent_id` is optional when the deployment has a default agent.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://customer-agentflow-endpoint.example.com/api/v1/conversations \
+  -d '{}'
+```
+
+Chat can also omit `conversation_id`; AgentFlow creates a conversation and exposes its ID in stream lifecycle data. Supplying an arbitrary non-existent ID to chat, direct-tool, or direct-sub-agent execution returns `404`.
+
+## Choose the conversation path
+
+| Need | Use | What happens |
+|---|---|---|
+| One new chat thread | Agent chat without `conversation_id` | AgentFlow creates the conversation during the first run and returns its ID in stream lifecycle data. |
+| A durable thread before the first run | `POST /api/v1/conversations`, then chat with its ID | The conversation exists before execution; the chat operation still performs the agent run. |
+| Continue a thread | Chat with the existing `conversation_id` | The new message becomes another turn in the same durable conversation. |
+| Add or inspect history without execution | Conversation/message endpoints | These endpoints mutate or read conversation state; they do not replace the agent run operation. |
+
+Use a new `message_id` for each new user action. Reuse the same
+`message_id` only when retrying that same logical submission after a timeout or
+disconnect.
+
+## Read models
+
+| Surface | Purpose |
+|---|---|
+| `GET /api/v1/conversations` | Paginated metadata for conversation lists |
+| `GET /api/v1/conversations/{conversation_id}` | One conversation's metadata |
+| `GET /api/v1/conversations/{conversation_id}/messages` | Flat user/assistant message history |
+| `GET /api/v1/conversations/{conversation_id}/timeline` | UI-ready execution tree and lifecycle details |
+| `GET /api/v1/conversations/{conversation_id}/stream` | Durable snapshot/reconnect stream |
+
+List responses return `total`, `limit`, `offset`, and `has_more` alongside the conversation summaries.
+
+```python
+page = await client.conversations.list(limit=20)
+for item in page.conversations:
+    print(item.id, item.title, item.message_count)
+```
+
+## Stable message IDs
+
+The chat request requires a client-owned `message_id`. Generate one for each user submission and reuse it only when retrying that same submission after a timeout or disconnect. A new user action needs a new ID.
+
+## Durable watches
+
+```python
+last_event_id = None
+
+async for event in client.conversations.watch(
+    conversation.id,
+    last_event_id=last_event_id,
+):
+    last_event_id = event.sse_id
+    render(event.content)
+```
+
+The watch emits `conversation_snapshot`, `conversation_update`, and `conversation_stream_complete`. Reconnect with the most recent SSE `id` as `Last-Event-ID`; each snapshot remains authoritative.
+
+## Attention markers
+
+Conversation attention dismissal uses backend marker identifiers:
+
+```json
+{ "marker_ids": ["<marker-id>"] }
+```
+
+The response contains `markers`. Do not send `dismissed_attention_item_keys`; it is not part of the current backend request contract.
+
+## Conversation-local compaction
+
+Long threads can be compacted into a summary plus recent turns to stay within model context limits. This is distinct from persistent cross-conversation [memory](/concepts/memory).

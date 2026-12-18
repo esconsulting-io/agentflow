@@ -1,0 +1,11 @@
+---
+title: "Get Cached Result"
+description: "Retrieve the full cached payload behind a cached tool-result reference."
+api: GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}
+---
+
+Retrieve the full cached payload behind a cached tool-result reference.
+
+Request contract: path parameters: `conversation_id` required, `cache_id` required.
+
+Success: `200` `ConversationCachedResultResponse`. Other documented outcomes: `422` `HTTPValidationError`.

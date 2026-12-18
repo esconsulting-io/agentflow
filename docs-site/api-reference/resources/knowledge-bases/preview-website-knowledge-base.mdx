@@ -1,0 +1,16 @@
+---
+title: "Preview Website Knowledge Base"
+description: "Preview website crawling and chunking without persisting a KB."
+api: POST /api/v1/knowledge-bases/website-preview
+---
+
+Preview website crawling and chunking without persisting a KB.
+
+This intentionally uses WebsiteKnowledgeSource so preview and creation share
+the same URL safety, redirect, same-origin, include, and exclude behavior.
+
+Request contract: request body: `Body_preview_website_knowledge_base_api_v1_knowledge_bases_website_preview_post` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

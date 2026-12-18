@@ -1,0 +1,11 @@
+---
+title: "Get Tool Info"
+description: "Get detailed information about a specific tool."
+api: GET /api/v1/agent/{id}/tools/{tool_identifier}
+---
+
+Get detailed information about a specific tool.
+
+Request contract: path parameters: `id` required, `tool_identifier` required.
+
+Success: `200` `ToolInfo`. Other documented outcomes: `422` `HTTPValidationError`.

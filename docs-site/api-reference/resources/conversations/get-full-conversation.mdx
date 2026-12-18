@@ -1,0 +1,11 @@
+---
+title: "Get Full Conversation"
+description: "Get a full conversation with all messages."
+api: GET /api/v1/agent/conversations/{conversation_id}
+---
+
+Get a full conversation with all messages.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `FullConversationResponse`. Other documented outcomes: `422` `HTTPValidationError`.

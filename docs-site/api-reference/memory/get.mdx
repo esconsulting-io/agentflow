@@ -1,0 +1,25 @@
+---
+title: Get Memory
+api: GET /api/v1/memories/{memory_id}
+description: "Retrieve one persistent memory row"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `memory_id` | `UUID` | Memory row id |
+
+## Response
+
+```json
+{
+  "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "kind": "core",
+  "content": "Prefers concise summaries.",
+  "scope": "user",
+  "agent_id": null,
+  "created_at": "2026-04-30T16:00:00",
+  "updated_at": "2026-04-30T16:30:00"
+}
+```

@@ -1,0 +1,11 @@
+---
+title: "Get Approval Request"
+description: "Get a specific approval request by ID."
+api: GET /api/v1/approvals/{approval_id}
+---
+
+Get a specific approval request by ID.
+
+Request contract: path parameters: `approval_id` required.
+
+Success: `200` `ApprovalRequest`. Other documented outcomes: `422` `HTTPValidationError`.

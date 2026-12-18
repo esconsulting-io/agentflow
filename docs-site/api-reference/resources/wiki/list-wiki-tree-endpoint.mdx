@@ -1,0 +1,11 @@
+---
+title: "List Wiki Tree Endpoint"
+description: "List Wiki Tree Endpoint in the authenticated tenant API."
+api: GET /api/v1/wiki/tree
+---
+
+Use this operation when you need to list Wiki Tree Endpoint
+
+Request contract: query parameters: `directory` optional, `cursor` optional, `limit` optional.
+
+Success: `200` `CompleteWikiTreeListResponse or ContinuingWikiTreeListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

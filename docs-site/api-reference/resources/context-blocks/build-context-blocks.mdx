@@ -1,0 +1,16 @@
+---
+title: "Build Context Blocks"
+description: "Build session context blocks for an agent."
+api: POST /api/v1/agent/{id}/context/blocks/build
+---
+
+Build session context blocks for an agent.
+
+Requires authentication so context blocks can access tenant-scoped data
+(assigned resources, memory, and other tenant-scoped context) via the bearer token.
+
+Request contract: path parameters: `id` required; request body: `ContextBlocksBuildRequest` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

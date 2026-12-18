@@ -1,0 +1,104 @@
+---
+title: "Build your first specialist agent"
+description: "Create a focused sub-agent and give it a clear job"
+---
+
+# Build your first specialist agent
+
+An agent works best when its job is narrow and easy to describe. In this
+guide, you will create a small specialist that owns one kind of request, then
+give it instructions you can test.
+
+<Warning>
+The customer-facing root agent is provisioned during onboarding. The **Add
+sub-agent** flow creates a specialist under an existing parent; it does not
+bootstrap a new deployment or replace the root agent.
+</Warning>
+
+## Choose a small first job
+
+Use a job that has a clear audience and a clear finish line. For example:
+
+> Help a customer understand our support policy and draft a concise reply.
+
+Avoid starting with “answer anything.” A focused description makes it easier
+to decide what knowledge, tools, and safety rules the agent needs later.
+
+## Create the specialist
+
+<Steps>
+  <Step title="Open Agents and choose Add sub-agent">
+    In the Agent Configuration area, open **Agents**, then choose **Add
+    sub-agent**.
+
+    ![The Add sub-agent form shows the required description, instructions, identity, parent agent, and model fields.](/images/onboarding/01-agent-create.jpg)
+
+    *The labels shown here are from the authenticated AgentFlow workspace. Your
+    available tabs and models may differ by tenant.*
+
+    **Why:** Starting from the agent list makes the parent relationship
+    explicit. The parent controls how the specialist is reached during a
+    conversation.
+  </Step>
+
+  <Step title="Describe the job">
+    Use a simple identity for this example:
+
+    | Field | Example |
+    |---|---|
+    | Name | `support-helper` |
+    | Display label | `Support Helper` |
+    | Description | `Answers questions about our support policy and drafts concise customer replies.` |
+    | Instructions | `Be concise. If the answer depends on company policy, use the assigned knowledge base. Never invent a policy.` |
+
+    The name is the stable identifier; the display label is what people see.
+    Keep the description focused on when this specialist should be used.
+
+    **Why:** The description helps routing and discovery. The instructions
+    shape how the specialist works after it is selected.
+  </Step>
+
+  <Step title="Choose the parent and create it">
+    Keep the provisioned root agent as the parent unless your administrator
+    has given you a different hierarchy. Choose a model that is already
+    available to your tenant, then select **Create sub-agent**.
+
+    **Why:** A specialist must have a parent before the root agent can reach it.
+    Choosing an available model avoids a configuration that can never run.
+  </Step>
+
+  <Step title="Give it one capability at a time">
+    After creation, use the agent's **Skills**, **Artifacts**, **Tools**, and
+    **Knowledge Bases** tabs to assign only what the job needs. Start with the
+    [first knowledge base](/getting-started/first-knowledge-base), then add a
+    tool or skill from [Add capabilities](/getting-started/add-capabilities)
+    if the workflow needs one.
+
+    **Why:** Creation and assignment are separate. The agent can exist without
+    being useful yet; assignments are what make durable capabilities visible
+    to it.
+  </Step>
+</Steps>
+
+## Test the specialist
+
+Open a new chat and ask a question that matches the job you wrote above. If
+the root agent does not route to the specialist automatically, ask directly in
+the way your workspace exposes specialist agents or ask an administrator to
+confirm the parent assignment.
+
+Use [Test your first chat](/getting-started/test-first-chat) for a repeatable
+check. Change one thing at a time so you can tell whether the description,
+instructions, assignment, or source material caused the change.
+
+## Root agent or specialist?
+
+| You want to… | Use… |
+|---|---|
+| Give users the main entry point for a deployment | The provisioned root agent, managed by onboarding/control plane. |
+| Create a focused owner for one workflow | A sub-agent under an existing parent. |
+| Change what an existing agent can use | The agent's durable assignments. |
+| Narrow capabilities for one run | A per-run selection in the SDK/API; it does not grant an unassigned capability. |
+
+See [Agents](/concepts/agents) for the full lifecycle and [the mental model](/concepts/mental-model)
+for the difference between definition, assignment, and execution.

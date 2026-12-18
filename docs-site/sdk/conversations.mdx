@@ -1,0 +1,200 @@
+---
+title: "SDK: Conversations"
+description: "Manage multi-turn conversations and message history with the Python and TypeScript SDKs"
+---
+
+# Conversations
+
+Use `client.conversations` to list conversation metadata and create or resume interactive conversation objects. Python returns `AsyncConversation` or `SyncConversation` according to the client; TypeScript returns its typed `Conversation` object.
+
+## Listing conversations
+
+<CodeGroup>
+```python Python
+page = await client.conversations.list(limit=20)
+
+for conv in page.conversations:
+    count = "unknown" if conv.message_count is None else conv.message_count
+    print(f"{conv.title or 'Untitled'} - {count} messages")
+```
+
+```ts TypeScript
+const page = await client.conversations.list({ limit: 20 });
+
+for (const conversation of page.conversations) {
+  console.log(conversation.title ?? "Untitled", conversation.message_count);
+}
+```
+</CodeGroup>
+
+`page.total` is the full count matching the list filters, not just the number returned on the current page.
+
+Use `agent_id`, `scope`, `origin_type`, and `exclude_origin_type` to narrow list results. `scope="visible"` is the customer-safe default; `scope="tenant"` requires tenant-scope access. To filter by an external context, provide `context_ref_system`, `context_ref_type`, and `context_ref_id` together.
+
+## Searching conversations
+
+<CodeGroup>
+```python Python
+matches = await client.conversations.search("Acme renewal", limit=10)
+
+for conv in matches.conversations:
+    print(conv.title, conv.updated_at)
+```
+
+```ts TypeScript
+const matches = await client.conversations.search("Acme renewal", { limit: 10 });
+
+for (const conversation of matches.conversations) {
+  console.log(conversation.title, conversation.updated_at);
+}
+```
+</CodeGroup>
+
+## Creating and sending
+
+<CodeGroup>
+```python Python
+agent_id = (await client.agents.by_name("MainAgent")).id
+conversation = await client.conversations.create(agent_id=agent_id)
+
+result = await conversation.send("What open opportunities do we have?")
+print(result.text)
+```
+
+```ts TypeScript
+const agentId = (await client.agents.by_name("MainAgent")).id;
+const conversation = await client.conversations.create({ agent_id: agentId });
+
+const result = await conversation.send("What open opportunities do we have?");
+console.log(result.text);
+```
+</CodeGroup>
+
+## Streaming
+
+<CodeGroup>
+```python Python
+from agentflow.events import FinalResponse, TextDelta
+
+async for event in conversation.stream("Summarize the last answer"):
+    if isinstance(event, TextDelta):
+        print(event.text, end="", flush=True)
+    elif isinstance(event, FinalResponse):
+        print(event.text)
+```
+
+```ts TypeScript
+for await (const event of conversation.stream("Summarize the last answer")) {
+  if (event.type === "text_delta") process.stdout.write(event.text);
+  if (event.type === "final_response") console.log(event.text);
+}
+```
+</CodeGroup>
+
+For cancellable background-style consumption, Python provides a run handle and TypeScript provides a resumable stream handle:
+
+<CodeGroup>
+```python Python
+run = conversation.run_handle("Analyze Acme")
+
+async for event in run:
+    if should_stop(event):
+        await run.cancel()
+        break
+```
+
+```ts TypeScript
+const stream = conversation.open_stream("Analyze Acme");
+
+for await (const frame of stream.frames) {
+  if (shouldStop(frame.event)) {
+    stream.abortLocal();
+    await stream.cancelBackend();
+    break;
+  }
+}
+```
+</CodeGroup>
+
+## Watching for reconnects
+
+<CodeGroup>
+```python Python
+async for event in client.conversations.watch(conversation.id):
+    if event.type == "conversation_update":
+        render(event.content)
+```
+
+```ts TypeScript
+for await (const event of client.conversations.watch(conversation.id)) {
+  if (event.type === "conversation_update") render(event.content);
+}
+```
+</CodeGroup>
+
+Conversation watches recover from durable snapshots. AgentFlow emits SSE `id:` fields for snapshots; pass the last one as `last_event_id` on reconnect.
+
+## Retrieving a conversation
+
+<CodeGroup>
+```python Python
+conversation = await client.conversations.resume(conversation.id)
+detail = await conversation.refresh()
+
+for msg in detail.messages:
+    print(f"[{msg.role}] {msg.content[:100]}...")
+```
+
+```ts TypeScript
+const resumed = await client.conversations.resume(conversation.id);
+const detail = await resumed.refresh();
+
+for (const message of detail.messages) {
+  console.log(`[${message.role}] ${message.content.slice(0, 100)}...`);
+}
+```
+</CodeGroup>
+
+## Title management
+
+<CodeGroup>
+```python Python
+title = await client.conversations.generate_title(
+    conversation.id,
+    seed_message="What does our Q3 pipeline look like?",
+    force=True,
+)
+
+await conversation.set_title("Q3 Revenue Analysis")
+```
+
+```ts TypeScript
+const title = await client.conversations.generate_title(conversation.id, {
+  seed_message: "What does our Q3 pipeline look like?",
+  force: true,
+});
+
+await conversation.set_title("Q3 Revenue Analysis");
+```
+</CodeGroup>
+
+## Deleting conversations
+
+<CodeGroup>
+```python Python
+await client.conversations.delete(conversation.id)
+```
+
+```ts TypeScript
+await client.conversations.delete(conversation.id);
+```
+</CodeGroup>
+
+## Message dataclass
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `str` | Message ID |
+| `role` | `str` | `"user"` or `"assistant"` for flat conversation messages |
+| `content` | `str` | Message text content |
+| `timestamp` | `datetime | None` | When the message was created |

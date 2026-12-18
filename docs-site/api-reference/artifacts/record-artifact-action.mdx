@@ -1,0 +1,20 @@
+---
+title: "Record Artifact Action"
+description: "Record a user action against a multi-event artifact."
+api: POST /api/v1/artifacts/{artifact_id}/action
+---
+
+Record a user action against a multi-event artifact.
+
+For terminal-action artifacts, the state-diff path in ``PATCH /state`` is
+sufficient — one action fires once, upserting a single system-event slot. This
+endpoint supports artifacts whose users produce multiple events over time (for
+example, a table where a user creates, edits, or deletes rows): each event carries
+a client-generated ``eventId`` so its system-event part is
+independently addressable and re-delivery is idempotent.
+
+Request contract: path parameters: `artifact_id` required; request body: `ArtifactActionRequest` required.
+
+Success: `200` `ArtifactActionResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

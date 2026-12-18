@@ -1,0 +1,13 @@
+---
+title: "Retry Failed Batch Items"
+description: "Create a new batch containing only failed items from a previous batch."
+api: POST /api/v1/batches/{batch_id}/retry-failed
+---
+
+Create a new batch containing only failed items from a previous batch.
+
+Request contract: path parameters: `batch_id` required.
+
+Success: `200` `OperationJobResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

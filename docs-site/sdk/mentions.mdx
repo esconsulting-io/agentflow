@@ -1,0 +1,102 @@
+---
+title: "SDK: Mentions"
+description: "Discover, search, and administer typed mention sources"
+---
+
+Use `client.mention_types` for the tenant mention catalog, provider metadata,
+agent manifests, search, and administration. Editor and data-object preview
+operations are REST-only.
+
+## Search assigned mentions
+
+The agent manifest is the authoritative editor catalog. Filter catalog search
+results against that manifest before presenting them for an agent.
+
+<CodeGroup>
+```python Python
+manifest = await client.mention_types.agent_manifest(agent_id)
+accounts = await client.mention_types.search(
+    "accounts",
+    query="Acme",
+    limit=10,
+)
+```
+
+```ts TypeScript
+const manifest = await client.mention_types.agent_manifest(agentId);
+const accounts = await client.mention_types.search("accounts", {
+  query: "Acme",
+  limit: 10,
+});
+```
+</CodeGroup>
+
+`search(id_or_key, ...)` is the SDK's catalog search method. Use the agent
+manifest to filter the catalog to types assigned to an agent before showing
+results in an editor. Queries may be empty and are limited to 256 characters;
+`limit` must be between 1 and 50.
+
+## Editor discovery
+
+Both SDKs expose `providers()` and `agent_manifest()`. The editor options,
+selectable data objects, data-object catalog, and data-object preview are
+backend REST operations without SDK resource methods. Use the [editor options
+API](/api-reference/mentions/get-mention-type-editor-options), [selectable
+objects API](/api-reference/mentions/list-selectable-mention-data-objects),
+[catalog diagnostics API](/api-reference/mentions/list-mention-data-object-catalog-diagnostics),
+and [preview API](/api-reference/mentions/preview-mention-data-object) for
+those surfaces.
+
+## Create a custom static mention type
+
+<CodeGroup>
+```python Python
+mention = await client.mention_types.create(
+    key="regions",
+    label="Regions",
+    description="Select a sales region.",
+    trigger="@",
+    icon="keyword-tag",
+    icon_color="#6366f1",
+    provider_key="static",
+    is_enabled=True,
+    source_config={
+        "options": [
+            {"id": "emea", "name": "EMEA"},
+            {"id": "amer", "name": "Americas"},
+        ]
+    },
+    display_config={},
+    drawer_config={},
+    enrichment_config={},
+)
+```
+
+```ts TypeScript
+const mention = await client.mention_types.create({
+  key: "regions",
+  label: "Regions",
+  description: "Select a sales region.",
+  trigger: "@",
+  icon: "keyword-tag",
+  icon_color: "#6366f1",
+  provider_key: "static",
+  is_enabled: true,
+  source_config: {
+    options: [
+      { id: "emea", name: "EMEA" },
+      { id: "amer", name: "Americas" },
+    ],
+  },
+  display_config: {},
+  drawer_config: {},
+  enrichment_config: {},
+});
+```
+</CodeGroup>
+
+Only providers marked as customer-configurable can back custom mention types. Create, update, availability, and delete operations require tenant-admin permission. System-managed types cannot be updated or deleted, and a custom type cannot be deleted while an agent still references it.
+
+Data-object preview is REST-only. The exact `source_config` fields come from
+the selected provider and data-object catalog; the preview endpoint validates
+availability and returns sample options without creating a mention type.

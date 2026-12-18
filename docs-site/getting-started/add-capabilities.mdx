@@ -1,0 +1,130 @@
+---
+title: "Add capabilities and context"
+description: "Choose the smallest capability, source, or policy that makes your agent useful and safe"
+---
+
+# Add capabilities and context
+
+When an agent needs more than a basic answer, choose the smallest resource that
+solves the problem. The choice matters because each resource has a different
+owner, lifetime, and runtime behavior:
+
+| Resource | Use it for | Why it is the right boundary |
+|---|---|---|
+| [Prompt or prompt block](/concepts/prompt-system) | Reusable instructions or current-turn context | The model needs guidance, not a new action or source of truth. |
+| [Skill file](/concepts/skills) | An ordered, repeatable workflow | The agent needs steps, constraints, and a definition of done. |
+| [Tool](/concepts/tools) | An action or data lookup | The agent must do something, not just explain it. |
+| [Knowledge base](/concepts/knowledge-bases) | Shared, searchable source material | Answers should be grounded in documents that have an owner and refresh cycle. |
+| [Memory](/concepts/memory) | A small durable fact or preference | The fact should follow a user or agent across conversations. |
+| [Wiki](/concepts/wiki) | Living, user-owned Markdown notes | The agent should read or update synthesized project knowledge over time. |
+| [Artifact](/concepts/artifacts) | A structured result a person can review or act on | Plain text is too loose for the output or action. |
+| [Guardrail](/concepts/guardrails) | An enforced safety or policy boundary | The behavior must block, redact, replace, audit, or fail closed. |
+| [Approval](/concepts/approvals) | A human decision before a side effect | The action is allowed only after a person reviews it. |
+
+Do not use memory as a document library, a knowledge base as a personal
+preference store, or a skill file as a substitute for a tool. Use the
+definitions linked in the table when you are deciding where information should
+live.
+
+For catalog resources—tools, skills, artifact types, knowledge bases, and
+guardrails—the durable pattern is:
+
+```mermaid
+flowchart LR
+  Define["Create the capability"] --> Assign["Assign it to an agent"]
+  Assign --> Test["Test one real prompt"]
+  Test --> Revise["Revise source or policy"]
+  Revise --> Test
+```
+
+Creating a catalog resource does not automatically make it visible to every
+agent. Assign it, then test it. Prompt blocks must also be composed and
+published. Memory and Wiki pages are user-owned state, so verify their scope,
+privacy settings, and runtime access instead of looking for an agent assignment.
+
+## Add a tool
+
+Use a tool when the agent needs an action such as looking up a record,
+calculating a value, or creating a draft.
+
+1. Open **Agent Configuration** -> **Tools**.
+2. Choose **New Tool**.
+3. Upload a JavaScript or TypeScript module, then choose **Validate** before
+   **Upload**.
+
+![The New Tool panel explains the JavaScript module, JSDoc, allow-listed imports, and validation steps.](/images/onboarding/06-tools-create.jpg)
+
+The current UI expects an uploaded module whose exported functions become
+tools. Document each exported tool with its name, description, and parameters;
+keep imports and outbound hosts allow-listed. Return JSON-serializable data.
+
+After upload, assign the tool from the agent's **Tools** tab and test it with a
+read-only action first. Require approval before a tool can send, delete,
+publish, or otherwise create an external side effect. See [Tools](/concepts/tools)
+for the source-backed and in-process authoring paths.
+
+## Add a skill
+
+Use a skill when the agent needs a repeatable way of working rather than one
+new action.
+
+1. Open **Agent Configuration** -> **Skills**.
+2. Choose **New skill**.
+3. Choose **Create with agent** for guided authoring or **Upload skill** for an
+   existing playbook.
+4. Give it a lowercase hyphenated name, a description, useful tags, and any
+   required tools.
+
+![The New skill form asks for a name, description, tags, and required tools.](/images/onboarding/07-skill-create.jpg)
+
+Start the instructions with when to use the skill and what a successful result
+looks like. Assign it to the agent, then test the trigger and the final result.
+Skills teach workflow; they do not replace the tools that perform actions. See
+[Skills & Playbooks](/concepts/skills).
+
+## Add an artifact
+
+Use an artifact when the user should receive a structured object they can
+review, edit, or act on, such as a report, plan, file, or table.
+
+1. Open **Agent Configuration** -> **Artifacts**.
+2. Choose **New Artifact**.
+3. Give the artifact a name and describe the finished result.
+4. Leave it available, then use **Design custom artifact in chat** when you
+   need the agent to propose the fields and sample content.
+
+![The New Artifact panel asks for a name, description, availability, and a custom-artifact design entry point.](/images/onboarding/08-artifact-create.jpg)
+
+Assign the artifact type to the relevant agent and test the whole review loop.
+If the artifact can send, schedule, create, or update something, verify the
+review and approval boundary before enabling the action. See [Artifacts](/concepts/artifacts)
+for lifecycle states and action contracts.
+
+## Add a guardrail
+
+Use a guardrail when the behavior must be enforced as a safety or policy rule,
+not merely suggested in a prompt. Examples include:
+
+- redact or block sensitive information;
+- prevent an unsafe tool call;
+- require approval before an external side effect; or
+- stop a response when the available evidence is insufficient.
+
+Assign the guardrail to the agent, then test both a request that should pass
+and a request that should be blocked or escalated. Keep the policy visible in
+the agent configuration so a reviewer can understand why the outcome occurred.
+Read [How guardrails work](/concepts/guardrails) for evaluation, enforcement,
+and review behavior.
+
+## Which capability should you add first?
+
+Choose one based on the failure you observed:
+
+- **“It does not know our policy.”** Add a small knowledge base.
+- **“It knows what to do but cannot do it.”** Add a tool.
+- **“It performs the workflow inconsistently.”** Add a skill.
+- **“The result needs fields, review, or an action button.”** Add an artifact.
+- **“It must never cross a boundary.”** Add a guardrail and, when relevant,
+  an approval step.
+
+After each addition, repeat [Test your first chat](/getting-started/test-first-chat).

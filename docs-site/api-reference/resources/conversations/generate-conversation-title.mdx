@@ -1,0 +1,15 @@
+---
+title: "Generate Conversation Title"
+description: "Generate (or regenerate) a title for a conversation using a provided seed message."
+api: POST /api/v1/agent/conversations/{conversation_id}/title/generate
+---
+
+Generate (or regenerate) a title for a conversation using a provided seed message.
+
+See :class:`ConversationTitleGenerateRequest` for the request body contract.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationTitleGenerateRequest` required.
+
+Success: `200` `ConversationTitleResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

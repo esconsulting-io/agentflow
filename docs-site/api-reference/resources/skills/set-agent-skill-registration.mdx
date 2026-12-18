@@ -1,0 +1,15 @@
+---
+title: "Set Agent Skill Registration"
+description: "Set Agent Skill Registration in the authenticated tenant API."
+api: PATCH /api/v1/agents/{id}/skills/{skill_id}/enabled
+---
+
+Use this operation when you need to set Agent Skill Registration
+
+Request contract: path parameters: `id` required, `skill_id` required; request body: `SkillRegistrationUpdate` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

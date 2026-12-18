@@ -1,0 +1,13 @@
+---
+title: "Validate Toolkit"
+description: "Validate a customer toolkit JavaScript module without importing tools."
+api: POST /api/v1/toolkits/validate
+---
+
+Validate a customer toolkit JavaScript module without importing tools.
+
+Request contract: request body: `ToolkitValidateRequest` required.
+
+Success: `200` `ToolkitValidateResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

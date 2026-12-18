@@ -1,0 +1,15 @@
+---
+title: "Save Integration"
+description: "Get or manage one native integration and its tenant configuration."
+api: PUT /api/v1/integrations/{integration_id}
+---
+
+Replace an integration's credentials (full set of required fields).
+
+Request contract: path parameters: `integration_id` required.
+
+Success: `200` `IntegrationResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This tenant-admin operation replaces the full credential set and is available only for external API-key integrations.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "Get Skill Details"
+description: "Get Skill Details in the authenticated tenant API."
+api: GET /api/v1/skills/{id_or_name}
+---
+
+Use this operation when you need to get Skill Details
+
+Request contract: path parameters: `id_or_name` required; query parameters: `include_disabled` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

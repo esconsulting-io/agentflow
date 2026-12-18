@@ -1,0 +1,13 @@
+---
+title: "Receive Slack Event"
+description: "Receive Slack Event in the authenticated tenant API."
+api: POST /api/v1/slack/events
+---
+
+Use this operation when you need to receive Slack Event
+
+Request contract: no additional parameters.
+
+Success: `200`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

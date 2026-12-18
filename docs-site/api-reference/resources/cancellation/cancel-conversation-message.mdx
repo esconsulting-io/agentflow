@@ -1,0 +1,13 @@
+---
+title: "Cancel Conversation Message"
+description: "Cancel the newest open run for a conversation/message pair."
+api: POST /api/v1/cancel/conversation-message
+---
+
+Cancel the newest open run for a conversation/message pair.
+
+Request contract: request body: `CancelConversationMessageRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

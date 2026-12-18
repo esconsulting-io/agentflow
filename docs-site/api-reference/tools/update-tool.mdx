@@ -1,0 +1,42 @@
+---
+title: Update Tool
+api: PATCH /api/v1/agent/{id}/tools/{tool_identifier}
+description: "Update a persisted tool definition or metadata"
+---
+
+Update a tool assigned to an agent. `tool_identifier` may be the persisted tool ID or tool name.
+
+Updates are durable and create a new version of the tool definition used by future executions. Tool schema, metadata, approval settings, credentials, and source code changes invalidate cached tool definitions for affected agents.
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | The agent's unique identifier |
+| `tool_identifier` | `string` | The tool's persisted ID or name |
+
+## Request Body
+
+Send only the fields you want to change.
+
+```json
+{
+  "description": "Execute an approved read-only analytics query.",
+  "function_code": "def query_database(sql: str, limit: int = 100) -> dict:\n    return {'rows': [], 'limit': limit}",
+  "args_schema": {
+    "type": "object",
+    "properties": {
+      "sql": { "type": "string" },
+      "limit": { "type": "integer" }
+    },
+    "required": ["sql"]
+  },
+  "execution_timeout": 45
+}
+```
+
+Python `function_code` must define a synchronous function. JavaScript/TypeScript source may export an async function when the tool uses the Deno sandbox.
+
+## Response
+
+Returns the updated tool definition, including the stable tool ID and current version metadata.

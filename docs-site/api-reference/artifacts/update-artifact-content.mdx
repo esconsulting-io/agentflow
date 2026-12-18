@@ -1,0 +1,16 @@
+---
+title: "Update Artifact Content"
+description: "Replace an artifact's content, or apply step-level ops to a draft_plan."
+api: PATCH /api/v1/artifacts/{artifact_id}/content
+---
+
+Replace an artifact's content, or apply step-level ops to a draft_plan.
+
+This endpoint supports inline editing for artifact-backed UI components. A body may
+carry either ``content`` (whole-content blob) or ``ops`` (draft_plan step ops).
+
+Request contract: path parameters: `artifact_id` required; request body: `ArtifactContentUpdate` required.
+
+Success: `200` `ArtifactResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

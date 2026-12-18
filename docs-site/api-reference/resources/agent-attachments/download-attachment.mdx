@@ -1,0 +1,11 @@
+---
+title: "Download Attachment"
+description: "Download the original attachment file."
+api: GET /api/v1/agents/{id}/attachments/{file_id}/download
+---
+
+Download the original attachment file.
+
+Request contract: path parameters: `id` required, `file_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

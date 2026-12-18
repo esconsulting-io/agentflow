@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Info View"
+description: "Return compact admin-only conversation diagnostics."
+api: GET /api/v1/conversations/{conversation_id}/info
+---
+
+Return compact admin-only conversation diagnostics.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationInfoResponse`. Other documented outcomes: `422` `HTTPValidationError`.

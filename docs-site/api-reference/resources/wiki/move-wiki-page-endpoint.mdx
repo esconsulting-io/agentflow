@@ -1,0 +1,13 @@
+---
+title: "Move Wiki Page Endpoint"
+description: "Move Wiki Page Endpoint in the authenticated tenant API."
+api: POST /api/v1/wiki/page/move
+---
+
+Use this operation when you need to move Wiki Page Endpoint
+
+Request contract: request body: `WikiPageMoveRequest` required.
+
+Success: `200` `WikiPageResponse`. Other documented outcomes: `400` `WikiPageMoveErrorResponse`, `404` `WikiPageMoveErrorResponse`, `409` `WikiPageMoveErrorResponse`, `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

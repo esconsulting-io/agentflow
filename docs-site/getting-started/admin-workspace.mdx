@@ -1,0 +1,103 @@
+---
+title: "Set up your workspace as an admin"
+description: "Choose model access, configure chat defaults, and set spending controls"
+---
+
+# Set up your workspace as an admin
+
+This path is for an AgentFlow **tenant administrator**: the person responsible
+for the shared workspace configuration and its model spend. A tenant is the
+isolated organization boundary for users, agents, data, and settings.
+
+<Warning>
+  These settings affect other users. Make one change at a time, save it, and
+  run a small chat check before changing another shared default.
+</Warning>
+
+## Choose model access
+
+A **model** is the language model that generates an agent response. **Model
+Access** controls which credential source and provider models the workspace can
+use; it is the administrator's allowlist, not a guarantee that every user can
+select every model.
+
+1. Open **Agent Configuration** -> **Model Access**.
+2. Choose **Platform keys** when AgentFlow-managed credentials should make the
+   model requests, or **Tenant keys** when your organization manages its own
+   provider credentials.
+3. Review the provider rows and enabled model counts.
+4. Save the source or provider changes, then confirm that the models you want
+   users to select appear in a new chat.
+
+![Model Access shows the key source and provider model availability for the workspace.](/images/onboarding/15-model-access.jpg)
+
+Credentials are write-only: the settings surface shows metadata, not secret
+values. Never place a provider key in a prompt, memory, Wiki page, or source
+document. For SDK and REST model configuration, see [Models](/concepts/models).
+
+## Set shared chat defaults
+
+**Chat Configuration** controls workspace-level chat behavior. It is separate
+from the agent's instructions and from a user's per-chat agent or model choice.
+
+1. Open **Agent Configuration** -> **Chat Configuration**.
+2. Review the agent display name and the general controls.
+3. Choose only the defaults your users need: streaming responses, verbose
+   processing details, reasoning visibility, prompt autocomplete, follow-up
+   suggestions, title refresh frequency, background, and the default agent.
+4. Let the save status reach **Saved**, then open a new chat to verify the
+   result.
+
+![Chat Configuration includes shared display, response, appearance, and default-agent settings.](/images/onboarding/16-chat-configuration.jpg)
+
+Keep the defaults understandable. For example, enable verbose processing or
+reasoning visibility when users need to inspect work, but do not treat those
+views as a substitute for an approval or guardrail.
+
+## Configure budgets and usage
+
+A **budget** is a monthly spending cap for tracked model requests. **Usage** is
+the recorded request, token, cost, and model telemetry that helps you understand
+how the workspace is consuming that budget.
+
+1. Open **Agent Configuration** -> **Cost & Budget** to review the current
+   month, choose a reporting range, and edit the workspace cap.
+2. Open **Usage** to inspect the selected-range trend, model mix, agent/user
+   breakdowns, and request outcomes.
+3. Set user caps when one user's activity needs an additional limit; keep them
+   aligned with the workspace cap and your operating policy.
+4. Run a normal chat after saving a cap so you know the intended model path and
+   user experience still work.
+
+Cost & Budget and Usage are admin-only. A cap is an enforcement boundary, not a
+forecast: when a tracked request would exceed an applicable monthly cap,
+AgentFlow rejects the request instead of silently recording untracked spend.
+For the full cap, reservation, rate-limit, and reconciliation behavior, see
+[Usage tracking and budgets](/guides/usage-and-budgets).
+
+## Check the shared configuration
+
+Use this short verification after admin changes:
+
+| Change | Verify |
+|---|---|
+| Key source or provider models | The expected model appears in the new-chat model picker. |
+| Default agent | A new chat starts with the expected agent. |
+| Chat behavior | The selected streaming, reasoning, or suggestion behavior is visible in a new chat. |
+| Workspace cap | The Cost & Budget page shows the saved cap and Usage still loads. |
+
+If a model is missing, check the model allowlist and provider access before
+changing an agent. If a request is rejected for budget or provider quota, use
+[Troubleshooting](/guides/troubleshooting) and the usage guide rather than
+loosening unrelated agent instructions.
+
+## Continue
+
+<CardGroup cols={2}>
+  <Card title="Build an agent" icon="user-plus" href="/getting-started/first-agent">
+    Create a focused specialist and assign only what it needs.
+  </Card>
+  <Card title="Add guardrails" icon="shield-check" href="/concepts/guardrails">
+    Put safety and policy boundaries at the enforcement layer.
+  </Card>
+</CardGroup>

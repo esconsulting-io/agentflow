@@ -1,0 +1,13 @@
+---
+title: "Attach Skill to Agent"
+description: "Attach Skill to Agent in the authenticated tenant API."
+api: POST /api/v1/agents/{id}/skills/{skill_id}
+---
+
+Use this operation when you need to attach Skill to Agent
+
+Request contract: path parameters: `id` required, `skill_id` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

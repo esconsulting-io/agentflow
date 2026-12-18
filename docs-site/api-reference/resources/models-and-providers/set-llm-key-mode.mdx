@@ -1,0 +1,13 @@
+---
+title: "Set Llm Key Mode"
+description: "Switch the tenant between platform keys and encrypted BYO keys."
+api: PUT /api/v1/llm/config/mode
+---
+
+Switch the tenant between platform keys and encrypted BYO keys.
+
+Request contract: request body: `LLMKeyModeRequest` required.
+
+Success: `200` `LLMKeyModeResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "List Wiki Pages Endpoint"
+description: "List Wiki Pages Endpoint in the authenticated tenant API."
+api: GET /api/v1/wiki/pages
+---
+
+Use this operation when you need to list Wiki Pages Endpoint
+
+Request contract: query parameters: `directory` optional, `cursor` optional, `limit` optional.
+
+Success: `200` `CompleteWikiPageSummaryListResponse or ContinuingWikiPageSummaryListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

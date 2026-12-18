@@ -1,0 +1,15 @@
+---
+title: "Install Integration"
+description: "Converge the built-in capabilities of a managed key-pair integration."
+api: POST /api/v1/integrations/{integration_id}/install
+---
+
+Install a native manifest-backed integration by converging existing code capabilities.
+
+Request contract: path parameters: `integration_id` required.
+
+Success: `200` `IntegrationInstallResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This tenant-admin operation applies to managed key-pair integrations; other credential modes reject it.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

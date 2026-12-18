@@ -1,0 +1,11 @@
+---
+title: "List Conversation Runs"
+description: "List durable execution lifecycle rows for a conversation."
+api: GET /api/v1/conversations/{conversation_id}/runs
+---
+
+List durable execution lifecycle rows for a conversation.
+
+Request contract: path parameters: `conversation_id` required; query parameters: `status` optional, `limit` optional, `offset` optional.
+
+Success: `200` `ConversationRunListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

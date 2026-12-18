@@ -1,0 +1,13 @@
+---
+title: "Save Slack Settings"
+description: "Save Slack Settings in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/settings
+---
+
+Use this operation when you need to save Slack Settings
+
+Request contract: request body: `SlackAppSettingsRequest` required.
+
+Success: `200` `SlackSettingsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

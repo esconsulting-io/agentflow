@@ -1,0 +1,13 @@
+---
+title: "Install MCP Catalog Item"
+description: "Install MCP Catalog Item in the authenticated tenant API."
+api: POST /api/v1/mcp/catalog/{catalog_id}/install
+---
+
+Use this operation when you need to install MCP Catalog Item
+
+Request contract: path parameters: `catalog_id` required; request body: `McpCatalogInstallRequest` required.
+
+Success: `200` `McpCatalogInstallResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

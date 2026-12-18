@@ -1,0 +1,15 @@
+---
+title: "Set Knowledge Base Availability"
+description: "Set Knowledge Base Availability in the authenticated tenant API."
+api: PATCH /api/v1/knowledge-bases/{id}/availability
+---
+
+Use this operation when you need to set Knowledge Base Availability
+
+Request contract: path parameters: `id` required; request body: `KnowledgeBaseAvailabilityUpdate` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

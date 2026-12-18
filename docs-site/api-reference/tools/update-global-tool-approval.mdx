@@ -1,0 +1,13 @@
+---
+title: "Update Global Tool Approval"
+description: "Update tenant-global approval defaults for a catalog tool."
+api: PUT /api/v1/agent/tools/catalog/{tool_identifier}/approval
+---
+
+Update tenant-global approval defaults for a catalog tool.
+
+Request contract: path parameters: `tool_identifier` required; request body: `ToolApprovalUpdate` required.
+
+Success: `200` `ToolInfo`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

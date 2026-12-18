@@ -1,0 +1,113 @@
+---
+title: "SDK: Memory"
+description: "Create, list, update, recall, and delete persistent memory"
+---
+
+Both current SDKs expose row-native memory through `client.memory`, backed by `/api/v1/memories`.
+
+<CodeGroup>
+```python Python
+memory = await client.memory.create(
+    "The customer prefers Friday status updates.",
+    kind="core",
+    scope="user",
+)
+
+rows = await client.memory.list(scope="user", kind="core", limit=50)
+matches = await client.memory.recall("status update preference", limit=5)
+updated = await client.memory.update(memory.id, kind="archival")
+await client.memory.delete(updated.id)
+```
+
+```ts TypeScript
+const memory = await client.memory.create({
+  content: "The customer prefers Friday status updates.",
+  kind: "core",
+  scope: "user",
+});
+
+const rows = await client.memory.list({ scope: "user", kind: "core" });
+const matches = await client.memory.recall("status update preference", { limit: 5 });
+const updated = await client.memory.update(memory.id, { kind: "archival" });
+await client.memory.delete(updated.id);
+```
+</CodeGroup>
+
+Python also exposes `client.memory.retrieve(memory_id)` and its `get` alias.
+The TypeScript client does not currently mount a memory retrieve helper; use
+the [memory get operation](/api-reference/memory/get) when
+you need one row by ID.
+
+## Scope and kind
+
+| Field | Values | Behavior |
+|---|---|---|
+| `kind` | `core`, `archival` | Core memory is stable context; archival memory is retrieved by relevance |
+| `scope` | `user`, `agent` | Agent scope requires an `agent_id`; user scope does not |
+| list `scope` | `user`, `agent`, `all` | `agent_id` is valid only with agent scope |
+
+Create defaults to `kind="core"` and `scope="user"`. Update accepts `content` and/or `kind` and requires at least one of them. It does not accept `expected_updated_at`.
+
+## Per-run injection policy
+
+<CodeGroup>
+```python Python
+from agentflow import RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="What changed with Acme?",
+    options=RunOptions(
+        memory_policy={
+            "archival_auto_recall": True,
+            "conversation_auto_recall": False,
+            "archival_limit": 5,
+            "min_score": 0.25,
+        }
+    ),
+)
+```
+
+```ts TypeScript
+import { RunOptions } from "@useagentflow/sdk";
+
+const result = await client.agents.run({
+  agent_id: agentId,
+  message: "What changed with Acme?",
+  options: new RunOptions({
+    memory_policy: {
+      archival_auto_recall: true,
+      conversation_auto_recall: false,
+      archival_limit: 5,
+      min_score: 0.25,
+    },
+  }),
+});
+```
+</CodeGroup>
+
+Set `archival_auto_recall` to `true` to inject a bounded set of relevant
+archival memories. Set `conversation_auto_recall` to `true` when related prior
+conversations should also be recalled. Both default to `false`; core memory is
+included by default unless `include_user_core` or `include_agent_core` is false.
+`min_score`, `archival_limit`, `conversation_limit`, and
+`conversation_max_chars` bound automatic recall.
+
+The Python SDK also exposes `MemoryPolicy` for the same request contract:
+
+```python
+from agentflow import MemoryPolicy, RunOptions
+
+options = RunOptions(
+    memory_policy=MemoryPolicy(
+        archival_mode="auto",
+        archival_min_score=0.25,
+        archival_limit=5,
+    )
+)
+```
+
+`MemoryPolicy` serializes `archival_mode="auto"` as
+`archival_auto_recall=true` and `archival_min_score` as `min_score`. It does not
+expose conversation-recall fields; pass a backend-shaped mapping when you need
+`conversation_auto_recall` or its limits.

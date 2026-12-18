@@ -1,0 +1,16 @@
+---
+title: "Stream Conversation Updates"
+description: "Stream durable conversation snapshots for refresh/reconnect recovery."
+api: GET /api/v1/conversations/{conversation_id}/stream
+---
+
+Stream durable conversation snapshots for refresh/reconnect recovery.
+
+The initial event always contains the current timeline, runs, and markers.
+If a run is still active, subsequent events are emitted whenever the
+persisted conversation state changes. Client disconnect only detaches this
+observer; it must not cancel the backing agent run.
+
+Request contract: path parameters: `conversation_id` required; query parameters: `poll_interval` optional, `cursor` optional, `watch_goal` optional; header parameters: `Last-Event-ID` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Trace View"
+description: "Return joined request snapshots, usage, phase timings, and parts."
+api: GET /api/v1/conversations/{conversation_id}/trace
+---
+
+Return joined request snapshots, usage, phase timings, and parts.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200` `ConversationTraceResponse`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,11 @@
+---
+title: "List Batches"
+description: "List batch jobs owned by the authenticated user."
+api: GET /api/v1/batches
+---
+
+List batch jobs owned by the authenticated user.
+
+Request contract: query parameters: `status` optional, `operation` optional, `offset` optional, `limit` optional.
+
+Success: `200` `JobListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

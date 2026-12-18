@@ -1,0 +1,18 @@
+---
+title: "Resolve Mention Badges"
+description: "Resolve mention references to their current display identity and behavior."
+api: POST /api/v1/mentions/resolve
+---
+
+Resolve mention references to their current display identity and behavior.
+
+This is identity only — the caller gets a name, not the entity's contents —
+so rendering a transcript's badges never pulls channel history or message
+bodies. Anything that no longer exists, or is not visible to this caller,
+comes back ``unavailable`` with no name rather than echoing the id.
+
+Request contract: request body: `MentionResolveRequest` required.
+
+Success: `200` `MentionResolveResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

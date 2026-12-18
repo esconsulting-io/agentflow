@@ -1,0 +1,49 @@
+---
+title: "Extending AgentFlow"
+description: "Choose the right extension surface for source-controlled and tenant-managed capabilities"
+---
+
+# Extending AgentFlow
+
+AgentFlow has two extension boundaries. Keep deployment behavior in source
+control; keep tenant-owned configuration in the tenant catalog and assignment
+APIs.
+
+| Surface | Owner | Examples |
+|---|---|---|
+| Backend source | Deployment maintainers | Decorated agents, sub-agents, Python tools, dynamic Prompt Blocks, artifact renderers, code-declared guardrails, knowledge-base defaults |
+| Tenant runtime | Tenant administrators and SDK/API clients | Tool assignments, persisted Deno tools, Prompt Builder composition, skills, artifacts, guardrail policy, MCP servers, integrations |
+
+## Use backend source when behavior is part of the deployment
+
+Use [Backend Extension Decorators](/guides/decorators) for code-owned agents,
+sub-agents, and in-process tools. Use deployment content directories for
+dynamic prompt blocks, skills, artifact types, and knowledge-base definitions.
+These changes ship with the application image and are bootstrapped into each
+tenant; they are not created by importing backend modules in an SDK client.
+
+## Use tenant APIs when behavior is customer-managed
+
+Use the SDK or REST resources for durable tenant configuration:
+
+- `client.agents.tools.register()` for an in-process Python callable;
+- `client.agents.tools.create()` or the REST registration route for a persisted
+  JavaScript/TypeScript tool in the Deno sandbox;
+- Prompt Builder for ordered prompt composition and optimistic publishing;
+- catalog and assignment resources for skills, artifacts, guardrails, and
+  knowledge bases; and
+- MCP and integration resources for provider-backed capabilities.
+
+An assignment exposes a resource to an agent. It does not copy the definition,
+and a per-run filter can narrow assigned resources but cannot grant access to an
+unassigned one.
+
+## Extension checklist
+
+1. Decide whether the behavior is deployment-owned or tenant-owned.
+2. Define the canonical identifier and the owner of its persistence.
+3. Validate the request at the owner boundary instead of repairing it in a
+   downstream consumer.
+4. Add an assignment, approval, guardrail, and failure path where the behavior
+   can have side effects.
+5. Document the runtime lifecycle and the API/SDK surface together.

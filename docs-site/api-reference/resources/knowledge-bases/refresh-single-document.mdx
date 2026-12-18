@@ -1,0 +1,13 @@
+---
+title: "Refresh Single Document"
+description: "Refresh a single document in a tenant-managed knowledge base."
+api: POST /api/v1/knowledge-bases/{id}/documents/{document_id}/refresh
+---
+
+Refresh a single document in a tenant-managed knowledge base.
+
+Request contract: path parameters: `id` required, `document_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

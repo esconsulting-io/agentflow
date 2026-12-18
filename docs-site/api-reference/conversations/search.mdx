@@ -1,0 +1,46 @@
+---
+title: Search Conversations
+api: GET /api/v1/conversations/search
+description: "Search conversation titles and flat chat history"
+---
+
+## Query Parameters
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `q` | `string` | yes | Search text |
+| `limit` | `integer` | no | Maximum conversations to return, 1-100 |
+| `exclude_origin_type` | `string` | no | Exclude conversations whose `origin_type` exactly matches this value |
+
+## Response
+
+```json
+{
+  "conversations": [
+    {
+      "id": "conv_abc123",
+      "title": "Acme renewal planning",
+      "agent_id": "agent_abc123",
+      "created_at": "2026-03-15T10:00:00Z",
+      "updated_at": "2026-03-15T10:30:00Z",
+      "is_active": true,
+      "origin_type": "api",
+      "origin_id": null,
+      "origin_metadata": null,
+      "last_read_at": null,
+      "last_message_at": "2026-03-15T10:30:00Z",
+      "message_count": 12,
+      "has_active_generation": false,
+      "attention_status": null,
+      "has_active_goal": false,
+      "active_goal_id": null,
+      "active_goal_status": null,
+      "active_goal_version": null,
+      "access_level": "owner"
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "query": "Acme renewal"
+}
+```

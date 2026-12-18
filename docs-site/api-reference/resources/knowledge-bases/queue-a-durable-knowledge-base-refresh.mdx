@@ -1,0 +1,15 @@
+---
+title: "Queue a durable knowledge-base refresh"
+description: "Return a queued job; poll the sibling status route until terminal."
+api: POST /api/v1/knowledge-bases/{id}/refresh
+---
+
+Return a queued job; poll the sibling status route until terminal.
+
+Request contract: path parameters: `id` required; query parameters: `force` optional.
+
+Success: `202` `KnowledgeBaseRefreshPendingResponse or KnowledgeBaseRefreshCompletedResponse or KnowledgeBaseRefreshFailedResponse`. Other documented outcomes: `400` `KnowledgeBaseRefreshApiError`, `404` `KnowledgeBaseRefreshApiError`, `500` `KnowledgeBaseRefreshApiError`, `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

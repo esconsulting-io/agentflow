@@ -1,0 +1,32 @@
+---
+title: Create Conversation
+api: POST /api/v1/conversations
+description: "Create a new conversation"
+---
+
+## Request Body
+
+```json
+{
+  "agent_id": "agent_abc123",
+  "title": "Q4 Sales Analysis"
+}
+```
+
+## Response
+
+```json
+{
+  "conversation": {
+    "id": "conv_abc123",
+    "agent_id": "agent_abc123",
+    "title": "Q4 Sales Analysis",
+    "created_at": "2026-03-15T10:00:00Z",
+    "updated_at": "2026-03-15T10:00:00Z",
+    "is_active": true,
+    "message_count": null,
+    "metadata": {}
+  },
+  "created": true
+}
+```

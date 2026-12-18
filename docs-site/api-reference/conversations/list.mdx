@@ -1,0 +1,59 @@
+---
+title: List Conversations
+api: GET /api/v1/conversations
+description: "List conversations visible to the caller"
+---
+
+## Query Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `limit` | `integer` | Page size from 1 to 100. Defaults to 50. |
+| `offset` | `integer` | Number of conversations to skip. Defaults to 0. |
+| `agent_id` | `string` | Filter by agent ID. |
+| `scope` | `visible \| tenant` | `visible` returns conversations granted to the caller. `tenant` requires tenant-scope access. |
+| `origin_type` | `string` | Include one or more comma-separated origin types. |
+| `exclude_origin_type` | `string` | Exclude one or more comma-separated origin types. |
+| `context_ref_system` | `string` | Context reference system. Supply this with `context_ref_type` and `context_ref_id`. |
+| `context_ref_type` | `string` | Context reference type. Supply this with `context_ref_system` and `context_ref_id`. |
+| `context_ref_id` | `string` | Context reference ID. Supply this with `context_ref_system` and `context_ref_type`. |
+| `context_ref_relationship` | `string` | Optional relationship for a complete context reference. |
+| `attention_status` | `needs_approval \| needs_reply \| needs_review \| none` | Filter by the derived attention state. |
+| `access_level` | `owner \| editor \| viewer` | Filter by the caller's highest active grant. |
+| `unread` | `boolean` | Filter by the caller's read state relative to the latest user-visible message. |
+
+Omitted optional filters do not constrain the result set. An explicit empty string is not a substitute for omission.
+
+## Response
+
+```json
+{
+  "conversations": [
+    {
+      "id": "conv_abc123",
+      "title": "Q4 Sales Analysis",
+      "agent_id": "agent_abc123",
+      "created_at": "2026-03-15T10:00:00Z",
+      "updated_at": "2026-03-15T10:30:00Z",
+      "is_active": true,
+      "origin_type": "api",
+      "origin_id": null,
+      "origin_metadata": null,
+      "last_read_at": null,
+      "last_message_at": "2026-03-15T10:30:00Z",
+      "attention_status": null,
+      "access_level": "owner",
+      "message_count": 12,
+      "has_active_generation": false,
+      "has_active_goal": false,
+      "active_goal_id": null,
+      "active_goal_status": null,
+      "active_goal_version": null
+    }
+  ],
+  "total": 42,
+  "limit": 50,
+  "offset": 0,
+  "has_more": false
+}
+```

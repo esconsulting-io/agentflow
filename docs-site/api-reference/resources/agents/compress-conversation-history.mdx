@@ -1,0 +1,18 @@
+---
+title: "Compress Conversation History"
+description: "Compress (summarize) conversation history on-demand and stream the result."
+api: POST /api/v1/agent/{id}/conversations/{conversation_id}/compress
+---
+
+Compress (summarize) conversation history on-demand and stream the result.
+
+Loads full conversation from DB, applies chat-history compaction (system +
+persisted summary + recent N), persists the compact checkpoint to
+conversation metadata, and streams progress as SSE. The full
+conversation_parts timeline is left untouched.
+
+Request contract: path parameters: `id` required, `conversation_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

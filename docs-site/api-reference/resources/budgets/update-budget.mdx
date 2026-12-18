@@ -1,0 +1,19 @@
+---
+title: "Update Budget"
+description: "Upsert the per-tenant budget override."
+api: PUT /api/v1/admin/budget
+---
+
+Upsert the per-tenant budget override.
+
+``tenant_cap_usd=None`` clears the override so the default
+applies again. Any finite positive value sets a hard cap. Zero and
+negative values are rejected — a zero cap effectively bricks the
+tenant's LLM traffic, and if an admin really wants that they can
+lower to the smallest sensible positive value instead.
+
+Request contract: request body: `BudgetUpdateRequest` required.
+
+Success: `200` `BudgetResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

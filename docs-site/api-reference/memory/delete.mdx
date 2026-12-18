@@ -1,0 +1,17 @@
+---
+title: Delete Memory
+api: DELETE /api/v1/memories/{memory_id}
+description: "Delete one persistent memory row"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `memory_id` | `UUID` | Memory row id |
+
+## Response
+
+```json
+{ "status": "deleted" }
+```

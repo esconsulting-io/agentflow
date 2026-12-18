@@ -1,0 +1,11 @@
+---
+title: "Get Batch Status"
+description: "Get batch job status."
+api: GET /api/v1/batches/{batch_id}
+---
+
+Get batch job status.
+
+Request contract: path parameters: `batch_id` required.
+
+Success: `200` `JobStatusResponse`. Other documented outcomes: `422` `HTTPValidationError`.

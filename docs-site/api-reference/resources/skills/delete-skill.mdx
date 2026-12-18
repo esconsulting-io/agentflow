@@ -1,0 +1,13 @@
+---
+title: "Delete Skill"
+description: "Delete Skill in the authenticated tenant API."
+api: DELETE /api/v1/skills/{id_or_name}
+---
+
+Use this operation when you need to delete Skill
+
+Request contract: path parameters: `id_or_name` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

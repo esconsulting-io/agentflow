@@ -1,0 +1,13 @@
+---
+title: "Save Wiki Page Endpoint"
+description: "Save Wiki Page Endpoint in the authenticated tenant API."
+api: PUT /api/v1/wiki/page
+---
+
+Use this operation when you need to save Wiki Page Endpoint
+
+Request contract: request body: `WikiPageCreateRequest or WikiPageUpdateRequest` required.
+
+Success: `200` `WikiPageResponse`. Other documented outcomes: `404` `WikiPageNotFoundResponse`, `409` `WikiPageConflictResponse`, `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

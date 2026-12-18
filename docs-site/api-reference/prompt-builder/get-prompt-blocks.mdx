@@ -1,0 +1,11 @@
+---
+title: "Get Prompt Blocks"
+description: "Get available prompt blocks for an agent."
+api: GET /api/v1/agent/{id}/prompts/blocks
+---
+
+Get available prompt blocks for an agent.
+
+Request contract: path parameters: `id` required.
+
+Success: `200` `PromptBlocksResponse`. Other documented outcomes: `422` `HTTPValidationError`.

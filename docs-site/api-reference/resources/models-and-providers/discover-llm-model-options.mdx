@@ -1,0 +1,13 @@
+---
+title: "Discover Llm Model Options"
+description: "Discover provider model ids from unsaved credentials."
+api: POST /api/v1/llm/config/model-options/discover
+---
+
+Discover provider model ids from unsaved credentials.
+
+Request contract: request body: `TestAPIKeyRequest` required.
+
+Success: `200` `BYOModelOptionsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

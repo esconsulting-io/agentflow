@@ -1,0 +1,49 @@
+---
+description: Rules for writing API reference pages
+globs: api-reference/**/*.mdx
+alwaysApply: false
+---
+
+# API Reference Pages
+
+## Structure
+
+Each endpoint gets its own `.mdx` file. Follow this structure:
+
+1. Frontmatter with `title`, `api`, and `description`
+2. Brief description (1-2 sentences max)
+3. Path Parameters table (if any)
+4. Request Body section with JSON example and field table
+5. Response section with JSON example
+
+## Example
+
+```mdx
+---
+title: Get Agent
+api: GET /agents/{agent_id}
+description: "Get an agent's configuration"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `agent_id` | `string` | The agent's unique identifier |
+
+## Response
+
+\```json
+{
+  "id": "MainAgent",
+  "name": "MainAgent"
+}
+\```
+```
+
+## Conventions
+
+- Use consistent field tables: Parameter | Type | Required | Default | Description
+- JSON examples should be realistic but minimal
+- Group endpoints by resource in `docs.json` navigation
+- File naming: use the action as the filename (e.g. `list.mdx`, `create.mdx`, `get.mdx`)

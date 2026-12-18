@@ -1,0 +1,13 @@
+---
+title: "Update Mention Type"
+description: "Update Mention Type in the authenticated tenant API."
+api: PATCH /api/v1/mention-types/{id_or_key}
+---
+
+Use this operation when you need to update Mention Type
+
+Request contract: path parameters: `id_or_key` required; request body: `MentionTypeUpdateRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

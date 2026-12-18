@@ -1,0 +1,11 @@
+---
+title: "List Conversations"
+description: "List conversations with pagination for sidebar display."
+api: GET /api/v1/agent/conversations
+---
+
+List conversations with pagination for sidebar display.
+
+Request contract: query parameters: `limit` optional, `offset` optional, `agent_id` optional, `include_total` optional, `attention_status` optional.
+
+Success: `200` `ConversationListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

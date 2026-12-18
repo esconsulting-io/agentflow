@@ -1,0 +1,13 @@
+---
+title: "Bulk Respond To Approvals"
+description: "Respond to multiple approval requests in bulk."
+api: POST /api/v1/approvals/bulk-respond
+---
+
+Respond to multiple approval requests in bulk.
+
+Request contract: request body: `BulkApprovalRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

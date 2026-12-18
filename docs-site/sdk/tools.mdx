@@ -1,0 +1,265 @@
+---
+title: "SDK: Tools"
+description: "Register, configure, execute, and manage tools with the Python and TypeScript SDKs"
+---
+
+# Tools
+
+Tools are managed through `client.agents.tools` because tool assignment is scoped to an agent or sub-agent. Use the persisted `tool.id` for durable operations and the model-facing `tool.name` when you want to address a tool by name.
+
+## Registering tools
+
+Register a Python callable when the tool lives in your application code. The SDK derives the tool name, description, source, and argument schema from the callable:
+
+```python
+def lookup_order(order_id: str) -> dict:
+    """Look up order details from the fulfillment system."""
+    return {"order_id": order_id}
+
+tool = await client.agents.tools.register(
+    agent_id,
+    lookup_order,
+    tags=["orders"],
+    require_approval=True,
+)
+```
+
+Create runtime tools with source code that AgentFlow can persist and execute.
+Persisted customer tools use JavaScript/TypeScript in the Deno sandbox and must
+export exactly one function. Use `register()` above when the implementation is
+an in-process Python callable.
+
+<CodeGroup>
+```python Python
+tool = await client.agents.tools.create(
+    agent_id,
+    name="query_database",
+    description="Execute a read-only SQL query against the analytics database",
+    function_code="""
+export function query_database({ sql }) {
+    return { rows: [] };
+}
+""",
+    args_schema={
+        "type": "object",
+        "properties": {"sql": {"type": "string"}},
+        "required": ["sql"],
+    },
+    tags=["data", "sql"],
+    require_approval=True,
+    execution_timeout=30.0,
+)
+```
+
+```ts TypeScript
+const tool = await client.agents.tools.create(agentId, {
+  name: "query_database",
+  description: "Execute a read-only SQL query against the analytics database",
+  function_code: `
+export function query_database({ sql }) {
+  return { rows: [] };
+}
+`,
+  args_schema: {
+    type: "object",
+    properties: { sql: { type: "string" } },
+    required: ["sql"],
+  },
+  tags: ["data", "sql"],
+  require_approval: true,
+  execution_timeout: 30,
+});
+```
+</CodeGroup>
+
+## Retrieving tools
+
+<CodeGroup>
+```python Python
+tool = await client.agents.tools.retrieve(agent_id, "query_database")
+
+tools = await client.agents.tools.list(agent_id)
+for tool in tools:
+    print(f"{tool.id} {tool.name}: {tool.description}")
+```
+
+```ts TypeScript
+const tool = await client.agents.tools.retrieve(agentId, "query_database");
+const tools = await client.agents.tools.list(agentId);
+
+for (const tool of tools) {
+  console.log(`${tool.id} ${tool.name}: ${tool.description}`);
+}
+```
+</CodeGroup>
+
+## Approval gates
+
+<CodeGroup>
+```python Python
+await client.agents.tools.set_approval(agent_id, "query_database", enabled=True, timeout=600)
+await client.agents.tools.set_approval(agent_id, "query_database", enabled=False)
+```
+
+```ts TypeScript
+await client.agents.tools.set_approval(agentId, "query_database", {
+  enabled: true,
+  timeout: 600,
+});
+await client.agents.tools.set_approval(agentId, "query_database", { enabled: false });
+```
+</CodeGroup>
+
+Approval responses can include reviewed arguments:
+
+```python
+await client.approvals.respond(
+    "appr_abc123",
+    decision="approved",
+    modified_arguments={"sql": "select * from accounts limit 10"},
+)
+```
+
+## Direct execution
+
+Direct execution runs an already assigned tool. `arguments` is required; `conversation_id`, `message_id`, and `idempotency_key` are optional. Omit `conversation_id` to let the SDK/backend establish context, or pass an existing accessible conversation ID. Invented IDs return `404`. Pass an `idempotency_key` to reject duplicate in-flight submissions for side-effecting calls.
+
+<CodeGroup>
+```python Python
+from agentflow.events import FinalResponse, ToolCallCompleted
+
+events = await client.agents.tools.run(
+    agent_id,
+    "query_database",
+    arguments={"sql": "select * from accounts limit 10"},
+)
+
+for event in events:
+    if isinstance(event, ToolCallCompleted):
+        print(event.result)
+    elif isinstance(event, FinalResponse):
+        print(event.text)
+```
+
+```ts TypeScript
+const events = await client.agents.tools.run(agentId, "query_database", {
+  arguments: { sql: "select * from accounts limit 10" },
+});
+
+for (const event of events) {
+  if (event.type === "tool_call_completed") console.log(event.result);
+  if (event.type === "final_response") console.log(event.text);
+}
+```
+</CodeGroup>
+
+Stream events as they happen:
+
+<CodeGroup>
+```python Python
+from agentflow.events import ToolCallCompleted
+
+async for event in client.agents.tools.stream(
+    agent_id,
+    "query_database",
+    arguments={"sql": "select * from accounts limit 10"},
+):
+    if isinstance(event, ToolCallCompleted):
+        print(event.result)
+```
+
+```ts TypeScript
+for await (const event of client.agents.tools.stream(agentId, "query_database", {
+  arguments: { sql: "select * from accounts limit 10" },
+})) {
+  if (event.type === "tool_call_completed") console.log(event.result);
+}
+```
+</CodeGroup>
+
+Use `stream_raw()` to receive the backend SSE event dictionaries instead of the SDK's typed event projection:
+
+```python
+async for event in client.agents.tools.stream_raw(
+    agent_id,
+    "query_database",
+    arguments={"sql": "select * from accounts limit 10"},
+):
+    print(event["type"], event.get("content"))
+```
+
+## Dry runs
+
+Use dry runs to test source before registering it:
+
+<CodeGroup>
+```python Python
+result = await client.agents.tools.dry_run(
+    agent_id,
+    function_code="""
+export function analyze_sentiment({ text }) {
+    return { sentiment: "negative" };
+}
+""",
+    arguments={"text": "The product quality has been declining lately"},
+)
+print(result.result)
+```
+
+```ts TypeScript
+const result = await client.agents.tools.dry_run(agentId, {
+  function_code: `
+export function analyze_sentiment({ text }) {
+  return { sentiment: "negative" };
+}
+`,
+  arguments: { text: "The product quality has been declining lately" },
+});
+console.log(result.result);
+```
+</CodeGroup>
+
+## Cached results
+
+Tools with artifact-backed summarizers may return compact summaries with a `cache_id`. Retrieve the full payload through the SDK while the cache entry is still valid:
+
+```python
+full_result = await client.cached_results.retrieve(
+    conversation.id,
+    cache_id="cr_abc123",
+)
+```
+
+## Deleting and unassigning tools
+
+Delete a tool when it should no longer be available to the agent:
+
+```python
+tool = await client.agents.tools.retrieve(agent_id, "query_database")
+await client.agents.tools.delete(agent_id, tool.id)
+```
+
+Agent-level removal uses `delete(...)`, matching `DELETE /api/v1/agent/{agent_id}/tools/{tool_identifier}`. Pass the persisted UUID in `tool.id`; do not pass the model-facing name. Sub-agent assignment removal uses `unassign_tool(...)`:
+
+```python
+await client.agents.subagents.unassign_tool(
+    agent_id,
+    subagent_id,
+    tool=tool.id,
+)
+```
+
+## Global catalog, toolkits, and MCP tools
+
+`client.tools` manages the tenant-global catalog independently of one agent assignment. Use it for catalog-wide listing and permanent deletion of user-created tools. Agent assignment stays under `client.agents.tools`.
+
+The `source` field tells you how a tool entered the catalog:
+
+| Source | Management path |
+|---|---|
+| `system` | System-provided built-in; configure or assign, but do not overwrite its source |
+| `custom` | Create or register through `client.agents.tools` |
+| `toolkit` | Import and manage through [`client.toolkits`](/sdk/toolkits) |
+| `mcp_server` | Discover and import through [`client.mcp_servers`](/sdk/mcp) |
+
+Deleting an assignment is not the same as permanently deleting a shared catalog tool. Inspect the tool's source and remaining assignments before permanent deletion.

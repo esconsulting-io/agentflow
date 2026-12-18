@@ -1,0 +1,13 @@
+---
+title: "Update Tool Assignment Config"
+description: "Update per-agent runtime config for an assigned tool."
+api: PUT /api/v1/agent/{id}/tools/{tool_identifier}/config
+---
+
+Update per-agent runtime config for an assigned tool.
+
+Request contract: path parameters: `id` required, `tool_identifier` required; request body: `ToolAssignmentConfigUpdate` required.
+
+Success: `200` `ToolInfo`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

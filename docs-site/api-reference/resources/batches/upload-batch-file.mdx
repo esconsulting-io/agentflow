@@ -1,0 +1,16 @@
+---
+title: "Upload Batch File"
+description: "Upload a multipart file for batch processing."
+api: POST /api/v1/batches/upload
+---
+
+Upload a multipart file for batch processing.
+
+This aliases the canonical `/files` endpoint for SDKs that expose batch-file
+upload as a member of the batches resource.
+
+Request contract: request body: `Body_upload_batch_file_api_v1_batches_upload_post` required.
+
+Success: `200` `OperationJobResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

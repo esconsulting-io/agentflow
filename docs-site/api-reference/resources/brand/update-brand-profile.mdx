@@ -1,0 +1,13 @@
+---
+title: "Update brand profile"
+description: "Update brand profile in the authenticated tenant API."
+api: PUT /api/v1/brand-profile
+---
+
+Use this operation when you need to update brand profile
+
+Request contract: request body: `BrandProfileBase` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,22 @@
+---
+title: Delete Agent
+api: DELETE /api/v1/agent/{id}
+description: "Delete an agent"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | The agent's unique identifier |
+
+## Response
+
+Returns `200 OK` with a JSON message payload on success.
+
+```json
+{
+  "message": "Agent 'SupportAgent' deleted successfully",
+  "agent_id": "agent_support_123"
+}
+```

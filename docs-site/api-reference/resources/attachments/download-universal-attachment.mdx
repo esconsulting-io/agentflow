@@ -1,0 +1,11 @@
+---
+title: "Download Universal Attachment"
+description: "Download the original attachment file."
+api: GET /api/v1/attachments/{file_id}/download
+---
+
+Download the original attachment file.
+
+Request contract: path parameters: `file_id` required; query parameters: `artifact_id` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

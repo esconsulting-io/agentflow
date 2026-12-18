@@ -1,0 +1,122 @@
+---
+title: "Hello world: your first chat"
+description: "Get a first successful AgentFlow response without writing code"
+---
+
+# Hello world: your first chat
+
+This is the shortest path to a useful result. You will open an existing
+AgentFlow workspace, start a new conversation, and ask the agent a question.
+You do not need to know about APIs, models, or tool catalogs yet.
+
+<Info>
+This guide assumes your team has already provided an AgentFlow workspace and
+signed you in. If you do not have a workspace or sign-in link, ask the person
+who manages your AgentFlow deployment for access. [Choose your path](/choose-your-path)
+explains the other setup paths.
+</Info>
+
+## What you are proving
+
+Your first chat checks the complete user path:
+
+```mermaid
+flowchart LR
+  Person["You"] --> Workspace["AgentFlow workspace"]
+  Workspace --> Root["Provisioned root agent"]
+  Root --> Response["A useful response"]
+```
+
+If you receive a response, your sign-in, workspace, root agent, and chat
+connection are working together. That is the right first checkpoint before you
+add knowledge, tools, or custom behavior.
+
+## Before you start
+
+- You can open your team's AgentFlow workspace.
+- You can see the Chat area.
+- You know what you want the agent to help with, even if it is just a simple
+  greeting.
+
+## Start your first conversation
+
+<Steps>
+  <Step title="Open Chat and choose New chat">
+    Open **Chat** from the workspace navigation, then choose **New chat**.
+
+    ![A blank New Chat panel with the message composer ready for a first prompt.](/images/onboarding/09-first-chat.jpg)
+
+    **Why:** A new conversation gives you a clean place to tell whether the
+    agent can answer from its default configuration.
+  </Step>
+
+  <Step title="Send one simple prompt">
+    Type this message and send it:
+
+    ```text
+    Say hello, explain what you can help me with, and keep it to three bullets.
+    ```
+
+    **Why:** This prompt is intentionally small. It tests conversation and
+    response behavior without depending on a particular customer record,
+    knowledge base, or optional tool.
+  </Step>
+
+  <Step title="Check the response">
+    You should receive a short greeting followed by a few capabilities the
+    agent can use. The exact wording will vary by deployment.
+
+    You are done with hello world when:
+
+    - the message appears in the conversation;
+    - the agent returns a response; and
+    - the response is about your request rather than an authentication or
+      connection error.
+  </Step>
+</Steps>
+
+## Try one follow-up
+
+Ask a question that is specific to the kind of work your agent is meant to do.
+For example:
+
+```text
+What is one useful thing you can help me do today? Keep the answer practical.
+```
+
+The goal is not to test every capability yet. You are learning the basic loop:
+ask, read the response, and refine the request in the same conversation.
+
+## If the first chat does not work
+
+| What you see | What it usually means | Next step |
+|---|---|---|
+| You cannot open the workspace | You do not have access or the workspace link is wrong. | Ask your deployment administrator to confirm access. |
+| Chat opens but no agent is available | The deployment has not finished provisioning its root agent. | Ask the person who onboarded your tenant to verify the root agent. |
+| Your message fails immediately | Authentication or the chat service is unavailable. | Capture the error and follow [Troubleshooting](/guides/troubleshooting). |
+| The answer says it cannot access your data | The agent may not have a knowledge base, tool, or assignment yet. | Continue with [Create your first knowledge base](/getting-started/first-knowledge-base) or [Add capabilities](/getting-started/add-capabilities). |
+
+## Continue the beginner path
+
+<CardGroup cols={2}>
+  <Card title="Build your first specialist agent" icon="user-plus" href="/getting-started/first-agent">
+    Create a focused agent under the provisioned root agent.
+  </Card>
+  <Card title="Create your first knowledge base" icon="book" href="/getting-started/first-knowledge-base">
+    Give the agent a small, trustworthy set of source material.
+  </Card>
+  <Card title="Customize your agent" icon="sliders" href="/getting-started/customize-agent">
+    Change its instructions and durable capabilities.
+  </Card>
+  <Card title="Customize the system prompt" icon="message" href="/getting-started/customize-system-prompt">
+    Add a reusable Prompt Block and verify the behavior it creates.
+  </Card>
+  <Card title="Test the changes" icon="message" href="/getting-started/test-first-chat">
+    Use a repeatable chat check after each configuration change.
+  </Card>
+  <Card title="Personalize your workspace" icon="user" href="/getting-started/personalize-your-workspace">
+    Set chat preferences and manage your About You profile, memory, and Wiki.
+  </Card>
+</CardGroup>
+
+For a code-first integration, continue to the [Developer quickstart](/quickstart).

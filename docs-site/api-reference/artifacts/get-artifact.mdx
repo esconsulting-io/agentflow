@@ -1,0 +1,13 @@
+---
+title: "Get Artifact"
+description: "Get an artifact by ID."
+api: GET /api/v1/artifacts/{artifact_id}
+---
+
+Get an artifact by ID.
+
+Returns the artifact data including content and current state.
+
+Request contract: path parameters: `artifact_id` required.
+
+Success: `200` `ArtifactResponse`. Other documented outcomes: `422` `HTTPValidationError`.

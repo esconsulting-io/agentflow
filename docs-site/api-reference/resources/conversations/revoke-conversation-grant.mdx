@@ -1,0 +1,13 @@
+---
+title: "Revoke Conversation Grant"
+description: "Revoke a direct conversation share."
+api: DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}
+---
+
+Revoke a direct conversation share.
+
+Request contract: path parameters: `conversation_id` required, `grant_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

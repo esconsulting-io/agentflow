@@ -1,0 +1,11 @@
+---
+title: "List Slack User Links"
+description: "List Slack User Links in the authenticated tenant API."
+api: GET /api/v1/admin/slack/user-links
+---
+
+Use this operation when you need to list Slack User Links
+
+Request contract: query parameters: `slack_team_id` optional.
+
+Success: `200` `SlackUserLinkListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

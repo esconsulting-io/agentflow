@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Context Usage Detail"
+description: "Return raw Agent Lab context detail for a single assistant response."
+api: GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}
+---
+
+Return raw Agent Lab context detail for a single assistant response.
+
+Request contract: path parameters: `conversation_id` required, `call_id` required.
+
+Success: `200` `ConversationContextUsageDetailResponse`. Other documented outcomes: `422` `HTTPValidationError`.

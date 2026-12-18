@@ -1,0 +1,13 @@
+---
+title: "Create Batch"
+description: "Submit a batch job for processing."
+api: POST /api/v1/batches
+---
+
+Submit a batch job for processing.
+
+Request contract: header parameters: `Idempotency-Key` optional; request body: `CompletionRequest` required.
+
+Success: `200` `OperationJobResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,62 @@
+---
+title: "Personalization"
+description: "Separate user identity context from agent-owned response shaping"
+---
+
+# Personalization
+
+> **What it is:** Personalization is the split between user-owned context about
+> you and agent-owned preferences for how an agent responds.
+
+AgentFlow separates two concerns:
+
+- user settings store identity context in `personalization.aboutUser`;
+- each agent owns its durable `voice`, `style`, and `verbosity` response preferences.
+
+## User context
+
+```json
+{
+  "personalization": {
+    "aboutUser": "I lead customer success for North America."
+  }
+}
+```
+
+Update this through `PATCH /api/v1/settings` or `client.settings.patch(...)`. Settings patches reject response-shaping and custom-instruction fields. `aboutUser` is rendered through the assigned user-context prompt block.
+
+## Agent response preferences
+
+<CodeGroup>
+```python Python
+await client.agents.update(
+    agent_id,
+    voice="professional",
+    style="bullet-pointed",
+    verbosity="medium",
+)
+```
+
+```ts TypeScript
+await client.agents.update(agentId, {
+  voice: "professional",
+  style: "bullet-pointed",
+  verbosity: "medium",
+});
+```
+</CodeGroup>
+
+| Preference | Values |
+|---|---|
+| `voice` | `default`, `professional`, `friendly`, `candid`, `quirky`, `efficient`, `nerdy`, `cynical` |
+| `style` | `default`, `balanced`, `bullet-pointed`, `narrative`, `step-by-step` |
+| `verbosity` | `low`, `medium`, `high` |
+
+The REST chat contract can override these values for one run without changing
+the durable agent configuration. The SDK `RunOptions` types do not expose these
+three response-shaping fields; update the durable agent configuration when
+using an SDK.
+
+## Custom guidance
+
+Use [Prompt Builder blocks](/concepts/prompt-system) for reusable customer or workflow instructions. Agent and settings mutation contracts do not accept `system_prompt`, `custom_instructions`, or `customInstructions`.

@@ -1,0 +1,16 @@
+---
+title: "Upload Universal Attachment"
+description: "Upload and process file attachment universally (not tied to specific agent)."
+api: POST /api/v1/attachments
+---
+
+Upload and process file attachment universally (not tied to specific agent).
+
+The file will be parsed and prepared for inclusion in chat context.
+Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+
+Request contract: request body: `Body_upload_universal_attachment_api_v1_attachments_post` required.
+
+Success: `200` `AttachmentResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

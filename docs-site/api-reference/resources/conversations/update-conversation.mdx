@@ -1,0 +1,18 @@
+---
+title: "Update Conversation"
+description: "Update conversation metadata."
+api: PUT /api/v1/conversations/{conversation_id}
+---
+
+Update conversation metadata.
+
+See :class:`ConversationUpdateRequest` for the request body contract.
+At least one of ``title``, ``is_active``, or ``metadata`` must be supplied
+with a non-null value; ``ConversationService.update_conversation`` skips
+every field left as ``None``.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationUpdateRequest` required.
+
+Success: `200` `ConversationUpdateResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

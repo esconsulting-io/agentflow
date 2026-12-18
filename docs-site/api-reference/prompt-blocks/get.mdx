@@ -1,0 +1,16 @@
+---
+title: Get Prompt Block
+api: GET /api/v1/prompt-blocks/{name}
+description: "Fetch prompt block metadata and static body when available"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | `string` | Prompt block name |
+
+## Response
+
+Static blocks include `body`. Dynamic blocks return metadata only; their body is produced by local AgentFlow code at
+runtime.

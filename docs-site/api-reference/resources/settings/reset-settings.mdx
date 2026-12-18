@@ -1,0 +1,15 @@
+---
+title: "Reset Settings"
+description: "Reset user settings to defaults."
+api: POST /api/v1/settings/reset
+---
+
+Reset user settings to defaults.
+
+Removes all user-level overrides, returning to application defaults.
+
+Request contract: no additional parameters.
+
+Success: `200` `SettingsResponse`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

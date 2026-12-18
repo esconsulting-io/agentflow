@@ -1,0 +1,11 @@
+---
+title: "List Universal Attachments"
+description: "List all attachments universally, optionally filtered by conversation, type, or name."
+api: GET /api/v1/attachments
+---
+
+List all attachments universally, optionally filtered by conversation, type, or name.
+
+Request contract: query parameters: `conversation_id` optional, `file_type` optional, `query` optional, `limit` optional.
+
+Success: `200` `AttachmentListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

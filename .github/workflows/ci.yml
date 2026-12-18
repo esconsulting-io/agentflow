@@ -47,6 +47,7 @@ jobs:
           non-code: |
             *.md
             docs/*
+            docs-site/*
             .cursor/*
 
       - id: receipt

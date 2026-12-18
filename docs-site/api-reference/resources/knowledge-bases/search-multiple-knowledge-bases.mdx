@@ -1,0 +1,13 @@
+---
+title: "Search Multiple Knowledge Bases"
+description: "Search across multiple knowledge bases and return a single ranked result set"
+api: POST /api/v1/knowledge-bases/search
+---
+
+Search across multiple knowledge bases and return a single ranked result set
+
+Request contract: request body: `MultiKBSearchRequest` required.
+
+Success: `200` `KnowledgeBaseSearchResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Query User Budgets"
+description: "Return per-user budget caps using a JSON body for large tenant user sets."
+api: POST /api/v1/admin/budget/users/query
+---
+
+Return per-user budget caps using a JSON body for large tenant user sets.
+
+Request contract: request body: `UserBudgetQueryRequest` required.
+
+Success: `200` `UserBudgetListResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

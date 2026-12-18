@@ -1,0 +1,13 @@
+---
+title: "Update Agent Lab Target Overrides"
+description: "Update Agent Lab Target Overrides in the authenticated tenant API."
+api: PATCH /api/v1/agent-lab/sessions/{session_id}/targets/{target_id}/overrides
+---
+
+Use this operation when you need to update Agent Lab Target Overrides
+
+Request contract: path parameters: `session_id` required, `target_id` required; request body: `AgentLabUpdateTargetOverridesRequest` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

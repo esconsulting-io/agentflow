@@ -1,0 +1,11 @@
+---
+title: "Download Artifact"
+description: "Download Artifact in the authenticated tenant API."
+api: GET /api/v1/artifacts/{artifact_id}/download
+---
+
+Use this operation when you need to download Artifact
+
+Request contract: path parameters: `artifact_id` required; query parameters: `format` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

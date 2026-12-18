@@ -1,0 +1,11 @@
+---
+title: "List Background Sub Agent Tasks"
+description: "List durable background sub-agent tasks as first-class task projections."
+api: GET /api/v1/batches/sub-agent-tasks
+---
+
+List durable background sub-agent tasks as first-class task projections.
+
+Request contract: query parameters: `conversation_id` optional, `offset` optional, `limit` optional.
+
+Success: `200` `BackgroundSubAgentTaskListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

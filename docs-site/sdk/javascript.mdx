@@ -1,0 +1,106 @@
+---
+title: "TypeScript SDK"
+description: "Use the private-registry @useagentflow/sdk package in Node.js and browsers"
+---
+
+`@useagentflow/sdk` is the typed TypeScript client for the AgentFlow tenant API. It is distributed through a private npm-compatible registry, not the public npm registry.
+
+## Install
+
+```ini
+@useagentflow:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GH_PACKAGES_TOKEN}
+always-auth=true
+```
+
+```bash
+pnpm add @useagentflow/sdk
+```
+
+The package supports Node.js `>=20 <25` and modern browsers with native `fetch`, streams, `FormData`, `Blob`, and `File` APIs. CLI profile loading is Node.js-only.
+
+## Connect and run
+
+```ts
+import { AgentFlow, RunOptions } from "@useagentflow/sdk";
+
+const client = new AgentFlow({
+  endpoint: "https://customer-agentflow-endpoint.example.com",
+  access_token: "<bearer-access-token>",
+});
+
+try {
+  const result = await client.agents.run({
+    message: "Say hello and explain what you can help me with in three bullets.",
+  });
+  console.log(result.text);
+} finally {
+  await client.close();
+}
+```
+
+Normal chat can omit `agent` and `agent_id`; AgentFlow resolves the deployment's default agent. For explicit routing, pass `agent` as a name or ID, or pass `agent_id` directly.
+
+## Stream typed events
+
+```ts
+for await (const event of client.agents.stream({
+  message: "Say hello and explain what you can help me with in three bullets.",
+})) {
+  if (event.type === "text_delta") process.stdout.write(event.text);
+  if (event.type === "tool_call_completed") console.log("\nTool result:", event.result);
+  if (event.type === "final_response") console.log("\nFinal:", event.text);
+}
+```
+
+The event union includes stream lifecycle, agent, sub-agent, tool, approval, question, artifact, refinement, and error projections. Unknown future wire events are preserved as raw events.
+
+## Multi-turn conversations
+
+```ts
+const conversation = await client.conversations.create();
+await conversation.send("Show me the pipeline");
+const result = await conversation.send("Now filter to deals over $100K");
+console.log(result.text);
+```
+
+## Memory
+
+```ts
+const memory = await client.memory.create({
+  content: "The customer prefers weekly status updates.",
+  kind: "core",
+  scope: "user",
+});
+
+const matches = await client.memory.recall("status update preference", { limit: 5 });
+await client.memory.update(memory.id, {
+  content: "The customer prefers Friday status updates.",
+});
+await client.memory.delete(memory.id);
+```
+
+## Structured output
+
+Use `response_model` for typed local parsing. Native provider `response_format`
+is a raw REST request field, not a TypeScript SDK `RunOptions` field:
+
+```ts
+const result = await client.agents.run({
+  message: "Summarize the account.",
+  options: new RunOptions({
+    response_model: {
+      parse(value: unknown) {
+        return value as { summary: string };
+      },
+    },
+  }),
+});
+```
+
+For native provider-side JSON Schema enforcement, call the generated REST
+operation with its documented `response_format` body.
+
+## Partial updates
+
+SDK update helpers omit `undefined` and unspecified fields. Use an empty array to clear an assignment collection only when the backend field supports that operation; do not send `null` unless the field explicitly documents a reset.

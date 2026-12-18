@@ -1,0 +1,16 @@
+---
+title: "Update Settings"
+description: "Update user-level settings (partial update supported)."
+api: PATCH /api/v1/settings
+---
+
+Update user-level settings (partial update supported).
+
+Merges provided settings with existing user settings.
+Only updates the fields provided in the request.
+
+Request contract: request body: `SettingsUpdateRequest` required.
+
+Success: `200` `SettingsResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

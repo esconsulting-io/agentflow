@@ -1,0 +1,36 @@
+---
+title: Remove Tool
+api: DELETE /api/v1/agent/{id}/tools/{tool_identifier}
+description: "Remove a tool from an agent"
+---
+
+## Path Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `id` | `string` | The agent's unique identifier |
+| `tool_identifier` | `string` | The persisted tool UUID returned by the agent tool listing or tenant catalog |
+
+## Behavior
+
+Removal is durable. The endpoint unassigns the tool from the target agent so it is no longer available in that agent's manifest after restart. By default, the shared catalog definition remains available for other assignments. System tools are never deleted; they can only be unassigned from the target agent.
+
+## Query Parameters
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `permanent` | `boolean` | no | `false` | Also delete a persisted user-created tool when it has no remaining agent assignments |
+
+If `permanent=true` but another assignment still references the tool, AgentFlow keeps the catalog definition and completes only the target-agent unassignment.
+
+In the Python SDK, pass the persisted `tool.id` to `client.agents.tools.delete(agent_id, tool.id)`. Sub-agent assignment removal is exposed separately as `client.agents.subagents.unassign_tool(agent_id, subagent_id, tool=tool.id)`.
+
+## Response
+
+Returns `200 OK` with a JSON message payload on success.
+
+```json
+{
+  "message": "Tool 'lookup_order' removed successfully from agent 'agent_abc123'"
+}
+```

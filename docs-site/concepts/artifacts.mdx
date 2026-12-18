@@ -1,0 +1,184 @@
+---
+title: "Artifacts"
+description: "Structured, interactive outputs that AgentFlow can persist, render, and update"
+---
+
+# Artifacts
+
+> **What it is:** An artifact is a structured output produced during a
+> conversation. It gives the client a stable object to render, review, edit, or
+> act on instead of treating the result as unstructured assistant text.
+
+## How artifacts work
+
+An artifact has two related parts:
+
+- **Content** is the structured data the renderer displays.
+- **State** records lifecycle information such as draft, approved, or complete.
+
+Artifacts belong to a conversation and persist across turns. The runtime emits
+artifact lifecycle events over the stream, and the client can retrieve the
+durable artifact when it needs the full content.
+
+## Common core patterns
+
+The artifact type catalog is authoritative for the current deployment. Core
+patterns include:
+
+| Pattern | Use it for |
+|---|---|
+| **Report** | A structured explanation with sections, tables, or charts |
+| **Table or data view** | A result that benefits from sorting, filtering, or pagination |
+| **Plan** | A proposed sequence of steps that a person can review |
+| **File-backed result** | A generated file or document with a download or preview |
+| **Custom artifact type** | A tenant-defined schema and renderer for a repeated output |
+
+An installed extension may add its own artifact types and action routes. Those
+are deployment-specific and are not part of the AgentFlow core contract.
+
+## Core API
+
+### List registered artifact types
+
+```http
+GET /api/v1/artifacts/types
+```
+
+Use the catalog response for labels, display metadata, and supported actions;
+do not hard-code a deployment's complete type list in a client.
+
+### Get an artifact
+
+```http
+GET /api/v1/artifacts/{artifact_id}
+```
+
+### List artifacts in a conversation
+
+```http
+GET /api/v1/artifacts/conversation/{conversation_id}
+```
+
+### Update artifact state
+
+```http
+PATCH /api/v1/artifacts/{artifact_id}/state
+{
+  "state": {
+    "status": "approved",
+    "approved_by": "user_123"
+  }
+}
+```
+
+### Edit artifact content
+
+```http
+PATCH /api/v1/artifacts/{artifact_id}/content
+{
+  "content": {
+    "title": "Updated report",
+    "summary": "Revised after review"
+  },
+  "expectedVersion": 3
+}
+```
+
+Use the expected version when multiple clients may edit the same artifact. The
+backend returns a conflict instead of silently overwriting a newer snapshot.
+
+### Record a declared artifact action
+
+```http
+POST /api/v1/artifacts/{artifact_id}/action
+{
+  "actionName": "section_approved",
+  "eventId": "evt_001",
+  "summary": { "section": "findings" }
+}
+```
+
+The action must be declared by the artifact type. Reusing an `eventId` makes the
+same delivery idempotent for that artifact event.
+
+## Artifact lifecycle
+
+Artifact types define their own state fields, actions, and allowed transitions.
+The diagram below is illustrative rather than a universal AgentFlow state
+machine; use the selected type's catalog schema as the contract.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Draft: agent emits typed payload
+  Draft --> Edited: user changes content
+  Edited --> Draft: save revision
+  Draft --> Approved: reviewer confirms
+  Draft --> Cancelled: user discards
+  Approved --> Complete: declared action succeeds
+  Complete --> [*]
+  Cancelled --> [*]
+```
+
+State updates and declared actions are different contracts. Use the state route
+for lifecycle state and the action route for an event that should be remembered
+in the next conversation turn.
+
+## Summaries and cached results
+
+When a tool opts into result caching with a registered summarizer, AgentFlow
+can store a large structured payload in the result cache and send the model a
+compact summary with a cache reference. This keeps the model context small
+while leaving the full result available to the client during its TTL.
+
+A system artifact type can register a summarizer with the same `dict -> dict`
+shape used for tool-result previews:
+
+```python
+from framework.artifacts.specs import artifact
+from framework.tools.result_summarizers import register_cached_tool
+
+
+@artifact(
+    artifact_type="review_report",
+    label="Review report",
+    display_mode="panel",
+    description="A structured report with cited findings.",
+)
+def summarize(content: dict) -> dict:
+    return {
+        "title": content.get("title", "Review report"),
+        "section_count": len(content.get("sections", [])),
+        "citation_count": len(content.get("citations", [])),
+    }
+
+
+register_cached_tool(tool_name="build_review_report", summarizer=summarize)
+```
+
+The artifact summary is included in model-visible system events. When a user
+edits or acts on the artifact, AgentFlow persists a corresponding action event,
+so a later turn can continue from the updated state.
+
+## Client flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Agent
+    participant API
+    participant UI
+
+    User->>Agent: Request a structured result
+    Agent->>API: Emit typed artifact payload
+    API->>API: Persist artifact and summary event
+    API-->>UI: Stream artifact lifecycle event
+    UI->>API: Retrieve and render artifact
+    User->>UI: Edit or approve
+    UI->>API: Update content, state, or declared action
+    API->>API: Persist durable event
+    Agent->>API: See the updated artifact on the next turn
+```
+
+See [SDK: Artifacts](/sdk/artifacts) for Python and TypeScript methods and the
+[artifact API reference](/api-reference/artifacts/list-artifacts) for exact
+request and response schemas.

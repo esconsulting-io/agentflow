@@ -1,0 +1,110 @@
+---
+title: "Sub-Agents"
+description: "Create focused specialists and compose them under parent agents"
+---
+
+Sub-agents are independently configured specialists that a parent agent can invoke as callables. They have their own model configuration, tool assignments, knowledge-base assignments, and Prompt Builder composition.
+
+## Create a specialist
+
+<CodeGroup>
+```python Python
+support = await client.agents.subagents.create(
+    parent.id,
+    name="TierTwoSupport",
+    description="Handles escalated support cases.",
+    tool_assignments=[],
+    knowledge_bases=[],
+    llm_config={"model": "openai/gpt-5.4-mini"},
+    enable_reflection=True,
+)
+```
+
+</CodeGroup>
+
+`name` and `description` are required by both SDKs. Use `tool_assignments` and
+`knowledge_bases` when you want to attach those resources during creation; send
+an empty list when you intend to assign none. The REST create contract uses
+`tool_ids`, `kb_ids`, `skill_ids`, `artifact_ids`, and `guardrail_ids` instead;
+use the generated REST schema when you need those assignment fields. Use the
+assignment helpers for other resource types and Prompt Builder blocks for
+durable prompt composition.
+Use the [sub-agent REST
+reference](/api-reference/agents/create-agent) for fields outside that
+signature.
+
+<Warning>
+Sub-agent create/update behavior is strict at the backend boundary. Send only
+fields accepted by the selected SDK or use the generated REST schema; put
+durable prompt composition in Prompt Builder blocks.
+</Warning>
+
+## Omission and empty lists
+
+| Input | Create behavior | Update behavior |
+|---|---|---|
+| assignment field omitted | Rejected; send an explicit list | Preserve current assignments |
+| assignment field `[]` | Assign none | Clear that assignment set |
+| assignment field `null` | Rejected | Rejected |
+| REST `guardrail_ids` omitted | Rejected; send `[]` or selected IDs | Not an update field |
+| SDK guardrail assignment | Not exposed on SDK create | Use the REST contract or assignment API |
+| `prompt_chips: null` | Use inherited/default chips | Reset to inherited/default chips |
+
+Every prompt chip requires a supported `icon`, `label`, and `prompt`.
+
+## Prompt composition
+
+`block_ids` is an ordered selection of Prompt Builder block IDs. `block_mutations` can create agent-owned blocks atomically during sub-agent creation; every created block must also appear in `block_ids`.
+
+```json
+{
+  "name": "RenewalSpecialist",
+  "description": "Analyzes renewal risk.",
+  "block_ids": ["renewal_role"],
+  "block_mutations": [
+    {
+      "action": "create",
+      "block_id": "renewal_role",
+      "block_type": "static",
+      "body": "Prioritize renewal risk, product adoption, and executive alignment.",
+      "description": "Renewal analysis policy",
+      "message": "system",
+      "mode": "cached",
+      "scope": "conversation",
+      "tags": ["renewal"],
+      "enabled": true
+    }
+  ]
+}
+```
+
+## Direct execution
+
+Direct runs execute the specialist as the root run:
+
+<CodeGroup>
+```python Python
+conversation = await client.conversations.create()
+result = await client.agents.subagents.run(
+    parent.id,
+    support.id,
+    message="Review the latest escalation.",
+    conversation_id=conversation.id,
+    message_id="<stable-client-message-id>",
+)
+```
+
+```ts TypeScript
+const conversation = await client.conversations.create();
+const result = await client.agents.subagents.run(parent.id, support.id, {
+  message: "Review the latest escalation.",
+  conversation_id: conversation.id,
+  message_id: "<stable-client-message-id>",
+});
+```
+</CodeGroup>
+
+Direct sub-agent runs require an existing accessible `conversation_id`.
+Invented conversation IDs return `404`.
+
+Delegated execution is different: during normal parent chat, the parent selects the sub-agent callable and the stream contains nested sub-agent lifecycle events. Set `RunOptions(verbose=True)` when clients need nested tool and sub-agent events.

@@ -1,0 +1,15 @@
+---
+title: "Test Api Key"
+description: "Test if an API key is valid for a specific provider."
+api: POST /api/v1/llm/config/test-key
+---
+
+Test if an API key is valid for a specific provider.
+
+Uses LiteLLM to make a minimal API call to verify the key works before storing it.
+
+Request contract: request body: `TestAPIKeyRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

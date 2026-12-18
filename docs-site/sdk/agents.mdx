@@ -1,0 +1,231 @@
+---
+title: "SDK: Agents"
+description: "Discover, configure, run, and compose AgentFlow agents"
+---
+
+Use `client.agents` for root-agent discovery, configuration, and execution. Agent-scoped methods use the canonical UUID returned by `list()`, `by_name()`, or `resolve()`.
+
+## Discover and inspect
+
+<CodeGroup>
+```python Python
+agent = await client.agents.by_name("MainAgent")
+summary = await client.agents.retrieve(agent.id)
+config = await client.agents.get_config(agent.id)
+manifest = await client.agents.manifest(agent.name)
+```
+
+```ts TypeScript
+const agent = await client.agents.by_name("MainAgent");
+const summary = await client.agents.retrieve(agent.id);
+const config = await client.agents.get_config(agent.id);
+const manifest = await client.agents.manifest(agent.name);
+```
+</CodeGroup>
+
+## TypeScript tenant display names and mention manifests
+
+The TypeScript client also exposes tenant display-name overrides and the
+agent-specific mention manifest. These helpers are not mounted on the Python
+client.
+
+```ts TypeScript
+const displayNames = await client.agents.list_display_names();
+await client.agents.set_display_name(agent.id, "Customer Success");
+const mentionManifest = await client.agents.mention_manifest(agent.id);
+```
+
+## Patch root-agent configuration
+
+Root configuration is a partial PATCH. Omitted fields preserve current values.
+`prompt_chips: null` restores inherited/default chips, while
+`prompt_chips: []` selects no chips. `mention_type_keys` has the same reset
+distinction. Optional fields inside `llm_config` use nested `null` to remove
+that setting; other top-level fields reject explicit `null`.
+
+<CodeGroup>
+```python Python
+updated = await client.agents.update(
+    agent.id,
+    description="Coordinates customer operations.",
+    llm_config={"model": "openai/gpt-5.4-mini"},
+    enable_reflection=True,
+    tool_ids=["550e8400-e29b-41d4-a716-446655440000"],
+    prompt_chips=[
+        {
+            "icon": "insights",
+            "label": "Review pipeline",
+            "prompt": "Review the current sales pipeline and highlight risk.",
+        }
+    ],
+)
+```
+
+```ts TypeScript
+const updated = await client.agents.update(agent.id, {
+  description: "Coordinates customer operations.",
+  llm_config: { model: "openai/gpt-5.4-mini" },
+  enable_reflection: true,
+  tool_ids: ["550e8400-e29b-41d4-a716-446655440000"],
+  prompt_chips: [
+    {
+      icon: "insights",
+      label: "Review pipeline",
+      prompt: "Review the current sales pipeline and highlight risk.",
+    },
+  ],
+});
+```
+</CodeGroup>
+
+Prompt chips require all three fields: a supported `icon`, a non-blank `label`, and a non-blank `prompt`.
+
+Persist or clear a structured-output contract through the same LLM-config
+patch:
+
+<CodeGroup>
+```python Python
+await client.agents.update(
+    agent.id,
+    llm_config={"response_format": {"type": "json_object"}},
+)
+await client.agents.update(
+    agent.id,
+    llm_config={"response_format": None},
+)
+```
+
+```ts TypeScript
+await client.agents.update(agent.id, {
+  llm_config: { response_format: { type: "json_object" } },
+});
+await client.agents.update(agent.id, {
+  llm_config: { response_format: null },
+});
+```
+</CodeGroup>
+
+Prompt text is not a root-agent mutation field. Use [Prompt Builder blocks](/concepts/prompt-system) and the agent prompt-composition methods for reusable instructions.
+
+## Run and stream
+
+<CodeGroup>
+```python Python
+result = await client.agents.run(
+    agent_id=agent.id,
+    message="Say hello and explain what you can help me with in three bullets.",
+)
+print(result.text)
+```
+
+```ts TypeScript
+const result = await client.agents.run({
+  agent_id: agent.id,
+  message: "Say hello and explain what you can help me with in three bullets.",
+});
+console.log(result.text);
+```
+</CodeGroup>
+
+For multi-turn work, create a conversation and reuse the returned object. If you pass `conversation_id`, it must identify an existing accessible conversation; arbitrary IDs return `404`.
+
+## Create a sub-agent
+
+Sub-agent creation requires `name` and `description`. The SDKs accept the
+configuration fields shown below; use the generated REST operation when you
+need request fields that are not present in the SDK signature.
+
+<CodeGroup>
+```python Python
+support = await client.agents.subagents.create(
+    agent.id,
+    name="TierTwoSupport",
+    description="Handles escalated support tickets.",
+    tool_assignments=[],
+    knowledge_bases=[],
+    llm_config={"model": "openai/gpt-5.4-mini"},
+    enable_reflection=True,
+)
+```
+
+```ts TypeScript
+const support = await client.agents.subagents.create(agent.id, {
+  name: "TierTwoSupport",
+  description: "Handles escalated support tickets.",
+  tool_assignments: [],
+  knowledge_bases: [],
+  llm_config: { model: "openai/gpt-5.4-mini" },
+  enable_reflection: true,
+});
+```
+</CodeGroup>
+
+The typed SDKs expose `tool_assignments` and `knowledge_bases` on this create
+method. The REST request uses the backend assignment fields `tool_ids`,
+`kb_ids`, `skill_ids`, `artifact_ids`, and `guardrail_ids`; those wire fields
+are not interchangeable with the SDK names. On update, use empty lists to
+clear an assignment and omit fields you do not want to change. Use the
+generated [sub-agent REST reference](/api-reference/agents/create-agent) for
+fields outside the SDK signatures.
+
+## Update a sub-agent
+
+<CodeGroup>
+```python Python
+support = await client.agents.subagents.update(
+    agent.id,
+    support.id,
+    description="Handles urgent and escalated support tickets.",
+    kb_ids=[],
+)
+```
+
+```ts TypeScript
+const updatedSupport = await client.agents.subagents.update(
+  agent.id,
+  support.id,
+  {
+    description: "Handles urgent and escalated support tickets.",
+    kb_ids: [],
+  },
+);
+```
+</CodeGroup>
+
+On update, omission preserves existing values and an empty assignment list clears that assignment set. Assignment fields and most scalar fields reject explicit `null`; `prompt_chips: null` resets chips to inherited/default behavior.
+
+## Direct sub-agent runs
+
+<CodeGroup>
+```python Python
+conversation = await client.conversations.create()
+result = await client.agents.subagents.run(
+    agent.id,
+    support.id,
+    message="Review the latest escalation.",
+    conversation_id=conversation.id,
+    message_id="<stable-client-message-id>",
+)
+```
+
+```ts TypeScript
+const conversation = await client.conversations.create();
+const result = await client.agents.subagents.run(agent.id, support.id, {
+  message: "Review the latest escalation.",
+  conversation_id: conversation.id,
+  message_id: "<stable-client-message-id>",
+});
+```
+</CodeGroup>
+
+Direct sub-agent runs require an existing accessible `conversation_id`. Direct
+sub-agent streams expose the same typed lifecycle model as normal agent
+streams.
+
+## Response-shaping values
+
+| Field | Supported values |
+|---|---|
+| `voice` | `default`, `professional`, `friendly`, `candid`, `quirky`, `efficient`, `nerdy`, `cynical` |
+| `style` | `default`, `balanced`, `bullet-pointed`, `narrative`, `step-by-step` |
+| `verbosity` | `low`, `medium`, `high` |

@@ -1,0 +1,11 @@
+---
+title: "Get Usage Latency Stages"
+description: "Aggregate durable per-turn latency stage summaries from execution metrics."
+api: GET /api/v1/admin/usage/latency-stages
+---
+
+Aggregate durable per-turn latency stage summaries from execution metrics.
+
+Request contract: query parameters: `range` optional.
+
+Success: `200` `UsageLatencyStagesResponse`. Other documented outcomes: `422` `HTTPValidationError`.

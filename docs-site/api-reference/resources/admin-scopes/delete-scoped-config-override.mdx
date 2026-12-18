@@ -1,0 +1,13 @@
+---
+title: "Delete Scoped Config Override"
+description: "Delete Scoped Config Override in the authenticated tenant API."
+api: DELETE /api/v1/admin/scopes/overrides
+---
+
+Use this operation when you need to delete Scoped Config Override
+
+Request contract: query parameters: `provider_id` required, `scope_type` required, `scope_id` required.
+
+Success: `200` `DeleteResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

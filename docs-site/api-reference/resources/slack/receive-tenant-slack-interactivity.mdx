@@ -1,0 +1,13 @@
+---
+title: "Receive Tenant Slack Interactivity"
+description: "Receive Tenant Slack Interactivity in the authenticated tenant API."
+api: POST /api/v1/slack/tenants/{tenant_id}/interactivity
+---
+
+Use this operation when you need to receive Tenant Slack Interactivity
+
+Request contract: path parameters: `tenant_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

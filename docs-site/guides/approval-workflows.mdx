@@ -1,0 +1,104 @@
+---
+title: Approval Workflows
+description: "Gate sensitive tool executions behind human approval"
+---
+
+Approval workflows let you require human sign-off before a tool executes. This is useful for destructive operations, external API calls, or any action where you want a human in the loop.
+
+## Lifecycle at a glance
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Stream as Live stream
+  participant Reviewer
+  participant API
+  participant Tool
+
+  Agent->>API: Propose approval-gated tool
+  API-->>Stream: approval_required
+  Stream-->>Reviewer: Show proposed arguments
+  Reviewer->>API: Approve, deny, cancel, or edit
+  API-->>Stream: approval outcome
+  API->>Tool: Execute only after approval
+  Tool-->>Agent: Result or denial
+  Agent-->>Stream: Continue or terminal event
+```
+
+The approval record is the durable handoff between the run and the reviewer.
+Persist its ID and proposed arguments before rendering the decision UI. A
+disconnect does not approve, deny, or cancel the request; reconnect through the
+conversation stream and render the current approval state.
+
+## Enabling Approvals
+
+Configure approval on a tool:
+
+```python
+from framework.decorators import tool
+
+@tool(
+    name="delete_record",
+    description="Delete a production record",
+    auth="user",
+    supports_async=False,
+    cache="never",
+    require_approval=True,
+)
+async def delete_record(record_id: str) -> dict: ...
+```
+
+## Approval Flow
+
+1. The agent decides to call an approval-gated tool
+2. An `approval_required` event is streamed to the client
+3. Execution pauses until a human approves, approves with edited arguments, or denies
+4. On approval, the tool executes and the agent continues
+5. On denial, the agent receives the denial and adjusts
+6. On timeout, the request expires
+
+## Approval Events
+
+```json
+{"type": "approval_required", "content": {
+  "id": "approval_123",
+  "tool_name": "delete_record",
+  "arguments": {"record_id": "rec_123"},
+  "conversation_id": "<existing-conversation-id>"
+}}
+```
+
+After the user responds:
+
+```json
+{"type": "approval_approved", "content": {
+  "id": "approval_123",
+  "tool_name": "delete_record",
+  "approver": "auth0|user_123"
+}}
+```
+
+## Approval Settings
+
+Adjust approval settings for an assigned tool:
+
+```bash
+PUT /api/v1/agent/{id}/tools/{tool_identifier}/approval
+{
+  "enabled": true,
+  "timeout_seconds": 600
+}
+```
+
+Approve with `modified_arguments` when the reviewer needs to correct the proposed tool input before execution:
+
+```bash
+POST /api/v1/approvals/{approval_id}/respond
+{
+  "status": "approved",
+  "reason": "Corrected recipient",
+  "modified_arguments": {
+    "recipient": "legal@acme.example"
+  }
+}
+```

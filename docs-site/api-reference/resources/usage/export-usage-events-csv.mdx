@@ -1,0 +1,11 @@
+---
+title: "Export Usage Events Csv"
+description: "Export durable LLM usage events as CSV for finance/audit workflows."
+api: GET /api/v1/admin/usage/events.csv
+---
+
+Export durable LLM usage events as CSV for finance/audit workflows.
+
+Request contract: query parameters: `range` optional, `limit` optional, `offset` optional, `user_id` optional, `agent_id` optional, `provider` optional, `model` optional, `success` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

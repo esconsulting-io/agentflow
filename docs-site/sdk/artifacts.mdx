@@ -1,0 +1,183 @@
+---
+title: "SDK: Artifacts"
+description: "Manage typed agent outputs with the Python and TypeScript SDKs"
+---
+
+# Artifacts
+
+Use `client.artifacts` to retrieve typed outputs, list artifacts for a conversation, and update state/content.
+
+<Info>
+The `art_abc123` values below are placeholders. In a real application, first
+run a conversation, then use the artifact ID returned in that conversation.
+Do not invent an artifact ID or copy the placeholder into production code.
+</Info>
+
+## Retrieving artifacts
+
+<CodeGroup>
+```python Python
+artifact = await client.artifacts.retrieve("art_abc123")
+
+print(artifact.artifact_type)
+print(artifact.state)
+print(artifact.content)
+```
+
+```ts TypeScript
+const artifact = await client.artifacts.retrieve("art_abc123");
+
+console.log(artifact.artifact_type);
+console.log(artifact.state);
+console.log(artifact.content);
+```
+</CodeGroup>
+
+## Listing artifacts
+
+<CodeGroup>
+```python Python
+artifacts = await client.artifacts.list_for_conversation(conversation.id)
+
+for artifact in artifacts:
+    print(f"{artifact.artifact_type}: {artifact.id}")
+```
+
+```ts TypeScript
+const artifacts = await client.artifacts.list_for_conversation(conversation.id);
+
+for (const artifact of artifacts) {
+  console.log(`${artifact.artifact_type}: ${artifact.id}`);
+}
+```
+</CodeGroup>
+
+## Updating artifacts
+
+<CodeGroup>
+```python Python
+artifact = await client.artifacts.update_state(
+    "art_abc123",
+    state={"status": "approved", "approved_by": "user_123"},
+)
+
+artifact = await client.artifacts.update_content(
+    "art_abc123",
+    content={
+        "subject": "Q3 Update - Revised",
+        "body": "Updated projections based on latest data...",
+    },
+)
+```
+
+```ts TypeScript
+const approved = await client.artifacts.update_state("art_abc123", {
+  state: { status: "approved", approved_by: "user_123" },
+});
+
+const revised = await client.artifacts.update_content("art_abc123", {
+  content: {
+    subject: "Q3 Update - Revised",
+    body: "Updated projections based on latest data...",
+  },
+});
+```
+</CodeGroup>
+
+Use `expected_version` when editing a content snapshot that may also be edited by another client. The backend returns `409` instead of silently overwriting a newer content version.
+
+## Record repeatable artifact events
+
+State updates represent lifecycle flags such as sent or confirmed. Multi-event artifact interactions use a declared action name and a client-generated event ID:
+
+<CodeGroup>
+```python Python
+action = await client.artifacts.record_action(
+    "art_abc123",
+    action_name="row_created",
+    event_id="evt_001",
+    summary={"rowId": "row_123"},
+)
+```
+
+```ts TypeScript
+const action = await client.artifacts.record_action("art_abc123", {
+  action_name: "row_created",
+  event_id: "evt_001",
+  summary: { rowId: "row_123" },
+});
+```
+</CodeGroup>
+
+The action must be declared by that artifact type. Reusing an `event_id` makes delivery idempotent for that artifact event.
+
+## Artifact type catalog
+
+`list_type_specs()` returns runtime rendering specs. `list_types()` returns the tenant administration catalog. Schemas and generated manifests describe type content, state, and declared events.
+
+<CodeGroup>
+```python Python
+specs = await client.artifacts.list_type_specs()
+types = await client.artifacts.list_types(include_disabled=True)
+schemas = await client.artifacts.type_schemas()
+```
+
+```ts TypeScript
+const specs = await client.artifacts.list_type_specs();
+const types = await client.artifacts.list_types({ include_disabled: true });
+const schemas = await client.artifacts.type_schemas();
+```
+</CodeGroup>
+
+Both SDKs expose the runtime type catalog and type schemas. Agent manifests
+also include the artifact types assigned to an agent; use the agent manifest
+API when you need the complete cross-capability representation.
+
+Tenant administrators can create and update tenant artifact types. New types
+default to unavailable until explicitly enabled:
+
+<CodeGroup>
+```python Python
+artifact_type = await client.artifacts.create_type(
+    name="review_report",
+    label="Review Report",
+    description="A structured report for customer review.",
+    body="Emit a review_report only when the user asks for a structured report.",
+)
+artifact_type = await client.artifacts.set_type_enabled(
+    artifact_type.id,
+    enabled=True,
+)
+```
+
+```ts TypeScript
+let artifactType = await client.artifacts.create_type({
+  name: "review_report",
+  label: "Review Report",
+  description: "A structured report for customer review.",
+  body: "Emit a review_report only when the user asks for a structured report.",
+});
+artifactType = await client.artifacts.set_type_availability(artifactType.id, {
+  enabled: true,
+});
+```
+</CodeGroup>
+
+## Assign artifact types to agents
+
+<CodeGroup>
+```python Python
+assigned = await client.artifacts.list_for_agent(agent_id)
+await client.artifacts.attach_to_agent(agent_id, artifact_type.id)
+await client.artifacts.detach_from_agent(agent_id, artifact_type.id)
+```
+
+```ts TypeScript
+const assigned = await client.artifacts.list_for_agent(agentId);
+await client.artifacts.attach_to_agent(agentId, artifactType.id);
+await client.artifacts.detach_from_agent(agentId, artifactType.id);
+```
+</CodeGroup>
+
+Both SDKs also expose downloads. Invoke only actions declared by the selected
+artifact type's manifest.

@@ -1,0 +1,13 @@
+---
+title: "List Integrations"
+description: "List native integrations with their tenant configuration, credential mode, availability, and provisioning status."
+api: GET /api/v1/integrations
+---
+
+List every integration with its per-tenant configuration status.
+
+Request contract: no additional parameters.
+
+Success: `200` `IntegrationListResponse`.
+
+Use `credential_mode` to choose the supported lifecycle. Secret field values are never returned.

@@ -1,0 +1,11 @@
+---
+title: "Get MCP Catalog Item"
+description: "Get MCP Catalog Item in the authenticated tenant API."
+api: GET /api/v1/mcp/catalog/{catalog_id}
+---
+
+Use this operation when you need to get MCP Catalog Item
+
+Request contract: path parameters: `catalog_id` required.
+
+Success: `200` `McpCatalogItemResponse`. Other documented outcomes: `422` `HTTPValidationError`.

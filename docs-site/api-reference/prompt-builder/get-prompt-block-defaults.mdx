@@ -1,0 +1,15 @@
+---
+title: "Get Prompt Block Defaults"
+description: "Default prompt blocks + composition for an agent that does not exist yet."
+api: GET /api/v1/agent/prompts/block-defaults
+---
+
+Default prompt blocks + composition for an agent that does not exist yet.
+
+Lets the Prompt Builder render before a create call assigns an agent id.
+Role-targeted static blocks differ between orchestrators and sub-agents, so
+the composition is scoped by ``agent_kind``.
+
+Request contract: query parameters: `agent_kind` optional.
+
+Success: `200` `PromptBlocksResponse`. Other documented outcomes: `422` `HTTPValidationError`.

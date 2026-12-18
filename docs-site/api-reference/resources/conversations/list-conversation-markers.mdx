@@ -1,0 +1,11 @@
+---
+title: "List Conversation Markers"
+description: "List filterable inbox/action markers for a conversation."
+api: GET /api/v1/conversations/{conversation_id}/markers
+---
+
+List filterable inbox/action markers for a conversation.
+
+Request contract: path parameters: `conversation_id` required; query parameters: `kind` optional, `state` optional, `limit` optional, `offset` optional.
+
+Success: `200` `ConversationMarkerListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

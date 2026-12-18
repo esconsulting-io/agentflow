@@ -1,0 +1,240 @@
+---
+title: "SDK: Prompt Blocks"
+description: "Create static prompt blocks, preview dynamic blocks, invalidate caches, and pass inline turn context"
+---
+
+# Prompt Blocks
+
+Use `client.prompt_blocks` to manage registered prompt blocks.
+
+Static prompt blocks are stored editable `body` text. Dynamic prompt blocks are local AgentFlow runtime functions registered in the backend with `@prompt_block`; the SDK can list, preview, scope, enable/disable, order, and invalidate them, but it cannot edit dynamic code.
+
+## Create a static block
+
+<CodeGroup>
+```python Python
+from agentflow import AsyncAgentFlow
+
+async with AsyncAgentFlow.from_profile("prod") as client:
+    block = await client.prompt_blocks.create(
+        name="workspace_guidance",
+        description="Guidance for workspace analysis.",
+        message="system",
+        type="static",
+        mode="cached",
+        scope="conversation",
+        tags=["workspace", "guidance"],
+        body="When preparing a report, cite the assigned sources and call out uncertainty.",
+    )
+```
+
+```ts TypeScript
+const block = await client.prompt_blocks.create({
+  name: "workspace_guidance",
+  description: "Guidance for workspace analysis.",
+  message: "system",
+  type: "static",
+  mode: "cached",
+  scope: "conversation",
+  tags: ["workspace", "guidance"],
+  body: "When preparing a report, cite the assigned sources and call out uncertainty.",
+});
+```
+</CodeGroup>
+
+## List and retrieve
+
+<CodeGroup>
+```python Python
+blocks = await client.prompt_blocks.list()
+workspace_guidance = await client.prompt_blocks.retrieve("workspace_guidance")
+```
+
+```ts TypeScript
+const blocks = await client.prompt_blocks.list();
+const workspaceGuidance = await client.prompt_blocks.retrieve("workspace_guidance");
+```
+</CodeGroup>
+
+## Update metadata or static body
+
+<CodeGroup>
+```python Python
+await client.prompt_blocks.update(
+    "workspace_guidance",
+    body="Prioritize renewal risk, expansion signals, and open executive asks.",
+    order=45,
+    enabled=True,
+)
+
+await client.prompt_blocks.update(
+    "workspace_guidance",
+    ttl=1800,
+    order=50,
+    enabled=True,
+)
+```
+
+```ts TypeScript
+await client.prompt_blocks.update("workspace_guidance", {
+  body: "Prioritize renewal risk, expansion signals, and open executive asks.",
+  order: 45,
+  enabled: true,
+});
+
+await client.prompt_blocks.update("workspace_guidance", {
+  ttl: 1800,
+  order: 50,
+  enabled: true,
+});
+```
+</CodeGroup>
+
+Dynamic blocks reject `body`; update only metadata such as `ttl`, `order`, `agents`, `tags`, `scope`, `mode`, or `enabled`.
+
+## Preview and cache invalidation
+
+<CodeGroup>
+```python Python
+preview = await client.prompt_blocks.preview(
+    "workspace_guidance",
+    body="Temporary preview body.",
+)
+print(preview.wrapped)
+
+await client.prompt_blocks.invalidate_cache("workspace_guidance")
+await client.prompt_blocks.revert_override("workspace_guidance")
+```
+
+```ts TypeScript
+const preview = await client.prompt_blocks.preview("workspace_guidance", {
+  body: "Temporary preview body.",
+});
+console.log(preview.wrapped);
+
+await client.prompt_blocks.invalidate_cache("workspace_guidance");
+await client.prompt_blocks.revert_override("workspace_guidance");
+```
+</CodeGroup>
+
+## Inline prompt blocks
+
+Use inline prompt blocks when the client already has current-turn context, such as a selected record or current page. Inline blocks are not registered globally. AgentFlow wraps them, injects them as model-only `turn_context`, and persists only the explicit replay-safe turn-context subset. Reminders and request-only runtime state are not persisted.
+
+<CodeGroup>
+```python Python
+from agentflow import InlinePromptBlock, RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="What should I do next?",
+    options=RunOptions(
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="selected_context",
+                body="Selected document: Q3 operating review; owner: Finance",
+                tags=["selection", "context"],
+            )
+        ]
+    ),
+)
+```
+
+```ts TypeScript
+import { InlinePromptBlock, RunOptions } from "@useagentflow/sdk";
+
+const result = await client.agents.run({
+  agent_id: agentId,
+  message: "What should I do next?",
+  options: new RunOptions({
+    prompt_blocks: [
+      new InlinePromptBlock({
+        name: "selected_context",
+        body: "Selected document: Q3 operating review; owner: Finance",
+        tags: ["selection", "context"],
+      }),
+    ],
+  }),
+});
+```
+</CodeGroup>
+
+Normal chat UIs should show the user’s submitted `message`, not hidden inline block text.
+
+## Compose an agent with Prompt Builder
+
+`client.prompt_blocks` manages reusable catalog entries. `client.agents.prompts`
+manages the ordered composition published for one agent. Read the current
+configuration before editing so you understand what will be replaced. The
+backend requires `expected_revision` and `expected_catalog_revision` when
+saving, and `expected_revision` when resetting. The current typed SDK helpers
+do not expose those lock fields and send a verb that does not match the
+backend's publish route, so use the [save operation](/api-reference/prompt-builder/save-prompt-configuration)
+and [reset operation](/api-reference/prompt-builder/reset-prompt-configuration)
+for production writes until the SDK contract is aligned.
+
+<CodeGroup>
+```python Python
+blocks = await client.agents.prompts.list_blocks(agent_id)
+current = await client.agents.prompts.get_config(agent_id)
+configuration = {
+    "block_ids": ["workspace_guidance"],
+    "block_mutations": [],
+}
+
+# Use the linked REST operation for publish; the current SDK helper does not
+# expose the backend's required revision-lock fields.
+```
+
+```ts TypeScript
+const blocks = await client.agents.prompts.list_blocks(agentId);
+const current = await client.agents.prompts.get_config(agentId);
+const configuration = {
+  block_ids: ["workspace_guidance"],
+  block_mutations: [],
+};
+
+// Use the linked REST operation for publish; the current SDK helper does not
+// expose the backend's required revision-lock fields.
+```
+</CodeGroup>
+
+`block_ids` is ordered and cannot contain duplicates. `block_mutations` can atomically create, update, or reset agent-owned blocks in the same publish. Every created block must also appear in `block_ids`.
+
+## Preview and validate unpublished composition
+
+Preview and validation accept a draft, so they do not require revision locks and do not persist changes.
+
+<CodeGroup>
+```python Python
+configuration = {
+    "block_ids": ["workspace_guidance"],
+    "block_mutations": [],
+}
+validation = await client.agents.prompts.validate(agent_id, configuration=configuration)
+preview = await client.agents.prompts.preview(agent_id, configuration=configuration)
+full = await client.agents.prompts.full_preview(
+    agent_id,
+    payload={"prompt_config": configuration},
+)
+```
+
+```ts TypeScript
+const configuration = {
+  block_ids: ["workspace_guidance"],
+  block_mutations: [],
+};
+const validation = await client.agents.prompts.validate(agentId, { configuration });
+const preview = await client.agents.prompts.preview(agentId, { configuration });
+const full = await client.agents.prompts.full_preview(agentId, {
+  payload: { prompt_config: configuration },
+});
+```
+</CodeGroup>
+
+Reset discards the agent-specific composition and restores the default. Use the
+linked REST operation with the current `revision`; the current typed SDK reset
+helper also does not expose that required lock field. Both typed SDKs do expose
+sub-agent Prompt Builder helpers and `full_preview`; use those helpers for
+preview/validation, or use the corresponding API pages when you need the raw
+wire contract.

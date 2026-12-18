@@ -1,0 +1,13 @@
+---
+title: "Respond To Question"
+description: "Submit answers to a pending structured question request."
+api: POST /api/v1/questions/{question_id}/respond
+---
+
+Submit answers to a pending structured question request.
+
+Request contract: path parameters: `question_id` required; request body: `QuestionResponseRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

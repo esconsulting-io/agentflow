@@ -1,0 +1,13 @@
+---
+title: "Provision the authenticated tenant database"
+description: "Create, migrate, and bootstrap the authenticated tenant database."
+api: POST /api/v1/tenants/{tenant}/provision
+---
+
+Create, migrate, and bootstrap the authenticated tenant database.
+
+Request contract: path parameters: `tenant` required; request body: `TenantProvisionRequest` optional.
+
+Success: `200` `TenantProvisionResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

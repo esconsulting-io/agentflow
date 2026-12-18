@@ -1,0 +1,13 @@
+---
+title: "Set Llm Helper Models"
+description: "Set exact tenant-wide model assignments for AgentFlow-owned helpers."
+api: PUT /api/v1/llm/config/helper-models
+---
+
+Set exact tenant-wide model assignments for AgentFlow-owned helpers.
+
+Request contract: request body: `LLMHelperModelsRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

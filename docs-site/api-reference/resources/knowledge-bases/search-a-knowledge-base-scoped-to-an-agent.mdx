@@ -1,0 +1,13 @@
+---
+title: "Search a Knowledge Base scoped to an Agent"
+description: "Search a Knowledge Base scoped to an Agent in the authenticated tenant API."
+api: POST /api/v1/agents/{id}/knowledge-bases/{knowledge_base_id}/search
+---
+
+Use this operation when you need to search a Knowledge Base scoped to an Agent
+
+Request contract: path parameters: `id` required, `knowledge_base_id` required; request body: `AgentKBSearchRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

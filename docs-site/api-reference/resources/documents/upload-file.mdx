@@ -1,0 +1,13 @@
+---
+title: "Upload File"
+description: "Upload a file for batch processing."
+api: POST /api/v1/files
+---
+
+Upload a file for batch processing.
+
+Request contract: request body: `Body_upload_file_api_v1_files_post` required.
+
+Success: `200` `OperationJobResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

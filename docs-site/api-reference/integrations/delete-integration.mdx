@@ -1,0 +1,15 @@
+---
+title: "Delete Integration"
+description: "Get or manage one native integration and its tenant configuration."
+api: DELETE /api/v1/integrations/{integration_id}
+---
+
+Soft-delete a tenant integration's stored credentials.
+
+Request contract: path parameters: `integration_id` required.
+
+Success: `200` `SuccessResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This tenant-admin operation soft-deletes an external API-key override; it does not uninstall native capabilities.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

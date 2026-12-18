@@ -1,0 +1,13 @@
+---
+title: "Update tenant LLM service-tier override"
+description: "Update tenant LLM service-tier override in the authenticated tenant API."
+api: PUT /api/v1/tenant/service-tier
+---
+
+Use this operation when you need to update tenant LLM service-tier override
+
+Request contract: request body: `TenantServiceTierUpdate` required.
+
+Success: `200` `TenantServiceTierResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

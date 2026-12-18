@@ -1,0 +1,11 @@
+---
+title: "Get Usage User Breakdown"
+description: "Aggregate cost and request totals for one tenant user by provider/model."
+api: GET /api/v1/admin/usage/user-breakdown
+---
+
+Aggregate cost and request totals for one tenant user by provider/model.
+
+Request contract: query parameters: `range` optional, `user_id` required.
+
+Success: `200` `UsageUserBreakdownResponse`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,148 @@
+---
+title: "Tools"
+description: "Assign, select, approve, and execute AgentFlow callables"
+---
+
+# Tools
+
+> **What it is:** A tool is a model-callable action—such as searching records, calculating a value, or sending a message—that an agent can execute. AgentFlow stores the tenant catalog and durable assignments that determine which tools each agent or sub-agent can see.
+
+## Identifiers and sources
+
+Use `tool.id` for durable assignment operations and `tool.name` as the model-facing callable name. The wire catalog classifies `source` as `system`, `mcp_server`, `toolkit`, or `custom`.
+
+```python
+tools = await client.agents.tools.list(agent_id)
+for tool in tools:
+    print(tool.id, tool.name, tool.description)
+```
+
+## Two tool authoring paths
+
+Choose the authoring path based on where the implementation should live:
+
+| Path | Implementation | Persistence | Use when |
+|---|---|---|---|
+| In-process registration | Python callable passed to `register()` | The callable stays in the client application | Your application owns execution and only needs AgentFlow to expose the callable for a run. |
+| Source-backed tool | Persisted JavaScript/TypeScript module passed to `create()` or REST | AgentFlow stores and executes the tool in its Deno sandbox | The tool must be durable, tenant-managed, assignable, or directly executable by AgentFlow. |
+
+## Register an in-process Python tool
+
+This path does not persist Python source in the AgentFlow catalog:
+
+```python
+def calculate_roi(investment: float, returns: float) -> dict:
+    return {"roi": (returns - investment) / investment}
+
+tool = await client.agents.tools.register(
+    agent_id,
+    calculate_roi,
+    require_approval=False,
+)
+```
+
+## Create a source-backed tool
+
+```python
+tool = await client.agents.tools.create(
+    agent_id,
+    name="calculate_roi",
+    description="Calculate return on investment.",
+    function_code="""
+export function calculate_roi({ investment, returns }) {
+    return { roi: (returns - investment) / investment };
+}
+""",
+    args_schema={
+        "type": "object",
+        "properties": {
+            "investment": {"type": "number"},
+            "returns": {"type": "number"},
+        },
+        "required": ["investment", "returns"],
+    },
+    require_approval=False,
+    secure_execution=True,
+)
+```
+
+Persisted custom tools require `sandbox_mode="deno"` and JavaScript/TypeScript
+source that exports exactly one function whose name matches the tool. Set
+`supports_async=true` or export an async function when the tool performs
+asynchronous work. Python `function_code` and `sandbox_mode="auto"` are not a
+supported persisted customer-tool contract; use `register()` for in-process
+Python callables.
+
+## Per-run selection
+
+`selected_tools` controls the callable catalog for one run:
+
+| Value | Result |
+|---|---|
+| omitted or `null` | Full visible catalog of tools and related sub-agents |
+| `[]` | No callable tools or related sub-agents |
+| `['calculator']` | Exactly the visible `calculator` callable |
+
+Unknown or unavailable callables are rejected. This filter does not mutate durable assignments.
+
+```python
+from agentflow import RunOptions
+
+result = await client.agents.run(
+    agent_id=agent_id,
+    message="Use the calculator to multiply 19 by 47.",
+    options=RunOptions(selected_tools=["calculator"]),
+)
+```
+
+## Direct execution
+
+Direct execution runs an assigned tool without asking an agent to choose it.
+
+```python
+events = await client.agents.tools.run(
+    agent_id,
+    "calculator",
+    arguments={"number1": 19, "number2": 47, "operator": "*"},
+)
+```
+
+`arguments` is required. `conversation_id`, `message_id`, and `idempotency_key` are optional. Omit `conversation_id` to let the SDK/backend establish context, or pass an existing accessible conversation ID. An invented ID returns `404`.
+
+The collected and streaming methods expose the same semantic events:
+
+```python
+from agentflow.events import ToolCallCompleted
+
+async for event in client.agents.tools.stream(
+    agent_id,
+    "calculator",
+    arguments={"number1": 19, "number2": 47, "operator": "*"},
+):
+    if isinstance(event, ToolCallCompleted):
+        print(event.result)
+```
+
+Use `stream_raw()` for unprojected backend SSE dictionaries.
+
+## Approval policies
+
+Tools can require human approval globally or per assignment. A gated run emits an approval event and pauses until the request is approved, modified, denied, cancelled, or timed out.
+
+```python
+await client.agents.tools.set_approval(agent_id, tool.id, enabled=True, timeout=600)
+
+await client.approvals.respond(
+    approval_id,
+    decision="approved",
+    modified_arguments={"recipient": "legal@acme.example"},
+)
+```
+
+Run-scoped `tool_approval_policies` can be `always`, `never`, or a named policy map where the caller is authorized to override approvals.
+
+## Live progress and cached results
+
+Long-running tools may emit `tool_progress` and `tool_result_delta` SDK events. Artifact-backed tool results may return a compact summary plus a `cache_id`; retrieve the full payload through `client.cached_results` using the conversation ID returned by the run.
+
+Deleting an agent assignment does not necessarily delete a shared catalog definition. Use the agent and sub-agent assignment helpers that match the scope you intend to change.

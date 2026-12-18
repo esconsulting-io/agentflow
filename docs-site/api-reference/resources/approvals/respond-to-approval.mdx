@@ -1,0 +1,13 @@
+---
+title: "Respond To Approval"
+description: "Respond to an approval request (approve, deny, etc.)."
+api: POST /api/v1/approvals/{approval_id}/respond
+---
+
+Respond to an approval request (approve, deny, etc.).
+
+Request contract: path parameters: `approval_id` required; request body: `ApprovalResponseRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

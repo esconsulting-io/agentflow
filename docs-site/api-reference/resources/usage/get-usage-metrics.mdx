@@ -1,0 +1,11 @@
+---
+title: "Get Usage Metrics"
+description: "Aggregate non-cost operational usage metrics for tenant admins."
+api: GET /api/v1/admin/usage/metrics
+---
+
+Aggregate non-cost operational usage metrics for tenant admins.
+
+Request contract: query parameters: `range` optional, `top_limit` optional.
+
+Success: `200` `UsageMetricsResponse`. Other documented outcomes: `422` `HTTPValidationError`.

@@ -1,0 +1,22 @@
+---
+title: "Test Integration"
+description: "Test the configured integration with a minimal authenticated provider request."
+api: POST /api/v1/integrations/{integration_id}/test
+---
+
+Run a real live-connection probe against the integration's provider.
+
+Each field's underlying key id is resolved (tenant override or platform
+fallback) into a plaintext credential set, then a per-provider probe issues
+the cheapest authenticated request that distinguishes a valid credential
+(2xx) from an invalid one (401/403). When a required field cannot be
+resolved, the probe is skipped and the missing-credential error is returned
+directly. The probe result is persisted on the active integration row.
+
+Request contract: path parameters: `integration_id` required.
+
+Success: `200` `IntegrationTestResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This operation performs a live connection test and may consume provider rate limits.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

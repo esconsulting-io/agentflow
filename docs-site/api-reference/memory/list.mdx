@@ -1,0 +1,36 @@
+---
+title: List Memories
+api: GET /api/v1/memories
+description: "List persistent memory rows for the current user"
+---
+
+## Query Parameters
+
+| Parameter | Type | Description |
+|---|---|---|
+| `scope` | `user`, `agent`, `all` | Defaults to `user`; `all` includes user and agent rows |
+| `agent_id` | `string` | Required when `scope=agent`; rejected for other scopes |
+| `kind` | `core`, `archival` | Optional kind filter |
+| `limit` | `integer` | Defaults to `50`; minimum `1`, maximum `200` |
+| `offset` | `integer` | Defaults to `0` |
+
+## Response
+
+```json
+{
+  "memories": [
+    {
+      "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "kind": "core",
+      "content": "Prefers concise summaries.",
+      "scope": "user",
+      "agent_id": null,
+      "created_at": "2026-04-30T16:00:00",
+      "updated_at": "2026-04-30T16:30:00"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```

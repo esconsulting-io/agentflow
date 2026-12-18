@@ -1,0 +1,13 @@
+---
+title: "Llm Chat"
+description: "Llm Chat in the authenticated tenant API."
+api: POST /api/v1/llm/chat
+---
+
+Use this operation when you need to llm Chat
+
+Request contract: request body: `LLMChatRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

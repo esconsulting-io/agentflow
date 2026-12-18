@@ -1,0 +1,11 @@
+---
+title: "List Slack Installations"
+description: "List Slack Installations in the authenticated tenant API."
+api: GET /api/v1/admin/slack/installations
+---
+
+Use this operation when you need to list Slack Installations
+
+Request contract: query parameters: `include_disabled` optional.
+
+Success: `200` `SlackInstallationListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

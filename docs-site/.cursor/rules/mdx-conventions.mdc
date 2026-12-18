@@ -1,0 +1,50 @@
+---
+description: MDX authoring conventions for doc pages
+globs: **/*.mdx
+alwaysApply: false
+---
+
+# MDX Conventions
+
+## Frontmatter
+
+Every `.mdx` file must start with YAML frontmatter containing at least `title` and `description`:
+
+```yaml
+---
+title: Page Title
+description: "A brief description of the page"
+---
+```
+
+API reference pages also include an `api` field:
+
+```yaml
+---
+title: List Agents
+api: GET /agents
+description: "Retrieve all agents"
+---
+```
+
+## Components
+
+Use Mintlify components for rich content:
+
+- `<Card>` / `<CardGroup>` — linked feature cards
+- `<Tabs>` / `<Tab>` — tabbed content (e.g. Python vs JS examples)
+- `<Accordion>` / `<AccordionGroup>` — collapsible sections
+- `<CodeGroup>` — side-by-side code blocks
+- `<Note>`, `<Warning>`, `<Info>`, `<Tip>` — callout boxes
+
+## Style
+
+- Keep pages concise — prefer tables and code blocks over long prose
+- Code examples: Python first, then JavaScript where applicable
+- Use fenced code blocks with language identifiers (```python, ```bash, ```json)
+- Prefer tables for parameter lists and configuration options
+- Internal links use root-relative paths without file extension: `[Agents](/concepts/agents)`
+
+## Navigation
+
+Page order and grouping is controlled by `docs.json`, not by filesystem structure. When adding a new page, always add it to the appropriate `navigation` group in `docs.json`.

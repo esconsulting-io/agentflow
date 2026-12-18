@@ -1,0 +1,11 @@
+---
+title: "List Admin Audit Events"
+description: "List Admin Audit Events in the authenticated tenant API."
+api: GET /api/v1/admin/audit-events
+---
+
+Use this operation when you need to list Admin Audit Events
+
+Request contract: query parameters: `resource_type` optional, `action` optional, `since` optional, `limit` optional, `offset` optional.
+
+Success: `200` `AdminAuditEventListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

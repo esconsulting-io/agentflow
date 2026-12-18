@@ -1,0 +1,11 @@
+---
+title: "List Sub-agent Tools"
+description: "List the sub-agent's direct tool assignments."
+api: GET /api/v1/agent/{id}/subagents/{subagent_id}/tools
+---
+
+List the sub-agent's direct tool assignments.
+
+Request contract: path parameters: `id` required, `subagent_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

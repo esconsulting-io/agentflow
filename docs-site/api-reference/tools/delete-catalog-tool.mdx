@@ -1,0 +1,13 @@
+---
+title: "Delete Catalog Tool"
+description: "Permanently delete a persisted user-created tool from the tenant catalog."
+api: DELETE /api/v1/agent/tools/catalog/{tool_identifier}
+---
+
+Permanently delete a persisted user-created tool from the tenant catalog.
+
+Request contract: path parameters: `tool_identifier` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,31 @@
+---
+title: Create Prompt Block
+api: POST /api/v1/prompt-blocks
+description: "Create a tenant-managed static prompt block"
+---
+
+Use this route for editable static prompt blocks. Dynamic prompt blocks are registered in AgentFlow code with
+`@prompt_block`.
+
+## Request
+
+```json
+{
+  "name": "workspace_guidance",
+  "description": "Guidance for workspace analysis.",
+  "message": "system",
+  "type": "static",
+  "mode": "cached",
+  "scope": "conversation",
+  "tags": ["workspace", "guidance"],
+  "order": 45,
+  "ttl": 1800,
+  "agents": ["MainAgent"],
+  "body": "When preparing a report, cite the assigned sources and call out uncertainty.",
+  "enabled": true
+}
+```
+
+## Response
+
+Returns the created prompt block, including `body`.

@@ -1,0 +1,11 @@
+---
+title: "Get Slack OAuth Install Url"
+description: "Get Slack OAuth Install Url in the authenticated tenant API."
+api: GET /api/v1/admin/slack/oauth/install-url
+---
+
+Use this operation when you need to get Slack OAuth Install Url
+
+Request contract: query parameters: `redirect_uri` optional.
+
+Success: `200` `SlackOAuthInstallUrlResponse`. Other documented outcomes: `422` `HTTPValidationError`.

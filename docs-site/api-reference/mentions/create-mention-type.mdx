@@ -1,0 +1,13 @@
+---
+title: "Create Mention Type"
+description: "Create Mention Type in the authenticated tenant API."
+api: POST /api/v1/mention-types
+---
+
+Use this operation when you need to create Mention Type
+
+Request contract: request body: `MentionTypeCreateRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,64 @@
+---
+title: "REST API Quickstart"
+description: "Discover an agent and send the first authenticated streaming request"
+---
+
+# REST API Quickstart
+
+This is the shortest REST path for an already provisioned AgentFlow deployment.
+It assumes you have a bearer token, the endpoint, and a root agent supplied by
+onboarding. See [Authentication](/api-reference/authentication) for token and
+tenant details.
+
+## 1. Discover the root agent
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  https://customer-agentflow-endpoint.example.com/api/v1/agents
+```
+
+Use the returned canonical `id`, not the display name, in subsequent requests.
+The public agent-management surface lists provisioned agents; root-agent
+creation belongs to the deployment control plane. The public create route in
+the API reference is the sub-agent route under an existing parent.
+
+## 2. Send a streaming turn
+
+```bash
+curl -N -X POST \
+  -H "Authorization: Bearer $AGENTFLOW_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://customer-agentflow-endpoint.example.com/api/v1/agent/<agent-id>/chat \
+  -d '{
+    "message": "Use the calculator to multiply 19 by 47.",
+    "message_id": "msg_001",
+    "stream": true,
+    "selected_tools": ["calculator"]
+  }'
+```
+
+`message` and `message_id` are required. The first response establishes the
+conversation lifecycle; capture the returned `conversation_id` and reuse it
+for later turns. Reusing `message_id` is valid only when retrying the same
+submission.
+
+## 3. Read the event stream
+
+The SSE stream begins with structural acceptance/run events, then emits typed
+execution events such as text deltas, tool calls, approvals, questions,
+artifacts, progress, and a terminal response or error. Persist `call_id`,
+`parent_call_id`, `root_call_id`, and event sequence data when building a
+timeline or reconnecting a long-running request.
+
+For reconnect and replay behavior, see [Streaming](/concepts/streaming). For
+human-in-the-loop turns, see [Approval workflows](/guides/approval-workflows).
+
+## Common first-call failures
+
+| Status | Likely cause | Next check |
+|---|---|---|
+| `401` | Token signature, issuer, audience, or expiry mismatch | Check the issuer-bound trust entry and token principal type. |
+| `403` | Missing endpoint scope or tenant-admin permission | Inspect the operation's required scope and principal. |
+| `404` | Unknown agent or conversation ID | Discover the canonical ID; do not invent identifiers. |
+| `503` | Auth trust or database/readiness configuration is unavailable | Check `/ready` and deployment auth settings. |

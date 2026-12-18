@@ -1,0 +1,49 @@
+---
+title: "SDK: Cross-language parity notes"
+description: "Shared Python and TypeScript AgentFlow resources and intentional compatibility differences"
+---
+
+The Python and TypeScript clients share the core root resources in the [SDK
+resource index](/sdk/resource-index). Extension-owned resources are not part of
+this core parity page. TypeScript additionally mounts
+`client.slack_admin`; the Python SDK has no Slack administration namespace.
+The curated MCP catalog is REST-only in both clients.
+
+## Intentional SDK differences
+
+The current source-tree parity audit allows only these method differences:
+
+- Python `client.agents.stream_raw`; TypeScript uses typed stream helpers for
+  the same execution flow.
+- TypeScript `client.agents.list_display_names`, `set_display_name`, and
+  `mention_manifest` are tenant/display helpers with no Python root equivalent.
+- TypeScript cancellation helpers `cancel_root_call` and `cancel_task` are
+  additional convenience methods.
+- Python adds `mcp_servers.retrieve`, `memory.get`, `memory.retrieve`,
+  `toolkits.export`, `toolkits.uninstall`, and `wiki.pages`; TypeScript adds
+  skill availability/registration toggles.
+- TypeScript `client.batches.run` is a legacy batch/completion compatibility
+  surface.
+- TypeScript `client.completions.label` is a legacy compatibility stub.
+- TypeScript conversation `recover`, `retrieve`, and `watch_frames` provide
+  richer stream/recovery helpers; Python exposes the equivalent flow through
+  `resume` and `watch`.
+- TypeScript model administration helpers `admin_configurations` and
+  `admin_model_options` expose extended configuration payloads; Python's
+  `configurations` and `model_options` expose the canonical equivalents.
+- TypeScript Slack administration is the only mounted Slack root resource and
+  exposes the full tenant settings, OAuth, installation, health, and user-link
+  surface.
+- Python `client.wiki.pages` is available in addition to shared page CRUD and
+  tree methods.
+
+## Known contract gaps
+
+The toolkit backend uses a source/module request, while the checked-in typed
+SDK toolkit resources currently expect a manifest-shaped request. The
+TypeScript resource also lacks export and uninstall helpers. Use the [Toolkit
+REST operations](/sdk/toolkits) until those SDK contracts are aligned.
+
+An unlisted root namespace or method difference is a parity failure. The audit
+compares the current Python and TypeScript source trees; it does not infer
+support from a REST operation merely because that operation exists.

@@ -1,0 +1,266 @@
+---
+title: "Batch Processing"
+description: "Bulk labeling, extraction, summarization, and enrichment"
+---
+
+# Batch Processing
+
+AgentFlow processes bulk labeling, extraction, summarization, enrichment, and custom prompt work as durable batch jobs:
+
+| Path | Use for | API surface |
+|---|---|---|
+| Async batches | Larger jobs, polling, output export, retry, and cancellation | `POST /api/v1/batches` |
+| File uploads | CSV, JSON, or JSONL uploads that create async jobs | `POST /api/v1/files` |
+| Batch upload alias | File uploads through the batches resource | `POST /api/v1/batches/upload` |
+
+Batches create a job, process it in the background, and expose durable status plus paginated output. Use `/api/v1/llm/chat`, `/api/v1/llm/recommend`, or `/api/v1/llm/autocomplete` for single interactive LLM calls.
+
+## Operations
+
+All operations accept `items`, model controls such as `model`, `temperature`, and `max_tokens`, and operation-specific fields.
+
+### Labeling
+
+Labeling is the classification operation. Categories are treated as a strict enum: a single-label result must be exactly one category, and a multi-label result must only contain values from the same category set.
+
+```json
+{
+  "operation": "label",
+  "items": [
+    { "content": "Customer says product is amazing but delivery was slow" },
+    { "content": "Terrible experience, nothing works as advertised" }
+  ],
+  "categories": ["positive", "negative", "mixed"],
+  "multi_label": false
+}
+```
+
+Submit this payload to `POST /api/v1/batches`. The completed output page contains one result row per input item.
+
+### Summarization
+
+```json
+{
+  "operation": "summarize",
+  "items": [{ "content": "Full transcript of a 45-minute customer call..." }],
+  "summary_instructions": "Summarize key decisions, action items, and risk signals. Keep under 200 words.",
+  "temperature": 0.3
+}
+```
+
+### Extraction
+
+```json
+{
+  "operation": "extract",
+  "items": [
+    { "content": "Hi, I'm Sarah Chen, VP of Engineering at Acme Corp. We're migrating 500 seats by Q3." }
+  ],
+  "extraction_instructions": "Extract person_name, title, company, seat_count, and timeline.",
+  "temperature": 0
+}
+```
+
+### Enrichment
+
+```json
+{
+  "operation": "enrich",
+  "items": [
+    {
+      "content": "Enterprise SaaS company, 500 employees, Series C",
+      "metadata": { "company": "Acme Corp", "industry": "Technology" }
+    }
+  ],
+  "fields": [
+    {
+      "name": "company_segment",
+      "type": "categorical",
+      "description": "Market segment",
+      "valid_values": ["enterprise", "mid-market", "smb"]
+    }
+  ],
+  "include_context": true
+}
+```
+
+### General-Purpose Run
+
+Use `operation: "run"` when a dedicated operation does not fit.
+
+```json
+{
+  "operation": "run",
+  "items": [{ "content": "Customer feedback text..." }],
+  "system_prompt": "You analyze customer feedback for product teams.",
+  "user_prompt_template": "Analyze this feedback:\n\n{content}\n\nReturn feature_requests and pain_points.",
+  "response_format": { "type": "json_object" },
+  "model": "openai/gpt-5.4-mini",
+  "temperature": 0.2
+}
+```
+
+## Submit A Batch
+
+Submit jobs to `/api/v1/batches`. The request accepts `items`, model controls such as `model`, `temperature`, and `max_tokens`, and operation-specific fields.
+
+```bash
+POST /api/v1/batches
+```
+
+```json
+{
+  "operation": "extract",
+  "items": [
+    { "content": "Sarah Chen, VP Engineering at Acme Corp, wants 500 seats by Q3." }
+  ],
+  "extraction_instructions": "Extract company, contact, title, seat_count, and timeline."
+}
+```
+
+The response contains the job ID, initial status, and item count:
+
+```json
+{
+  "id": "batch_abc123",
+  "status": "queued",
+  "total_items": 1
+}
+```
+
+### List Jobs
+
+```bash
+GET /api/v1/batches?status=processing&operation=extract&offset=0&limit=100
+```
+
+The list endpoint returns jobs owned by the authenticated user, with cursor-style `next_offset` pagination.
+
+### Retrieve a Job
+
+```bash
+GET /api/v1/batches/{batch_id}
+```
+
+```json
+{
+  "id": "batch_abc123",
+  "status": "processing",
+  "progress": {
+    "processed": 342,
+    "total": 500,
+    "percent": 68.4
+  },
+  "metadata": {
+    "operation": "extract"
+  }
+}
+```
+
+### Read Output
+
+```bash
+GET /api/v1/batches/{batch_id}/output?format=json&offset=0&limit=1000
+```
+
+`format` can be `json`, `jsonl`, or `csv`. JSON output is paginated with the fields returned by the backend:
+
+```json
+{
+  "id": "batch_abc123",
+  "status": "completed",
+  "offset": 0,
+  "limit": 1000,
+  "total": 1,
+  "has_more": false,
+  "next_offset": null,
+  "results": [
+    {
+      "index": 0,
+      "success": true,
+      "result": { "company": "Acme Corp", "seat_count": 500 },
+      "error": null
+    }
+  ]
+}
+```
+
+Use `format=jsonl` for newline-delimited JSON or `format=csv` for CSV text.
+
+### Stream Status
+
+```bash
+GET /api/v1/batches/{batch_id}/stream
+```
+
+The stream emits durable `batch.status` events whenever status, progress, completion, or error state changes. It ends when the job reaches a terminal state.
+
+### Cancel
+
+```bash
+POST /api/v1/batches/{batch_id}/cancel
+```
+
+Cancellation is available for queued, processing, or provider-submitted jobs.
+
+### Retry Failed Items
+
+```bash
+POST /api/v1/batches/{batch_id}/retry-failed
+```
+
+This creates a new batch containing only failed items from the original job. The original job must have stored request configuration and at least one failed item.
+
+### Delete A Completed Job
+
+```bash
+DELETE /api/v1/batches/{batch_id}
+```
+
+Delete is available only after a job is no longer queued, processing, or submitted. Cancel active work before deleting it.
+
+## File Upload
+
+Upload CSV with headers, JSON arrays/objects, or JSONL files directly to create an async batch job.
+
+```bash
+POST /api/v1/files
+Content-Type: multipart/form-data
+
+file=@customers.csv
+operation=customer_enrichment
+system_prompt=You extract structured customer details.
+user_prompt_template=Extract company, contact, title, seat_count, and timeline from: {content}
+response_format={"type":"json_object"}
+```
+
+The upload endpoint accepts multipart `file` plus these form fields:
+
+| Field | Description |
+|---|---|
+| `operation` | Optional semantic operation label |
+| `system_prompt` | Custom system prompt |
+| `user_prompt_template` | Prompt template that can reference item fields such as `{content}` |
+| `template` | Predefined template name |
+| `response_format` | JSON-encoded response format |
+| `model` | Model ID |
+| `temperature` | Sampling temperature |
+| `max_tokens` | Maximum output tokens |
+| `max_concurrent` | Optional per-job concurrency cap |
+| `webhook_url` | Optional webhook callback URL |
+| `webhook_secret` | Optional webhook secret stored outside public job metadata |
+
+## Endpoint Summary
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/v1/batches` | Submit an async batch job |
+| `GET` | `/api/v1/batches` | List owned batch jobs |
+| `POST` | `/api/v1/batches/upload` | Upload a file through the batches resource |
+| `GET` | `/api/v1/batches/{batch_id}` | Get job status and progress |
+| `DELETE` | `/api/v1/batches/{batch_id}` | Delete a completed job and its results |
+| `GET` | `/api/v1/batches/{batch_id}/output` | Read paginated output as JSON, JSONL, or CSV |
+| `GET` | `/api/v1/batches/{batch_id}/stream` | Stream status changes until terminal |
+| `POST` | `/api/v1/batches/{batch_id}/cancel` | Cancel a queued or running job |
+| `POST` | `/api/v1/batches/{batch_id}/retry-failed` | Retry failed items in a new batch |
+| `POST` | `/api/v1/files` | Upload a file and create a batch job |

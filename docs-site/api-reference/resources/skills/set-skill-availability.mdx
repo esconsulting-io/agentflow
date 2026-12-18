@@ -1,0 +1,15 @@
+---
+title: "Set Skill Availability"
+description: "Set Skill Availability in the authenticated tenant API."
+api: PATCH /api/v1/skills/{id_or_name}/enabled
+---
+
+Use this operation when you need to set Skill Availability
+
+Request contract: path parameters: `id_or_name` required; request body: `SkillAvailabilityUpdate` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

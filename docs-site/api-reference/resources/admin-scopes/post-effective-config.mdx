@@ -1,0 +1,13 @@
+---
+title: "Post Effective Config"
+description: "Post Effective Config in the authenticated tenant API."
+api: POST /api/v1/admin/scopes/effective-config
+---
+
+Use this operation when you need to post Effective Config
+
+Request contract: request body: `EffectiveConfigRequest` required.
+
+Success: `200` `EffectiveConfigResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -9,6 +9,8 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 - Client applications (a web UI and an application API that owns records and mentions) live in their own
   repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
   runtime hydration/enrichment.
+- Customer-facing Mintlify documentation lives in [`docs-site/`](docs-site/) (with scoped instructions in
+  [`docs-site/AGENTS.md`](docs-site/AGENTS.md)); internal engineering docs live in [`docs/`](docs/).
 
 ## Releases
 - Releases are cut by the **Release cut** workflow (`.github/workflows/release-cut.yml`), never by hand; see

@@ -1,0 +1,11 @@
+---
+title: "Get KB Metadata Schema"
+description: "Analyze documents in the knowledge base to discover available metadata fields and their possible values. Returns only fields that actually exist in the data."
+api: GET /api/v1/knowledge-bases/{id}/metadata-schema
+---
+
+Analyze documents in the knowledge base to discover available metadata fields and their possible values. Returns only fields that actually exist in the data.
+
+Request contract: path parameters: `id` required; query parameters: `sample_size` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

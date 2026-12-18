@@ -1,0 +1,13 @@
+---
+title: "Save Custom Artifact Draft"
+description: "Save Custom Artifact Draft in the authenticated tenant API."
+api: POST /api/v1/artifact-types/from-draft/{draft_id}
+---
+
+Use this operation when you need to save Custom Artifact Draft
+
+Request contract: path parameters: `draft_id` required.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

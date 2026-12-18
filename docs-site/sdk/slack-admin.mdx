@@ -1,0 +1,83 @@
+---
+title: "SDK: Slack Administration"
+description: "Manage tenant Slack settings, OAuth installations, health, and user links"
+---
+
+The TypeScript SDK mounts Slack administration as `client.slack_admin`. The
+Python SDK does not currently mount this resource; use the [Slack API
+reference](/api-reference/overview) for Python integrations. Every method on
+this resource requires tenant-admin permission.
+
+## Settings and health
+
+<CodeGroup>
+```ts TypeScript
+const settings = await client.slack_admin.settings();
+const health = await client.slack_admin.health();
+
+await client.slack_admin.save_settings({
+  client_id: "1234567890.1234567890",
+  client_secret: "<slack-client-secret>",
+  signing_secret: "<slack-signing-secret>",
+  app_token: "<optional-socket-mode-app-token>",
+});
+```
+</CodeGroup>
+
+Read methods return redacted settings and installation metadata. Secret values
+are accepted for writes but are never returned by the API.
+
+## OAuth and installations
+
+<CodeGroup>
+```ts TypeScript
+const installUrl = await client.slack_admin.oauth_install_url({
+  redirect_uri: "https://app.example.com/slack/callback",
+});
+const installation = await client.slack_admin.oauth_exchange({
+  code: oauthCode,
+  state: oauthState,
+  redirect_uri: "https://app.example.com/slack/callback",
+});
+
+const installations = await client.slack_admin.list_installations({
+  include_disabled: true,
+});
+const current = await client.slack_admin.retrieve_installation(
+  installation.slack_team_id,
+);
+```
+</CodeGroup>
+
+The OAuth `state` is single-use and must be returned unchanged. The TypeScript
+SDK validates redirect URLs before sending them; the callback must also match
+the tenant Slack app configuration.
+
+## Installation lifecycle and user links
+
+<CodeGroup>
+```ts TypeScript
+await client.slack_admin.save_installation("T0123456789", {
+  bot_token: "<slack-bot-token>",
+  slack_team_name: "Acme",
+});
+await client.slack_admin.set_installation_status("T0123456789", {
+  is_enabled: true,
+});
+const test = await client.slack_admin.test_installation("T0123456789");
+
+const links = await client.slack_admin.list_user_links({
+  slack_team_id: "T0123456789",
+});
+await client.slack_admin.upsert_user_link({
+  slack_team_id: "T0123456789",
+  slack_user_id: "U0123456789",
+  auth0_user_id: "auth0|example",
+});
+```
+</CodeGroup>
+
+`revoke_installation(team_id)` permanently removes the stored installation and
+its credentials. Use `set_installation_status` when the workspace should remain
+stored but temporarily disabled. See [Slack Runtime](/guides/slack-runtime) for
+event delivery, thread binding, and streaming behavior.

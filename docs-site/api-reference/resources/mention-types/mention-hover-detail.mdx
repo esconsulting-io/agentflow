@@ -1,0 +1,19 @@
+---
+title: "Mention Hover Detail"
+description: "Detail rows for one mention, fetched when someone hovers its badge."
+api: POST /api/v1/mentions/hover
+---
+
+Detail rows for one mention, fetched when someone hovers its badge.
+
+Deliberately separate from ``/mentions/resolve``: that call renders every
+badge in a transcript and stays identity-only, while this pulls record
+content for exactly one badge, only once someone asks for it. Values and
+their labels are read live, so a renamed field updates hovers on transcripts
+already written.
+
+Request contract: request body: `MentionResolveRef` required.
+
+Success: `200` `MentionHoverResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

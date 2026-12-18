@@ -1,0 +1,13 @@
+---
+title: "Put Scoped Config Override"
+description: "Put Scoped Config Override in the authenticated tenant API."
+api: PUT /api/v1/admin/scopes/overrides
+---
+
+Use this operation when you need to put Scoped Config Override
+
+Request contract: request body: `ScopedConfigOverrideRequest` required.
+
+Success: `200` `ScopedConfigOverrideResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Create Agent Lab Session"
+description: "Create Agent Lab Session in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions
+---
+
+Use this operation when you need to create Agent Lab Session
+
+Request contract: request body: `AgentLabCreateSessionRequest` required.
+
+Success: `201` `AgentLabSession`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

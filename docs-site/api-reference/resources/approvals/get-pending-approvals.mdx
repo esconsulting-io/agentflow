@@ -1,0 +1,11 @@
+---
+title: "Get Pending Approvals"
+description: "Get pending approval requests for the current user."
+api: GET /api/v1/approvals/pending
+---
+
+Get pending approval requests for the current user.
+
+Request contract: query parameters: `page` optional, `page_size` optional, `tool_name` optional, `include_expired` optional.
+
+Success: `200` `ApprovalListResponse`. Other documented outcomes: `422` `HTTPValidationError`.

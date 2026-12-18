@@ -1,0 +1,15 @@
+---
+title: "List Global Tools"
+description: "List the tenant-global tool catalog independently of agent assignment."
+api: GET /api/v1/agent/tools/catalog
+---
+
+List tenant-global tools independent of per-agent assignment.
+
+The settings view also converges decorator-defined system tools into the
+tenant catalog before reading, so admin pages reflect newly registered code
+tools without waiting for a separate bootstrap pass.
+
+Request contract: query parameters: `include_disabled` optional.
+
+Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.

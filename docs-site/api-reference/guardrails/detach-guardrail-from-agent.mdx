@@ -1,0 +1,13 @@
+---
+title: "Detach Guardrail from Agent"
+description: "Detach Guardrail from Agent in the authenticated tenant API."
+api: DELETE /api/v1/agents/{id}/guardrails/{guardrail_id}
+---
+
+Use this operation when you need to detach Guardrail from Agent
+
+Request contract: path parameters: `id` required, `guardrail_id` required.
+
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
