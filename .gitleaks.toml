@@ -11,7 +11,19 @@ paths = [
   '''(^|/)__pycache__/''',
   '''(^|/)\.git/''',
   '''(^|/)uv\.lock$''',
+  '''^web/pnpm-lock\.yaml$''',
+  '''^web/dist/''',
 ]
+
+[[allowlists]]
+description = "web/ generated comment-ratchet baseline (base64url SHA-256 digests per file)"
+paths = ['''^web/scripts/comment-baseline\.json$''']
+
+[[allowlists]]
+description = "web/ content digests (64-hex keyDigest) and settings field identifiers (p02.style), not credentials"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''"keyDigest":\s*"[a-f0-9]{64}"''', '''key: "p\d{2}\.[A-Za-z]+"''']
 
 [[allowlists]]
 description = "Lines a human confirmed are fake fixtures"

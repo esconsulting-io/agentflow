@@ -207,7 +207,7 @@ include = [
     "tools",
     "tools.*",
 ]
-exclude = ["packages", "packages.*", "scripts.sdk", "scripts.sdk.*", "tests*", "scripts.manual", "scripts.manual.*"]
+exclude = ["packages", "packages.*", "scripts.sdk", "scripts.sdk.*", "tests*", "scripts.manual", "scripts.manual.*", "web", "web.*"]
 
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml"]
@@ -297,6 +297,8 @@ exclude = [
     "dist",
     "node_modules",
     "venv",
+    # The standalone web app (web/) has its own toolchain.
+    "web",
     # Rule examples (rules engine fixtures) contain violations on purpose.
     "rules/fixtures",
 ]

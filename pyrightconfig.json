@@ -23,6 +23,7 @@
     "tools",
     "scripts",
     "migrations",
-    "rules/fixtures"
+    "rules/fixtures",
+    "web"
   ]
 }

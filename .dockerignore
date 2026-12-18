@@ -164,8 +164,10 @@ terraform/
 # build only through the named sugarbun-source build context.
 .sugarbun-source/
 
-# The CLI and local code generation outputs have independent builds.
+# The CLI, the standalone web app and local code generation outputs have
+# independent builds.
 /cli/
+/web/
 
 /packages/
 /scripts/sdk/generator/

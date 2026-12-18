@@ -10,23 +10,28 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.22
     hooks:
+      # web/ (the standalone web app) owns its own lint and format toolchain.
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/|web/)
       - id: ruff-format
-        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/)
+        exclude: ^(\.venv/|venv/|build/|dist/|\.git/|migrations/|web/)
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
+      # Whitespace fixers skip web/: it formats with its own toolchain and
+      # carries vendored assets (fonts, icons) and generated baselines. The
+      # detectors below (keys, conflicts, large files, JSON/YAML) still cover it.
       - id: trailing-whitespace
-        exclude: ^(\.venv/|venv/|migrations/|.*\.md$)
+        exclude: ^(\.venv/|venv/|migrations/|web/|.*\.md$)
       - id: end-of-file-fixer
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|migrations/|web/)
       - id: check-yaml
         exclude: ^(\.venv/|venv/|migrations/|docker-compose\.yml$)
+      # tsconfig and Wrangler config are JSONC (comments, trailing commas).
       - id: check-json
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|migrations/|web/(.*/)?tsconfig[^/]*\.json$|web/wrangler\.jsonc$)
       - id: check-added-large-files
         args: [--maxkb=1000]
         exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs-site/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.whl$)
@@ -38,7 +43,7 @@ repos:
         exclude: ^(\.venv/|venv/|migrations/|\.env\.sample$)
       - id: mixed-line-ending
         args: [--fix=lf]
-        exclude: ^(\.venv/|venv/|migrations/)
+        exclude: ^(\.venv/|venv/|migrations/|web/)
       - id: check-ast
         exclude: ^(\.venv/|venv/|migrations/)
 

@@ -175,3 +175,15 @@ docs/evidence/*.json
 logs/
 .scratch/
 /.preflight/
+
+# Standalone web app (web/): its own dependencies, build output and local
+# Wrangler state. Checked-in *.example templates stay tracked.
+web/node_modules/
+web/dist/
+web/.wrangler/
+web/.dev.vars*
+!web/.dev.vars*.example
+!web/.env.example
+# The unanchored Python patterns above (`*lib/`) would hide web source
+# directories such as web/src/lib/.
+!web/**/lib/
