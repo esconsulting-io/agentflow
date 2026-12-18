@@ -16,6 +16,8 @@ DYNAMIC = (
     _.model_post_init,  # pydantic model hook
     _.pytest_fixture_setup,  # pytest discovers the preflight_pytest profiling plugin hooks by name
     _.pytest_runtest_logreport,  # pytest reports worker phase duration to preflight_pytest
+    _.pytest_runtest_makereport,  # pytest passes each setup, call and teardown report to mutation_probe
+    _.pytest_runtestloop,  # pytest signals the start of test execution to mutation_probe
     _.pytest_sessionfinish,  # pytest flushes preflight_pytest counters on each worker
     _.RETAINED_EVIDENCE_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.RETIRED_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported

@@ -357,17 +357,10 @@ class LocalRun(ExitStack):
             env.update(self.status)
         if name == "mutations":
             total = check["shards"]
-            codes = [
-                self.linux(
-                    command.replace("${{ matrix.shard_number }}", str(i)).replace(
-                        "${{ strategy.job-total }}", str(total)
-                    ),
-                    env,
-                    check=False,
-                )
-                for i in range(1, total + 1)
-            ]
-            return max(codes)
+            command = command.replace("${{ matrix.shard_number }}", "all").replace(
+                "${{ strategy.job-total }}", str(total)
+            )
+            return self.linux(command, env, check=False)
         if "suites" in check:
             env.update(
                 PREFLIGHT_SUITE_REPORTS="1", SUITES=" ".join(check["suites"]), HARNESS="/app", SUITE_APP_DIR="/app"

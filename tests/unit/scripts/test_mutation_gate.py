@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+from contextlib import nullcontext
 from pathlib import Path
-from subprocess import CompletedProcess
+import subprocess
+import sys
 
 import pytest
 
@@ -63,33 +65,55 @@ def test_mutation_tokens_preserve_literal_whitespace_and_unicode_columns():
 
 
 @pytest.mark.parametrize(
-    ("returncode", "stdout", "expected"),
+    ("body", "teardown", "expected"),
     [
-        (0, "3 passed in 0.10s", mutation_gate.SuiteOutcome.GREEN),
-        (1, "1 failed, 2 passed in 0.10s", mutation_gate.SuiteOutcome.CAUGHT),
-        (0, "3 skipped in 0.10s", mutation_gate.SuiteOutcome.INVALID),
-        (2, "1 error in 0.10s", mutation_gate.SuiteOutcome.INVALID),
-        (1, "provider warning: 3 failed requests", mutation_gate.SuiteOutcome.INVALID),
+        ("pass", "pass", mutation_gate.SuiteOutcome.GREEN),
+        ("assert False", "pass", mutation_gate.SuiteOutcome.CAUGHT),
+        ("pytest.skip('missing prerequisite')", "pass", mutation_gate.SuiteOutcome.INVALID),
+        ("raise ConnectionError('service down')", "pass", mutation_gate.SuiteOutcome.INVALID),
+        ("assert False", "raise RuntimeError('cleanup failed')", mutation_gate.SuiteOutcome.INVALID),
     ],
+    ids=["survivor", "caught", "skip", "connection", "teardown-after-failure"],
 )
-def test_run_suite_distinguishes_caught_mutations_from_invalid_runs(
-    monkeypatch: pytest.MonkeyPatch,
-    returncode: int,
-    stdout: str,
-    expected: mutation_gate.SuiteOutcome,
-) -> None:
-    monkeypatch.setattr(
-        mutation_gate.subprocess,
-        "run",
-        lambda *args, **_kwargs: CompletedProcess(args=args, returncode=returncode, stdout=stdout, stderr=""),
+def test_only_observed_test_failures_kill_mutants(tmp_path, body, teardown, expected):
+    test = tmp_path / "test_example.py"
+    test.write_text(f"""import pytest
+@pytest.fixture
+def resource():
+    yield
+    {teardown}
+def test_example(resource):
+    {body}
+""")
+    outcome, _ = mutation_gate._run_suite(
+        (test.name,), root=tmp_path, env={"PYTHONPATH": str(Path.cwd()), "CI_FAIL_ON_SKIP": "1"}, label="example"
     )
-
-    outcome, _summary = mutation_gate._run_suite(("tests/unit/example.py",), database=False)
-
-    assert outcome is expected
+    assert outcome == expected
 
 
-def test_a_crashed_suite_reports_the_fatal_error_and_the_crashing_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_setup_failure_and_red_baseline_abort_before_mutation(tmp_path):
+    test = tmp_path / "test_example.py"
+    test.write_text("import pytest\n@pytest.fixture\ndef resource(): assert False\ndef test_example(resource): pass\n")
+    outcome, _ = mutation_gate._run_suite(
+        (test.name,), root=tmp_path, env={"PYTHONPATH": str(Path.cwd())}, label="setup"
+    )
+    assert outcome is mutation_gate.SuiteOutcome.INVALID
+    test.write_text("def test_example(): assert False\n")
+    mutation = mutation_gate.Mutation("red", "absent.py", "True", "False", "broken", (test.name,))
+    for name in ("mutation_probe", "ci_test_sharding"):
+        path = Path(f"scripts/{name}.py")
+        (tmp_path / "scripts").mkdir(exist_ok=True)
+        (tmp_path / path).write_bytes(path.read_bytes())
+    with pytest.raises(RuntimeError, match="red baseline"):
+        list(mutation_gate._lane(tmp_path, {1: [mutation]}, False))
+
+
+def test_timeout_aborts_instead_of_reporting_a_kill(tmp_path):
+    with pytest.raises(subprocess.TimeoutExpired):
+        mutation_gate._execute([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, {}, timeout=0.05)
+
+
+def test_a_crashed_suite_reports_the_fatal_error_and_the_crashing_thread() -> None:
     crash = "\n".join(
         [
             "........",
@@ -106,14 +130,7 @@ def test_a_crashed_suite_reports_the_fatal_error_and_the_crashing_thread(monkeyp
             "Extension modules: _brotli, psutil (total: 2)",
         ]
     )
-    monkeypatch.setattr(
-        mutation_gate.subprocess,
-        "run",
-        lambda *args, **_kwargs: CompletedProcess(args=args, returncode=-11, stdout=crash, stderr=""),
-    )
-
-    outcome, summary = mutation_gate._run_suite(("tests/integration/test_example.py",), database=True)
-
+    outcome, summary = mutation_gate._classify(-11, crash, None)
     assert outcome is mutation_gate.SuiteOutcome.INVALID
     assert "exit -11" in summary
     assert "Fatal Python error: Segmentation fault" in summary
@@ -192,9 +209,42 @@ def test_history_gate_reports_missing_or_duplicate_invalidation(copies, tmp_path
     path.write_text("async def cleanup(conversation_id):\n    pass\n" + call * copies)
     monkeypatch.setattr(mutation_gate, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr("sys.argv", ["mutation_gate.py", "--id", mutation.id])
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    monkeypatch.setattr(mutation_gate, "_template", lambda _root, env: nullcontext(env))
+    monkeypatch.setattr(
+        mutation_gate, "_run_suite", lambda *_args, **_kwargs: (mutation_gate.SuiteOutcome.GREEN, "passed")
+    )
     monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/unused")
-    monkeypatch.setattr(mutation_gate, "_baseline", lambda _selected: None)
     with pytest.raises(SystemExit) as failure:
         mutation_gate.main()
     assert failure.value.code == 1
     assert f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}" in capsys.readouterr().out
+
+
+def test_survivor_fails_gate_without_exposing_mutation_to_reader(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "target.py"
+    source.write_text("flag = True\n")
+    (tmp_path / "scripts").mkdir()
+    for name in ("mutation_probe", "ci_test_sharding"):
+        path = Path(f"scripts/{name}.py")
+        (tmp_path / path).write_bytes(path.read_bytes())
+    (tmp_path / "test_target.py").write_text(f"""from pathlib import Path
+from target import flag
+
+def test_reader():
+    assert Path({str(source)!r}).read_text() == "flag = True\\n"
+    if not flag:
+        Path({str(tmp_path / "observed")!r}).touch()
+""")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    mutation = mutation_gate.Mutation("survivor", "target.py", "True", "False", "ignored", ("test_target.py",))
+    monkeypatch.setattr(mutation_gate, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mutation_gate, "MUTATIONS", (mutation,))
+    monkeypatch.setattr(sys, "argv", ["mutation_gate.py"])
+    with pytest.raises(SystemExit) as failure:
+        mutation_gate.main()
+    assert failure.value.code == 1
+    assert (tmp_path / "observed").exists()
+    assert "SURVIVED survivor" in capsys.readouterr().out

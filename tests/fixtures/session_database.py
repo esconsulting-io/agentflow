@@ -243,6 +243,7 @@ class _PendingProvision:
     log: IO[bytes]
     # The controller's template, shared by every xdist worker: the worker clones it but never drops it.
     shared_template: bool = False
+    started: float = 0.0
 
 
 _pending_provision: _PendingProvision | None = None
@@ -318,7 +319,10 @@ def provision_session_database(config: pytest.Config) -> None:
     os.environ.update(_session_environment(server_url, SESSION_TENANT))
     if config.option.collectonly:
         return
-    shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if hasattr(config, "workerinput") else None
+    mutation = config.pluginmanager.hasplugin("scripts.mutation_probe")
+    if mutation:
+        Path(os.environ["MUTATION_SESSION"]).write_text(SESSION_TENANT)
+    shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if mutation or hasattr(config, "workerinput") else None
     if shared_template:
         template = shared_template
         arguments = ["--from-shared", shared_template, SESSION_TENANT]
@@ -335,7 +339,7 @@ def provision_session_database(config: pytest.Config) -> None:
         stderr=subprocess.STDOUT,
     )
     _pending_provision = _PendingProvision(
-        process=process, template=template, log=log, shared_template=bool(shared_template)
+        process=process, template=template, log=log, shared_template=bool(shared_template), started=time.monotonic()
     )
 
 
@@ -347,7 +351,11 @@ def await_session_database() -> None:
         return
     _pending_provision = None
     with pending.log:
+        join = time.monotonic()
         returncode = pending.process.wait()
+        if "MUTATION_SESSION" in os.environ:
+            os.environ["MUTATION_DB_JOIN"] = str(time.monotonic() - join)
+            os.environ["MUTATION_DB_PREP"] = str(time.monotonic() - pending.started)
         if returncode != 0:
             pending.log.seek(0)
             output = pending.log.read().decode("utf-8", errors="replace")

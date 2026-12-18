@@ -5,6 +5,7 @@
 purpose and watching the test fail. It also notes that this stays authoring
 evidence "unless an automated mutation gate exists". This is that gate.
 
+Local runs include unstaged tracked edits. Preflight snapshots its merged index.
 Each entry in ``MUTATIONS`` is a bug this codebase could plausibly ship. The
 gate applies one at a time, runs the suite, and reports which ones the suite
 failed to notice. A surviving mutation is either a missing test or unreachable
@@ -15,6 +16,7 @@ Usage:
     uv run python scripts/mutation_gate.py --id M18-guard-skips-remeasure  # run one exact ID
     uv run python scripts/mutation_gate.py --list          # show the catalog
     uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation of each kind, from the second
+    WORKERS=2 uv run python scripts/mutation_gate.py --require-database --shard all/6  # local preflight
     uv run python scripts/mutation_gate.py --require-database  # fail instead of skipping database mutations
 
 Exit code is the number of *unaccounted* survivors, so CI can gate on it.
@@ -31,17 +33,25 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
 import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
+from threading import Event
+import time
 import tokenize
+import uuid
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,8 +59,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # interpreter instead of re-resolving the environment through ``uv run``.
 _SUITE_PREFIX = (
     sys.executable,
-    "-m",
-    "pytest",
+    "-c",
+    "import time,os; os.environ['MUTATION_PYTHON']=str(time.monotonic()); "
+    "import pytest; code=pytest.main(); from scripts.mutation_probe import publish; publish(); raise SystemExit(code)",
+    "-p",
+    "scripts.mutation_probe",
+    "-p",
+    "no:langsmith_plugin",
+    "-p",
+    "no:ddtrace",
     "-q",
     "--no-cov",
     "-x",
@@ -79,6 +96,10 @@ class Mutation:
     # that skip into a failure.
     requires_database: bool = False
     function: str | None = None
+    # Some edits break a contract by raising before the test can assert.
+    # Admit only the specific exception observed for that edit.
+    failure: str | None = None
+    nested_lease_site: str | None = None
 
 
 MUTATIONS: tuple[Mutation, ...] = (
@@ -131,6 +152,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_image_spend_is_admitted_and_settled_with_real_financial_evidence[openai]",
         ),
         requires_database=True,
+        failure="builtins.KeyError: 'provider_usage'",
     ),
     Mutation(
         "M158-citation-body-releases-unfinished-answer",
@@ -227,6 +249,11 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_guardrail_replacement_and_applied_status_commit_together[conversations]",
         ),
         requires_database=True,
+        # Removing the transaction also trips the independent QRY-2 assertion in teardown.
+        nested_lease_site=(
+            "framework/database/conversation_run_store.py in update_conversation_run_guardrail_evaluation_if_status "
+            "<- held by framework/guardrails/prompt_block.py in _replace_or_insert_blocked_assistant_part"
+        ),
     ),
     Mutation(
         "M89-recovered-guardrail-still-writes",
@@ -300,6 +327,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "A failed KB projection leaves a completed refresh job that the worker cannot reclaim.",
         ("tests/integration/test_refresh_finalization.py",),
         requires_database=True,
+        failure="sqlalchemy.exc.InvalidRequestError",
     ),
     Mutation(
         "M93-local-flag-overrides-production-security",
@@ -468,6 +496,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/agents/test_delegation_tool_concurrency.py::"
             "test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_tenants",
         ),
+        failure="builtins.TimeoutError",
     ),
     Mutation(
         "M130-memory-reviewed-version",
@@ -591,6 +620,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
         requires_database=True,
         function="ArtifactWriter.supersede_streamed_artifacts",
+        failure="builtins.OSError: rejected-artifact database I/O interrupted",
     ),
     Mutation(
         "M92-rejected-artifact-swallows-cancellation",
@@ -739,6 +769,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         (
             "tests/component/llm/test_http_transport.py::test_pool_closed_by_the_openai_sdk_is_replaced_before_the_next_request",
         ),
+        failure="builtins.RuntimeError: Cannot send a request, as the client has been closed.",
     ),
     Mutation(
         "M1-connection-reuse",
@@ -763,6 +794,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         '"text": content,\n                "cache_control": None,',
         "Anthropic prompt caching disabled: full prefill on every call.",
         ("tests/component/llm/test_anthropic_cache_ttl.py",),
+        failure="builtins.ValueError",
     ),
     Mutation(
         "M4-ttft-overwrite",
@@ -817,6 +849,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/unit/framework/test_conversation_memory_manager.py::"
             "test_compaction_waits_for_complete_coverage_in_the_same_turn[True]",
         ),
+        failure="builtins.TimeoutError",
     ),
     Mutation(
         "M10-unknown-window-uncapped",
@@ -928,6 +961,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/unit/framework/test_agent_static_helpers.py::"
             "test_active_turn_steering_survives_injected_user_continuation",
         ),
+        failure="builtins.NameError",
     ),
     Mutation(
         "M20-output-limit-unfitted",
@@ -940,6 +974,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_fits_output_limit_for_an_unknown_context_window",
         ),
+        failure="framework.agents.conversation_memory.OutboundContextBudgetExceeded",
     ),
     Mutation(
         "M21-structural-bump-suppression",
@@ -1294,6 +1329,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/knowledge/test_sync_parse_offload.py::test_html_source_parses_the_complete_document_off_loop",
         ),
         function="read_html",
+        failure="builtins.NameError",
     ),
     Mutation(
         "M82-inline-attachment-tokenizer",
@@ -1302,6 +1338,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "await asyncio.sleep(0)\n        return count_local_tokens(model=_TOKEN_COUNT_MODEL, text=text)",
         "Attachment token counting yields once, then blocks the request event loop before context admission.",
         ("tests/component/knowledge/test_sync_parse_offload.py::test_count_attachment_tokens_runs_in_thread",),
+        failure="framework.attachments.ingestion.AttachmentTokenCountError",
     ),
     Mutation(
         "M83-powerpoint-worker-honors-package-limit",
@@ -1331,6 +1368,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "A preview cut short by the byte bound reports itself complete, so the agent treats a fraction of a "
         "large file as the whole of it and the UI offers no truncation affordance.",
         ("tests/unit/framework/test_attachment_parsers.py::test_csv_preview_bounds_a_file_with_no_row_boundary",),
+        failure="builtins.KeyError: 'content_preview_truncated'",
     ),
     Mutation(
         "M53-attachment-tokenizer-guard",
@@ -1453,32 +1491,164 @@ def _failure_excerpt(output: str) -> str:
     return "\n".join(lines[fatal : min(end, fatal + _CRASH_EXCERPT_MAX_LINES)])
 
 
-def _run_suite(tests: tuple[str, ...], *, database: bool) -> tuple[SuiteOutcome, str]:
-    # A suite run with DATABASE_URL set creates, migrates and catalog-syncs its
-    # own session database, so only database mutations receive it.
-    env = {**os.environ, "CI_FAIL_ON_SKIP": os.environ.get("CI_FAIL_ON_SKIP", "1"), "CI_TEST_SHARD": "all"}
-    if not database:
-        env.pop("DATABASE_URL", None)
-    proc = subprocess.run(
-        (*_SUITE_PREFIX, *tests),
-        cwd=PROJECT_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=3600,
+_CANCELLED = Event()
+
+
+def _execute(command, root, env, timeout=3600):
+    with tempfile.TemporaryFile() as log:
+        if _CANCELLED.is_set():
+            raise InterruptedError
+        proc = subprocess.Popen(
+            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        try:
+            deadline = time.monotonic() + timeout
+            while proc.poll() is None:
+                if _CANCELLED.is_set():
+                    raise InterruptedError
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        log.seek(0)
+        return proc.returncode, log.read().decode(errors="replace")
+
+
+def _drop(database):
+    import psycopg
+    from psycopg import sql
+    from sqlalchemy.engine import make_url
+
+    server = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql", database="postgres")
+    with psycopg.connect(
+        server.render_as_string(hide_password=False), autocommit=True, connect_timeout=10
+    ) as connection:
+        connection.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(database)))
+
+
+@contextmanager
+def _template(root, env):
+    name = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    ready = root.parent / f"{name}.ready"
+    started = time.monotonic()
+    try:
+        code, output = _execute(
+            [sys.executable, "-m", "tests.fixtures.session_database", "--shared-template", name, str(ready)], root, env
+        )
+        if code or ready.read_text() != "ok":
+            raise RuntimeError(_failure_excerpt(output))
+        print(f"template database={time.monotonic() - started:.3f}s", flush=True)
+        yield dict(env, AGENTFLOW_TEST_SHARED_TEMPLATE=name, AGENTFLOW_TEST_SHARED_TEMPLATE_READY=str(ready))
+    finally:
+        _drop(name)
+
+
+@contextmanager
+def _redis(env, directory):
+    import socket
+
+    import redis
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    url = f"redis://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        ["redis-server", "--bind", "127.0.0.1", "--port", str(port), "--save", "", "--appendonly", "no"],
+        cwd=directory,
+        stdout=subprocess.DEVNULL,
     )
-    output = f"{proc.stdout}\n{proc.stderr}"
+    try:
+        with redis.Redis.from_url(url, socket_timeout=1) as client:
+            for _ in range(100):
+                if proc.poll() is not None:
+                    raise RuntimeError("private Redis failed to start")
+                try:
+                    if client.info("server")["process_id"] == proc.pid:
+                        break
+                except redis.ConnectionError:
+                    pass
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("private Redis not ready")
+        yield dict(
+            env, REDIS_URL=url + "/0", BUDGET_TEST_REDIS_URL=url + "/1", PROVIDER_ACCOUNTING_TEST_REDIS_URL=url + "/0"
+        )
+        if proc.poll() is not None:
+            raise RuntimeError("private Redis exited during tests")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _run_suite(tests, *, root, env, label, mutation: Mutation | None = None):
+    with tempfile.TemporaryDirectory(dir=root.parent) as work, ExitStack() as stack:
+        directory = Path(work)
+        report = directory / "report"
+        session = directory / "session"
+        env = dict(
+            env, TMPDIR=work, HOME=work, XDG_CACHE_HOME=work, MUTATION_REPORT=str(report), MUTATION_SESSION=str(session)
+        )
+        if mutation and mutation.failure:
+            env["MUTATION_FAILURE"] = mutation.failure
+        if mutation and mutation.nested_lease_site:
+            env["MUTATION_NESTED_LEASE_SITE"] = mutation.nested_lease_site
+        database = "DATABASE_URL" in env
+        if database:
+            # A schema edit changes the template itself. Replay the migration
+            # from this mutant's private source and discard its template afterwards.
+            if mutation and mutation.path.startswith("migrations/"):
+                env = stack.enter_context(_template(root, env))
+            env = stack.enter_context(_redis(env, directory))
+        start = time.monotonic()
+        try:
+            code, output = _execute((*_SUITE_PREFIX, *tests), root, env)
+        finally:
+            if session.exists():
+                name = session.read_text()
+                if not re.fullmatch(r"test-session-[a-f0-9]{12}", name):
+                    raise RuntimeError("invalid session database")
+                _drop(name)
+        end = time.monotonic()
+        evidence = json.loads(report.read_text()) if report.exists() else None
+        if evidence:
+            python = evidence["python"]
+            wait = evidence["database_join"]
+            print(
+                f"timing {label} python={python - start:.3f} "
+                f"imports_collection={evidence['started'] - python - wait:.3f} "
+                f"database_prep={evidence['database_prep']:.3f} database_join={wait:.3f} "
+                f"tests={evidence['finished'] - evidence['started']:.3f} "
+                f"cleanup={end - evidence['finished']:.3f} total={end - start:.3f}",
+                flush=True,
+            )
+        return _classify(code, output, evidence)
+
+
+def _classify(code, output, evidence):
     tallies = [
         line
         for line in output.splitlines()
         if re.match(r"\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed)\b", line.strip("= \t"))
     ]
     summary = tallies[-1] if tallies else "no pytest summary line"
-    if proc.returncode == 1 and re.search(r"\b\d+ failed\b", summary):
+    if (
+        evidence
+        and not evidence["invalid"]
+        and evidence["failed"]
+        and code == 1
+        and re.search(r"\b\d+ failed\b", summary)
+    ):
         tail = "\n".join(output.splitlines()[-12:])
         return SuiteOutcome.CAUGHT, f"{summary}\n{tail}"
-    if proc.returncode != 0:
-        return SuiteOutcome.INVALID, f"invalid test run ({summary}, exit {proc.returncode})\n{_failure_excerpt(output)}"
+    if code != 0 or not evidence or evidence["invalid"] or evidence["failed"]:
+        return SuiteOutcome.INVALID, f"invalid test run ({summary}, exit {code})\n{_failure_excerpt(output)}"
     # Pytest exits zero when collection produces only skips. Treat that as a
     # failed gate: a mutation must be observed by executed tests, not by an
     # empty or environment-skipped selection.
@@ -1679,27 +1849,114 @@ def mutated_source(mutation: Mutation, source: bytes) -> bytes | None:
     return source[:start] + mutation.new.encode() + source[end:]
 
 
-def _baseline(mutations: list[Mutation]) -> None:
-    """A suite that is already red makes every mutation look 'caught'."""
-    for database in (False, True):
-        tests = tuple(
-            dict.fromkeys(
-                test for mutation in mutations if mutation.requires_database is database for test in mutation.tests
-            )
+def _lane(source, shards, database):
+    """One serial lane per service class, each with private writable state.
+
+    Non-migration edits share a pristine migrated template. Every DB invocation clones the
+    disconnected template, syncs its own catalog and gets a new Redis process.
+    """
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        directory = Path(temp)
+        root = directory / "template"
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.endswith(("_DATABASE_URL", "REDIS_URL"))
+            and not k.startswith(("PYTEST_", "AGENTFLOW_TEST_SHARED_TEMPLATE", "MUTATION_", "CI_SERIAL_SHARD_"))
+        }
+        env.update(
+            PYTHONPATH=str(root),
+            PYTHONPYCACHEPREFIX=str(directory / "cache"),
+            CI_FAIL_ON_SKIP="1",
+            CI_TEST_SHARD="all",
+            CI_REPORT_DIR=str(directory),
+            TMPDIR=temp,
+            HOME=temp,
         )
-        if not tests:
-            continue
-        outcome, summary = _run_suite(tests, database=database)
-        if outcome is not SuiteOutcome.GREEN:
-            print(f"ABORT: suite is red before any mutation — fix that first.\n  {summary}")
-            sys.exit(255)
-        print(f"baseline green{' (database)' if database else ''} | {summary}")
-    print()
+        if database:
+            shutil.copytree(source, root, symlinks=True)
+            env = stack.enter_context(_template(root, env))
+        else:
+            env.pop("DATABASE_URL", None)
+        for index, mutations in shards.items():
+            subset = [m for m in mutations if m.requires_database == database]
+            if not subset:
+                continue
+            started = time.monotonic()
+            root = directory / f"shard-{index}"
+            shutil.copytree(source, root, symlinks=True)
+            env["PYTHONPATH"] = str(root)
+            tests = tuple(dict.fromkeys(t for m in subset for t in m.tests))
+            label = f"shard={index} database={database}"
+            outcome, summary = _run_suite(tests, root=root, env=env, label=f"{label} baseline")
+            if outcome is not SuiteOutcome.GREEN:
+                raise RuntimeError(f"{label} red baseline: {summary}")
+            print(f"{label} baseline green | {summary}", flush=True)
+            for mutation in subset:
+                if _CANCELLED.is_set():
+                    raise InterruptedError
+                path = root / mutation.path
+                if not path.resolve().is_relative_to(root):
+                    raise ValueError(mutation.path)
+                original = path.read_bytes()
+                changed = mutated_source(mutation, original)
+                if changed is None:
+                    print(
+                        f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}; "
+                        "update the catalog"
+                    )
+                    continue
+                cache = directory / "cache" / str(path.parent).lstrip("/")
+                try:
+                    path.write_bytes(changed)
+                    for bytecode in cache.glob(f"{path.stem}.*.pyc"):
+                        bytecode.unlink()
+                    outcome, summary = _run_suite(
+                        mutation.tests, root=root, env=env, label=f"{label} {mutation.id}", mutation=mutation
+                    )
+                finally:
+                    path.write_bytes(original)
+                    for bytecode in cache.glob(f"{path.stem}.*.pyc"):
+                        bytecode.unlink()
+                print(f"{mutation.id}: {outcome.value.upper()} | {summary}", flush=True)
+                if outcome is SuiteOutcome.INVALID:
+                    raise RuntimeError(f"invalid run for {mutation.id}")
+                if outcome is SuiteOutcome.CAUGHT:
+                    yield mutation.id
+            print(f"{label} elapsed={time.monotonic() - started:.3f}", flush=True)
+
+
+def _run_shards(shards, workers, *, preflight):
+    """Snapshot the index once. Only the lane copies ever receive edits.
+
+    The preflight runner restores the merged commit to its own index before
+    testing. Earlier checks may have generated files in its working tree.
+    """
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp)
+        if preflight:
+            subprocess.run(["git", "checkout-index", "--all", f"--prefix={source}/"], cwd=PROJECT_ROOT, check=True)
+        else:
+            tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=PROJECT_ROOT)
+            for path in filter(None, os.fsdecode(tracked).split("\0")):
+                target = source / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(PROJECT_ROOT / path, target, follow_symlinks=False)
+        kinds = {m.requires_database for group in shards.values() for m in group}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(set, _lane(source, shards, db)) for db in kinds]
+            try:
+                return set().union(*(future.result() for future in as_completed(futures)))
+            except BaseException:
+                _CANCELLED.set()
+                raise
 
 
 def _shard(value: str) -> tuple[int, int]:
-    """Parse ``INDEX/TOTAL`` with a 1-based index."""
+    """Parse INDEX/TOTAL. Index zero represents the local all/TOTAL schedule."""
 
+    if re.fullmatch(r"all/[1-9]\d*", value):
+        return 0, int(value.split("/")[1])
     match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", value)
     if match is None or int(match.group(1)) > int(match.group(2)):
         raise argparse.ArgumentTypeError(f"expected INDEX/TOTAL with 1 <= INDEX <= TOTAL, got {value!r}")
@@ -1707,7 +1964,7 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def guarded_paths() -> list[str]:
-    paths = {"scripts/mutation_gate.py"}
+    paths = {"scripts/mutation_gate.py", "scripts/mutation_probe.py", "tests/fixtures/session_database.py"}
     for mutation in MUTATIONS:
         paths.add(mutation.path)
         paths.update(test.split("::", 1)[0] for test in mutation.tests)
@@ -1754,12 +2011,16 @@ def main() -> None:
     # Database mutations cost several times more per suite run, so each kind is
     # dealt across the shards separately.
     shard_index, shard_total = args.shard
-    selected = [
-        mutation
-        for database in (False, True)
-        for mutation in [m for m in selected if m.requires_database is database][shard_index - 1 :: shard_total]
-    ]
-
+    indices = [shard_index] if shard_index else range(1, shard_total + 1)
+    shards = {
+        i: [
+            mutation
+            for database in (False, True)
+            for mutation in [m for m in selected if m.requires_database is database][i - 1 :: shard_total]
+        ]
+        for i in indices
+    }
+    selected = [m for group in shards.values() for m in group]
     if args.list:
         for mutation in selected:
             print(f"{mutation.id:28} {mutation.path}\n    {mutation.impact}")
@@ -1769,36 +2030,23 @@ def main() -> None:
         print("No mutations matched.")
         sys.exit(2)
 
-    _baseline(selected)
-
-    survivors: list[Mutation] = []
-    for mutation in selected:
-        path = PROJECT_ROOT / mutation.path
-        original = path.read_bytes()
-        changed = mutated_source(mutation, original)
-        if changed is None:
-            print(f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}; update the catalog")
-            survivors.append(mutation)
-            continue
-
-        backup = path.with_suffix(path.suffix + ".mutbak")
-        shutil.copy2(path, backup)
-        try:
-            path.write_bytes(changed)
-            outcome, summary = _run_suite(mutation.tests, database=mutation.requires_database)
-            if outcome is not SuiteOutcome.CAUGHT:
-                survivors.append(mutation)
-            print(f"{mutation.id}: {outcome.value.upper()} | {summary}", flush=True)
-        finally:
-            shutil.move(str(backup), str(path))
-            # A mutation left behind would poison every later run.
-            assert path.read_bytes() == original, f"restore failed for {mutation.path}"
-
+    if any(not group for group in shards.values()):
+        parser.error("empty mutation shard")
+    workers = min(2, max(1, int(os.environ.get("WORKERS", "1")))) if not shard_index else 1
+    try:
+        caught = _run_shards(shards, workers, preflight=not shard_index)
+    except InterruptedError:
+        sys.exit(130)
+    survivors = [m for m in selected if m.id not in caught]
+    for index, group in shards.items():
+        print(f"shard={index} caught {sum(m.id in caught for m in group)}/{len(group)}")
     print(f"\ncaught {len(selected) - len(survivors)}/{len(selected)}")
     for mutation in survivors:
         print(f"  SURVIVED {mutation.id}: {mutation.impact}")
-    sys.exit(len(survivors))
+    sys.exit(130 if _CANCELLED.is_set() else len(survivors))
 
 
 if __name__ == "__main__":
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: _CANCELLED.set())
     main()
