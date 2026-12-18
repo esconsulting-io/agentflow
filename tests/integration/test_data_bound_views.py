@@ -193,6 +193,12 @@ def clone_owned_tenant(clone_catalog_tenant, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def owned_tenant_base(catalog_rollback_base, clone_owned_tenant):
+    """Scope each test on this module's catalog base, prepared in the environment ``clone_owned_tenant`` sets up."""
+    return catalog_rollback_base
+
+
+@pytest.fixture
 async def data_view_harness(processing_tenant: str):
     async def get_principal():
         return await _machine_principal(processing_tenant)

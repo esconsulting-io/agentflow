@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import functools
 import os
@@ -41,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import IO, Any
+from typing import IO, Any, cast
 import uuid
 
 import asyncpg
@@ -50,8 +51,12 @@ import psycopg
 from psycopg import sql as psycopg_sql
 from psycopg.conninfo import conninfo_to_dict
 import pytest
+from sqlalchemy import event as sa_event, util as sa_util
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
+from framework.database import connection as tenant_connection
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 
 SESSION_TENANT = f"test-session-{uuid.uuid4().hex[:12]}"
@@ -67,6 +72,11 @@ SHARED_TEMPLATE_READY_ENV = "AGENTFLOW_TEST_SHARED_TEMPLATE_READY"
 _SHARED_TEMPLATE_WAIT_SECONDS = 600
 
 
+# Databases a rollback scope currently owns, and the one whose outer connection is being opened in this context.
+_scoped_databases: set[str] = set()
+_outer_connect: ContextVar[str | None] = ContextVar("rollback_outer_connect", default=None)
+
+
 class UnprovisionedDatabaseError(RuntimeError):
     """A test tried to open a database this pytest process did not create."""
 
@@ -77,6 +87,12 @@ def record_provisioned_database(database: str) -> None:
 
 
 def _require_provisioned(database: str | None) -> None:
+    if database in _scoped_databases and _outer_connect.get() != database:
+        raise RollbackIsolationError(
+            f"Refusing a second connection to {database!r}: a rollback scope owns it, and only the scope's outer "
+            "transaction is rolled back, so anything this connection commits would reach the next test. A test that "
+            "opens its own engine or connection runs on a cloned database (owned_tenant's default)."
+        )
     if database in _provisioned_databases:
         return
     raise UnprovisionedDatabaseError(
@@ -218,6 +234,382 @@ async def _drop_database(database: str) -> None:
     result = await TenantProvisioner().deprovision_tenant(database, force=True, deprovision_s3_bucket=False)
     if not result.database_dropped:
         raise RuntimeError(f"Test database was not dropped: {database}")
+
+
+# --- Outer-transaction rollback isolation -------------------------------------------------------------------------
+#
+# A rollback base is a physical database this process created and prepared once: a copy of the migrated template
+# plus whatever seed data its ``prepare`` committed. ``rollback_scope(base, tenant)`` renames the base to the test's
+# own tenant name (``ALTER DATABASE ... RENAME`` touches only the catalog), so the database-per-tenant invariant
+# ``current_database() == tenant`` holds and every tenant-keyed cache or Redis key stays unique per test. Every session
+# the application opens for that tenant then runs inside one outer transaction: sessions join it as SAVEPOINTs
+# (``join_transaction_mode="create_savepoint"``), a test observes its own commits, and the scope ends with one
+# ``ROLLBACK``. The next scope on the base sees exactly the prepared state.
+#
+# Layers, bottom up: the migrated template; a base (``empty_rollback_base()`` per process, or a module/session
+# ``prepared_rollback_base(prepare)`` holding committed seed data); one ``rollback_scope`` per test.
+
+# What a rollback scope does not preserve, so a module opts in only when none of its tests depends on it:
+#   - ``now()`` / ``CURRENT_TIMESTAMP`` is the outer transaction's start time for the whole test, so rows written in
+#     sequence get equal timestamps and anything ordered or expired by them is no longer exercised.
+#   - Nothing really commits: locks are held until the test ends, and a test's own ``COMMIT``/``ROLLBACK`` on the raw
+#     driver connection ends the outer transaction (the scope then fails and poisons its base).
+#   - ``SET LOCAL`` survives ``RELEASE SAVEPOINT`` until the session ends (the scope runs ``RESET ALL`` then), and the
+#     isolation level cannot change: ``isolation_level`` execution options are ignored and a raw
+#     ``SET TRANSACTION ISOLATION LEVEL`` fails.
+#   - One connection serves the tenant: sessions of concurrent tasks take turns, so lock contention, row-lock waits and
+#     cross-transaction visibility cannot be tested, and statement or pool-checkout counts include SAVEPOINTs.
+#   - A second connection (its own engine, asyncpg/psycopg connection or process) is refused, because its commits
+#     would reach the next test; DDL and migrations would leak the same way.
+
+
+class RollbackIsolationError(RuntimeError):
+    """A rollback scope lost its outer transaction, so writes may have reached the base database."""
+
+
+@dataclass
+class RollbackBase:
+    """A prepared database that rollback scopes take turns on. ``name`` follows the scope that last renamed it."""
+
+    name: str
+    # Set from the start of a scope's cleanup until its rollback and sequence restore succeeded. It stays set when the
+    # outer transaction ended early or the cleanup failed: the base may differ from its prepared state, so nothing
+    # reuses it.
+    poisoned: bool = False
+    in_scope: bool = False
+    # The prepared position of every sequence, read before the first scope. ``nextval`` is not transactional, so
+    # each scope puts them back after its rollback.
+    sequences: tuple[list[str], list[int], list[bool]] | None = None
+
+
+# How long a session waits for another task's session on the same outer connection before the scope reports it.
+_OUTER_CONNECTION_WAIT_SECONDS = 30.0
+
+
+class _OuterConnectionGate:
+    """Give one task at a time the outer connection, so SAVEPOINTs always nest in strict LIFO order.
+
+    Sessions of the task that holds the gate nest freely (a nested lease is LIFO within its task). A session of
+    another task waits until the holder's outermost session ends, as it would wait for a pooled connection.
+    """
+
+    def __init__(self) -> None:
+        self._holder: asyncio.Task[Any] | None = None
+        self._depth = 0
+        self._released = asyncio.Condition()
+
+    @asynccontextmanager
+    async def hold(self) -> AsyncIterator[bool]:
+        """Hold the connection for this task; yield whether this is the task's outermost session."""
+        task = asyncio.current_task()
+        if self._holder is not task:
+            async with self._released:
+                try:
+                    await asyncio.wait_for(
+                        self._released.wait_for(lambda: self._holder is None), _OUTER_CONNECTION_WAIT_SECONDS
+                    )
+                except TimeoutError:
+                    raise RollbackIsolationError(
+                        f"A session waited {_OUTER_CONNECTION_WAIT_SECONDS:.0f} s for the rollback scope's connection "
+                        f"while task {self._holder.get_name() if self._holder else None!r} held it. A test whose "
+                        "concurrent tasks hold sessions across each other runs on a cloned database."
+                    ) from None
+                self._holder = task
+        self._depth += 1
+        try:
+            yield self._depth == 1
+        finally:
+            self._depth -= 1
+            if self._depth == 0:
+                async with self._released:
+                    self._holder = None
+                    self._released.notify_all()
+
+
+class RollbackSessionPool(PostgreSQLSessionPool):
+    """A tenant database whose sessions are SAVEPOINTs inside one test's outer transaction.
+
+    ``engine`` is the outer connection, so the canonical-session check (``session.bind is database.engine``) holds for
+    its sessions. Closing it, as registry eviction and ``close_database()`` do, leaves the outer transaction alone:
+    committed work stays visible to the next session until the scope rolls back.
+    """
+
+    def __init__(self, config: Any, route: _OuterRoute):
+        super().__init__(config)
+        self._route = route
+
+    async def initialize(self) -> None:
+        route = self._route
+        self.engine = cast(Any, route.connection)
+        sessions = async_sessionmaker(
+            bind=route.connection,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncSession]:
+            async with route.gate.hold() as outermost:
+                async with sessions() as opened:
+                    yield opened
+                if outermost:
+                    # A pooled connection's transaction ends with its session, and its SET LOCAL settings (the
+                    # bounded-transaction timeouts) with it. RELEASE SAVEPOINT keeps them, so drop them here.
+                    await route.connection.exec_driver_sql("RESET ALL")
+
+        self.async_session_factory = session
+
+    async def close(self) -> None:
+        self.engine = None
+        self._async_session_factory = None
+
+
+@dataclass
+class _OuterRoute:
+    connection: AsyncConnection
+    gate: _OuterConnectionGate
+
+
+# Tenant name -> the outer-transaction connection its sessions join, read by the routing tenant-database factory.
+_rollback_routes: dict[str, _OuterRoute] = {}
+_rollback_router_installed = False
+# Every base this process created and has not dropped, so unconfigure can drop whatever is left.
+_rollback_bases: list[RollbackBase] = []
+# This process's unseeded base: migrated, empty catalog. Created on first use, dropped at unconfigure.
+_empty_rollback_base: RollbackBase | None = None
+
+
+def _install_rollback_router() -> None:
+    """Serve rollback-scoped tenants from their outer transaction; every other tenant keeps its own pool."""
+    global _rollback_router_installed
+    if _rollback_router_installed:
+        return
+    registry = tenant_connection._tenant_database_registry
+    create_database = registry._create_database
+
+    def create_routed_database(tenant: str) -> Any:
+        route = _rollback_routes.get(tenant)
+        if route is None:
+            return create_database(tenant)
+        return RollbackSessionPool(_tenant_config(tenant), route)
+
+    registry._create_database = create_routed_database
+    _rollback_router_installed = True
+
+
+_SEQUENCE_POSITIONS = (
+    "SELECT array_agg(format('%I.%I', schemaname, sequencename) ORDER BY schemaname, sequencename), "
+    "array_agg(coalesce(last_value, start_value) ORDER BY schemaname, sequencename), "
+    "array_agg(last_value IS NOT NULL ORDER BY schemaname, sequencename) "
+    "FROM pg_sequences WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
+)
+
+
+async def _record_sequences(base: RollbackBase, raw: Any) -> None:
+    """Read the prepared position of every sequence once, before the base's first scope can advance one."""
+    if base.sequences is None:
+        names, values, called = await raw.fetchrow(_SEQUENCE_POSITIONS)
+        base.sequences = (names or [], values or [], called or [])
+
+
+async def _restore_sequences(base: RollbackBase, raw: Any) -> None:
+    """Put every sequence back where the prepared base left it: ``nextval`` survives ROLLBACK."""
+    assert base.sequences is not None
+    names, values, called = base.sequences
+    await raw.execute(
+        "SELECT setval(name::regclass, value, called) FROM unnest($1::text[], $2::bigint[], $3::bool[]) "
+        "AS s(name, value, called)",
+        names,
+        values,
+        called,
+    )
+
+
+def _keep_outer_isolation(dialect: Any) -> None:
+    """Let SAVEPOINT sessions ask for an isolation level, which the open outer transaction can no longer change.
+
+    Production read paths open ``isolation_level="REPEATABLE READ"`` sessions for a consistent snapshot. Every session
+    of a scope shares one connection, so no other transaction writes between their reads and the snapshot they ask
+    for holds; a test that needs a concurrent writer is a ``concurrency`` opt-out and runs on a cloned database.
+    """
+    set_options = dialect.set_connection_execution_options
+
+    def set_options_except_isolation(connection: Any, options: dict[str, Any]) -> None:
+        set_options(connection, {key: value for key, value in options.items() if key != "isolation_level"})
+
+    dialect.set_connection_execution_options = set_options_except_isolation
+
+
+def _keep_outer_connection_on_cancel(context: Any) -> None:
+    """Keep the outer connection when a task is cancelled during a statement, as a pool keeps its other connections.
+
+    SQLAlchemy invalidates (closes) a connection whose statement an exit exception interrupted. In a pool that loses
+    one connection; here it would end the test's outer transaction. asyncpg cancels the statement server-side and
+    waits for the server before the next one, and the cancelled session rolls back to its SAVEPOINT, so the outer
+    transaction stays usable.
+    """
+    if sa_util.is_exit_exception(context.original_exception):
+        context.is_disconnect = False
+        context.invalidate_pool_on_disconnect = False
+
+
+def _tenant_config(tenant: str) -> Any:
+    return tenant_connection.parse_database_url(tenant_connection._build_tenant_database_url(tenant))
+
+
+async def _detach_tenant(tenant: str) -> None:
+    database = tenant_connection._tenant_database_registry.detach_for_testing(tenant)
+    if database is not None:
+        await database.close()
+
+
+async def _rename_database(old: str, new: str) -> None:
+    """Rename ``old`` to ``new`` after closing any session still open on it, and move its guard admission."""
+    connection = await TenantProvisioner()._connect_admin_database()
+    try:
+        # A test's background work can outlive it, as with dropping a cloned database (deprovision force=True).
+        await connection.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+            (old,),
+        )
+        await connection.execute(
+            psycopg_sql.SQL("ALTER DATABASE {} RENAME TO {}").format(
+                psycopg_sql.Identifier(old), psycopg_sql.Identifier(new)
+            )
+        )
+    finally:
+        await connection.close()
+    _provisioned_databases.discard(old)
+    _provisioned_databases.add(new)
+
+
+async def create_rollback_base(prepare: Callable[[str], Awaitable[None]] | None = None) -> RollbackBase:
+    """Create a base: a copy of the migrated template, then ``prepare(name)`` commits its seed data.
+
+    The caller owns the base and drops it with ``drop_rollback_base``.
+    """
+    base = RollbackBase(name=f"rollback-base-{uuid.uuid4().hex[:12]}")
+    await clone_migrated_tenant(base.name)
+    _rollback_bases.append(base)
+    if prepare is not None:
+        try:
+            await prepare(base.name)
+        except BaseException:
+            await _detach_tenant(base.name)
+            await drop_rollback_base(base)
+            raise
+        await _detach_tenant(base.name)
+    return base
+
+
+async def drop_rollback_base(base: RollbackBase) -> None:
+    if base in _rollback_bases:
+        _rollback_bases.remove(base)
+    await _drop_database(base.name)
+
+
+async def empty_rollback_base() -> RollbackBase:
+    """This process's unseeded base (migrated, empty catalog); replaced if a scope poisoned it."""
+    global _empty_rollback_base
+    if _empty_rollback_base is not None and _empty_rollback_base.poisoned:
+        await drop_rollback_base(_empty_rollback_base)
+        _empty_rollback_base = None
+    if _empty_rollback_base is None:
+        _empty_rollback_base = await create_rollback_base()
+    return _empty_rollback_base
+
+
+@asynccontextmanager
+async def prepared_rollback_base(
+    prepare: Callable[[str], Awaitable[None]],
+) -> AsyncIterator[Callable[[], Awaitable[RollbackBase]]]:
+    """Yield ``base()``: a base seeded by ``prepare`` on its first call, dropped when the block exits.
+
+    For module- or session-scoped seed data every test of the scope reads beneath its own rollback. ``prepare`` runs
+    lazily inside the first test that asks for the base, so it sees that test's environment, and runs again only if
+    a scope poisoned the base. ``prepare`` receives the database name and must commit what it seeds.
+    """
+    base: RollbackBase | None = None
+
+    async def get_base() -> RollbackBase:
+        nonlocal base
+        if base is not None and base.poisoned:
+            await drop_rollback_base(base)
+            base = None
+        if base is None:
+            base = await create_rollback_base(prepare)
+        return base
+
+    try:
+        yield get_base
+    finally:
+        if base is not None:
+            await drop_rollback_base(base)
+
+
+@asynccontextmanager
+async def rollback_scope(base: RollbackBase, tenant: str) -> AsyncIterator[str]:
+    """Rename ``base`` to ``tenant`` and serve ``tenant`` from one outer transaction on it, then roll it back.
+
+    Every session the application opens for ``tenant`` joins the outer transaction as a SAVEPOINT, so the block sees
+    its own commits and nothing reaches ``base``. If the outer transaction ended inside the block (a raw ``COMMIT``,
+    a lost connection), the scope raises ``RollbackIsolationError``. ``base`` is then poisoned and never reused, as it
+    is when any step of the cleanup fails.
+    """
+    if base.poisoned:
+        raise RollbackIsolationError(f"Rollback base {base.name!r} is poisoned; ask its fixture for a fresh one")
+    if base.in_scope:
+        raise RuntimeError(f"Rollback base {base.name!r} already serves a scope")
+    base.in_scope = True
+    try:
+        await _rename_database(base.name, tenant)
+        base.name = tenant
+        _install_rollback_router()
+        pool = PostgreSQLSessionPool(_tenant_config(tenant))
+        await pool.initialize()
+        try:
+            assert pool.engine is not None
+            _keep_outer_isolation(pool.engine.sync_engine.dialect)
+            sa_event.listen(pool.engine.sync_engine, "handle_error", _keep_outer_connection_on_cancel)
+            _scoped_databases.add(tenant)
+            opening = _outer_connect.set(tenant)
+            try:
+                connection = await pool.engine.connect()
+            finally:
+                _outer_connect.reset(opening)
+            try:
+                outer = await connection.begin()
+                # The asyncpg dialect opens the transaction at the first statement; open it now, so a raw ``COMMIT``
+                # anywhere in the test is visible as a connection no longer in a transaction.
+                await connection.exec_driver_sql("SELECT 1")
+                raw = (await connection.get_raw_connection()).driver_connection
+                await _record_sequences(base, raw)
+                _rollback_routes[tenant] = _OuterRoute(connection=connection, gate=_OuterConnectionGate())
+                try:
+                    yield tenant
+                finally:
+                    # Fail closed: the base is reusable only once the rollback and the sequence restore succeeded.
+                    base.poisoned = True
+                    _rollback_routes.pop(tenant, None)
+                    await _detach_tenant(tenant)
+                    if not outer.is_active or not raw.is_in_transaction():
+                        # Replaces (and chains) any error of the test: its writes may have reached the base.
+                        raise RollbackIsolationError(
+                            f"The outer transaction for tenant {tenant!r} ended inside the test, so its writes may "
+                            "have been committed. A test that must commit runs on a "
+                            "cloned database."
+                        )
+                    await outer.rollback()
+                    await _restore_sequences(base, raw)
+                    base.poisoned = False
+            finally:
+                await connection.close()
+        finally:
+            _scoped_databases.discard(tenant)
+            await pool.close()
+    finally:
+        base.in_scope = False
 
 
 def _is_xdist_controller(config: pytest.Config) -> bool:
@@ -452,7 +844,7 @@ def drop_session_database() -> None:
             await_session_database()
         except RuntimeError:
             return
-    for database in (SESSION_TENANT, _migrated_template):
+    for database in (*(base.name for base in _rollback_bases), SESSION_TENANT, _migrated_template):
         if database in _provisioned_databases:
             asyncio.run(_drop_database(database))
 

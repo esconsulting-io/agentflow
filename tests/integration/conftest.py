@@ -36,7 +36,13 @@ from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
-from tests.fixtures.session_database import clone_migrated_tenant, prepared_template
+from tests.fixtures.session_database import (
+    RollbackBase,
+    clone_migrated_tenant,
+    prepared_rollback_base,
+    prepared_template,
+    rollback_scope,
+)
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.tools.background_children import background_children
 
@@ -240,20 +246,51 @@ async def clone_catalog_tenant(catalog_bootstrap):
         yield clone
 
 
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def catalog_rollback_base(catalog_bootstrap):
+    """One catalog-seeded rollback base per module and worker, prepared inside the first test's environment."""
+
+    async def prepare(base: str) -> None:
+        async with tenant_context(base):
+            await catalog_bootstrap(await get_database())
+
+    async with prepared_rollback_base(prepare) as base:
+        yield base
+
+
 @pytest.fixture
 def clone_owned_tenant():
     """Default to an empty catalog. Modules with a fixed catalog may opt into a prepared copy."""
     return clone_migrated_tenant
 
 
-@pytest_asyncio.fixture
-async def owned_tenant(cleanup_created_knowledge_bases, clone_owned_tenant) -> AsyncIterator[str]:
-    """Bind a test to a freshly migrated database it owns outright.
+@pytest.fixture
+def owned_tenant_base() -> Callable[[], Awaitable[RollbackBase]] | None:
+    """Opt a module into rollback isolation: return the getter of the base ``owned_tenant`` scopes each test on.
 
-    For tests whose real bootstrap or catalog writes would leak into, or
-    prune rows from, a database other tests share.
+    ``None`` (the default) clones a fresh database per test. A module whose tests are rollback-safe overrides this
+    with ``empty_rollback_base`` or a ``prepared_rollback_base`` getter such as ``catalog_rollback_base``; see
+    ``tests/fixtures/session_database.py`` for what a rollback scope does not preserve.
+    """
+    return None
+
+
+@pytest_asyncio.fixture
+async def owned_tenant(cleanup_created_knowledge_bases, clone_owned_tenant, owned_tenant_base) -> AsyncIterator[str]:
+    """Bind a test to a migrated tenant it owns outright, so its writes never reach another test.
+
+    By default the tenant is a freshly cloned database that is dropped afterwards. When the module overrides
+    ``owned_tenant_base``, it is instead a rollback scope on that base: one outer transaction that every session of
+    the test joins as a SAVEPOINT and that is rolled back afterwards.
     """
     tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    if owned_tenant_base is not None:
+        async with rollback_scope(await owned_tenant_base(), tenant), tenant_context(tenant):
+            try:
+                yield tenant
+            finally:
+                await cleanup_created_knowledge_bases(tenant)
+        return
     provisioner = TenantProvisioner()
     await clone_owned_tenant(tenant)
     try:
