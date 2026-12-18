@@ -90,7 +90,7 @@ teardown() {
 }
 trap teardown EXIT
 
-# Boot every stack at once, a moment apart so their free-port picks do not race.
+# Boot every stack at once, a moment apart so their heaviest boot steps do not line up.
 declare -a boot_pids
 for ((i = 0; i < stacks; i++)); do
   ((i == 0)) || sleep 2

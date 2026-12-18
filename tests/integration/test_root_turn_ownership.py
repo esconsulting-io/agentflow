@@ -192,11 +192,11 @@ async def test_sweep_applies_the_same_orphan_predicate_as_targeted_recovery(conv
     await release_root_turn(owner.authority)
 
 
-def _fast_renewal(monkeypatch, *, lease_seconds: float = 60.0) -> None:
+def _fast_renewal(monkeypatch) -> None:
     monkeypatch.setattr(root_turn, "ROOT_TURN_RENEWAL_SECONDS", 0.05)
     monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_RETRY_INITIAL_SECONDS", 0.02)
     monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_RETRY_MAX_SECONDS", 0.05)
-    monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", lease_seconds)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", 60.0)
 
 
 async def _lease_expiry(conversation_id: str):
@@ -238,7 +238,7 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
 
 
 async def test_renewal_revokes_only_after_validity_is_exhausted(conversation, processing_tenant, monkeypatch):
-    _fast_renewal(monkeypatch, lease_seconds=0.6)
+    _fast_renewal(monkeypatch)
     monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
     attempts: list[float] = []
 
@@ -249,6 +249,7 @@ async def test_renewal_revokes_only_after_validity_is_exhausted(conversation, pr
     monkeypatch.setattr(root_turn, "renew_root_turn", unavailable_renew)
     with pytest.raises(RootTurnAuthorityLost):
         async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
+            lease.valid_until = time.monotonic() + 0.6  # from here, so a slow acquisition cannot use it up
             with bind_root_turn(lease):
                 await asyncio.sleep(5)
     assert len(attempts) > 1
@@ -823,13 +824,19 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
 async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
     conversation, processing_tenant, budget_redis, monkeypatch
 ):
-    _fast_renewal(monkeypatch, lease_seconds=0.3)
+    # The lease clock starts before acquisition, so the lease keeps its full length: a slow acquisition must not
+    # expire it. Only the key's remaining TTL is cut short, once, immediately before the first renewal.
+    _fast_renewal(monkeypatch)
     redis = await redis_pool.get_shared_redis()
     key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
     renewed = asyncio.Event()
+    expiries: list[int] = []
     real_renew = root_turn._LegacyTurnKey.renew
 
     async def observe_renewal(bridge):
+        if not expiries:
+            assert await redis.pexpire(key, 1000)
+            expiries.append(await redis.pexpiretime(key))
         await real_renew(bridge)
         renewed.set()
 
@@ -837,27 +844,27 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):
         token = await redis.get(key)
         assert token is not None
-        original_expiry = await redis.pexpiretime(key)
-        assert original_expiry > 0
         # Sample on successful heartbeats. Redis measures both the original expiry and
         # the observation time, so a delayed test task cannot mistake an early renewal for survival.
-        async with asyncio.timeout(1.2):
+        async with asyncio.timeout(30):  # only bounds a renewal that stopped
             while True:
                 await renewed.wait()
                 renewed.clear()
                 async with redis.pipeline() as snapshot:
                     (seconds, micros), current, ttl = await snapshot.time().get(key).pttl(key).execute()
+                (original_expiry,) = expiries
+                assert original_expiry > 0
                 if seconds * 1000 + micros // 1000 > original_expiry:
                     break
         assert current == token
-        assert 0 < ttl <= 300
+        assert 0 < ttl <= 60_000
     assert await redis.get(key) is None
 
 
 async def test_renewal_after_redis_expiry_cannot_recreate_the_key(
     conversation, processing_tenant, budget_redis, monkeypatch
 ):
-    _fast_renewal(monkeypatch, lease_seconds=0.3)
+    _fast_renewal(monkeypatch)
     redis = await redis_pool.get_shared_redis()
     real_renew = root_turn._LegacyTurnKey.renew
     key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
@@ -876,7 +883,7 @@ async def test_renewal_after_redis_expiry_cannot_recreate_the_key(
     with pytest.raises(RootTurnAuthorityLost):
         async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
             with bind_root_turn(lease):
-                await asyncio.wait_for(asyncio.Event().wait(), timeout=1.2)
+                await asyncio.wait_for(asyncio.Event().wait(), timeout=30)
     assert rejected_renewals == [(True, None)]
     assert await redis.get(key) is None
 

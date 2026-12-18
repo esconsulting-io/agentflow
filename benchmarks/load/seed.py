@@ -28,7 +28,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from benchmarks.load.chat_events import COMPLETED, parse_events, turn_outcome  # noqa: E402
+from benchmarks.load.chat_events import COMPLETED, FAILED, INCOMPLETE, parse_events, turn_outcome  # noqa: E402
 from benchmarks.load.cycles import SEED_UNIQUE, load_cycles, render  # noqa: E402
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
@@ -54,6 +54,24 @@ async def existing_titles(client: httpx.AsyncClient) -> set[str]:
         params["cursor"] = cursor
 
 
+async def detached_run_outcome(client: httpx.AsyncClient, conversation_id: str, events: list[dict[str, Any]]) -> str:
+    """Outcome of a turn whose live stream detached: the run goes on, so wait for the status it records.
+
+    Sending the turn again meanwhile is refused with 409, because the conversation still has an active run.
+    """
+    run_id = next((event["run_id"] for event in reversed(events) if event.get("run_id")), None)
+    if run_id is None:
+        return INCOMPLETE
+    async with asyncio.timeout(120):
+        while True:
+            response = await client.get(f"/api/v1/conversations/{conversation_id}/runs/{run_id}")
+            response.raise_for_status()
+            status = response.json()["status"]
+            if status in {"completed", "failed", "cancelled"}:
+                return status
+            await asyncio.sleep(0.5)
+
+
 async def write_turns(client: httpx.AsyncClient, agent_id: str, conversation_id: str, *, turns: int) -> None:
     """Give the conversation ``turns`` question/answer pairs by running real chat turns.
 
@@ -74,7 +92,10 @@ async def write_turns(client: httpx.AsyncClient, agent_id: str, conversation_id:
                 },
                 timeout=120,
             )
-            outcome = turn_outcome(parse_events(response.text), None) if response.is_success else "failed"
+            events = parse_events(response.text) if response.is_success else []
+            outcome = turn_outcome(events, None) if response.is_success else FAILED
+            if any(event["type"] == "stream_detached" for event in events):
+                outcome = await detached_run_outcome(client, conversation_id, events)
             if outcome == COMPLETED:
                 break
             problem = f"Seed turn {turn} in {conversation_id} ended as {outcome} (HTTP {response.status_code})"

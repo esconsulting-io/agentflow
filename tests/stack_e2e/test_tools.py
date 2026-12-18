@@ -50,8 +50,8 @@ def assigned(api: httpx.Client, agent_id: str, *, include_unavailable: bool = Fa
 
 
 # --------------------------------------------------------------------------- WF:tools/run-tool-directly
-def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: httpx.Client) -> None:
-    """Fails if a direct tool run doesn't return its events, an in-flight retry runs twice, or a disabled tool runs."""
+def test_run_tool_directly_streams_aggregates_and_rejects_disabled(api: httpx.Client) -> None:
+    """Fails if a direct tool run doesn't return its events, loses its idempotency key, or a disabled tool runs."""
     calculator, ask = tool_id(api, "calculator"), tool_id(api, "ask_question")
     with disposable_subagent(api, tool_ids=[calculator, ask]) as agent:
         tools = assigned(api, agent["id"])
@@ -69,7 +69,7 @@ def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: h
         [end] = [event for event in sse_events(streamed.text) if event["type"] == "end"]
         assert end["content"]["result"] == "Result: 42"
 
-        # An idempotent retry while the first run is still in flight is rejected, not run again.
+        # A question's run streams it, takes the answer, and belongs to the idempotency key's conversation.
         key = unique("idem-")
         body = {
             "arguments": {"questions": [{"id": "q1", "prompt": "Continue?", "allow_freeform": True}]},
@@ -84,9 +84,6 @@ def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: h
                 for event in (json.loads(line.removeprefix("data: ")) for line in lines if line.startswith("data: "))
                 if event["type"] == "question_required"
             )
-            duplicate = api.post(f"/agents/{agent['id']}/tools/ask_question/run", json={**body, "stream": False})
-            assert duplicate.status_code == 409, duplicate.text
-            assert duplicate.json()["detail"]["error_code"] == "duplicate_in_flight"
             answered = api.post(f"/questions/{question['content']['id']}/respond", json={"answers": {"q1": "yes"}})
             assert answered.status_code == 200, answered.text
             rest = [json.loads(line.removeprefix("data: ")) for line in lines if line.startswith("data: ")]
@@ -103,7 +100,7 @@ def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: h
         requested = [
             run["message_id"] for run in runs.json()["runs"] if not run["message_id"].startswith("msg_question_answer_")
         ]
-        assert requested == [key], "the rejected retry must not run"
+        assert requested == [key]
 
         # Removing the assignment takes the tool away from the agent's direct runs.
         unassigned = api.delete(f"/agents/{agent['id']}/tools/{calculator}")
@@ -111,6 +108,59 @@ def test_run_tool_directly_streams_aggregates_dedups_and_rejects_disabled(api: h
         assert "calculator" not in assigned(api, agent["id"], include_unavailable=True)
         rejected = run_tool(api, agent["id"], "calculator", arguments)
         assert rejected.status_code == 404, rejected.text
+
+
+def test_direct_run_rejects_an_idempotent_retry_while_the_first_is_in_flight(api: httpx.Client) -> None:
+    """Fails if a retry that arrives during the first run is executed or answered with anything but a 409."""
+    origin = public_origin()
+    created = api.post(
+        "/mcp-servers",
+        json={
+            "name": unique("stacke2emcp"),
+            "display_name": "Stack E2E held MCP",
+            "endpoint_url": f"{origin}/mcp",
+            "auth_type": "none",
+        },
+    )
+    assert created.status_code == 201, created.text
+    server_id = created.json()["id"]
+    token, key = echo_token(), unique("idem-")
+    try:
+        discovered = api.post(f"/mcp-servers/{server_id}/test")
+        assert discovered.status_code == 200, discovered.text
+        [held] = [tool for tool in discovered.json()["tools"] if tool["remote_tool_name"] == "held_echo"]
+        response = api.patch(f"/tools/{held['imported_tool_id']}", json={"approval_required": False})
+        assert response.status_code == 200, response.text
+        with disposable_subagent(api, tool_ids=[held["imported_tool_id"]]) as agent, internet() as browser:
+            path = f"/agents/{agent['id']}/tools/{held['imported_tool_name']}/run"
+            body = {"arguments": {"token": token}, "stream": True, "idempotency_key": key}
+            try:
+                with api.stream("POST", path, json=body) as first:
+                    assert first.status_code == 200
+                    events = (json.loads(line[6:]) for line in first.iter_lines() if line.startswith("data: "))
+                    next(event for event in events if event["type"] == "start")
+                    # The tool can't finish before its release, so the first run is in flight here.
+                    duplicate = api.post(path, json={**body, "stream": False})
+                    assert duplicate.status_code == 409, duplicate.text
+                    assert duplicate.json()["detail"]["error_code"] == "duplicate_in_flight"
+                    released = browser.post(f"{origin}/__e2e/release/{token}")
+                    assert released.status_code == 204, released.text
+                    [end] = [event for event in events if event["type"] == "end"]
+            finally:
+                browser.post(f"{origin}/__e2e/release/{token}")
+            assert end["content"]["result"]["result"]["structuredContent"] == {"result": f"MCP_HELD {token}"}
+            assert browser.get(f"{origin}/__e2e/state").json()["held_calls"].count(token) == 1
+            [conversation_id] = {
+                conversation["id"]
+                for conversation in api.get("/conversations", params={"limit": 100}).json()["conversations"]
+                if conversation["origin_id"] == f"{agent['id']}:{held['imported_tool_name']}:{key}"
+            }
+            runs = api.get(f"/conversations/{conversation_id}/runs")
+            assert runs.status_code == 200, runs.text
+            assert [run["message_id"] for run in runs.json()["runs"]] == [key], "the rejected retry must not run"
+    finally:
+        deleted = api.delete(f"/mcp-servers/{server_id}")
+        assert deleted.status_code == 204, deleted.text
 
 
 # --------------------------------------------------------------------------- WF:tools/run-subagent-directly
@@ -363,18 +413,18 @@ def test_mcp_server_tools_and_resources_are_used_by_an_agent(api: httpx.Client, 
         discovered = api.post(f"/mcp-servers/{server_id}/test")
         assert discovered.status_code == 200, discovered.text
         remote = {tool["remote_tool_name"]: tool for tool in discovered.json()["tools"]}
-        assert set(remote) == {"echo_token", "slow_echo"}
+        assert set(remote) == {"echo_token", "held_echo"}
         assert all(tool["imported_tool_id"] for tool in remote.values()), remote
         echo_name = remote["echo_token"]["imported_tool_name"]
-        slow = remote["slow_echo"]
+        held = remote["held_echo"]
 
-        # A workspace choice (slow_echo unavailable) survives a re-test; importing again is refused, not duplicated.
-        response = api.patch(f"/tools/{slow['imported_tool_id']}", json={"available": False})
+        # A workspace choice (held_echo unavailable) survives a re-test; importing again is refused, not duplicated.
+        response = api.patch(f"/tools/{held['imported_tool_id']}", json={"available": False})
         assert response.status_code == 200, response.text
         rediscovered = {
             tool["remote_tool_name"]: tool for tool in api.post(f"/mcp-servers/{server_id}/test").json()["tools"]
         }
-        assert rediscovered["slow_echo"]["imported_available"] is False
+        assert rediscovered["held_echo"]["imported_available"] is False
         assert rediscovered["echo_token"]["imported_tool_id"] == remote["echo_token"]["imported_tool_id"]
         again = api.post(f"/mcp-servers/{server_id}/import-tools", json={"remote_tool_name": "echo_token"})
         assert again.status_code != 201, again.text  # the exact 409 contract is test_mcp_reimport_is_a_conflict
@@ -504,7 +554,7 @@ def test_mcp_oauth_flow_callback_connects_the_user_and_reauth_on_resource_change
         # The user credential now authorizes discovery against the protected server.
         discovered = api.post(f"/mcp-servers/{server_id}/test")
         assert discovered.status_code == 200, discovered.text
-        assert {tool["remote_tool_name"] for tool in discovered.json()["tools"]} == {"echo_token", "slow_echo"}
+        assert {tool["remote_tool_name"] for tool in discovered.json()["tools"]} == {"echo_token", "held_echo"}
 
         with internet() as browser:
             issued = browser.get(f"{origin}/__e2e/state").json()

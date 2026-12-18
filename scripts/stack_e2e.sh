@@ -61,14 +61,21 @@ core_python() { # runs python in the harness environment; stdin is the script
   (cd "$HARNESS_DIR" && uv run --no-sync python - "$@")
 }
 
-free_port() {
-  core_python <<'PY'
-import socket
+# The servers' ports stay bound from before they are written down until each server takes over its socket, so nothing
+# else on the host can claim one during the boot: scripts/reserve_ports.py binds them and re-runs this script.
+RESERVED=(E2E_PROVIDER E2E_API E2E_WORKER E2E_INTERNET)
+if [[ "${1:-}" =~ ^(up|test)$ && "${E2E_PORTS_RESERVED_BY:-}" != "$$" ]]; then
+  export E2E_PORTS_RESERVED_BY=$$ # exec keeps the pid; a nested run has its own and reserves its own ports
+  exec python3 -I "$HARNESS_DIR/scripts/reserve_ports.py" "${RESERVED[@]}" -- \
+    bash "$HARNESS_DIR/scripts/stack_e2e.sh" "$@"
+fi
 
-with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
-    print(s.getsockname()[1])
-PY
+release_ports() { # [NAME to keep]: close this shell's copy of the other reserved sockets
+  local name fd
+  for name in "${RESERVED[@]}"; do
+    fd="${name}_FD"
+    [[ "$name" == "${1:-}" ]] || eval "exec ${!fd}>&-"
+  done
 }
 
 boot_deadline=0
@@ -108,6 +115,10 @@ async def main(url: str, action: str, name: str) -> None:
 
 asyncio.run(main(*sys.argv[1:]))
 PY
+}
+
+s3_published() {
+  docker port "$E2E_TENANT-s3" 4566/tcp | grep -q :
 }
 
 s3_available() {
@@ -157,10 +168,11 @@ asyncio.run(main(sys.argv[1]))
 PY
 }
 
-start() { # <name> <command...>: background process with its log and pid in STATE_DIR
-  local name=$1
-  shift
-  "$@" >"$STATE_DIR/$name.log" 2>&1 &
+start() { # <name> <reserved port NAME|-> <command...>: background process with its log and pid in STATE_DIR
+  local name=$1 port=$2
+  shift 2
+  # Only the server keeps its socket; a copy elsewhere would leave clients of a dead server waiting.
+  (release_ports "$port" && exec "$@") >"$STATE_DIR/$name.log" 2>&1 &
   echo $! >"$STATE_DIR/$name.pid"
 }
 
@@ -193,13 +205,10 @@ up() {
   SECONDS=0
   boot_deadline=$BOOT_TIMEOUT
 
-  local suffix provider_port api_port worker_port internet_port
+  local suffix provider_port=$E2E_PROVIDER_PORT api_port=$E2E_API_PORT worker_port=$E2E_WORKER_PORT
+  local internet_port=$E2E_INTERNET_PORT
   suffix="$(date +%Y%m%d%H%M%S)_$RANDOM"
   export E2E_TENANT="stack_e2e_$suffix"
-  provider_port=$(free_port)
-  api_port=$(free_port)
-  worker_port=$(free_port)
-  internet_port=$(free_port)
   cat >"$STATE_DIR/env" <<EOF
 E2E_TENANT=$E2E_TENANT
 E2E_POSTGRES_URL=$POSTGRES_URL
@@ -248,20 +257,17 @@ EOF
   # A previous run's files must not satisfy the readiness wait below.
   rm -f "$STATE_DIR/ca-bundle.pem" "$STATE_DIR/public-origin"
   # MCP and OAuth clients ignore HTTPS_PROXY, so the fake internet also listens on the public site host.
-  start internet env PYTHONDONTWRITEBYTECODE=1 E2E_FAKE_INTERNET_PUBLIC_HOST="$PUBLIC_SITE_HOST" \
+  start internet E2E_INTERNET env PYTHONDONTWRITEBYTECODE=1 E2E_FAKE_INTERNET_PUBLIC_HOST="$PUBLIC_SITE_HOST" \
     E2E_FAKE_INTERNET_FORWARD_HOSTS="$forward_hosts" \
     E2E_FAKE_INTERNET_FORWARD_TO="http://127.0.0.1:$provider_port" \
-    uv run --no-sync --directory "$HARNESS_DIR" python "$SUITE_DIR/fake_internet.py" "$STATE_DIR" "$internet_port"
+    uv run --no-sync --directory "$HARNESS_DIR" python "$SUITE_DIR/fake_internet.py" "$STATE_DIR" "$E2E_INTERNET_FD"
   if [[ -z "$S3_ENDPOINT_URL" ]]; then
-    local s3_port
-    s3_port=$(free_port)
-    # In the foreground under `start`, so the image pull overlaps migration and `down` stops it.
-    start s3 docker run --rm --name "$E2E_TENANT-s3" -e SERVICES=s3 -e AWS_DEFAULT_REGION=us-east-1 \
-      -p "127.0.0.1:$s3_port:4566" "$LOCALSTACK_IMAGE"
+    # In the foreground under `start`, so the image pull overlaps migration and `down` stops it. Docker picks the
+    # port when it binds it; `s3_published` reads it back.
+    start s3 - docker run --rm --name "$E2E_TENANT-s3" -e SERVICES=s3 -e AWS_DEFAULT_REGION=us-east-1 \
+      -p "127.0.0.1::4566" "$LOCALSTACK_IMAGE"
     echo "E2E_S3_CONTAINER=$E2E_TENANT-s3" >>"$STATE_DIR/env"
-    S3_ENDPOINT_URL="http://127.0.0.1:$s3_port"
   fi
-  echo "E2E_S3_ENDPOINT_URL=$S3_ENDPOINT_URL" >>"$STATE_DIR/env"
 
   local core_env=(
     ENVIRONMENT=development
@@ -297,14 +303,6 @@ EOF
     AUTH_SERVICE_AUDIENCE=agentflow-stack-e2e
     AUTH_SERVICE_JWKS_URL=https://example.net/.well-known/jwks.json
   )
-  core_env+=(
-    S3_ENDPOINT_URL="$S3_ENDPOINT_URL"
-    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT=true
-    S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS="$(core_python "$S3_ENDPOINT_URL" <<<'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).hostname)')"
-    AWS_ACCESS_KEY_ID=test
-    AWS_SECRET_ACCESS_KEY=test
-    AWS_REGION=us-east-1
-  )
   wait_for "the fake internet proxy" internet test -s "$STATE_DIR/ca-bundle.pem"
   [[ ! -s "$STATE_DIR/public-origin" ]] || echo "E2E_FAKE_PUBLIC_ORIGIN=$(cat "$STATE_DIR/public-origin")" >>"$STATE_DIR/env"
   local -a migrate_cmd sync_cmd
@@ -319,19 +317,33 @@ EOF
   (env "${core_env[@]}" "${migrate_cmd[@]}" && env "${core_env[@]}" "${sync_cmd[@]}") >"$STATE_DIR/migrate.log" 2>&1
   local s3_process=-
   [[ ! -e "$STATE_DIR/s3.pid" ]] || s3_process=s3
+  if [[ -z "$S3_ENDPOINT_URL" ]]; then
+    wait_for "the object storage port" "$s3_process" s3_published
+    S3_ENDPOINT_URL="http://$(docker port "$E2E_TENANT-s3" 4566/tcp)"
+  fi
+  echo "E2E_S3_ENDPOINT_URL=$S3_ENDPOINT_URL" >>"$STATE_DIR/env"
   wait_for "tenant object storage" "$s3_process" s3_available
+  core_env+=(
+    S3_ENDPOINT_URL="$S3_ENDPOINT_URL"
+    S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT=true
+    S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS="$(core_python "$S3_ENDPOINT_URL" <<<'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).hostname)')"
+    AWS_ACCESS_KEY_ID=test
+    AWS_SECRET_ACCESS_KEY=test
+    AWS_REGION=us-east-1
+  )
   app_command -c "import asyncio, os; from framework.storage.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
   env "${core_env[@]}" "${APP_CMD[@]}" >>"$STATE_DIR/migrate.log" 2>&1
   echo "[stack-e2e] migrated $E2E_TENANT after ${SECONDS}s"
   enrollment_due_now
 
-  start provider env PYTHONDONTWRITEBYTECODE=1 \
+  start provider E2E_PROVIDER env PYTHONDONTWRITEBYTECODE=1 \
     uv run --no-sync --directory "$HARNESS_DIR" uvicorn --app-dir "$SUITE_DIR" \
-    fake_llm_provider:app --host 127.0.0.1 --port "$provider_port"
-  app_command -m uvicorn main:app --host 127.0.0.1 --port "$api_port"
-  start api env "${core_env[@]}" WORKER_MODE=web "${APP_CMD[@]}"
-  app_command -m uvicorn main:app --host 127.0.0.1 --port "$worker_port"
-  start worker env "${core_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
+    fake_llm_provider:app --fd "$E2E_PROVIDER_FD"
+  app_command -m uvicorn main:app --fd "$E2E_API_FD"
+  start api E2E_API env "${core_env[@]}" WORKER_MODE=web "${APP_CMD[@]}"
+  app_command -m uvicorn main:app --fd "$E2E_WORKER_FD"
+  start worker E2E_WORKER env "${core_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
+  release_ports
 
   wait_for "the scripted provider" provider curl -fsS "http://127.0.0.1:$provider_port/health"
   wait_for "the core API /health" api curl -fsS "http://127.0.0.1:$api_port/health"

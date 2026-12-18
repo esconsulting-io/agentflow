@@ -57,7 +57,9 @@ def test_health_readiness_and_openapi_contract(core_url: str) -> None:
     assert ready.status_code == 200, ready.text
     assert ready.json()["ready"] is True
 
-    spec = httpx.get(f"{core_url}/openapi.json").json()
+    # The first request builds the document: about 5s of CPU before any contention, which is httpx's default timeout.
+    # test_openapi_document.py proves the API keeps serving meanwhile.
+    spec = httpx.get(f"{core_url}/openapi.json", timeout=60).json()
     assert "/health" in spec["paths"] and "/ready" in spec["paths"]
     api_paths = [path for path in spec["paths"] if path.startswith("/api/v1/")]
     for expected in ("/api/v1/agents/{agent_id}/chat", "/api/v1/conversations", "/api/v1/settings", "/api/v1/models"):
@@ -72,12 +74,6 @@ def test_health_readiness_and_openapi_contract(core_url: str) -> None:
     assert [name for name, count in operation_ids.items() if count > 1] == []
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def test_readiness_reports_503_when_the_database_is_unreachable() -> None:
     """Fails if an API process whose database server is down is reported ready (or crashes /ready).
 
@@ -86,7 +82,11 @@ def test_readiness_reports_503_when_the_database_is_unreachable() -> None:
     refuses to start at all without its budget Redis, before ``/ready`` could report anything.
     """
     redis_url = os.environ.get("E2E_REDIS_URL", "redis://127.0.0.1:6379/0").rsplit("/", 1)[0] + "/3"
-    port, dead_port = _free_port(), _free_port()  # nothing listens on ``dead_port``
+    # Both stay bound: the API takes over ``serving``, and nothing ever listens on ``dead``, so it refuses connections.
+    serving, dead = socket.socket(), socket.socket()
+    for reserved in (serving, dead):
+        reserved.bind(("127.0.0.1", 0))
+    port, dead_port = serving.getsockname()[1], dead.getsockname()[1]
     env = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ.get("HOME", "/tmp"),
@@ -101,12 +101,14 @@ def test_readiness_reports_503_when_the_database_is_unreachable() -> None:
         "PYTHON_DOTENV_DISABLED": "1",
     }
     process = subprocess.Popen(
-        ["uv", "run", "--no-sync", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)],
+        ["uv", "run", "--no-sync", "uvicorn", "main:app", "--fd", str(serving.fileno())],
+        pass_fds=[serving.fileno()],
         cwd=os.environ["E2E_APP_DIR"],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    serving.close()
     try:
         url = f"http://127.0.0.1:{port}"
 
@@ -122,6 +124,7 @@ def test_readiness_reports_503_when_the_database_is_unreachable() -> None:
         assert ready.status_code == 503, ready.text
         assert ready.json() == {"ready": False, "reason": "database unavailable"}
     finally:
+        dead.close()
         process.terminate()
         process.wait(timeout=30)
 

@@ -38,7 +38,7 @@ from app.middleware.public_routes import public_docs_enabled as public_api_docs_
 from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
 from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
 from app.middleware.tracing_middleware import TracingMiddleware
-from app.openapi_schema import document_json_values, document_sse_models
+from app.openapi_schema import build_openapi_off_event_loop, document_json_values, document_sse_models
 from app.router_catalog import INTERNAL_ROUTERS, V1_ROUTERS
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import Settings, local_development_features_enabled, production_like_environment, settings
@@ -180,6 +180,7 @@ def _openapi() -> dict:
 
 
 app.openapi = _openapi  # type: ignore[method-assign]
+build_openapi_off_event_loop(app)
 
 
 @app.exception_handler(DomainOperationError)

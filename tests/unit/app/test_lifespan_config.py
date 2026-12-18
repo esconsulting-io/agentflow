@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+import gc
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -130,6 +131,35 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
     async with lifespan_module.lifespan(app):
         assert app.state.worker_mode == "worker"
         resolve_business_tenants.assert_called_once_with()
+
+
+def test_startup_heap_is_exempt_from_later_collections_and_frozen_once():
+    was_frozen = gc.get_freeze_count() > 0
+    gc.unfreeze()
+    try:
+        loaded_at_startup = [object()]
+        lifespan_module.freeze_startup_heap()
+        created_later = [object()]
+        lifespan_module.freeze_startup_heap()
+
+        tracked = {id(candidate) for candidate in gc.get_objects()}
+        assert id(loaded_at_startup) not in tracked
+        assert id(created_later) in tracked
+    finally:
+        if not was_frozen:
+            gc.unfreeze()
+
+
+async def test_startup_heap_is_frozen_before_workers_start(monkeypatch):
+    app, _, start_worker = _configure_lifespan_test(monkeypatch, worker_mode="worker")
+    workers_started_at_freeze = []
+    monkeypatch.setattr(
+        lifespan_module, "freeze_startup_heap", lambda: workers_started_at_freeze.append(start_worker.call_count)
+    )
+
+    async with lifespan_module.lifespan(app):
+        assert workers_started_at_freeze == [0]
+        assert start_worker.call_count > 0
 
 
 async def test_web_lifespan_skips_background_workers(monkeypatch):

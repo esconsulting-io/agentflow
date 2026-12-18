@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
+import gc
 import sys
 from typing import NoReturn
 
@@ -173,6 +174,19 @@ def _report_connection_footprint(worker_mode: str) -> None:
     check_connection_ceiling(footprint, DB_MAX_CONNECTIONS_PER_PROCESS)
 
 
+def freeze_startup_heap() -> None:
+    """Exempt everything startup loaded from later garbage collections, once per process.
+
+    Modules, schemas and routes are over a million objects that live as long as the process. A full collection
+    walks all of them on the event loop: about 0.9s of CPU, and several seconds on a busy host, during which no
+    request progresses and a live chat stream can lose its replay journal (``RunEventJournal`` allows 2s).
+    """
+    if gc.get_freeze_count():
+        return
+    gc.collect()  # garbage left by startup must not be kept for good
+    gc.freeze()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
@@ -236,6 +250,8 @@ async def lifespan(app: FastAPI):
     register_resource_authoring_runtime()
 
     register_eval_improvement(app)
+
+    freeze_startup_heap()
 
     app.state.worker_tasks = []
     try:
