@@ -52,7 +52,7 @@ class ContractReviewAgent(SubAgent):
     pass
 ```
 
-`parents` accepts a name or list of names and is the only parent-topology spelling. The decorator also supports an optional Pydantic `input_model`, progress phrases, approval configuration, and evictability.
+`parents` accepts a name or list of names and is the only parent-topology spelling. The decorator also supports an optional Pydantic `input_model`, progress phrases, approval configuration, and `evictable` (defaults to `True`, unlike `@tool`).
 
 ## Tools
 
@@ -78,6 +78,8 @@ Tool definitions do not name consuming agents. Deployment content/default assign
 Declare a required keyword-only `runtime: ToolRuntimeContext` parameter only when the implementation uses runtime capabilities such as the current tenant, user, agent execution, or authenticated provider access. Plain tools do not inherit ambient runtime state. Code-defined tools may not use `**kwargs`.
 
 `supports_async` describes whether AgentFlow may run the tool in its asynchronous/background execution path; it does not require the Python callable itself to be synchronous.
+
+Pass `evictable=True` (defaults to `False`; `@sub_agent` defaults to `True`) when a tool returns large, un-summarized payloads that should be eligible for batched eviction from LLM working memory once stale. See [Hydration Retention](/concepts/hydration-retention) for the TTL, watermark triggers, and `get_cached_result` recovery path.
 
 ## Prompt blocks and content
 
