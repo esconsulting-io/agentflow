@@ -1,0 +1,65 @@
+name: Docs site
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "docs-site/**"
+      - ".github/workflows/docs-site.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs-site/**"
+      - ".github/workflows/docs-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Main runs queue instead of cancelling each other, so every run that starts on main finishes; PR
+  # branches still cancel superseded runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  docs-site:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.3"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+
+      - name: Audit docs navigation
+        run: python docs-site/scripts/audit_navigation.py
+
+      - name: Audit core guides contract
+        run: python docs-site/scripts/audit_core_guides_contract.py
+
+      - name: Run docs-site tests
+        run: python -m unittest discover -s docs-site/tests -v
+
+      - name: Lint and format docs-site Python files
+        run: |
+          uvx ruff==0.15.22 check docs-site
+          uvx ruff==0.15.22 format --check docs-site
+
+      - name: Check for broken Mintlify links
+        working-directory: docs-site
+        run: timeout 120 npx --yes mintlify broken-links
