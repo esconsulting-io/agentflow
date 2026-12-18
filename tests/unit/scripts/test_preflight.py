@@ -165,3 +165,142 @@ def test_case(owned_data, value):
     assert profile["modules"] == {"test_sample.py": pytest.approx(sum(profile["phases"].values()))}
     assert "owned_data" in profile["fixtures"]
     assert "private-" not in json.dumps(run)
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    monkeypatch.syspath_prepend(str(RUNNER.parent))
+    import preflight
+
+    return preflight
+
+
+def test_failed_prerequisite_blocks_drift_and_missing_partition_blocks_consumers(diverged_repo, runner, monkeypatch):
+    executed = []
+
+    def execute(self, check, stream):
+        executed.append(check["name"])
+        if check["name"] == "integration":
+            return self.integration("true", {"CI_REPORT_DIR": "reports", "WORKERS": "1"}, 2)
+        return int(check["name"] == "migrate")
+
+    def linux(self, command, env=None, *, check=True):
+        if env:
+            folder = self.root / env["CI_REPORT_DIR"]
+            folder.mkdir()
+            (folder / "pytest-junit.xml").write_text("<testsuite/>")
+            if env["CI_SERIAL_SHARD_INDEX"] == "0":
+                (folder / ".coverage").write_text("data")
+            return 0
+        # Execute the real file completeness guard. A merge here would mask a missing partition.
+        assert "combine" not in command and "merge_ci_junit" not in command
+        return subprocess.run(["bash", "-ec", command], cwd=self.root, check=check).returncode
+
+    monkeypatch.setattr(runner.LocalRun, "execute", execute)
+    monkeypatch.setattr(runner.LocalRun, "linux", linux)
+    names = ["migrate", "schema-drift", "unit", "integration", "diff-coverage", "shards"]
+    checks = [{"name": name, "runner": "linux", "command": "true"} for name in names]
+    root = diverged_repo / "merge"
+    identity = runner.checkout(diverged_repo, root)
+    rows, _ = runner.schedule(checks, root, diverged_repo, identity, [], runner.Allocation(4, 24))
+    assert executed == ["migrate", "unit", "integration"]
+    assert [row["name"] for row in rows] == names
+    assert [row["exit_code"] == 0 for row in rows] == [False, False, True, False, False, False]
+
+
+def test_independent_groups_overlap_within_budget_and_keep_manifest_order(diverged_repo, runner, monkeypatch):
+    from threading import Event
+
+    started = Event()
+    finished = Event()
+
+    def execute(self, check, stream):
+        stream.write(self.env["COMPOSE_PROJECT_NAME"].encode())
+        if check["name"] == "lock":
+            started.set()
+            assert finished.wait(10)
+        elif check["name"] == "health":
+            assert started.wait(10)
+            finished.set()
+        else:
+            assert finished.is_set(), "third group exceeded memory budget"
+        return 0
+
+    monkeypatch.setattr(runner.LocalRun, "execute", execute)
+    monkeypatch.delenv("PREFLIGHT_SERIAL", raising=False)
+    root = diverged_repo / "merge"
+    identity = runner.checkout(diverged_repo, root)
+    names = ["lock", "health", "pyright"]
+    checks = [{"name": name, "command": f"echo {name}"} for name in names]
+    rows, _ = runner.schedule(checks, root, diverged_repo, identity, [], runner.Allocation(3, 9))
+    assert [(row["name"], row["command"], row["exit_code"]) for row in rows] == [
+        (name, f"echo {name}", 0) for name in names
+    ]
+    logs = [(diverged_repo / f"{name}.log").read_bytes() for name in names]
+    assert len(set(logs)) == 3
+    assert [row["log_sha256"] for row in rows] == [sha256(data).hexdigest() for data in logs]
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["moving-base", "cancel"])
+def test_interrupted_identity_never_leaves_a_success(diverged_repo, cancel):
+    import time
+
+    path = diverged_repo / "ci/checks.toml"
+    output = diverged_repo / ".preflight"
+    output.mkdir()
+    result = output / "result.json"
+    result.write_text('{"passed":true}')
+    command = f"echo $$ > {output}/pid; while [ ! -f {output}/resume ]; do sleep 0.1; done"
+    path.write_text(path.read_text().replace("cat uv.lock feature", command))
+    git(diverged_repo, "commit", "-qam", "Wait at a running check")
+    with subprocess.Popen(
+        [sys.executable, str(RUNNER), "--full"], cwd=diverged_repo, stderr=subprocess.PIPE
+    ) as process:
+        try:
+            deadline = time.monotonic() + 20
+            while not (output / "pid").exists():
+                assert process.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            if cancel:
+                process.terminate()
+            else:
+                git(diverged_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                (output / "resume").touch()
+            _, stderr = process.communicate(timeout=15)
+            assert process.returncode != 0
+            assert not result.exists()
+            if cancel:
+                import os
+
+                with pytest.raises(ProcessLookupError):
+                    os.kill(int((output / "pid").read_text()), 0)
+            else:
+                assert b"origin/main changed" in stderr
+        finally:
+            (output / "resume").touch()
+
+
+def test_capacity_reserves_for_other_worktrees_and_caps_nested_workers(runner, monkeypatch, tmp_path):
+    import preflight_capacity as resources
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(resources, "limits", lambda: runner.Allocation(10, 54))
+    monkeypatch.setenv("PREFLIGHT_CPUS", "20")
+    monkeypatch.setenv("PREFLIGHT_MEMORY_GIB", "16")
+    with resources.capacity() as first, resources.capacity() as second:
+        assert first == second == runner.Allocation(5, 16)
+        assert first.workers == 1
+        assert first.environment()["CARGO_BUILD_JOBS"] == "5"
+    monkeypatch.setenv("PREFLIGHT_CPUS", "0")
+    with pytest.raises(ValueError, match="PREFLIGHT_CPUS"), resources.capacity():
+        pytest.fail("Invalid override accepted")
+
+
+def test_cold_import_command_cannot_expand_to_host_cpu_count(diverged_repo, runner, monkeypatch):
+    from threading import Event
+
+    with runner.LocalRun(diverged_repo, "head", [], runner.Allocation(3, 4), Event()) as local:
+        monkeypatch.setattr(local, "sync", lambda *_args: None)
+        with (diverged_repo / "args").open("wb") as stream:
+            assert local.execute({"name": "cold-imports", "command": "echo probe"}, stream) == 0
+        assert (diverged_repo / "args").read_text().strip() == "probe --jobs 2"

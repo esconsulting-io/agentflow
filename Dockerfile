@@ -111,6 +111,7 @@ RUN test -f bindings/python/pyproject.toml \
 # The checkout's rust-toolchain.toml must name the toolchain installed above, so the build compiles with it.
 RUN grep -qx "channel = \"${SUGARBUN_RUST_TOOLCHAIN}\"" rust-toolchain.toml \
     || { echo "SugarBun rust-toolchain.toml does not pin ${SUGARBUN_RUST_TOOLCHAIN}" >&2; exit 1; }
+ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/opt/cargo/registry \
     python3 -m venv /opt/maturin \
     && /opt/maturin/bin/pip install --no-cache-dir "maturin>=1.7,<2" \

@@ -14,6 +14,32 @@ The first run downloads the same dependencies, sandbox
 source and model assets as CI. Allow substantial time and disk space for the Docker builds.
 There is no upload or receipt submission.
 
+## Local concurrency
+
+Use `PREFLIGHT_SERIAL=1 make preflight` to run one group at a time. Set
+`PREFLIGHT_CPUS` and `PREFLIGHT_MEMORY_GIB` to positive whole numbers to lower
+the admission budget. Serial and parallel runs use the same worker limits.
+The smaller of host and Docker capacity (including Linux affinity and cgroup v2
+quotas) leaves one CPU and at least one eighth of RAM in reserve, down to a
+minimum budget of one CPU and one GiB. With at least eight remaining CPUs and
+48 GiB, two worktrees can each claim half. Otherwise worktrees queue. Locks
+are local to the user under `~/.cache/agentflow/preflight`.
+
+Each group uses a separate merged clone, scratch directory and Compose project.
+Checks sharing a writable environment run in order. Linux checks share one
+runner and database. A failed migration blocks drift comparison. Failed test
+jobs or missing reports block coverage and its consumers. The result always
+lists checks in manifest order. A second invocation in the same checkout exits
+without disturbing the first.
+
+`Allocation` in `scripts/preflight_capacity.py` supplies the CPU and GiB
+reservations and pytest worker count. Child commands receive the two budget
+variables above for their group. Cold imports use at most one worker per
+allocated CPU and per two GiB. These are scheduling estimates for process
+trees, including cold imports, compilers and services. Docker enforces limits
+on the Linux runner and amd64 probes. Host tools and BuildKit can exceed their
+estimates. Profile spans record each group's reservation on each check.
+
 ## Optional timing benchmark
 
 With the prerequisites above, a complete Git history and Docker Buildx with the
@@ -113,7 +139,7 @@ GitHub expressions are compared literally. The checker never executes the comman
   a native build of the pinned wheel. It restores the merged commit inside the container to keep
   host binaries and cached bytecode out of Linux tests. The remaining commands run on the host.
 * `make local LOCAL_STORAGE_ONLY=1` uses the local Compose storage without launching a persistent
-  API. The test overlay shares one isolated network namespace per run. Tests use two workers to
+  API. The test overlay shares one isolated network namespace per run. Tests use up to two workers to
   limit memory use, a Redis per integration worker, and a disposable pgvector PostgreSQL 16
   volume with smaller buffers than CI. `make test-env` provisions test assets. `make test-ci-local` forwards
   the CI arguments to the shared test script. The integration job uses the existing serial

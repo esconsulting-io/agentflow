@@ -8,10 +8,13 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import signal
 import socket
 import subprocess
+from threading import Event
 from typing import BinaryIO
 
+from preflight_capacity import Allocation
 from preflight_trace import span
 
 BASH = ["bash", "-eo", "pipefail", "-c"]
@@ -20,7 +23,6 @@ CI_DB = "postgresql://agentflow:agentflow@localhost:5432"
 CI_REDIS = "redis://localhost:6379"
 TEST_ENV = {
     "OPENAI_API_KEY": "dummy-openai-key-for-testing",
-    "WORKERS": "2",
     "REDIS_PORT_BASE": "6400",
     "CI_COVERAGE_ARGS": "--cov --cov-report=",
 }
@@ -32,17 +34,11 @@ SERVICE_ENV = {
 }
 
 
-def ports(count: int) -> list[str]:
-    with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
-        for sock in sockets:
-            sock.bind(("127.0.0.1", 0))
-        return [str(sock.getsockname()[1]) for sock in sockets]
-
-
 class LocalRun(ExitStack):
-    def __init__(self, root: Path, head: str, setup: list[dict]):
+    def __init__(self, root: Path, head: str, setup: list[dict], allocation: Allocation, cancelled: Event):
         super().__init__()
+        self.allocation = allocation
+        self.cancelled = cancelled
         self.root = root
         self.temp = root.parent
         self.setup = {s["name"]: s["command"] for s in setup if "name" in s}
@@ -59,6 +55,8 @@ class LocalRun(ExitStack):
                 if key in os.environ:
                     self.env[key] = os.environ[key]
         self.env.update(
+            **allocation.environment(),
+            TMPDIR=str(self.temp),
             BASE_REF="main",
             HEAD_SHA=head,
             ALLOW="false",
@@ -73,6 +71,7 @@ class LocalRun(ExitStack):
             "postgres": None,
             "redis": None,
         }
+        self.synced = set()
         self.coverage = False
         self.ready = False
         self.started = False
@@ -86,17 +85,16 @@ class LocalRun(ExitStack):
     def read(self, args):
         return subprocess.check_output(args, cwd=self.root, env=self.env, text=True).strip()
 
-    def statsd_port(self) -> str:
-        # The harness opens its UDP listener only after seeding, then reopens it
-        # for each profile. Stay below the ephemeral range used by UDP clients.
-        # Hold the matching TCP port as a reservation among concurrent runs.
+    def port(self, *, udp=False) -> str:
+        # Hold the opposite protocol below the ephemeral range until teardown.
+        # Other preflights probe both, even before the real listener starts.
         for _ in range(50):
             port = 12000 + secrets.randbelow(20000)
             address = ("127.0.0.1", port)
-            reservation = socket.socket()
+            reservation = socket.socket(type=socket.SOCK_STREAM if udp else socket.SOCK_DGRAM)
             try:
                 reservation.bind(address)
-                with socket.socket(type=socket.SOCK_DGRAM) as probe:
+                with socket.socket(type=socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as probe:
                     probe.bind(address)
             except OSError as exc:
                 reservation.close()
@@ -105,25 +103,46 @@ class LocalRun(ExitStack):
                 continue
             self.callback(reservation.close)
             return str(port)
-        raise OSError("Could not reserve a free loopback port for StatsD")
+        raise OSError("Could not reserve a free loopback port")
 
-    def call(self, args, *, check=True, env=None, cwd=None):
-        return subprocess.run(
+    def call(self, args, *, check=True, env=None, cleanup=False):
+        with subprocess.Popen(
             args,
-            check=check,
-            cwd=cwd or self.root,
+            cwd=self.root,
             env={**self.env, **(env or {})},
             stdout=self.log,
             stderr=subprocess.STDOUT,
-        ).returncode
+            start_new_session=True,
+        ) as process:
+            while True:
+                try:
+                    process.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.cancelled.is_set() and not cleanup:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        raise InterruptedError("Preflight cancelled") from None
+            if check and process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, args)
+            return process.returncode
+
+    def sync(self, path, name, command, env=None):
+        if path not in self.synced:
+            with span("setup", name):
+                self.call(command, env=env)
+            self.synced.add(path)
 
     def host(self, name, command, env):
         venv = self.root / ".venv"
+        if name == "cold-imports":
+            command += f" --jobs {min(self.allocation.cpus, max(1, self.allocation.gib // 2))}"
         if name in ("no-vendors", "health"):
             slim = self.temp / "slim"
-            if not slim.exists():
-                with span("setup", "slim"):
-                    self.call([*BASH, self.setup["slim"]], env={"UV_PROJECT_ENVIRONMENT": str(slim)})
+            self.sync(slim, "slim", [*BASH, self.setup["slim"]], {"UV_PROJECT_ENVIRONMENT": str(slim)})
             if name == "health":
                 compose = ["docker", "compose", "-p", self.project + "-slim", "-f", "compose.local.yml"]
                 env["AGENTFLOW_LOCAL_REDIS_PORT"] = "0"
@@ -133,13 +152,13 @@ class LocalRun(ExitStack):
                     address = self.read([*compose, "port", "redis", "6379"])
                     env["REDIS_URL"] = f"redis://{address}/0"
                     self.versions["redis"] = self.read([*compose, "exec", "-T", "redis", "redis-server", "--version"])
-                    command = command.replace("8000", ports(1)[0]).replace(
+                    command = command.replace("8000", self.port()).replace(
                         "2>&1 &", "2>&1 &\npid=$!; trap 'kill $pid 2>/dev/null || true' EXIT"
                     )
                     return self.call([*BASH, command.replace(".venv/", f'"{slim}"/')], env=env, check=False)
                 finally:
                     with span("teardown", "health"):
-                        self.call([*compose, "down", "-v"], env=env)
+                        self.call([*compose, "down", "-v"], env=env, cleanup=True)
             command = command.replace(".venv/", f'"{slim}"/')
         elif name == "first-chat":
             return self.quickstart(command)
@@ -147,20 +166,19 @@ class LocalRun(ExitStack):
             env.update(
                 zip(
                     ("LOAD_PG_PORT", "LOAD_REDIS_PORT", "LOAD_API_PORT", "LOAD_STUB_PORT"),
-                    ports(4),
+                    (self.port() for _ in range(4)),
                     strict=True,
                 )
             )
-            env["LOAD_STATSD_PORT"] = self.statsd_port()
+            env["LOAD_STATSD_PORT"] = self.port(udp=True)
         elif name == "cold-imports" and platform.system() == "Darwin":
             # macOS strips DYLD_* when launching uv. Let uv set the search
             # path in its Python child so WeasyPrint can load Homebrew Pango.
             libraries = self.temp / "parser-libraries"
             libraries.write_text("DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib:/usr/lib\n")
             env["UV_ENV_FILE"] = str(libraries)
-        if name not in ("no-vendors", "health", "migration-lock", "lock") and not venv.exists():
-            with span("setup", "host"):
-                self.call(["uv", "sync", "--locked"])
+        if name not in ("no-vendors", "health", "migration-lock", "lock"):
+            self.sync(venv, "host", ["uv", "sync", "--locked"])
         env["PATH"] = f"{venv}/bin:{self.env['PATH']}"
         command = command.replace("/tmp/agentflow-pyright.json", '"$RUNNER_TEMP/agentflow-pyright.json"')
         command = command.replace(
@@ -170,9 +188,6 @@ class LocalRun(ExitStack):
         return self.call([*BASH, command], check=False, env=env)
 
     def quickstart(self, command):
-        # The README recipe writes .env. Keep it and Docker's build context out of later checks.
-        path = self.temp / "quickstart"
-        self.call(["git", "clone", "--quiet", "--local", str(self.root), str(path)])
         project = self.project + "-quickstart"
         env = {
             "COMPOSE_PROJECT_NAME": project,
@@ -181,10 +196,14 @@ class LocalRun(ExitStack):
             "PLATFORM_LLM_API_KEY_SOURCE": "",
         }
         try:
-            return self.call([*BASH, command], env=env, cwd=path, check=False)
+            return self.call([*BASH, command], env=env, check=False)
         finally:
             with span("teardown", "quickstart"):
-                self.call(["docker", "compose", "--profile", "*", "down", "-v", "--rmi", "local"], env=env, cwd=path)
+                self.call(
+                    ["docker", "compose", "--profile", "*", "down", "-v", "--rmi", "local"],
+                    env=env,
+                    cleanup=True,
+                )
 
     def build(self, target):
         dockerfile = self.temp / "Dockerfile"
@@ -198,13 +217,15 @@ class LocalRun(ExitStack):
         if target != "scan":
             self.call(["make", "sugarbun-source"])
             args.extend(["--build-context", "sugarbun-source=.sugarbun-source"])
+            args.extend(["--build-arg", "CARGO_BUILD_JOBS"])
         self.call([*args, "."])
         self.callback(subprocess.run, ["docker", "image", "rm", image], stdout=subprocess.DEVNULL, check=True)
         return image
 
     def linux(self, command, env=None, *, check=True):
         args = [*COMPOSE, "exec", "-T"]
-        for key, value in (env or {}).items():
+        env = {**self.allocation.environment(), **(env or {})}
+        for key, value in env.items():
             args.extend(["-e", f"{key}={value}"])
         return self.call([*args, "runner", *BASH, command], check=check)
 
@@ -212,6 +233,7 @@ class LocalRun(ExitStack):
         if self.started:
             raise ValueError("Linux test environment setup failed. See the first Linux check log.")
         self.started = True
+        self.env["PREFLIGHT_RUNNER_GIB"] = str(max(1, self.allocation.gib - 3))
         self.env["PREFLIGHT_IMAGE"] = self.build("checks")
         self.callback(
             subprocess.run, [*COMPOSE, "--profile", "stack", "down", "-v"], env=self.env, cwd=self.root, check=True
@@ -263,6 +285,7 @@ class LocalRun(ExitStack):
         junit = " ".join(f"{directory}/pytest-junit.xml" for directory in directories)
         coverage = " ".join(f"{directory}/.coverage" for directory in directories)
         with span("reports", "integration"):
+            self.linux(f'for file in {junit} {coverage}; do test -s "$file"; done')
             self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
             self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
         return next((code for code in codes if code), 0)
@@ -272,8 +295,11 @@ class LocalRun(ExitStack):
             "mkdir -p test-reports/shards; for job in unit integration; do "
             'cp -R "test-reports/$job" "test-reports/shards/ci-test-reports-$job"; done'
         )
-        self.status["MERGE_RESULT"] = "failure" if self.linux(self.setup["merge"], check=False) else "success"
+        self.linux(self.setup["merge"])
+        self.status["MERGE_RESULT"] = "success"
+        self.linux("test -s test-reports/unit/.coverage && test -s test-reports/integration/.coverage")
         self.linux(self.setup["coverage"])
+        self.linux("test -s lcov.info")
         self.call([*COMPOSE, "cp", "runner:/app/lcov.info", str(self.root / "lcov.info")])
         self.coverage = True
 
@@ -284,7 +310,7 @@ class LocalRun(ExitStack):
         name = check["name"]
         command = check["command"]
         # Unit tests inspect unconfigured settings, including the Redis default.
-        env = TEST_ENV.copy()
+        env = dict(TEST_ENV, WORKERS=str(self.allocation.workers))
         if self.profile and name in ("unit", "integration", "changed"):
             env.update(PYTHONPATH="/app:/tmp", PYTEST_PLUGINS="preflight_pytest", PREFLIGHT_PROFILES="/tmp/profiles")
         if check["services"] != "none":
@@ -368,7 +394,14 @@ class LocalRun(ExitStack):
                 args.extend(["-v", f"{self.root}:/app:ro", "-w", "/app"])
             for key, value in env.items():
                 args.extend(["-e", f"{key}={value}"])
-            return self.call([*args, image, *BASH, command], check=False)
+            args.extend(
+                ["--name", self.project, "--cpus", str(self.allocation.cpus), "--memory", f"{self.allocation.gib}g"]
+            )
+            try:
+                return self.call([*args, image, *BASH, command], check=False)
+            finally:
+                if self.cancelled.is_set():
+                    subprocess.run(["docker", "rm", "-f", self.project], check=False)
         if check.get("runner") == "linux":
             return self.tests(check)
         return self.host(name, command, env)

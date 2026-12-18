@@ -2,6 +2,8 @@
 # CI URLs and worker ports work verbatim, with nothing published on the host.
 services:
   runner:
+    cpus: ${PREFLIGHT_CPUS:-1}
+    mem_limit: ${PREFLIGHT_RUNNER_GIB:-16}g
     image: ${PREFLIGHT_IMAGE:?}
     command: sleep infinity
     init: true

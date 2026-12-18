@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import fcntl
 from fnmatch import fnmatchcase
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import tomllib
 
+from preflight_capacity import Allocation, capacity
 from preflight_local import LocalRun
 from preflight_trace import span
 
@@ -109,6 +115,122 @@ def selected(root: Path, manifest: dict, paths: list[str], full: bool):
         yield check
 
 
+# Each group owns one writable clone and its services. In particular the Linux
+# runner retains the database, worker ports and report files across commands.
+COST = {
+    "linux": Allocation(3, 20),
+    "host": Allocation(1, 6),
+    "cold-imports": Allocation(3, 6),
+    "types": Allocation(1, 5),
+    "slim": Allocation(1, 3),
+    "first-chat": Allocation(2, 10),
+    "checkout-budget": Allocation(2, 8),
+    "wheel": Allocation(2, 8),
+    "secrets": Allocation(1, 2),
+}
+REQUIRES = {
+    "schema-drift": ("migrate",),
+    "diff-coverage": ("unit", "integration"),
+    "shards": ("diff-coverage",),
+}
+
+
+def group(check):
+    name = check["name"]
+    if check.get("runner") == "linux":
+        return "linux"
+    if name in ("no-vendors", "health"):
+        return "slim"
+    if name in ("pyright", "type-contracts"):
+        return "types"
+    return name if name in COST else "host"
+
+
+def run_group(key, checks, allocation, root, output, identity, setup, cancelled):
+    directory = root.parent / f"{root.parent.name}-{key}"
+    directory.mkdir()
+    work = directory / "merge"
+    git(root, "-c", "advice.detachedHead=false", "clone", "--quiet", "--local", str(root), str(work))
+    git(work, "update-ref", "refs/remotes/origin/main", identity["base_commit"])
+    rows = {}
+    with LocalRun(work, identity["head_commit"], setup, allocation, cancelled) as local:
+        for check in checks:
+            if cancelled.is_set():
+                raise InterruptedError("Preflight cancelled")
+            name = check["name"]
+            print(f"Running {name}", flush=True)
+            start = time.monotonic()
+            log = output / f"{name}.log"
+            with log.open("wb") as stream:
+                try:
+                    with span("check", name, cpus=allocation.cpus, gib=allocation.gib):
+                        for required in REQUIRES.get(name, ()):
+                            if required not in rows or rows[required]["exit_code"]:
+                                raise ValueError(f"Blocked by missing or failed {required}")
+                        code = local.execute(check, stream)
+                except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+                    stream.write(f"{exc}\n".encode())
+                    code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 1
+            row = {
+                "name": name,
+                "command": check["command"],
+                "exit_code": code,
+                "duration_seconds": round(time.monotonic() - start, 3),
+                "log_sha256": sha256(log.read_bytes()).hexdigest(),
+            }
+            if "suites" in check:
+                row["suites"] = check["suites"]
+            rows[name] = row
+            if code:
+                print(f"Failed {name}, see {log}", file=sys.stderr)
+        if local.coverage:
+            shutil.copyfile(work / "lcov.info", output / "lcov.info")
+    return rows, local.versions
+
+
+def schedule(checks, root, output, identity, setup, budget):
+    pending = {}
+    for check in checks:
+        pending.setdefault(group(check), []).append(check)
+    serial = os.getenv("PREFLIGHT_SERIAL") == "1"
+    running = {}
+    completed = {}
+    cancelled = Event()
+    with ThreadPoolExecutor(max_workers=min(len(pending), budget.cpus)) as pool:
+        try:
+            while pending or running:
+                cpu = budget.cpus - sum(a.cpus for a in running.values())
+                memory = budget.gib - sum(a.gib for a in running.values())
+                for key in list(pending):
+                    cost = COST[key]
+                    allocation = Allocation(min(cost.cpus, budget.cpus), min(cost.gib, budget.gib))
+                    if allocation.cpus > cpu or allocation.gib > memory or (serial and running):
+                        continue
+                    future = pool.submit(
+                        run_group, key, pending.pop(key), allocation, root, output, identity, setup, cancelled
+                    )
+                    running[future] = allocation
+                    cpu -= allocation.cpus
+                    memory -= allocation.gib
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in done:
+                    del running[future]
+                    rows, versions = future.result()
+                    for name, row in rows.items():
+                        completed[name] = row, versions
+        except BaseException:
+            cancelled.set()
+            raise
+    ordered = [completed[c["name"]] for c in checks]
+    versions = ordered[0][1].copy()
+    for _, values in ordered:
+        if values["postgres"]:
+            versions.update(values)
+        elif not versions["redis"]:
+            versions["redis"] = values["redis"]
+    return [row for row, _ in ordered], versions
+
+
 def run(source: Path, root: Path, output: Path, full: bool) -> int:
     with span("checkout"):
         identity = checkout(source, root)
@@ -126,8 +248,6 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
         checks = list(selected(root, manifest, paths, full))
     if not checks:
         raise ValueError("No checks selected")
-    results = []
-    failures = []
     result = dict(
         version=1,
         **identity,
@@ -135,39 +255,14 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
         manifest=MANIFEST,
         manifest_sha256=sha256(raw).hexdigest(),
         uv_lock_sha256=sha256((root / "uv.lock").read_bytes()).hexdigest(),
-        checks=results,
         coverage=None,
     )
-    with LocalRun(root, identity["head_commit"], manifest["setup"]) as local:
-        for check in checks:
-            name = check["name"]
-            print(f"Running {name}", flush=True)
-            start = time.monotonic()
-            log = output / f"{name}.log"
-            with log.open("wb") as stream:
-                try:
-                    with span("check", name):
-                        code = local.execute(check, stream)
-                except (OSError, subprocess.CalledProcessError, ValueError) as exc:
-                    stream.write(f"{exc}\n".encode())
-                    code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else 1
-            row = {
-                "name": name,
-                "command": check["command"],
-                "exit_code": code,
-                "duration_seconds": round(time.monotonic() - start, 3),
-                "log_sha256": sha256(log.read_bytes()).hexdigest(),
-            }
-            if "suites" in check:
-                row["suites"] = check["suites"]
-            results.append(row)
-            if code:
-                failures.append(name)
-                print(f"Failed {name}, see {log}", file=sys.stderr)
-        result["versions"] = local.versions
-        if full and local.coverage:
-            shutil.copyfile(root / "lcov.info", output / "lcov.info")
-            result["coverage"] = ".preflight/lcov.info"
+    with capacity() as budget:
+        results, result["versions"] = schedule(checks, root, output, identity, manifest["setup"], budget)
+    result["checks"] = results
+    failures = [row["name"] for row in results if row["exit_code"]]
+    if full and (output / "lcov.info").is_file():
+        result["coverage"] = ".preflight/lcov.info"
     clean(source)
     if (
         git(source, "rev-parse", "HEAD") != identity["head_commit"]
@@ -189,22 +284,34 @@ def publish(output, result):
 
 
 def main() -> int:
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     source = Path.cwd()
     output = source / ".preflight"
     output.mkdir(exist_ok=True)
-    for filename in ("result.json", "lcov.info"):
+    with (output / "run.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Preflight is already running in this checkout.", file=sys.stderr)
+            return 1
+        return run_locked(source, output, args.full)
+
+
+def run_locked(source, output, full):
+    for filename in ("result.json", "lcov.info", "result.tmp", "spans.jsonl"):
         (output / filename).unlink(missing_ok=True)
     try:
         directory = TemporaryDirectory(prefix="agentflow-")
         try:
-            return run(source, Path(directory.name) / "merge", output, args.full)
+            return run(source, Path(directory.name) / "merge", output, full)
         finally:
             with span("teardown", "checkout"):
                 directory.cleanup()
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (KeyboardInterrupt, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        (output / "result.json").unlink(missing_ok=True)
         print(f"Preflight stopped: {exc}", file=sys.stderr)
         return 1
 

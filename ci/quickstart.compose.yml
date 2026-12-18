@@ -1,6 +1,9 @@
 # The README example publishes fixed ports and names. Only the API needs a host port.
 services:
   agentflow-dev:
+    build:
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-2}
     container_name: ${QUICKSTART_CONTAINER}
     ports: !override ["127.0.0.1::8000"]
   postgres:
@@ -10,4 +13,7 @@ services:
     container_name: !reset null
     ports: !reset []
   db-migrate:
+    build:
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-2}
     container_name: !reset null
