@@ -79,15 +79,10 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - The [source map](docs/runtime-authoring-reference.md#key-files) lists the owning implementation for each subsystem.
 
 ## Common Commands
+
+Before every PR push, run `make preflight` and fix any failures before pushing.
+Follow the [verification skill](.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
 ```bash
-# Format & lint
-uv run ruff check . --fix && uv run ruff format .
-
-# Test
-uv run pytest tests/unit -m "not real_api and not live" --no-cov
-uv run bash scripts/run_ci_tests.sh                                  # CI gate
-uv run pytest tests/unit tests/component -m "not real_api and not live" --no-cov
-
 # Database
 make db-migrate                    # Run migrations
 uv run python scripts/migrate_tenants.py  # Tenant-aware runner
@@ -96,7 +91,6 @@ uv run alembic heads                   # Check for conflicts
 # Docker
 make dev          # Development
 make start        # Production
-make test         # Run unit and component tests with uv
 make db-shell     # psql shell
 ```
 

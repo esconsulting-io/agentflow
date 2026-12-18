@@ -6,6 +6,9 @@ alwaysApply: false
 ---
 # Testing & Operations
 
+Before every PR push, run `make preflight` and fix any failures before pushing.
+Follow the [verification skill](../../.agents/skills/agentflow-code-change-verification/SKILL.md) for the full policy.
+
 ## Test Directory Structure
 `tests/README.md` is the canonical test guide; this tree is generated from the same source.
 

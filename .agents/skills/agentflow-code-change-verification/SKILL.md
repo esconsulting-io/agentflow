@@ -1,59 +1,39 @@
 ---
 name: agentflow-code-change-verification
-description: Run AgentFlow verification before handoff or PR after code, test, schema, migration, prompt, tool, agent, build, or API-contract changes. Use for explicit verify/validate/PR-ready requests; downscope for docs-only, metadata-only, or skill-text-only edits unless runtime checks are requested.
+description: Verify AgentFlow changes before handoff, PR preparation, and every PR push. Use for verification requests, focused local checks, and fast preflight.
 ---
 
 # AgentFlow Code Change Verification
 
-## Overview
+## Verification policy
 
-Use this skill before marking AgentFlow code changes complete. It is a thin wrapper around the repo's verification expectations, not a replacement for `AGENTS.md` or `.cursor/rules/05-testing-and-ops.mdc`.
+Before **every PR push**, including the first, commit the changes and run `make preflight` from a clean repository
+root. The fast checks target a runtime under five minutes. If preflight fails, fix the cause, commit any fixes and
+rerun until it passes. Never push to let CI check. If blocked, report the failing check and leave the branch unpushed.
 
-## When To Use
+When receipt reuse is enabled, CI accepts a passing Bugspray preflight receipt and skips the covered fast checks
+while full integration and mutation jobs continue on 30-core hosted CI.
+With the repository opted in via [`.bugspray/preflight.json`](../../../.bugspray/preflight.json), the installed
+and signed-in Bugspray plugin sends the receipt automatically through `preflight-before-push`.
 
-- The user asks to verify, validate, prepare a PR, or finish AgentFlow code changes.
-- Changes touch Python runtime behavior, tests, schemas, migrations, prompts, tools, agents, build/test configuration, dependencies, or API contracts.
-- A handoff would otherwise rely on unverified assumptions about lint, typing, tests, migrations, or CI selectors.
+## Local profiles
 
-## Downscope For
-
-- Docs-only, metadata-only, or skill-text-only edits. Validate the touched files and report why runtime checks were skipped.
-- Pure comments, planning notes, or research with no repository changes.
-- Tiny focused changes where a narrower command gives better signal than a full profile. Report the narrower command and the reason.
-
-## Quick Start
-
-Run the wrapper from the repository root:
+Run the wrapper from the repository root. The `preflight` profile calls `make preflight` directly.
 
 ```bash
-bash .agents/skills/agentflow-code-change-verification/scripts/run.sh quick
+bash .agents/skills/agentflow-code-change-verification/scripts/run.sh preflight
 ```
 
-Profiles:
+Use `scripts/run.sh quick` (the default) for fast feedback while editing. It runs Ruff lint and format checks,
+Pyright and unit tests. It is not full CI. None of the following helpers or `quick` replaces preflight.
 
-- `quick`: ruff check, ruff format check, pyright, and fast unit tests.
-- `full`: lockfile check, ruff check, ruff format check, pyright, Alembic head check, and `scripts/run_ci_tests.sh`.
-- `lint`: ruff check and format check only.
-- `unit`: fast unit tests only.
-- `ci`: repository CI pytest selector only.
+- `lint` checks Ruff lint and formatting.
+- `unit` runs fast unit tests.
+- `ci` runs only the repository CI pytest selector.
+- `full` adds lockfile, Ruff, Pyright and Alembic head checks to that pytest selector.
 
-## Verification Policy
+For a handoff without a push, choose checks appropriate to the change. Validate touched files for docs,
+metadata or skill text edits. See [Testing & Operations](../../../.cursor/rules/05-testing-and-ops.mdc)
+for targeted tests and migration checks.
 
-- Treat `AGENTS.md`, `.cursor/rules/05-testing-and-ops.mdc`, and nearby repo patterns as the source of truth.
-- Run `quick` for PR-ready runtime changes unless a narrower check is clearly more appropriate.
-- Run `full` when touching migrations, DB connection/session behavior, CI/build config, dependencies, or release-sensitive paths.
-- If a check fails, fix the issue or explain the blocker, then rerun the relevant check. The wrapper itself does not apply fixes.
-
-## Reporting
-
-In the handoff, report:
-
-- Commands run.
-- Pass/fail result.
-- Any skipped checks and the concrete reason.
-- Any known remaining risk.
-
-## Upstream Influence
-
-- OpenAI Agents Python `code-change-verification`: mandatory verification before completion, clear skip rules, and rerun-after-fix discipline.
-- AgentFlow repo rules: repo-local uv, ruff, pyright, Alembic, pytest, and CI conventions documented in `AGENTS.md` and `.cursor/rules/05-testing-and-ops.mdc`.
+Report commands and results, reasons for skipped checks, and any remaining risk.
