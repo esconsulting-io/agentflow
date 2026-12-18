@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.19
 # =============================================================================
 # Production-grade Dockerfile for AgentFlow with uv-managed dependencies
 # =============================================================================
@@ -101,13 +102,17 @@ RUN set -eu; \
     rm /tmp/rustup-init
 
 WORKDIR /build/sugarbun
-COPY --from=sugarbun-source / ./
+# Fresh checkouts have different reflogs and may contain checkout credentials.
+# Key the wheel on the explicit revision and actual sources, including local edits.
+COPY sandbox/sugarbun.ref /build/sugarbun.ref
+COPY --from=sugarbun-source --exclude=.git / ./
 RUN test -f bindings/python/pyproject.toml \
     || { echo "Missing SugarBun source: pass --build-context sugarbun-source=<checkout>" >&2; exit 1; }
 # The checkout's rust-toolchain.toml must name the toolchain installed above, so the build compiles with it.
 RUN grep -qx "channel = \"${SUGARBUN_RUST_TOOLCHAIN}\"" rust-toolchain.toml \
     || { echo "SugarBun rust-toolchain.toml does not pin ${SUGARBUN_RUST_TOOLCHAIN}" >&2; exit 1; }
-RUN python3 -m venv /opt/maturin \
+RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/opt/cargo/registry \
+    python3 -m venv /opt/maturin \
     && /opt/maturin/bin/pip install --no-cache-dir "maturin>=1.7,<2" \
     && PATH="/opt/maturin/bin:$PATH" scripts/build-wheel.sh --out /build/wheels
 
@@ -122,11 +127,23 @@ RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
 
 FROM build AS production-dependencies
 
-RUN uv sync --locked --no-default-groups --extra brand --extra datadog --no-install-project
+ARG TARGETARCH
+RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv \
+    uv sync --locked --no-default-groups --extra brand --extra datadog --no-install-project
 
 FROM build AS development-dependencies
 
-RUN uv sync --locked --no-install-project
+ARG TARGETARCH
+RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv \
+    uv sync --locked --no-install-project
+
+# Development and the Linux runner use the same locked model fetcher.
+FROM development-dependencies AS development-model
+
+ENV HF_HOME=/opt/agentflow/hf-cache PYTHONPATH=/app
+COPY scripts/prefetch_semantic_model.py scripts/
+COPY framework/knowledge/constants.py framework/knowledge/
+RUN python scripts/prefetch_semantic_model.py
 
 FROM base AS production
 
@@ -152,17 +169,17 @@ COPY --from=sugarbun-builder /build/wheels /tmp/sugarbun-wheels
 RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/sugarbun-wheels/*.whl \
     && rm -rf /tmp/sugarbun-wheels \
     && python -c "import sugarbun; print(sugarbun.info())"
-COPY --chown=agentflow:agentflow . .
 
 # Bake the pinned semantic-chunking boundary model into the image so runtime
 # containers never download it (chunking.py resolves the snapshot cache-first).
+COPY scripts/prefetch_semantic_model.py scripts/
+COPY framework/knowledge/constants.py framework/knowledge/
 RUN python scripts/prefetch_semantic_model.py \
     && chown -R agentflow:agentflow /opt/agentflow/hf-cache
 
-RUN mkdir -p /app/uploads/knowledge_bases \
-    && mkdir -p /app/uploads/attachments \
-    && mkdir -p /app/logs \
+RUN mkdir -p /app/uploads/knowledge_bases /app/uploads/attachments /app/logs \
     && chown -R agentflow:agentflow /app
+COPY --chown=agentflow:agentflow . .
 
 ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
@@ -193,15 +210,12 @@ COPY --from=development-dependencies /opt/venv /opt/venv
 COPY --from=sugarbun-builder /build/wheels /tmp/sugarbun-wheels
 RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/sugarbun-wheels/*.whl \
     && rm -rf /tmp/sugarbun-wheels
-COPY --chown=agentflow:agentflow . .
 
-RUN python scripts/prefetch_semantic_model.py \
-    && chown -R agentflow:agentflow /opt/agentflow/hf-cache
+COPY --from=development-model --chown=agentflow:agentflow /opt/agentflow/hf-cache /opt/agentflow/hf-cache
 
-RUN mkdir -p /app/uploads/knowledge_bases \
-    && mkdir -p /app/uploads/attachments \
-    && mkdir -p /app/logs \
+RUN mkdir -p /app/uploads/knowledge_bases /app/uploads/attachments /app/logs \
     && chown -R agentflow:agentflow /app
+COPY --chown=agentflow:agentflow . .
 
 ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
