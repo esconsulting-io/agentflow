@@ -1,0 +1,11 @@
+---
+title: "Get Agent Lab Recommendation State"
+description: "Get Agent Lab Recommendation State in the authenticated tenant API."
+api: GET /api/v1/agent-lab/sessions/{session_id}/recommendations
+---
+
+Use this operation when you need to get Agent Lab Recommendation State
+
+Request contract: path parameters: `session_id` required.
+
+Success: `200` `AgentLabAutoState`. Other documented outcomes: `422` `ApiErrorBody`.

@@ -1,0 +1,17 @@
+---
+title: "Create Kb From Url"
+description: "Create knowledge base from website URL."
+api: POST /api/v1/knowledge-bases/from-url
+---
+
+Create knowledge base from website URL.
+
+Crawls website starting from the provided URL and indexes all discovered pages.
+
+Request contract: request body: `Body_create_kb_from_url_api_v1_knowledge_bases_from_url_post` required.
+
+Success: `202` `KnowledgeBaseCreateJobResponse`. Other documented outcomes: `400` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

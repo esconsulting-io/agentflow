@@ -1,0 +1,14 @@
+---
+title: "OAuth provider callback for account connections"
+description: "The provider redirect target, configured as ``CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL``."
+api: GET /api/v1/connections/oauth/callback
+---
+
+The provider redirect target, configured as ``CONNECTIONS_OAUTH_PUBLIC_CALLBACK_URL``.
+
+Hands ``code`` and the flow id to the flow's completion URL; the app completes the flow as the signed-in
+member. A provider error or a missing code consumes the flow.
+
+Request contract: query parameters: `state` required, `code` optional, `error` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

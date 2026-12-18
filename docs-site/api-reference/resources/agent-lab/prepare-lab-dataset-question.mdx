@@ -1,0 +1,11 @@
+---
+title: "Prepare Lab Dataset Question"
+description: "Prepare Lab Dataset Question in the authenticated tenant API."
+api: GET /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/dataset-question
+---
+
+Use this operation when you need to prepare Lab Dataset Question
+
+Request contract: path parameters: `session_id` required, `message_id` required.
+
+Success: `200` `PreparedDatasetQuestion`. Other documented outcomes: `422` `ApiErrorBody`.

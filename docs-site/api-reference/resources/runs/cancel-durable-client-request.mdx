@@ -1,0 +1,13 @@
+---
+title: "Cancel Durable Client Request"
+description: "Commit durable suppression and advance one finite producer-drain page."
+api: POST /api/v1/runs/client-request/cancel
+---
+
+Commit durable suppression and advance one finite producer-drain page.
+
+Request contract: request body: `CancelClientRequest` required.
+
+Success: `200` `ClientRequestCancellationReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

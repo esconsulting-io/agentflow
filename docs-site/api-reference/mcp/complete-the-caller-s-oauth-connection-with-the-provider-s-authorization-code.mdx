@@ -1,0 +1,13 @@
+---
+title: "Complete the caller's OAuth connection with the provider's authorization code"
+description: "Accept the grant only when the authenticated caller is the user who started the flow."
+api: POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete
+---
+
+Accept the grant only when the authenticated caller is the user who started the flow.
+
+Request contract: path parameters: `mcp_server_id` required, `flow_id` required; request body: `McpOauthFlowCompletion` required.
+
+Success: `200` `McpOauthFlowStatus`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

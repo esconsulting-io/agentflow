@@ -80,7 +80,7 @@ def _bind(call: ast.Call, target: Any) -> str | None:
 
 
 def main() -> int:
-    sdk_root = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT.parent / "agentflow-python-sdk" / "src").resolve()
+    sdk_root = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT.parent / "packages" / "sdk-python" / "src").resolve()
     sys.path.insert(0, str(sdk_root))
     from agentflow import AgentFlow, AsyncAgentFlow
 

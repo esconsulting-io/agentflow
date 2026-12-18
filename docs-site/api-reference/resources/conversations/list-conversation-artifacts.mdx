@@ -1,0 +1,11 @@
+---
+title: "List Conversation Artifacts"
+description: "List the conversation's published artifacts in creation order."
+api: GET /api/v1/conversations/{conversation_id}/artifacts
+---
+
+List the conversation's published artifacts in creation order.
+
+Request contract: path parameters: `conversation_id` required; query parameters: `scope` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

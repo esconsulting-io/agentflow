@@ -1,0 +1,13 @@
+---
+title: "Cancel Decisions"
+description: "Cancel Decisions in the authenticated tenant API."
+api: POST /api/v1/llm/decisions/{job_id}/cancel
+---
+
+Use this operation when you need to cancel Decisions
+
+Request contract: path parameters: `job_id` required.
+
+Success: `200` `DecisionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

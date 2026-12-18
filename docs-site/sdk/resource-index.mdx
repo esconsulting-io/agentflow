@@ -44,7 +44,7 @@ deliberate difference.
 | `client.brand` | brand profile/assets read, update, regenerate, reset | [Brand API](/api-reference/resources/brand/get-brand-profile) |
 | `client.admin` | usage, budgets, runs, queues, wakeups, audit events | [Usage & Budgets](/guides/usage-and-budgets) |
 | `client.slack_admin` | Slack settings, OAuth, installations, health, and user links | [Slack administration](/sdk/slack-admin) |
-| `client.system` | health and version | [System API](/api-reference/resources/system/health-check) |
+| `client.system` | health and version | [API overview](/api-reference/overview) |
 
 Both current SDK clients mount the shared core namespaces listed above. TypeScript
 also mounts `client.slack_admin`; its Slack methods are documented separately
@@ -75,7 +75,7 @@ their request and response schemas.
 |---|---|---|
 | Batch file upload | `/api/v1/files` | [Batch upload](/api-reference/resources/batches/upload-batch-file) |
 | Product metadata | `/api/v1/features` | [Product metadata](/api-reference/resources/product-metadata/get-product-feature-availability) |
-| Curated MCP catalog | `/api/v1/mcp/catalog` | [MCP catalog](/api-reference/mcp/list-mcp-catalog) |
+| Curated MCP catalog | `/api/v1/mcp/catalog` | [MCP catalog](/api-reference/mcp/list-installable-mcp-catalog-entries) |
 
 These are rootless REST helpers; use their operation pages when the SDK does
 not expose a dedicated namespace. There is no separate

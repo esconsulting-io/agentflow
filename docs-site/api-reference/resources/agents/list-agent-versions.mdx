@@ -1,0 +1,11 @@
+---
+title: "List Agent Versions"
+description: "List Agent Versions in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/versions
+---
+
+Use this operation when you need to list Agent Versions
+
+Request contract: path parameters: `agent_id` required; query parameters: `before_revision` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

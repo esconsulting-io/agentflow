@@ -1,0 +1,13 @@
+---
+title: "Set Workspace Access"
+description: "Set Workspace Access in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/workspaces/{slack_team_id}/access
+---
+
+Use this operation when you need to set Workspace Access
+
+Request contract: path parameters: `slack_team_id` required; query parameters: `bot_id` optional; request body: `SlackWorkspaceAccessRequest` required.
+
+Success: `200` `SlackWorkspaceAccessResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

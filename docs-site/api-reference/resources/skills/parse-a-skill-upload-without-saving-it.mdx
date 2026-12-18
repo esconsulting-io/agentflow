@@ -1,0 +1,15 @@
+---
+title: "Parse a skill upload without saving it"
+description: "Parse one uploaded skill directory or Markdown file without persisting it."
+api: POST /api/v1/skills/preview
+---
+
+Parse one uploaded skill directory or Markdown file without persisting it.
+
+An upload that does not parse returns 422 ``skill_import_invalid``; malformed request bodies keep FastAPI's 422.
+
+Request contract: request body: `app__endpoints__skills__SkillPreviewRequest` required.
+
+Success: `200` `SkillDraftContent`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

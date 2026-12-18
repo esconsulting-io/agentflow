@@ -1,0 +1,13 @@
+---
+title: "Add Installed MCP Server To Agent"
+description: "Add Installed MCP Server To Agent in the authenticated tenant API."
+api: POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add
+---
+
+Use this operation when you need to add Installed MCP Server To Agent
+
+Request contract: path parameters: `agent_id` required, `server_id` required.
+
+Success: `200` `IntegrationAddResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

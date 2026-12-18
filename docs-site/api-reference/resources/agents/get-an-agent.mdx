@@ -1,0 +1,11 @@
+---
+title: "Get an agent"
+description: "Get an agent in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}
+---
+
+Use this operation when you need to get an agent
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `AgentDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

@@ -1,0 +1,13 @@
+---
+title: "Set Slack Bot Icon"
+description: "Set Slack Bot Icon in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/bots/{bot_id}/icon
+---
+
+Use this operation when you need to set Slack Bot Icon
+
+Request contract: path parameters: `bot_id` required; request body: `Body_set_slack_bot_icon_api_v1_admin_slack_bots__bot_id__icon_put` required.
+
+Success: `200` `SlackBotAppearance`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

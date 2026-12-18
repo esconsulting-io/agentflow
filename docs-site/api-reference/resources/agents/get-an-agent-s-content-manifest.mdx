@@ -1,0 +1,11 @@
+---
+title: "Get an agent's content manifest"
+description: "Return the content catalog assigned to the agent via the junction tables."
+api: GET /api/v1/agents/{agent_id}/manifest
+---
+
+Return the content catalog assigned to the agent via the junction tables.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `AgentManifest`. Other documented outcomes: `422` `ApiErrorBody`.

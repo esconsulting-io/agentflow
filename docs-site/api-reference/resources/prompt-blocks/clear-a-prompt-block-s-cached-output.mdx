@@ -1,0 +1,13 @@
+---
+title: "Clear a prompt block's cached output"
+description: "Clear cached output for a local dynamic prompt block."
+api: POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache
+---
+
+Clear cached output for a local dynamic prompt block.
+
+Request contract: path parameters: `prompt_block_id` required.
+
+Success: `200` `PromptBlockCacheInvalidationResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

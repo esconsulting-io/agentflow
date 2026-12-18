@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const docsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const sdkRoot = path.resolve(process.argv[2] ?? path.join(docsRoot, "..", "agentflow-typescript-sdk"));
+const sdkRoot = path.resolve(process.argv[2] ?? path.join(docsRoot, "..", "packages", "sdk-ts"));
 const ts = require(path.join(sdkRoot, "node_modules", "typescript"));
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agentflow-docs-ts-audit-"));
 

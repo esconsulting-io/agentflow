@@ -1,0 +1,11 @@
+---
+title: "List Skill Versions"
+description: "List Skill Versions in the authenticated tenant API."
+api: GET /api/v1/skills/{skill_id}/versions
+---
+
+Use this operation when you need to list Skill Versions
+
+Request contract: path parameters: `skill_id` required; query parameters: `before_revision` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

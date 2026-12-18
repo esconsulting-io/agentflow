@@ -169,8 +169,7 @@ configuration before editing so you understand what will be replaced. The
 backend requires `expected_revision` and `expected_catalog_revision` when
 saving, and `expected_revision` when resetting. The current typed SDK helpers
 do not expose those lock fields and send a verb that does not match the
-backend's publish route, so use the [save operation](/api-reference/prompt-builder/save-prompt-configuration)
-and [reset operation](/api-reference/prompt-builder/reset-prompt-configuration)
+backend's publish route, so use the [replace prompt blocks operation](/api-reference/prompt-builder/replace-an-agent-s-ordered-prompt-blocks)
 for production writes until the SDK contract is aligned.
 
 <CodeGroup>

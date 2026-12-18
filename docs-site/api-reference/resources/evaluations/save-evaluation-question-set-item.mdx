@@ -1,0 +1,13 @@
+---
+title: "Save Evaluation Question Set Item"
+description: "Save Evaluation Question Set Item in the authenticated tenant API."
+api: PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}
+---
+
+Use this operation when you need to save Evaluation Question Set Item
+
+Request contract: path parameters: `question_set_id` required, `item_id` required; request body: `EvaluationQuestionSetItemRequest` required.
+
+Success: `200` `EvaluationQuestionSetResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

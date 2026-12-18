@@ -1,0 +1,13 @@
+---
+title: "Update a guardrail's tenant settings"
+description: "Update the tenant's settings, including availability, in one write."
+api: PATCH /api/v1/guardrails/{guardrail_id}
+---
+
+Update the tenant's settings, including availability, in one write.
+
+Request contract: path parameters: `guardrail_id` required; request body: `GuardrailUpdateRequest` required.
+
+Success: `200` `GuardrailDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

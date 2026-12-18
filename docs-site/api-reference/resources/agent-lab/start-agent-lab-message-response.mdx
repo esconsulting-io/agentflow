@@ -1,0 +1,13 @@
+---
+title: "Start Agent Lab Message Response"
+description: "Durably enqueue a saved pending lane without accepting client configuration."
+api: POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/start
+---
+
+Durably enqueue a saved pending lane without accepting client configuration.
+
+Request contract: path parameters: `session_id` required, `message_id` required, `candidate_id` required; request body: `AgentLabRetryMessageResponseRequest` required.
+
+Success: `200` `AgentLabUpdateMessageResponse`. Other documented outcomes: `403`, `404`, `409`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

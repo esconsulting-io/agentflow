@@ -1,0 +1,13 @@
+---
+title: "Update Slack Bot"
+description: "Update Slack Bot in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/bots/{bot_id}
+---
+
+Use this operation when you need to update Slack Bot
+
+Request contract: path parameters: `bot_id` required; request body: `SlackBotUpdateRequest` required.
+
+Success: `200` `SlackBotResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

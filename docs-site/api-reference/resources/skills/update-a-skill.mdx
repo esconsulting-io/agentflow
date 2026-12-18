@@ -1,0 +1,13 @@
+---
+title: "Update a skill"
+description: "Atomically update a skill's definition, files, and catalog availability, converging consumers' tools."
+api: PATCH /api/v1/skills/{skill_id}
+---
+
+Atomically update a skill's definition, files, and catalog availability, converging consumers' tools.
+
+Request contract: path parameters: `skill_id` required; request body: `SkillUpdateRequest` required.
+
+Success: `200` `SkillDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

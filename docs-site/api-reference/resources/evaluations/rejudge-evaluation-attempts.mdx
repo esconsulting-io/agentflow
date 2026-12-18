@@ -1,0 +1,18 @@
+---
+title: "Rejudge Evaluation Attempts"
+description: "Queue, as one job, a new judge attempt for every completed latest attempt, or only those with a verdict."
+api: POST /api/v1/evals/runs/{run_id}/rejudge
+---
+
+Queue, as one job, a new judge attempt for every completed latest attempt, or only those with a verdict.
+
+``judge`` overrides the run's judge for these judge attempts only; each records the judge it dispatches with.
+The caller funds them. Refused like rerun-failed.
+
+Request contract: path parameters: `run_id` required; header parameters: `Idempotency-Key` required; request body: `EvaluationRejudgeRequest` required.
+
+Success: `202` `EvaluationBulkActionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

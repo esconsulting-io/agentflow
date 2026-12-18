@@ -1,0 +1,11 @@
+---
+title: "Get Document Citation Text"
+description: "Read exactly a cited extraction range, never a replacement original or newer revision."
+api: GET /api/v1/documents/citation-text
+---
+
+Read exactly a cited extraction range, never a replacement original or newer revision.
+
+Request contract: query parameters: `kb_id` required, `document_id` required, `text_sha256` required, `start_line` required, `end_line` required.
+
+Success: `200` `DocumentCitationTextResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `413` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

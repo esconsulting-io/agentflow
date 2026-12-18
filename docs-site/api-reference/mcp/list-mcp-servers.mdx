@@ -1,11 +1,11 @@
 ---
-title: "List MCP Servers"
-description: "List MCP Servers in the authenticated tenant API."
-api: GET /api/v1/mcp/servers
+title: "List MCP servers"
+description: "List MCP servers in the authenticated tenant API."
+api: GET /api/v1/mcp-servers
 ---
 
-Use this operation when you need to list MCP Servers
+Use this operation when you need to list MCP servers
 
-Request contract: no additional parameters.
+Request contract: query parameters: `include_unavailable` optional, `name` optional, `limit` optional.
 
-Success: `200`.
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

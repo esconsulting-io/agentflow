@@ -1,0 +1,13 @@
+---
+title: "Preflight Evaluation Rejudge"
+description: "Count the attempts a re-judge would judge again now and show the headroom they would be admitted in."
+api: POST /api/v1/evals/runs/{run_id}/rejudge/preflight
+---
+
+Count the attempts a re-judge would judge again now and show the headroom they would be admitted in.
+
+Request contract: path parameters: `run_id` required; request body: `EvaluationRejudgeRequest` required.
+
+Success: `200` `EvaluationBulkActionPreflightResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

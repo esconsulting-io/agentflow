@@ -1,0 +1,11 @@
+---
+title: "Get one support file of a skill"
+description: "Get one support file of a skill in the authenticated tenant API."
+api: GET /api/v1/skills/{skill_id}/files/{file_path}
+---
+
+Use this operation when you need to get one support file of a skill
+
+Request contract: path parameters: `skill_id` required, `file_path` required.
+
+Success: `200` `SkillFile`. Other documented outcomes: `404` `ApiErrorBody`, `422` `ApiErrorBody`.

@@ -1,0 +1,11 @@
+---
+title: "Page Saved Evaluation Question Sets"
+description: "Page saved sets in immutable creation order, independently of packaged read-only content."
+api: GET /api/v1/evals/question-sets/page
+---
+
+Page saved sets in immutable creation order, independently of packaged read-only content.
+
+Request contract: query parameters: `limit` optional, `cursor` optional.
+
+Success: `200` `EvaluationQuestionSetPageResponse`. Other documented outcomes: `422` `ApiErrorBody`.

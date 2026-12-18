@@ -1,0 +1,11 @@
+---
+title: "Get Workspace Access"
+description: "Get Workspace Access in the authenticated tenant API."
+api: GET /api/v1/admin/slack/workspaces/{slack_team_id}/access
+---
+
+Use this operation when you need to get Workspace Access
+
+Request contract: path parameters: `slack_team_id` required; query parameters: `bot_id` optional.
+
+Success: `200` `SlackWorkspaceAccessResponse`. Other documented outcomes: `422` `ApiErrorBody`.

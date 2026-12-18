@@ -1,0 +1,13 @@
+---
+title: "Delete a prompt block"
+description: "Delete a tenant-created block or a tenant override row; code-registered blocks cannot be deleted."
+api: DELETE /api/v1/prompt-blocks/{prompt_block_id}
+---
+
+Delete a tenant-created block or a tenant override row; code-registered blocks cannot be deleted.
+
+Request contract: path parameters: `prompt_block_id` required; query parameters: `expected_revision` required, `owner_agent_id` optional.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Update Agent Lab Message Response"
+description: "Mark a response whose message_id still matches the server-stored identity."
+api: PATCH /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}
+---
+
+Mark a response whose message_id still matches the server-stored identity.
+
+Request contract: path parameters: `session_id` required, `message_id` required, `candidate_id` required; request body: `AgentLabUpdateMessageResponseRequest` required.
+
+Success: `200` `AgentLabUpdateMessageResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

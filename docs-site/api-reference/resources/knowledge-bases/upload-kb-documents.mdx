@@ -1,0 +1,18 @@
+---
+title: "Upload Kb Documents"
+description: "Upload documents to an existing knowledge base."
+api: POST /api/v1/knowledge-bases/{knowledge_base_id}/documents
+---
+
+Upload documents to an existing knowledge base.
+
+Files are saved to S3 and a background ingestion job is created.
+Poll GET /api/v1/batches/&#123;job_id&#125; for progress.
+
+Request contract: path parameters: `knowledge_base_id` required; request body: `Body_upload_kb_documents_api_v1_knowledge_bases__knowledge_base_id__documents_post` required.
+
+Success: `202` `KnowledgeBaseDocumentUploadResponse`. Other documented outcomes: `400` `ApiErrorBody`, `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

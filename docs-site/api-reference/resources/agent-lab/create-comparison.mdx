@@ -1,0 +1,13 @@
+---
+title: "Create Comparison"
+description: "Create Comparison in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/comparisons
+---
+
+Use this operation when you need to create Comparison
+
+Request contract: path parameters: `session_id` required, `message_id` required; header parameters: `Idempotency-Key` required; request body: `AgentLabComparisonRequest` required.
+
+Success: `200` `AgentLabComparisonReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

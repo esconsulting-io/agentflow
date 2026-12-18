@@ -1,0 +1,13 @@
+---
+title: "Improve Evaluation In Lab"
+description: "Improve Evaluation In Lab in the authenticated tenant API."
+api: POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab
+---
+
+Use this operation when you need to improve Evaluation In Lab
+
+Request contract: path parameters: `run_id` required, `attempt_id` required.
+
+Success: `201` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

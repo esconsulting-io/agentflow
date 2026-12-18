@@ -1,0 +1,13 @@
+---
+title: "Follow Up Suggestions"
+description: "Follow Up Suggestions in the authenticated tenant API."
+api: POST /api/v1/llm/follow-up-suggestions
+---
+
+Use this operation when you need to follow Up Suggestions
+
+Request contract: request body: `FollowUpSuggestionsRequest` required.
+
+Success: `200` `FollowUpSuggestionsResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

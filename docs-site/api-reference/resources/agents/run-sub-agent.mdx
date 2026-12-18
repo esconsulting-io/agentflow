@@ -1,13 +1,13 @@
 ---
 title: "Run Sub Agent"
-description: "Run a sub-agent directly with the given message (tenant-scoped with bearer token)."
-api: POST /api/v1/agent/{id}/subagents/{subagent_id}/run
+description: "Run Sub Agent in the authenticated tenant API."
+api: POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run
 ---
 
-Run a sub-agent directly with the given message (tenant-scoped with bearer token).
+Use this operation when you need to run Sub Agent
 
-Request contract: path parameters: `id` required, `subagent_id` required; request body: `SubAgentCallRequest` required.
+Request contract: path parameters: `agent_id` required, `sub_agent_id` required; request body: `SubAgentCallRequest` required.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `DirectRunReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
 
 This is a state-changing operation; validate the target tenant and identifier before retrying.

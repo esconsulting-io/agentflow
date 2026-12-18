@@ -1,0 +1,11 @@
+---
+title: "Get Prompt Version"
+description: "Get Prompt Version in the authenticated tenant API."
+api: GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}
+---
+
+Use this operation when you need to get Prompt Version
+
+Request contract: path parameters: `prompt_block_id` required, `revision` required; query parameters: `owner_agent_id` optional.
+
+Success: `200` `PromptDefinitionDocument`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

@@ -1,0 +1,11 @@
+---
+title: "Get Wiki Page Version Endpoint"
+description: "Get Wiki Page Version Endpoint in the authenticated tenant API."
+api: GET /api/v1/wiki/versions/{version_id}
+---
+
+Use this operation when you need to get Wiki Page Version Endpoint
+
+Request contract: path parameters: `version_id` required.
+
+Success: `200` `WikiPageVersionResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

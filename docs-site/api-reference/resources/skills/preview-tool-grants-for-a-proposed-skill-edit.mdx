@@ -1,0 +1,13 @@
+---
+title: "Preview tool grants for a proposed skill edit"
+description: "Preview tool grants for a proposed skill edit in the authenticated tenant API."
+api: POST /api/v1/skills/{skill_id}/tool-grants/preview
+---
+
+Use this operation when you need to preview tool grants for a proposed skill edit
+
+Request contract: path parameters: `skill_id` required; request body: `SkillToolGrantPreviewRequest` required.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

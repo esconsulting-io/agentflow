@@ -1,0 +1,15 @@
+---
+title: "Queue a durable knowledge-base reindex from stored source files"
+description: "Re-chunk and re-embed every stored source file with the KB's current settings."
+api: POST /api/v1/knowledge-bases/{knowledge_base_id}/reindex
+---
+
+Re-chunk and re-embed every stored source file with the KB's current settings.
+
+Request contract: path parameters: `knowledge_base_id` required.
+
+Success: `202` `KnowledgeBaseRefreshPendingResponse or KnowledgeBaseRefreshCompletedResponse or KnowledgeBaseRefreshFailedResponse`. Other documented outcomes: `400` `ApiErrorBody`, `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `500` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

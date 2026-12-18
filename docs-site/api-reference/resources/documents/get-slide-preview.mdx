@@ -1,0 +1,11 @@
+---
+title: "Get Slide Preview"
+description: "Read the original-bound cached slide PDF without rendering or writing on GET."
+api: GET /api/v1/documents/slide-preview
+---
+
+Read the original-bound cached slide PDF without rendering or writing on GET.
+
+Request contract: query parameters: `source` required, `file_id` optional, `kb_id` optional, `document_id` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `415` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

@@ -1,0 +1,13 @@
+---
+title: "Update a mention type"
+description: "Update a type's definition and catalog availability."
+api: PATCH /api/v1/mention-types/{mention_type_id}
+---
+
+Update a type's definition and catalog availability.
+
+Request contract: path parameters: `mention_type_id` required; request body: `MentionTypeUpdateRequest` required.
+
+Success: `200` `MentionTypeDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

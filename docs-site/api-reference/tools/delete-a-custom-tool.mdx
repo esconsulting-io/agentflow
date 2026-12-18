@@ -1,0 +1,13 @@
+---
+title: "Delete a custom tool"
+description: "A custom tool's creator or a tenant admin deletes it once it is unassigned."
+api: DELETE /api/v1/tools/{tool_id}
+---
+
+A custom tool's creator or a tenant admin deletes it once it is unassigned.
+
+Request contract: path parameters: `tool_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

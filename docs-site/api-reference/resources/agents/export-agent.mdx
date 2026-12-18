@@ -1,0 +1,11 @@
+---
+title: "Export Agent"
+description: "Export Agent in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/export
+---
+
+Use this operation when you need to export Agent
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `PortableAgentDocument-Output`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

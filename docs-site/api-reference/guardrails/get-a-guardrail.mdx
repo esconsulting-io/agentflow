@@ -1,0 +1,11 @@
+---
+title: "Get a guardrail"
+description: "Get a guardrail in the authenticated tenant API."
+api: GET /api/v1/guardrails/{guardrail_id}
+---
+
+Use this operation when you need to get a guardrail
+
+Request contract: path parameters: `guardrail_id` required.
+
+Success: `200` `GuardrailDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

@@ -1,0 +1,15 @@
+---
+title: "Connect to the server and refresh its tool catalog"
+description: "Discover the server's tools with its default credential, importing catalog tools that are new."
+api: POST /api/v1/mcp-servers/{mcp_server_id}/test
+---
+
+Discover the server's tools with its default credential, importing catalog tools that are new.
+
+Request contract: path parameters: `mcp_server_id` required.
+
+Success: `200` `McpDiscovery`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This operation performs a live connection test and may consume provider rate limits.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

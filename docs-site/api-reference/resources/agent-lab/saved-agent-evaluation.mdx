@@ -1,0 +1,11 @@
+---
+title: "Saved Agent Evaluation"
+description: "Saved Agent Evaluation in the authenticated tenant API."
+api: GET /api/v1/agent-lab/sessions/{session_id}/created-agents/{agent_id}/evaluation
+---
+
+Use this operation when you need to saved Agent Evaluation
+
+Request contract: path parameters: `session_id` required, `agent_id` required; query parameters: `source_change_id` optional.
+
+Success: `200` `SavedAgentEvaluationResult`. Other documented outcomes: `422` `ApiErrorBody`.

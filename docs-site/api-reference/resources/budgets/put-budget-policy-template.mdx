@@ -1,0 +1,13 @@
+---
+title: "Put Budget Policy Template"
+description: "Put Budget Policy Template in the authenticated tenant API."
+api: PUT /api/v1/admin/budget/templates/{policy_id}
+---
+
+Use this operation when you need to put Budget Policy Template
+
+Request contract: path parameters: `policy_id` required; request body: `BudgetPolicyTemplateUpdateRequest` required.
+
+Success: `200` `BudgetPolicyTemplateResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Select the tenant's web search provider"
+description: "Select the tenant's web search provider in the authenticated tenant API."
+api: PUT /api/v1/tenant/web-search-provider
+---
+
+Use this operation when you need to select the tenant's web search provider
+
+Request contract: request body: `TenantWebSearchProviderUpdate` required.
+
+Success: `200` `TenantWebSearchProviderResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

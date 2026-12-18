@@ -1,0 +1,13 @@
+---
+title: "Update Settings"
+description: "Update Settings in the authenticated tenant API."
+api: PUT /api/v1/conversation-topics/settings
+---
+
+Use this operation when you need to update Settings
+
+Request contract: request body: `TopicSettings` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Update MCP Directory Settings"
+description: "Update MCP Directory Settings in the authenticated tenant API."
+api: PATCH /api/v1/mcp-servers/{server_id}/directory
+---
+
+Use this operation when you need to update MCP Directory Settings
+
+Request contract: path parameters: `server_id` required; request body: `McpDirectorySettings` required.
+
+Success: `200` `McpDirectorySettings`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

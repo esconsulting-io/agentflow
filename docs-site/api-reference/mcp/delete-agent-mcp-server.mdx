@@ -1,0 +1,13 @@
+---
+title: "Delete Agent MCP Server"
+description: "Remove this agent's MCP exposure. Connected clients get 404 on their next request."
+api: DELETE /api/v1/agents/{agent_id}/mcp-server
+---
+
+Remove this agent's MCP exposure. Connected clients get 404 on their next request.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

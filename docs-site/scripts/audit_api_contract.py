@@ -10,7 +10,7 @@ import re
 from typing import Any
 from urllib.request import urlopen
 
-from public_operation_policy import EXCLUDED_OPERATIONS, public_spec
+from public_operation_policy import DEFERRED_CORE_OPERATIONS, EXCLUDED_OPERATIONS, public_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
@@ -81,19 +81,30 @@ def main() -> None:
     parser.add_argument(
         "source",
         nargs="?",
-        default="http://127.0.0.1:8001/openapi.json",
+        default=str(ROOT.parent / "contracts" / "openapi" / "agentflow.openapi.json"),
         help="Running OpenAPI URL or a local OpenAPI JSON file",
     )
     args = parser.parse_args()
 
     source = _load_json(args.source)
-    published = _load_json(str(ROOT / "openapi.json"))
+    published_path = ROOT / "openapi.json"
+    published = _load_json(str(published_path))
     source_operations = _operations(source)
-    published_operations = _operations(published)
+    raw_published_operations = _operations(published)
     expected_operations = set(source_operations) - EXCLUDED_OPERATIONS
 
-    if _without_descriptions(published) != _without_descriptions(public_spec(published)):
-        raise SystemExit("published OpenAPI contains non-core paths or components")
+    if published_path.is_symlink():
+        # When symlinked to the canonical Core contract, deferred Core operations
+        # (e.g. goals) remain in the raw spec while staying filtered out of docs.
+        _fail(
+            "published OpenAPI contains excluded extension or internal operations",
+            (set(raw_published_operations) & EXCLUDED_OPERATIONS) - DEFERRED_CORE_OPERATIONS,
+        )
+        published_operations = _operations(public_spec(published))
+    else:
+        if _without_descriptions(published) != _without_descriptions(public_spec(published)):
+            raise SystemExit("published OpenAPI contains non-core paths or components")
+        published_operations = raw_published_operations
 
     _fail("missing published operations", expected_operations - set(published_operations))
     _fail("unexpected published operations", set(published_operations) - expected_operations)

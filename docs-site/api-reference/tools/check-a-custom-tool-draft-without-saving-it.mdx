@@ -1,0 +1,13 @@
+---
+title: "Check a custom tool draft without saving it"
+description: "Validate a ``POST /tools`` body and its code's export and schema; invalid drafts return ``valid=false``."
+api: POST /api/v1/tools/validate
+---
+
+Validate a ``POST /tools`` body and its code's export and schema; invalid drafts return ``valid=false``.
+
+Request contract: request body: the documented request body required.
+
+Success: `200` `ToolValidation`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

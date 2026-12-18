@@ -1,0 +1,13 @@
+---
+title: "List Comparisons"
+description: "List the session's answer comparisons, newest first, one page at a time."
+api: GET /api/v1/agent-lab/sessions/{session_id}/comparisons
+---
+
+List the session's answer comparisons, newest first, one page at a time.
+
+Pass the returned ``next_before_seq`` as ``before_seq`` to read the next older page.
+
+Request contract: path parameters: `session_id` required; query parameters: `before_seq` optional.
+
+Success: `200` `AgentLabComparisonList`. Other documented outcomes: `422` `ApiErrorBody`.

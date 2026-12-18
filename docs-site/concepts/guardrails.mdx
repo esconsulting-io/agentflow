@@ -57,9 +57,9 @@ Tenant administrators manage policy with `/api/v1/tenant/guardrails`. Agent assi
 An enabled tenant guardrail runs only for agents to which it is assigned. The
 current Python and TypeScript SDKs do not mount guardrail methods or export a
 tenant guardrail update model. Use the [tenant guardrail
-reference](/api-reference/guardrails/get-tenant-prompt-guardrail-settings),
-[guardrail update reference](/api-reference/guardrails/update-one-tenant-prompt-guardrail-setting),
-and [agent assignment reference](/api-reference/guardrails/assign-guardrail-to-agent)
+reference](/api-reference/guardrails/list-guardrails),
+[guardrail update reference](/api-reference/guardrails/update-a-guardrail-s-tenant-settings),
+and [agent assignment reference](/api-reference/guardrails/assign-one-of-the-guardrails-to-the-agent)
 for these REST operations. New sub-agent assignment fields must likewise be
 sent through the REST contract when they are not accepted by the SDK method.
 
@@ -87,4 +87,4 @@ guardrail failure with the configured replacement message. Guardrail review
 metadata is attached to run and conversation surfaces so authorized clients can
 explain why output was replaced without exposing credentials or hidden prompts.
 
-See [SDK: Guardrails](/sdk/guardrails) and the [Guardrails API reference](/api-reference/guardrails/get-tenant-prompt-guardrail-settings).
+See [SDK: Guardrails](/sdk/guardrails) and the [Guardrails API reference](/api-reference/guardrails/list-guardrails).

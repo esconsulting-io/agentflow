@@ -1,0 +1,16 @@
+---
+title: "Update a knowledge base"
+description: "Change the sent settings; allowed while a refresh or reindex job runs."
+api: PATCH /api/v1/knowledge-bases/{knowledge_base_id}
+---
+
+Change the sent settings; allowed while a refresh or reindex job runs.
+
+409 ``knowledge_base_changed`` means another write committed between this request's read and its write; nothing
+was changed, and the client reloads the knowledge base and retries.
+
+Request contract: path parameters: `knowledge_base_id` required; request body: `UpdateKnowledgeBaseRequest` required.
+
+Success: `200` `KnowledgeBaseDetail`. Other documented outcomes: `400` `ApiErrorBody`, `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

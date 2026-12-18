@@ -1,11 +1,11 @@
 ---
 title: "Get Attachment Content Endpoint"
 description: "Get full text content of an attachment for preview."
-api: GET /api/v1/agents/{id}/attachments/{file_id}/content
+api: GET /api/v1/agents/{agent_id}/attachments/{file_id}/content
 ---
 
 Get full text content of an attachment for preview.
 
-Request contract: path parameters: `id` required, `file_id` required.
+Request contract: path parameters: `agent_id` required, `file_id` required.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `DocumentViewerResponse`. Other documented outcomes: `422` `ApiErrorBody`.

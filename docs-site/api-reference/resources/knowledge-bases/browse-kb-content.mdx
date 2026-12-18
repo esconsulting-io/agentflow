@@ -1,11 +1,11 @@
 ---
 title: "Browse Kb Content"
 description: "Browse Kb Content in the authenticated tenant API."
-api: GET /api/v1/knowledge-bases/{id}/content
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}/content
 ---
 
 Use this operation when you need to browse Kb Content
 
-Request contract: path parameters: `id` required; query parameters: `page` optional, `page_size` optional, `source_file` optional, `flatten` optional.
+Request contract: path parameters: `knowledge_base_id` required; query parameters: `page` optional, `page_size` optional, `source_file` optional, `cursor` optional.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `KnowledgeBaseContentPage`. Other documented outcomes: `400` `ApiErrorBody`, `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

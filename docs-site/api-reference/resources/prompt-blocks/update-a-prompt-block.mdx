@@ -1,0 +1,13 @@
+---
+title: "Update a prompt block"
+description: "Partial update; ``expected_revision`` locks the stored row (a code-registered block without one is 1)."
+api: PATCH /api/v1/prompt-blocks/{prompt_block_id}
+---
+
+Partial update; ``expected_revision`` locks the stored row (a code-registered block without one is 1).
+
+Request contract: path parameters: `prompt_block_id` required; request body: `PromptBlockUpdateRequest` required.
+
+Success: `200` `PromptBlockDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Put Bot"
+description: "Put Bot in the authenticated tenant API."
+api: POST /api/v1/teams/bots
+---
+
+Use this operation when you need to put Bot
+
+Request contract: request body: `TeamsBotSettings` required.
+
+Success: `200` `TeamsBotView`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

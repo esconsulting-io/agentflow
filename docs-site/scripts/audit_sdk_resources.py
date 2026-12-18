@@ -264,12 +264,12 @@ def main() -> None:
     parser.add_argument(
         "--python-sdk",
         type=Path,
-        default=ROOT.parent / "agentflow-python-sdk",
+        default=ROOT.parent / "packages" / "sdk-python",
     )
     parser.add_argument(
         "--typescript-sdk",
         type=Path,
-        default=ROOT.parent / "agentflow-typescript-sdk",
+        default=ROOT.parent / "packages" / "sdk-ts",
     )
     args = parser.parse_args()
 

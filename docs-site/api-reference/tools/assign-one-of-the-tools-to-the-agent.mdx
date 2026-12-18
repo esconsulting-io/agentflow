@@ -1,0 +1,13 @@
+---
+title: "Assign one of the tools to the agent"
+description: "Assign one of the tools to the agent in the authenticated tenant API."
+api: PUT /api/v1/agents/{agent_id}/tools/{tool_id}
+---
+
+Use this operation when you need to assign one of the tools to the agent
+
+Request contract: path parameters: `agent_id` required, `tool_id` required; request body: `ToolAssignmentConfig` optional.
+
+Success: `200` `AgentToolSummary`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

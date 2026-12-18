@@ -1,0 +1,13 @@
+---
+title: "Link Current Slack User"
+description: "Link the caller in a workspace through the bot installed there; user links are workspace-scoped."
+api: POST /api/v1/admin/slack/user-links/me
+---
+
+Link the caller in a workspace through the bot installed there; user links are workspace-scoped.
+
+Request contract: request body: `SlackCurrentUserLinkRequest` required.
+
+Success: `200` `SlackUserLinkResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

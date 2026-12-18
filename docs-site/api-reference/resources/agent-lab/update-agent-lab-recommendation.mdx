@@ -1,0 +1,13 @@
+---
+title: "Update Agent Lab Recommendation"
+description: "Update Agent Lab Recommendation in the authenticated tenant API."
+api: PATCH /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}
+---
+
+Use this operation when you need to update Agent Lab Recommendation
+
+Request contract: path parameters: `session_id` required, `proposal_id` required; request body: `AgentLabProposalUpdateRequest` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

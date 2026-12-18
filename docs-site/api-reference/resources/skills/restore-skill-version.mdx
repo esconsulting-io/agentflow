@@ -1,0 +1,13 @@
+---
+title: "Restore Skill Version"
+description: "Restore Skill Version in the authenticated tenant API."
+api: POST /api/v1/skills/{skill_id}/versions/{revision}/restore
+---
+
+Use this operation when you need to restore Skill Version
+
+Request contract: path parameters: `skill_id` required, `revision` required; request body: `RestoreSkillVersionRequest` required.
+
+Success: `200` `SkillDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

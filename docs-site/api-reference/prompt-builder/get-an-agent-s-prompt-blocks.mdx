@@ -1,0 +1,11 @@
+---
+title: "Get an agent's prompt blocks"
+description: "The agent's ordered composition, its effective blocks, and the catalog both were read against."
+api: GET /api/v1/agents/{agent_id}/prompt-blocks
+---
+
+The agent's ordered composition, its effective blocks, and the catalog both were read against.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `AgentPromptBlocksResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

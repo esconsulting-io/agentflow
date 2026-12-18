@@ -1,0 +1,13 @@
+---
+title: "Create Skill From Draft"
+description: "Create Skill From Draft in the authenticated tenant API."
+api: POST /api/v1/skills/from-draft
+---
+
+Use this operation when you need to create Skill From Draft
+
+Request contract: request body: `SkillFromDraftRequest` required.
+
+Success: `201` `SkillDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Probe MCP Server"
+description: "Probe MCP Server in the authenticated tenant API."
+api: POST /api/v1/mcp-servers/probe
+---
+
+Use this operation when you need to probe MCP Server
+
+Request contract: request body: `McpProbeRequest` required.
+
+Success: `200` `McpProbeResult`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`, `504` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

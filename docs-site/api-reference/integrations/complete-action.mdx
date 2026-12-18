@@ -1,0 +1,13 @@
+---
+title: "Complete Action"
+description: "Complete Action in the authenticated tenant API."
+api: POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete
+---
+
+Use this operation when you need to complete Action
+
+Request contract: path parameters: `request_id` required, `entry_id` required; request body: `EmptyAction` required.
+
+Success: `200` `CompletionResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

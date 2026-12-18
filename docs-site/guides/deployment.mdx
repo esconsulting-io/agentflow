@@ -81,7 +81,7 @@ curl http://localhost:8000/health
 open http://localhost:8000/docs
 ```
 
-Tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
+Tenant-backed routes such as `POST /api/v1/agents/{agent_id}/chat` require
 PostgreSQL, migrations, and either Auth0 or explicit local dev bypass.
 
 ## Docker vs host database URLs

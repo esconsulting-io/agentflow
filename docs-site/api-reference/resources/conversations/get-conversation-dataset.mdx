@@ -1,0 +1,11 @@
+---
+title: "Get Conversation Dataset"
+description: "Return the full dataset behind a ref-bound view, durable beyond the result-cache TTL."
+api: GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}
+---
+
+Return the full dataset behind a ref-bound view, durable beyond the result-cache TTL.
+
+Request contract: path parameters: `conversation_id` required, `cache_id` required.
+
+Success: `200` `ConversationDatasetResponse`. Other documented outcomes: `422` `ApiErrorBody`.

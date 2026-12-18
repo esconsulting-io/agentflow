@@ -1,0 +1,11 @@
+---
+title: "List Evaluation Question Sets"
+description: "Packaged sets first, then saved sets by most recently updated."
+api: GET /api/v1/evals/question-sets
+---
+
+Packaged sets first, then saved sets by most recently updated.
+
+Request contract: query parameters: `limit` optional, `offset` optional, `cursor` optional.
+
+Success: `200` `EvaluationQuestionSetListResponse`. Other documented outcomes: `422` `ApiErrorBody`.

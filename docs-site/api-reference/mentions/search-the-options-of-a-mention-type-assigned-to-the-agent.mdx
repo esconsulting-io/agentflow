@@ -1,0 +1,11 @@
+---
+title: "Search the options of a mention type assigned to the agent"
+description: "Search the options of a mention type assigned to the agent in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/mention-types/{mention_type_id}/search
+---
+
+Use this operation when you need to search the options of a mention type assigned to the agent
+
+Request contract: path parameters: `agent_id` required, `mention_type_id` required; query parameters: `q` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

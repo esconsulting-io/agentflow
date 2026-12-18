@@ -1,0 +1,17 @@
+---
+title: "Refresh Runtime Auth"
+description: "Revalidate mapped tenant and scope authority, then rotate a live user session."
+api: POST /api/v1/auth/runtime/refresh
+---
+
+Revalidate mapped tenant and scope authority, then rotate a live user session.
+
+The upstream identity assertion is intentionally not persisted, so refresh
+does not re-authenticate the user at the identity provider. Deployments that
+require an absolute IdP liveness boundary must force periodic re-exchange.
+
+Request contract: no additional parameters.
+
+Success: `200` `RuntimeAuthExchangeResponse`. Other documented outcomes: `403`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

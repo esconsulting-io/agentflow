@@ -41,7 +41,7 @@ are deployment-specific and are not part of the AgentFlow core contract.
 ### List registered artifact types
 
 ```http
-GET /api/v1/artifacts/types
+GET /api/v1/artifact-types
 ```
 
 Use the catalog response for labels, display metadata, and supported actions;
@@ -56,7 +56,7 @@ GET /api/v1/artifacts/{artifact_id}
 ### List artifacts in a conversation
 
 ```http
-GET /api/v1/artifacts/conversation/{conversation_id}
+GET /api/v1/conversations/{conversation_id}/artifacts
 ```
 
 ### Update artifact state

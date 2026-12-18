@@ -1,0 +1,13 @@
+---
+title: "Restore Artifact Version"
+description: "Restore Artifact Version in the authenticated tenant API."
+api: POST /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/restore
+---
+
+Use this operation when you need to restore Artifact Version
+
+Request contract: path parameters: `artifact_type_id` required, `revision` required; request body: `RestoreArtifactVersionRequest` required.
+
+Success: `200` `ArtifactTypeDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "Page Agent Lab Sessions"
+description: "Live recent-activity continuation; refresh page one to discover newly active sessions."
+api: GET /api/v1/agent-lab/sessions/page
+---
+
+Live recent-activity continuation; refresh page one to discover newly active sessions.
+
+Request contract: query parameters: `limit` optional, `cursor` optional.
+
+Success: `200` `AgentLabSessionPageResponse`. Other documented outcomes: `422` `ApiErrorBody`.

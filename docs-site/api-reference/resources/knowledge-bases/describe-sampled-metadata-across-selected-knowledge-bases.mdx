@@ -1,0 +1,13 @@
+---
+title: "Describe sampled metadata across selected knowledge bases"
+description: "Read up to 100 chunks per KB, across at most 25 readable active KBs. Not an exhaustive schema."
+api: POST /api/v1/knowledge-bases/metadata-schema
+---
+
+Read up to 100 chunks per KB, across at most 25 readable active KBs. Not an exhaustive schema.
+
+Request contract: request body: `MultiKnowledgeBaseMetadataRequest` required.
+
+Success: `200` `MultiKnowledgeBaseMetadataResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

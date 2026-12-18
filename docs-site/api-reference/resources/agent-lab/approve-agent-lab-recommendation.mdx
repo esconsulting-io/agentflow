@@ -1,0 +1,16 @@
+---
+title: "Approve Agent Lab Recommendation"
+description: "Approve a recommended proposal: add it as a new candidate and run it on the seeded prompt."
+api: POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve
+---
+
+Approve a recommended proposal: add it as a new candidate and run it on the seeded prompt.
+
+Requires the source agent's creator or an admin. When the body names the reviewed ``revision``, a proposal that
+changed since then is refused with 409.
+
+Request contract: path parameters: `session_id` required, `proposal_id` required; request body: `AgentLabProposalApprovalRequest` optional.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

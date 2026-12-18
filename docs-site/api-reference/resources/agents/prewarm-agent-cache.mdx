@@ -1,14 +1,21 @@
 ---
 title: "Prewarm Agent Cache"
-description: "Asynchronously warm the selected agent's stable provider prompt prefix. The endpoint returns `202` after validating the agent, model, and assembled prefix; the warm-up result is not part of a conversation."
-api: POST /api/v1/agent/{id}/prewarm
+description: "Pre-warm the provider prompt cache for an agent's stable prefix."
+api: POST /api/v1/agents/{agent_id}/prewarm
 ---
 
-Asynchronously warm the selected agent's stable provider prompt prefix. The endpoint returns `202` after validating the agent, model, and assembled prefix; the warm-up result is not part of a conversation.
+Pre-warm the provider prompt cache for an agent's stable prefix.
 
-Request contract: path parameters: `id` required.
+Fired fire-and-forget by the SPA on chat-input focus. Assembles the *same*
+system message + tool definitions a real chat turn produces for this
+agent/tenant (via the agent's own prompt + tool builders) and schedules one
+near-empty completion that writes the cacheable prefix to the provider cache.
+When the user's first real message arrives moments later it reads the warm
+cache instead of cold-processing the prefix, cutting first-token latency.
 
-Success: `202`. Other documented outcomes: `422` `HTTPValidationError`.
+Request contract: path parameters: `agent_id` required.
+
+Success: `202` `PrewarmResponse`. Other documented outcomes: `422` `ApiErrorBody`.
 
 This is a state-changing operation; validate the target tenant and identifier before retrying.
 

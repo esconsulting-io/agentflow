@@ -1,0 +1,13 @@
+---
+title: "Restore Tool Version"
+description: "Restore Tool Version in the authenticated tenant API."
+api: POST /api/v1/tools/{tool_id}/versions/{revision}/restore
+---
+
+Use this operation when you need to restore Tool Version
+
+Request contract: path parameters: `tool_id` required, `revision` required; request body: `RestoreToolVersionRequest` required.
+
+Success: `200` `ToolDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

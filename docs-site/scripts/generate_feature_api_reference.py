@@ -22,34 +22,43 @@ class Group:
 
 
 GROUPS = (
-    Group("guardrails", ("/api/v1/tenant/guardrails", "/api/v1/agents/{id}/guardrails")),
+    Group("guardrails", ("/api/v1/guardrails", "/api/v1/agents/{agent_id}/guardrails")),
     Group(
         "prompt-builder",
         (
-            "/api/v1/agent/prompts",
-            "/api/v1/agent/{id}/prompts",
-            "/api/v1/agent/{id}/subagents/{subagent_id}/prompts",
+            "/api/v1/agents/{agent_id}/prompt-blocks",
+            "/api/v1/agents/new-agent-template/prompt-blocks",
+            "/api/v1/agents/preview",
         ),
     ),
     Group(
         "tools",
         (
-            "/api/v1/agent/tools",
-            "/api/v1/agent/{id}/tools",
-            "/api/v1/agent/{id}/subagents/{subagent_id}/tools",
+            "/api/v1/tools",
+            "/api/v1/tool-system-values",
+            "/api/v1/agents/{agent_id}/tools",
         ),
     ),
     Group("toolkits", ("/api/v1/toolkits",)),
-    Group("mentions", ("/api/v1/mention-types", "/api/v1/agents/{id}/mentions")),
+    Group("mentions", ("/api/v1/mention-types", "/api/v1/mentions", "/api/v1/agents/{agent_id}/mention-types")),
     Group(
         "artifacts",
-        ("/api/v1/artifacts", "/api/v1/artifact-types", "/api/v1/agents/{id}/artifacts"),
+        (
+            "/api/v1/artifacts",
+            "/api/v1/artifact-types",
+            "/api/v1/artifact-views",
+            "/api/v1/agents/{agent_id}/artifact-types",
+        ),
     ),
-    Group("mcp", ("/api/v1/mcp",)),
-    Group("integrations", ("/api/v1/integrations",)),
+    Group("mcp", ("/api/v1/mcp", "/api/v1/agent-mcp-connections", "/api/v1/agents/{agent_id}/mcp-server")),
+    Group(
+        "integrations", ("/api/v1/integrations", "/api/v1/integration-actions", "/api/v1/agents/{agent_id}/integration")
+    ),
 )
 
 TAG_TARGETS = {
+    "Agents": "Agents",
+    "agents": "Agents",
     "agent-management": "Agents",
     "agent-execution": "Agents",
     "agent-capabilities": "Agents",
@@ -57,7 +66,26 @@ TAG_TARGETS = {
     "Sub-Agents": "Sub-agents",
     "agent-conversations": "Conversations",
     "conversations": "Conversations",
+    "conversation-topics": "Conversations",
     "context-blocks": "Context Blocks",
+    "prompt-blocks": "Prompt Blocks",
+    "guardrails": "Guardrails",
+    "Tools": "Tools",
+    "tools": "Tools",
+    "toolkits": "Toolkits",
+    "Artifacts": "Artifacts",
+    "artifacts": "Artifacts",
+    "Artifact Types": "Artifacts",
+    "artifact-types": "Artifacts",
+    "mention-types": "Mentions",
+    "agent-mcp-server": "MCP Servers",
+    "mcp-connections": "MCP Servers",
+    "mcp-oauth": "MCP Servers",
+    "mcp-servers": "MCP Servers",
+    "integrations": "Integrations",
+    "integration-actions": "Integrations",
+    "connections": "Connections",
+    "connections-oauth": "Connections",
     "knowledge-bases": "Knowledge Bases",
     "knowledge-base-operations": "Knowledge Base Operations",
     "documents": "Documents",
@@ -67,17 +95,33 @@ TAG_TARGETS = {
     "Memory": "Memory",
     "approvals": "Approvals",
     "questions": "Questions",
+    "runs": "Runs",
+    "delegation-events": "Delegation Events",
     "skills": "Skills",
     "batches": "Batches",
+    "Decisions": "Decisions",
     "Settings": "Settings",
     "tenant": "Tenant Settings",
     "llm": "Models and Providers",
     "brand": "Brand",
+    "icons": "Icons",
+    "Catalog": "Catalog",
+    "resource-drafts": "Resource Drafts",
+    "auth": "Auth",
+    "slack": "Slack",
+    "slack-user-link": "Slack",
     "admin-slack": "Slack Administration",
+    "teams": "Teams",
     "Agent Lab": "Agent Lab",
+    "Agent Lab datasets": "Agent Lab",
+    "Agent Lab evaluations": "Agent Lab",
+    "Agent Lab source changes": "Agent Lab",
+    "Evaluations": "Evaluations",
+    "Evaluation datasets": "Evaluations",
     "admin-usage": "Usage",
     "admin-budget": "Budgets",
     "admin-scopes": "Admin Scopes",
+    "scopes": "Admin Scopes",
     "admin": "Administration",
     "cancellation": "Cancellation",
     "meta": "Product Metadata",
@@ -89,9 +133,13 @@ TAG_TARGETS = {
 FULL_API_ORDER = [
     "Overview",
     "System",
+    "Auth",
     "Product Metadata",
+    "Catalog",
     "Agents",
     "Sub-agents",
+    "Runs",
+    "Delegation Events",
     "Guardrails",
     "Prompt Blocks",
     "Prompt Builder",
@@ -100,9 +148,11 @@ FULL_API_ORDER = [
     "Toolkits",
     "MCP Servers",
     "Integrations",
+    "Connections",
     "Mentions",
     "Skills",
     "Artifacts",
+    "Resource Drafts",
     "Knowledge Bases",
     "Knowledge Base Operations",
     "Documents",
@@ -113,12 +163,17 @@ FULL_API_ORDER = [
     "Approvals",
     "Questions",
     "Batches",
+    "Decisions",
     "Settings",
     "Tenant Settings",
     "Models and Providers",
     "Brand",
+    "Icons",
+    "Slack",
     "Slack Administration",
+    "Teams",
     "Agent Lab",
+    "Evaluations",
     "Cancellation",
     "Usage",
     "Budgets",
@@ -136,19 +191,64 @@ def _frontmatter_value(path: Path, key: str) -> str | None:
     return match.group(1).strip().strip('"').strip("'")
 
 
-def _existing_operations() -> dict[tuple[str, str], Path]:
-    result: dict[tuple[str, str], Path] = {}
-    for page in ROOT.glob("api-reference/**/*.mdx"):
+def _prune_stale_operations(published: set[tuple[str, str]]) -> set[str]:
+    """Delete operation pages whose ``api:`` pair is no longer in the public spec."""
+    removed: set[str] = set()
+    api_root = ROOT / "api-reference"
+    for page in sorted(api_root.glob("**/*.mdx")):
         value = _frontmatter_value(page, "api")
         if value is None:
             continue
         method, path = value.split(" ", 1)
-        result[(method.upper(), path)] = page
+        if (method.upper(), path) not in published:
+            removed.add(page.relative_to(ROOT).with_suffix("").as_posix())
+            page.unlink()
+    for directory in sorted(api_root.glob("**/*"), reverse=True):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+    return removed
+
+
+def _unique_page_path(
+    output_dir: Path,
+    title: str,
+    method: str,
+    pair: tuple[str, str],
+    api_path: str,
+    operation: dict[str, object],
+    used_paths: set[Path],
+) -> Path:
+    base = _slug(title)
+    candidates = [base, f"{base}-{method}"]
+    operation_id = operation.get("operationId")
+    if isinstance(operation_id, str) and operation_id.strip():
+        candidates.append(_slug(operation_id))
+    expected_api = f"{pair[0]} {api_path}"
+    for candidate in candidates:
+        page = output_dir / f"{candidate}.mdx"
+        if page not in used_paths and (not page.exists() or _frontmatter_value(page, "api") == expected_api):
+            return page
+    suffix = 2
+    while True:
+        page = output_dir / f"{base}-{method}-{suffix}.mdx"
+        if page not in used_paths and (not page.exists() or _frontmatter_value(page, "api") == expected_api):
+            return page
+        suffix += 1
+
+
+def _existing_operations() -> dict[tuple[str, str], Path]:
+    result: dict[tuple[str, str], Path] = {}
+    for page in sorted(ROOT.glob("api-reference/**/*.mdx")):
+        value = _frontmatter_value(page, "api")
+        if value is None:
+            continue
+        method, path = value.split(" ", 1)
+        result.setdefault((method.upper(), path), page)
     return result
 
 
 def _public_title(summary: str) -> str:
-    return summary.replace("Mcp", "MCP").replace("Oauth", "OAuth").replace("Subagent", "Sub-agent")
+    return summary.replace("Mcp", "MCP").replace("Oauth", "OAuth").replace("Subagent", "Sub-agent").replace('"', "'")
 
 
 def _slug(title: str) -> str:
@@ -362,26 +462,22 @@ def _body(path: str, method: str, title: str, operation: dict[str, object]) -> s
 
 def main() -> None:
     spec = public_spec(json.loads(SPEC_PATH.read_text()))
-    existing = _existing_operations()
     published = {
         (method.upper(), path)
         for path, path_item in spec["paths"].items()
         for method in HTTP_METHODS
         if isinstance(path_item.get(method), dict)
     }
-    stale = sorted(set(existing) - published)
-    if stale:
-        detail = ", ".join(f"{method} {path}" for method, path in stale)
-        raise SystemExit(
-            f"stale API operation pages are not in the core OpenAPI contract; remove them before regenerating: {detail}"
-        )
+    removed_pages = _prune_stale_operations(published)
+    existing = _existing_operations()
     generated: dict[str, list[str]] = {group.key: [] for group in GROUPS}
+    generated_page_set: set[str] = set()
     used_paths: set[Path] = set()
     documented_pairs = set(existing)
+    added_count = 0
 
     for group in GROUPS:
         output_dir = ROOT / "api-reference" / group.key
-        output_dir.mkdir(parents=True, exist_ok=True)
         for api_path, path_item in spec["paths"].items():
             if not any(api_path.startswith(prefix) for prefix in group.prefixes):
                 continue
@@ -391,8 +487,6 @@ def main() -> None:
                     continue
                 pair = (method.upper(), api_path)
                 title = _public_title(operation.get("summary") or operation["operationId"])
-                filename = f"{_slug(title)}.mdx"
-                page = output_dir / filename
                 existing_page = existing.get(pair)
                 if existing_page is not None:
                     if group.key == "tools" and existing_page.name in {
@@ -404,8 +498,9 @@ def main() -> None:
                     }:
                         continue
                     page = existing_page
-                if page in used_paths or (page.exists() and _frontmatter_value(page, "api") != f"{pair[0]} {api_path}"):
-                    page = output_dir / f"{_slug(title)}-{method}.mdx"
+                else:
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    page = _unique_page_path(output_dir, title, method, pair, api_path, operation, used_paths)
                 used_paths.add(page)
                 description = _description(title, api_path, operation).replace('"', "'")
                 content = (
@@ -421,7 +516,10 @@ def main() -> None:
                 # hand-authored body and only materialize pages for new operations.
                 if existing_page is None:
                     page.write_text(content)
-                generated[group.key].append(page.relative_to(ROOT).with_suffix("").as_posix())
+                    added_count += 1
+                rel = page.relative_to(ROOT).with_suffix("").as_posix()
+                generated[group.key].append(rel)
+                generated_page_set.add(rel)
                 documented_pairs.add(pair)
 
     additional: dict[str, list[str]] = {}
@@ -435,14 +533,20 @@ def main() -> None:
             existing_page = existing.get(pair)
             if pair in documented_pairs and not (existing_page is not None and resources_root in existing_page.parents):
                 continue
+            if (
+                existing_page is not None
+                and existing_page.relative_to(ROOT).with_suffix("").as_posix() in generated_page_set
+            ):
+                continue
             raw_tag = (operation.get("tags") or ["Other"])[0]
             target = TAG_TARGETS.get(raw_tag, _public_title(raw_tag.replace("-", " ").title()))
             title = _public_title(operation.get("summary") or operation["operationId"])
             output_dir = resources_root / _slug(target)
-            output_dir.mkdir(parents=True, exist_ok=True)
-            page = existing_page if existing_page is not None else output_dir / f"{_slug(title)}.mdx"
-            if page in used_paths or (page.exists() and _frontmatter_value(page, "api") != f"{pair[0]} {api_path}"):
-                page = output_dir / f"{_slug(title)}-{method}.mdx"
+            if existing_page is not None:
+                page = existing_page
+            else:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                page = _unique_page_path(output_dir, title, method, pair, api_path, operation, used_paths)
             used_paths.add(page)
             description = _description(title, api_path, operation).replace('"', "'")
             if existing_page is None:
@@ -454,6 +558,7 @@ def main() -> None:
                     "---\n\n"
                     f"{_body(api_path, pair[0], title, operation)}\n"
                 )
+                added_count += 1
             additional.setdefault(target, []).append(page.relative_to(ROOT).with_suffix("").as_posix())
             documented_pairs.add(pair)
 
@@ -462,10 +567,15 @@ def main() -> None:
     tabs = {tab["tab"]: tab for tab in docs["navigation"]["tabs"]}
 
     api_groups = tabs["API Reference"]["groups"]
-    existing_api_groups = {group["group"]: group for group in api_groups}
-    existing_api_groups["Tools"]["pages"] = [
-        page for page in existing_api_groups["Tools"]["pages"] if page not in generated["tools"]
-    ] + generated["tools"]
+    existing_api_groups = {
+        group["group"]: {
+            **group,
+            "pages": [page for page in group["pages"] if page not in removed_pages and page not in generated_page_set],
+        }
+        for group in api_groups
+    }
+    tools_pages = existing_api_groups.get("Tools", {"group": "Tools", "pages": []})["pages"]
+    existing_api_groups["Tools"] = {"group": "Tools", "pages": tools_pages + generated["tools"]}
     new_api_groups = {
         "Guardrails": {"group": "Guardrails", "pages": generated["guardrails"]},
         "Prompt Builder": {"group": "Prompt Builder", "pages": generated["prompt-builder"]},
@@ -482,66 +592,18 @@ def main() -> None:
             merged_groups[name]["pages"] = current_pages + [page for page in pages if page not in current_pages]
         else:
             merged_groups[name] = {"group": name, "pages": pages}
+    merged_groups = {name: group for name, group in merged_groups.items() if group["pages"]}
     tabs["API Reference"]["groups"] = [merged_groups[name] for name in FULL_API_ORDER if name in merged_groups]
     tabs["API Reference"]["groups"].extend(
         merged_groups[name] for name in sorted(merged_groups) if name not in FULL_API_ORDER
     )
 
-    docs_groups = tabs["Documentation"]["groups"]
-    core = next(group for group in docs_groups if group["group"] == "Core Concepts")
-    core["pages"] = [
-        "concepts/agents",
-        "concepts/mental-model",
-        "concepts/guardrails",
-        "concepts/tools",
-        "concepts/toolkits",
-        "concepts/mcp-servers",
-        "concepts/integrations",
-        "concepts/sub-agents",
-        "concepts/mentions",
-        "concepts/knowledge-bases",
-        "concepts/skills",
-        "concepts/conversations",
-        "concepts/memory",
-        "concepts/wiki",
-        "concepts/streaming",
-        "concepts/artifacts",
-        "concepts/approvals",
-        "concepts/prompt-system",
-        "concepts/context-blocks",
-        "concepts/models",
-        "concepts/personalization",
-        "concepts/batch-processing",
-    ]
-
-    sdk_groups = tabs["SDK"]["groups"]
-    resources = next(group for group in sdk_groups if group["group"] == "Resource Reference")
-    resources["pages"] = [
-        "sdk/resource-index",
-        "sdk/agents",
-        "sdk/guardrails",
-        "sdk/prompt-blocks",
-        "sdk/tools",
-        "sdk/attachments",
-        "sdk/toolkits",
-        "sdk/mcp",
-        "sdk/integrations",
-        "sdk/mentions",
-        "sdk/knowledge-bases",
-        "sdk/documents",
-        "sdk/conversations",
-        "sdk/memory",
-        "sdk/artifacts",
-        "sdk/approvals",
-        "sdk/batches",
-        "sdk/settings",
-        "sdk/skills",
-        "sdk/slack-admin",
-        "sdk/typescript-only-resources",
-    ]
     docs_path.write_text(json.dumps(docs, indent=2) + "\n")
     total = sum(len(pages) for pages in generated.values())
     additional_total = sum(len(pages) for pages in additional.values())
+    print(
+        f"removed {len(removed_pages)} stale, added {added_count} new, preserved {len(existing)} existing operation pages"
+    )
     print(f"generated {total} curated and {additional_total} additional operation pages")
     for group, pages in generated.items():
         print(f"{group}: {len(pages)}")

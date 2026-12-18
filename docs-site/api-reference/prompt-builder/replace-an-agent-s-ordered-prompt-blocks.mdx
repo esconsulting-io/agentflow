@@ -1,0 +1,15 @@
+---
+title: "Replace an agent's ordered prompt blocks"
+description: "Publish the whole ordered composition and its block mutations atomically."
+api: PUT /api/v1/agents/{agent_id}/prompt-blocks
+---
+
+Publish the whole ordered composition and its block mutations atomically.
+
+A ``reset`` block mutation restores one agent-owned block to its shared baseline.
+
+Request contract: path parameters: `agent_id` required; request body: `AgentPromptBlocksUpdateRequest` required.
+
+Success: `200` `AgentPromptBlocksResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

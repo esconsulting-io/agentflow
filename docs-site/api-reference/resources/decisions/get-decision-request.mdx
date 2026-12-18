@@ -1,0 +1,11 @@
+---
+title: "Get Decision Request"
+description: "Get Decision Request in the authenticated tenant API."
+api: GET /api/v1/llm/decisions/requests/{request_id}
+---
+
+Use this operation when you need to get Decision Request
+
+Request contract: path parameters: `request_id` required.
+
+Success: `200` `DecisionResponse`. Other documented outcomes: `422` `ApiErrorBody`.

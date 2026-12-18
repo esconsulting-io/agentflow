@@ -1,0 +1,13 @@
+---
+title: "Remove Agent Lab Candidate"
+description: "Remove Agent Lab Candidate in the authenticated tenant API."
+api: DELETE /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}
+---
+
+Use this operation when you need to remove Agent Lab Candidate
+
+Request contract: path parameters: `session_id` required, `candidate_id` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -81,11 +81,11 @@ for name, body in rendered.content_by_name.items():
     print(name, body[:200])
 ```
 
-| SDK method | Runtime helper endpoint |
+| Purpose | Runtime helper endpoint |
 |---|---|
-| `client.agents.list_context_blocks(agent_id)` | `GET /api/v1/agent/{id}/context/blocks` |
-| `client.agents.build_context(agent_id)` | `POST /api/v1/agent/{id}/context/blocks/build` |
-| `client.agents.preload_context(agent_id)` | `POST /api/v1/agent/{id}/context/preload` |
+| Inspect everything the agent's model receives | `GET /api/v1/agents/{agent_id}/context` |
+| Preview composed prompt blocks for an agent | `POST /api/v1/agents/{agent_id}/prompt-blocks/preview` |
+| Prewarm stable provider prompt prefix | `POST /api/v1/agents/{agent_id}/prewarm` |
 
 Preload is an optional latency optimization for a chat page that is about to send
 its first message. It runs only eligible dynamic blocks whose effective
@@ -114,7 +114,7 @@ These fields affect one run. Durable agent composition stays in Prompt Builder; 
 Prompt Block writes invalidate affected caches automatically. Administrators can explicitly invalidate one block through:
 
 ```http
-POST /api/v1/prompt-blocks/{name}/invalidate-cache
+POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache
 ```
 
 Errors and timeouts omit the affected block for that build. `SkipPromptBlockCache` lets a backend builder return a safe degraded value without storing it in the TTL cache.

@@ -1,0 +1,13 @@
+---
+title: "Call Agent From Artifact"
+description: "Use the existing durable action/outbox flow for an authored button call."
+api: POST /api/v1/artifacts/{artifact_id}/call-agent
+---
+
+Use the existing durable action/outbox flow for an authored button call.
+
+Request contract: path parameters: `artifact_id` required; request body: `ArtifactComponentCall` required.
+
+Success: `200` `ArtifactActionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

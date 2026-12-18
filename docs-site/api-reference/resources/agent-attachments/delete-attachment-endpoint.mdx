@@ -1,13 +1,13 @@
 ---
 title: "Delete Attachment Endpoint"
-description: "Delete an attachment."
-api: DELETE /api/v1/agents/{id}/attachments/{file_id}
+description: "Delete an attachment. Only its uploader or a tenant admin may delete it."
+api: DELETE /api/v1/agents/{agent_id}/attachments/{file_id}
 ---
 
-Delete an attachment.
+Delete an attachment. Only its uploader or a tenant admin may delete it.
 
-Request contract: path parameters: `id` required, `file_id` required.
+Request contract: path parameters: `agent_id` required, `file_id` required.
 
-Success: `200` `MessageResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `MessageResponse`. Other documented outcomes: `422` `ApiErrorBody`.
 
 This is a state-changing operation; validate the target tenant and identifier before retrying.

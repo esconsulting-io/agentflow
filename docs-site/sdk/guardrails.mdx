@@ -21,9 +21,8 @@ older pages.
 
 Use the API reference for the complete request and response shapes:
 
-1. [Read tenant prompt guardrail settings](/api-reference/guardrails/get-tenant-prompt-guardrail-settings)
-2. [Update one tenant prompt guardrail setting](/api-reference/guardrails/update-one-tenant-prompt-guardrail-setting)
-3. [Set whether a guardrail is offered for per-agent assignment](/api-reference/guardrails/set-whether-a-guardrail-is-offered-for-per-agent-assignment)
+1. [List tenant guardrails](/api-reference/guardrails/list-guardrails)
+2. [Update a guardrail's tenant settings](/api-reference/guardrails/update-a-guardrail-s-tenant-settings)
 
 Read the current setting before changing one field. Policy, replacement
 messages, evaluator configuration, cadence, and enabled state belong to the
@@ -34,9 +33,9 @@ tenant-level setting; preserve fields you are not intentionally changing.
 Tenant policy and agent assignment are separate operations:
 
 1. Read the catalog and confirm the guardrail is available for assignment.
-2. [List the guardrails assigned to the agent](/api-reference/guardrails/list-agent-guardrails).
-3. [Assign the guardrail to the agent](/api-reference/guardrails/assign-guardrail-to-agent).
-4. [Detach it when it should no longer apply](/api-reference/guardrails/detach-guardrail-from-agent).
+2. [List the guardrails assigned to the agent](/api-reference/guardrails/list-the-agent-s-guardrails).
+3. [Assign the guardrail to the agent](/api-reference/guardrails/assign-one-of-the-guardrails-to-the-agent).
+4. [Detach it when it should no longer apply](/api-reference/guardrails/unassign-one-of-the-guardrails-from-the-agent).
 
 Assignment requires the applicable tenant-admin permission. A catalog entry
 that is enabled but not assigned does not automatically change every agent.

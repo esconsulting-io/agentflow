@@ -1,11 +1,11 @@
 ---
 title: "List Kb Documents"
-description: "List all documents in a knowledge base with their metadata."
-api: GET /api/v1/knowledge-bases/{id}/documents
+description: "Indexed documents with the sizes recorded at ingestion: the original file's size, or a web page's length."
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}/documents
 ---
 
-List all documents in a knowledge base with their metadata.
+Indexed documents with the sizes recorded at ingestion: the original file's size, or a web page's length.
 
-Request contract: path parameters: `id` required.
+Request contract: path parameters: `knowledge_base_id` required; query parameters: `limit` optional, `cursor` optional.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `KnowledgeBaseDocumentPage`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

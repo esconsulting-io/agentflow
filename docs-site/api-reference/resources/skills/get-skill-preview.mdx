@@ -1,0 +1,11 @@
+---
+title: "Get Skill Preview"
+description: "Get Skill Preview in the authenticated tenant API."
+api: GET /api/v1/skills/drafts/{draft_id}/preview
+---
+
+Use this operation when you need to get Skill Preview
+
+Request contract: path parameters: `draft_id` required; query parameters: `request_id` optional.
+
+Success: `200` `SkillPreviewState`. Other documented outcomes: `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

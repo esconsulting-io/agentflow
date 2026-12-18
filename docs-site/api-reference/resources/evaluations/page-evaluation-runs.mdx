@@ -1,0 +1,11 @@
+---
+title: "Page Evaluation Runs"
+description: "Continue immutable creation order; new runs are picked up by refreshing page one."
+api: GET /api/v1/evals/runs/page
+---
+
+Continue immutable creation order; new runs are picked up by refreshing page one.
+
+Request contract: query parameters: `limit` optional, `cursor` optional.
+
+Success: `200` `EvaluationRunPageResponse`. Other documented outcomes: `422` `ApiErrorBody`.

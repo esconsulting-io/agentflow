@@ -1,0 +1,11 @@
+---
+title: "Get Catalog Origin"
+description: "Get Catalog Origin in the authenticated tenant API."
+api: GET /api/v1/catalog/{resource_kind}/{resource_id}/origin
+---
+
+Use this operation when you need to get Catalog Origin
+
+Request contract: path parameters: `resource_kind` required, `resource_id` required; query parameters: `owner_agent_id` optional.
+
+Success: `200` `CatalogOrigin`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

@@ -1,0 +1,11 @@
+---
+title: "Get Analytics"
+description: "Creation-date range [start, end), in UTC; at most one year."
+api: GET /api/v1/conversation-topics/analytics
+---
+
+Creation-date range [start, end), in UTC; at most one year.
+
+Request contract: query parameters: `start` required, `end` required.
+
+Success: `200` `TopicAnalytics`. Other documented outcomes: `422` `ApiErrorBody`.

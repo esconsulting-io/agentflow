@@ -1,0 +1,13 @@
+---
+title: "Update Topic"
+description: "Update Topic in the authenticated tenant API."
+api: PUT /api/v1/conversation-topics/catalog/{topic_id}
+---
+
+Use this operation when you need to update Topic
+
+Request contract: path parameters: `topic_id` required; request body: `TopicWrite` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

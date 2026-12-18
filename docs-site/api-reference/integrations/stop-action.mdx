@@ -1,0 +1,13 @@
+---
+title: "Stop Action"
+description: "Stop Action in the authenticated tenant API."
+api: POST /api/v1/integration-actions/{request_id}/stop
+---
+
+Use this operation when you need to stop Action
+
+Request contract: path parameters: `request_id` required; request body: `EmptyAction` required.
+
+Success: `200` `StopResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

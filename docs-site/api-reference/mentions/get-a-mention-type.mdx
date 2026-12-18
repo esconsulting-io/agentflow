@@ -1,0 +1,11 @@
+---
+title: "Get a mention type"
+description: "Get a mention type in the authenticated tenant API."
+api: GET /api/v1/mention-types/{mention_type_id}
+---
+
+Use this operation when you need to get a mention type
+
+Request contract: path parameters: `mention_type_id` required.
+
+Success: `200` `MentionTypeDetail`. Other documented outcomes: `404` `ApiErrorBody`, `422` `ApiErrorBody`.

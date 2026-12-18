@@ -1,0 +1,16 @@
+---
+title: "Start the caller's OAuth connection to the server"
+description: "Start a user-owned OAuth flow."
+api: POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows
+---
+
+Start a user-owned OAuth flow.
+
+The provider redirects to AgentFlow's callback (``/mcp/oauth/callback``), which hands the code to
+``completion_url``; the app then completes the flow as the signed-in user.
+
+Request contract: path parameters: `mcp_server_id` required; request body: `McpOauthFlowStart` required.
+
+Success: `201` `McpOauthFlow`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

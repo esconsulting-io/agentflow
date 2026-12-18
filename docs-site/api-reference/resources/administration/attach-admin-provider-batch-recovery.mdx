@@ -1,0 +1,13 @@
+---
+title: "Attach Admin Provider Batch Recovery"
+description: "Attach Admin Provider Batch Recovery in the authenticated tenant API."
+api: POST /api/v1/admin/provider-batch-recoveries/{job_id}/attach
+---
+
+Use this operation when you need to attach Admin Provider Batch Recovery
+
+Request contract: path parameters: `job_id` required; request body: `AttachProviderBatchRequest` required.
+
+Success: `200` `AttachProviderBatchResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

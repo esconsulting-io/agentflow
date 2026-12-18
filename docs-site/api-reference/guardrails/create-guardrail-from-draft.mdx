@@ -1,0 +1,13 @@
+---
+title: "Create Guardrail From Draft"
+description: "Create Guardrail From Draft in the authenticated tenant API."
+api: POST /api/v1/guardrails/from-draft
+---
+
+Use this operation when you need to create Guardrail From Draft
+
+Request contract: request body: `ResourceFromDraftRequest` required.
+
+Success: `201` `ResourceDraftReceipt`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

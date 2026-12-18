@@ -1,0 +1,11 @@
+---
+title: "Get a tool"
+description: "Get a tool in the authenticated tenant API."
+api: GET /api/v1/tools/{tool_id}
+---
+
+Use this operation when you need to get a tool
+
+Request contract: path parameters: `tool_id` required.
+
+Success: `200` `ToolDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

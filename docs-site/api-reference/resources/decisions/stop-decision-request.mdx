@@ -1,0 +1,13 @@
+---
+title: "Stop Decision Request"
+description: "Stop Decision Request in the authenticated tenant API."
+api: POST /api/v1/llm/decisions/requests/{request_id}/cancel
+---
+
+Use this operation when you need to stop Decision Request
+
+Request contract: path parameters: `request_id` required.
+
+Success: `200` `DecisionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

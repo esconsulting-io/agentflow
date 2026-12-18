@@ -1,0 +1,13 @@
+---
+title: "Create Tool From Draft"
+description: "Create Tool From Draft in the authenticated tenant API."
+api: POST /api/v1/tools/from-draft
+---
+
+Use this operation when you need to create Tool From Draft
+
+Request contract: request body: `ToolFromDraftRequest` required.
+
+Success: `201` `ToolDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Integration Action States"
+description: "Integration Action States in the authenticated tenant API."
+api: POST /api/v1/agents/{agent_id}/integration-actions/states
+---
+
+Use this operation when you need to integration Action States
+
+Request contract: path parameters: `agent_id` required; request body: `IntegrationActionStatesRequest` required.
+
+Success: `200` `IntegrationActionStatesResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

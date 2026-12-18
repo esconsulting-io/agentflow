@@ -1,0 +1,13 @@
+---
+title: "Create Slack Bot"
+description: "Create Slack Bot in the authenticated tenant API."
+api: POST /api/v1/admin/slack/bots
+---
+
+Use this operation when you need to create Slack Bot
+
+Request contract: request body: `SlackBotRequest` required.
+
+Success: `201` `SlackBotResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

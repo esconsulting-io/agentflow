@@ -1,0 +1,15 @@
+---
+title: "Chat With Agent"
+description: "Execute an agent with the given message (tenant-scoped, user or machine auth)."
+api: POST /api/v1/agents/{agent_id}/chat
+---
+
+Execute an agent with the given message (tenant-scoped, user or machine auth).
+
+Request contract: path parameters: `agent_id` required; request body: `BaseAgentRequest` required.
+
+Success: `200` `AgentChatReceipt`, `202` `CallbackChatAccepted`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

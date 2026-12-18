@@ -1,0 +1,13 @@
+---
+title: "Put Agent MCP Server"
+description: "Enable, disable, or reconfigure this agent's MCP server (full replacement)."
+api: PUT /api/v1/agents/{agent_id}/mcp-server
+---
+
+Enable, disable, or reconfigure this agent's MCP server (full replacement).
+
+Request contract: path parameters: `agent_id` required; request body: `AgentMcpExposureUpdate` required.
+
+Success: `200` `AgentMcpExposureResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

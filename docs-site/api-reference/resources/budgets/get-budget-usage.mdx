@@ -1,0 +1,11 @@
+---
+title: "Get Budget Usage"
+description: "Return entitlement-filtered analytical rollups beside the live hard-stop state."
+api: GET /api/v1/admin/budget/usage
+---
+
+Return entitlement-filtered analytical rollups beside the live hard-stop state.
+
+Request contract: query parameters: `days` optional.
+
+Success: `200` `BudgetUsageSummaryResponse`. Other documented outcomes: `422` `ApiErrorBody`.

@@ -1,0 +1,11 @@
+---
+title: "List Evaluation Runs"
+description: "Newest first; continue with next_cursor (the same cursors as ``/runs/page``)."
+api: GET /api/v1/evals/runs
+---
+
+Newest first; continue with next_cursor (the same cursors as ``/runs/page``).
+
+Request contract: query parameters: `limit` optional, `offset` optional, `cursor` optional.
+
+Success: `200` `EvaluationRunListResponse`. Other documented outcomes: `422` `ApiErrorBody`.

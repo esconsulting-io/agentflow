@@ -1,0 +1,11 @@
+---
+title: "Get a prompt block"
+description: "The block's metadata and body; a tenant override is merged over its code registration."
+api: GET /api/v1/prompt-blocks/{prompt_block_id}
+---
+
+The block's metadata and body; a tenant override is merged over its code registration.
+
+Request contract: path parameters: `prompt_block_id` required; query parameters: `owner_agent_id` optional.
+
+Success: `200` `PromptBlockDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

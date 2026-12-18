@@ -1,0 +1,13 @@
+---
+title: "Patch Scoped Budget Override"
+description: "CAS-patch only the budget section, retaining tools and unrelated settings."
+api: PATCH /api/v1/admin/scopes/overrides/budget
+---
+
+CAS-patch only the budget section, retaining tools and unrelated settings.
+
+Request contract: request body: `ScopedBudgetPatchRequest` required.
+
+Success: `200` `ScopedConfigOverrideResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

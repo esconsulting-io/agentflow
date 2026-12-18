@@ -1,0 +1,11 @@
+---
+title: "Get the agents a prompt block affects"
+description: "Get the agents a prompt block affects in the authenticated tenant API."
+api: GET /api/v1/prompt-blocks/{prompt_block_id}/impact
+---
+
+Use this operation when you need to get the agents a prompt block affects
+
+Request contract: path parameters: `prompt_block_id` required; query parameters: `owner_agent_id` optional.
+
+Success: `200` `PromptBlockImpactResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

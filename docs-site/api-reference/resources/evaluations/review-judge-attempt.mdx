@@ -1,0 +1,13 @@
+---
+title: "Review Judge Attempt"
+description: "Review Judge Attempt in the authenticated tenant API."
+api: PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review
+---
+
+Use this operation when you need to review Judge Attempt
+
+Request contract: path parameters: `run_id` required, `attempt_id` required; request body: `JudgeReviewInput` required.
+
+Success: `200` `JudgeReview`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

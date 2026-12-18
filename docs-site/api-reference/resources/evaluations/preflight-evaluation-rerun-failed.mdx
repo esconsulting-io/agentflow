@@ -1,0 +1,13 @@
+---
+title: "Preflight Evaluation Rerun Failed"
+description: "Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in."
+api: POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight
+---
+
+Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in.
+
+Request contract: path parameters: `run_id` required; request body: `EvaluationRerunFailedRequest` required.
+
+Success: `200` `EvaluationBulkActionPreflightResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

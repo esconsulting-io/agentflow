@@ -1,0 +1,11 @@
+---
+title: "Lookup Evaluation Request"
+description: "Lookup Evaluation Request in the authenticated tenant API."
+api: GET /api/v1/evals/requests/{idempotency_key}
+---
+
+Use this operation when you need to lookup Evaluation Request
+
+Request contract: path parameters: `idempotency_key` required.
+
+Success: `200` `EvaluationRequestLookup`. Other documented outcomes: `422` `ApiErrorBody`.

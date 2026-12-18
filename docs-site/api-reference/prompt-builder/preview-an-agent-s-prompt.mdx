@@ -1,0 +1,13 @@
+---
+title: "Preview an agent's prompt"
+description: "The outbound LLM messages for a request to this agent, optionally with a draft composition or definition."
+api: POST /api/v1/agents/{agent_id}/prompt-blocks/preview
+---
+
+The outbound LLM messages for a request to this agent, optionally with a draft composition or definition.
+
+Request contract: path parameters: `agent_id` required; request body: `SystemPromptPreviewRequest` required.
+
+Success: `200` `SystemPromptPreviewResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `429` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

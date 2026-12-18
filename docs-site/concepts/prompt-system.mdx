@@ -260,34 +260,29 @@ result = await client.agents.run(
 ```http
 GET    /api/v1/prompt-blocks
 POST   /api/v1/prompt-blocks
-GET    /api/v1/prompt-blocks/{name}
-PATCH  /api/v1/prompt-blocks/{name}
-DELETE /api/v1/prompt-blocks/{name}
-POST   /api/v1/prompt-blocks/{name}/preview
-POST   /api/v1/prompt-blocks/{name}/invalidate-cache
-POST   /api/v1/prompt-blocks/{name}/override/revert
+GET    /api/v1/prompt-blocks/{prompt_block_id}
+PATCH  /api/v1/prompt-blocks/{prompt_block_id}
+DELETE /api/v1/prompt-blocks/{prompt_block_id}
+POST   /api/v1/prompt-blocks/{prompt_block_id}/preview
+POST   /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache
+POST   /api/v1/prompt-blocks/{prompt_block_id}/revert
 ```
 
 Agent Prompt Builder composition:
 
 ```http
-GET    /api/v1/agent/prompts/block-defaults
-GET    /api/v1/agent/{id}/prompts/blocks
-GET    /api/v1/agent/{id}/prompts/blocks/{block_id}
-GET    /api/v1/agent/{id}/prompts/config
-PUT    /api/v1/agent/{id}/prompts/config
-DELETE /api/v1/agent/{id}/prompts/config
-POST   /api/v1/agent/{id}/prompts/validate
-POST   /api/v1/agent/{id}/prompts/preview
-POST   /api/v1/agent/{id}/prompts/full-preview
+GET    /api/v1/agents/new-agent-template/prompt-blocks
+POST   /api/v1/agents/preview
+GET    /api/v1/agents/{agent_id}/prompt-blocks
+PUT    /api/v1/agents/{agent_id}/prompt-blocks
+POST   /api/v1/agents/{agent_id}/prompt-blocks/preview
 ```
 
-Sub-agent composition uses the corresponding `/api/v1/agent/{id}/subagents/{subagent_id}/prompts/*` routes.
+Sub-agents are configured as agents and use the same `/api/v1/agents/{agent_id}/prompt-blocks*` routes.
 
-Runtime helper routes retain the historical `context/blocks` name. They list, build, and preload assigned dynamic Prompt Blocks; they are not a separate authoring API:
+Runtime helper routes inspect everything an agent's model receives or prewarm its stable provider prompt prefix; they are not a separate authoring API:
 
 ```http
-GET  /api/v1/agent/{id}/context/blocks
-POST /api/v1/agent/{id}/context/blocks/build
-POST /api/v1/agent/{id}/context/preload
+GET  /api/v1/agents/{agent_id}/context
+POST /api/v1/agents/{agent_id}/prewarm
 ```

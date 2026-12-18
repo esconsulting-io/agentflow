@@ -1,0 +1,13 @@
+---
+title: "Promote Agent Lab Response"
+description: "Promote Agent Lab Response in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions/{session_id}/messages/{message_id}/responses/{candidate_id}/promote
+---
+
+Use this operation when you need to promote Agent Lab Response
+
+Request contract: path parameters: `session_id` required, `message_id` required, `candidate_id` required; request body: `AgentLabPromotionRequest` required.
+
+Success: `201` `AgentLabPromotedAgent`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

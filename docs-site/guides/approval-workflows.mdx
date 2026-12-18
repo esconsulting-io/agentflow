@@ -83,10 +83,10 @@ After the user responds:
 Adjust approval settings for an assigned tool:
 
 ```bash
-PUT /api/v1/agent/{id}/tools/{tool_identifier}/approval
+PUT /api/v1/agents/{agent_id}/tools/{tool_id}
 {
-  "enabled": true,
-  "timeout_seconds": 600
+  "approval_required": true,
+  "approval_timeout": 600
 }
 ```
 

@@ -1,0 +1,14 @@
+---
+title: "Stream Conversation Changes"
+description: "Observe durable invalidations while visible, including when the conversation is idle."
+api: GET /api/v1/conversations/{conversation_id}/changes/stream
+---
+
+Observe durable invalidations while visible, including when the conversation is idle.
+
+Reconnect starts with the current revision. This observer does not attach
+execution presence or cancel a producer when its browser disconnects.
+
+Request contract: path parameters: `conversation_id` required.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

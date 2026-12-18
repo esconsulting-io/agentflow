@@ -1,0 +1,13 @@
+---
+title: "Refresh Artifact Viewer"
+description: "Refresh Artifact Viewer in the authenticated tenant API."
+api: PATCH /api/v1/artifact-views
+---
+
+Use this operation when you need to refresh Artifact Viewer
+
+Request contract: request body: `ViewRefresh` required.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

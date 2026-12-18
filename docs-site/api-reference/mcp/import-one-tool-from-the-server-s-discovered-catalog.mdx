@@ -1,0 +1,13 @@
+---
+title: "Import one tool from the server's discovered catalog"
+description: "Import one tool from the server's discovered catalog in the authenticated tenant API."
+api: POST /api/v1/mcp-servers/{mcp_server_id}/import-tools
+---
+
+Use this operation when you need to import one tool from the server's discovered catalog
+
+Request contract: path parameters: `mcp_server_id` required; request body: `McpToolImportRequest` required.
+
+Success: `201` `McpImportedTool`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

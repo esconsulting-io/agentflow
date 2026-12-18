@@ -1,0 +1,13 @@
+---
+title: "Preview Tool Draft"
+description: "Preview Tool Draft in the authenticated tenant API."
+api: POST /api/v1/tools/drafts/{draft_id}/preview
+---
+
+Use this operation when you need to preview Tool Draft
+
+Request contract: path parameters: `draft_id` required; request body: `ToolDraftPreviewRequest` required.
+
+Success: `200` `ToolDraftPreviewReceipt`. Other documented outcomes: `403` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

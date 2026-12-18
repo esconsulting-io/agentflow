@@ -1,0 +1,11 @@
+---
+title: "Get Attachment Citation Text"
+description: "The ordinary attachment grant plus an exact extraction digest and line range."
+api: GET /api/v1/documents/attachment-citation-text
+---
+
+The ordinary attachment grant plus an exact extraction digest and line range.
+
+Request contract: query parameters: `file_id` required, `text_sha256` required, `start_line` required, `end_line` required.
+
+Success: `200` `DocumentCitationTextResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `413` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

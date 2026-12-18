@@ -1,0 +1,13 @@
+---
+title: "Delete an agent"
+description: "An agent's creator or a tenant admin deletes an active, workspace-created agent."
+api: DELETE /api/v1/agents/{agent_id}
+---
+
+An agent's creator or a tenant admin deletes an active, workspace-created agent.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

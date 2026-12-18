@@ -1,0 +1,18 @@
+---
+title: "Rerun Failed Evaluation Attempts"
+description: "Queue a new attempt and judge for every current execution failure or answer judged wrong."
+api: POST /api/v1/evals/runs/{run_id}/rerun-failed
+---
+
+Queue a new attempt and judge for every current execution failure or answer judged wrong.
+
+Only the latest candidate and its latest judge determine quality failures; that judge must be completed.
+Unknown candidate outcomes are included unless ``include_unknown`` is false.
+
+Request contract: path parameters: `run_id` required; header parameters: `Idempotency-Key` required; request body: `EvaluationRerunFailedRequest` required.
+
+Success: `202` `EvaluationBulkActionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

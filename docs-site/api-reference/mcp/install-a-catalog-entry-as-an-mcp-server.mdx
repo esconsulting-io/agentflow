@@ -1,0 +1,13 @@
+---
+title: "Install a catalog entry as an MCP server"
+description: "Install defaults; reinstall refreshes presentation and fills unset OAuth defaults."
+api: POST /api/v1/mcp-servers/catalog/{catalog_id}/install
+---
+
+Install defaults; reinstall refreshes presentation and fills unset OAuth defaults.
+
+Request contract: path parameters: `catalog_id` required.
+
+Success: `200` `McpServer`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

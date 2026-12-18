@@ -1,0 +1,13 @@
+---
+title: "Adopt Evaluation Configuration"
+description: "Adopt Evaluation Configuration in the authenticated tenant API."
+api: POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt
+---
+
+Use this operation when you need to adopt Evaluation Configuration
+
+Request contract: path parameters: `run_id` required, `candidate_position` required; request body: `EvaluationConfigurationAdoptionRequest` required.
+
+Success: `201` `AgentLabPromotedAgent`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

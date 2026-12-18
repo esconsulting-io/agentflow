@@ -1,0 +1,13 @@
+---
+title: "Inspect Event Binding"
+description: "Check a saved target without arming, waiting, dispatching or resuming."
+api: POST /api/v1/delegation-events/inspect
+---
+
+Check a saved target without arming, waiting, dispatching or resuming.
+
+Request contract: request body: `DelegatedExecutionTarget` required.
+
+Success: `200` `DelegationEventState`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

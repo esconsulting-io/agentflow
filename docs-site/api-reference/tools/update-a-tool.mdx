@@ -1,0 +1,14 @@
+---
+title: "Update a tool"
+description: "Atomically update workspace availability and sharing, approval and argument settings (tenant admins), and an"
+api: PATCH /api/v1/tools/{tool_id}
+---
+
+Atomically update workspace availability and sharing, approval and argument settings (tenant admins), and an
+authored custom definition (its creator or a tenant admin).
+
+Request contract: path parameters: `tool_id` required; request body: `ToolUpdateRequest` required.
+
+Success: `200` `ToolDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

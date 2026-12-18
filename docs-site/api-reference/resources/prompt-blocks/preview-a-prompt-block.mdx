@@ -1,0 +1,13 @@
+---
+title: "Preview a prompt block"
+description: "Render one static or local dynamic block for an agent, or a draft static body."
+api: POST /api/v1/prompt-blocks/{prompt_block_id}/preview
+---
+
+Render one static or local dynamic block for an agent, or a draft static body.
+
+Request contract: path parameters: `prompt_block_id` required; request body: `PromptBlockPreviewRequest` optional.
+
+Success: `200` `PromptBlockPreviewResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

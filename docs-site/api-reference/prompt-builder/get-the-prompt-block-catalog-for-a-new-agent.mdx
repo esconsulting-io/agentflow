@@ -1,0 +1,13 @@
+---
+title: "Get the prompt block catalog for a new agent"
+description: "The catalog Prompt Builder composes from before an agent exists."
+api: GET /api/v1/agents/new-agent-template/prompt-blocks
+---
+
+The catalog Prompt Builder composes from before an agent exists.
+
+The template's ordered ``prompt_block_ids`` are on ``GET /agents/new-agent-template``.
+
+Request contract: no additional parameters.
+
+Success: `200` `PromptBlockCatalog`. Other documented outcomes: `403` `ApiErrorBody`.

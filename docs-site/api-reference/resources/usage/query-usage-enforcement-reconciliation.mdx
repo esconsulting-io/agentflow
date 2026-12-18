@@ -1,0 +1,13 @@
+---
+title: "Query Usage Enforcement Reconciliation"
+description: "Read a bounded visible-user batch without putting hundreds of IDs in a URL."
+api: POST /api/v1/admin/usage/enforcement-reconciliation/query
+---
+
+Read a bounded visible-user batch without putting hundreds of IDs in a URL.
+
+Request contract: request body: `UsageEnforcementQuery` required.
+
+Success: `200` `UsageEnforcementDiagnosticsResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "Get Tool Draft Preview"
+description: "Get Tool Draft Preview in the authenticated tenant API."
+api: GET /api/v1/tools/drafts/{draft_id}/preview
+---
+
+Use this operation when you need to get Tool Draft Preview
+
+Request contract: path parameters: `draft_id` required.
+
+Success: `200` `ToolDraftPreviewReceipt`. Other documented outcomes: `403` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

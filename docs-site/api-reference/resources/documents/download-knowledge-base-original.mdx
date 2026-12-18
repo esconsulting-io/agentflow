@@ -1,0 +1,11 @@
+---
+title: "Download Knowledge Base Original"
+description: "Download Knowledge Base Original in the authenticated tenant API."
+api: GET /api/v1/documents/download
+---
+
+Use this operation when you need to download Knowledge Base Original
+
+Request contract: query parameters: `source` required, `kb_id` required, `document_id` required.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `413` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

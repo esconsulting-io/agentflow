@@ -46,14 +46,14 @@ object API. Use the agent-scoped tool resource for an existing assigned tool.
 ### Via REST API
 
 ```bash
-PUT /api/v1/agent/{id}/tools/{tool_identifier}/approval
+PUT /api/v1/agents/{agent_id}/tools/{tool_id}
 {
-  "enabled": true,
-  "timeout_seconds": 300
+  "approval_required": true,
+  "approval_timeout": 300
 }
 ```
 
-`tool_identifier` may be the persisted tool ID or the tool name.
+Omitted fields clear the corresponding agent-level override.
 
 ## Approval API
 

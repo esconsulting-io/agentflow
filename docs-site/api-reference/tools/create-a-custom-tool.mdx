@@ -1,0 +1,13 @@
+---
+title: "Create a custom tool"
+description: "Create a custom tool in the authenticated tenant API."
+api: POST /api/v1/tools
+---
+
+Use this operation when you need to create a custom tool
+
+Request contract: request body: `ToolCreateRequest` required.
+
+Success: `201` `ToolDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Retry Attention Action"
+description: "Retry Attention Action in the authenticated tenant API."
+api: POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry
+---
+
+Use this operation when you need to retry Attention Action
+
+Request contract: path parameters: `agent_id` required, `entry_id` required; request body: `EmptyAction` required.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

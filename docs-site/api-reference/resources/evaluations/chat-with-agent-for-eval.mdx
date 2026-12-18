@@ -1,0 +1,13 @@
+---
+title: "Chat With Agent For Eval"
+description: "Run one user-authorized evaluation turn through the ordinary chat executor."
+api: POST /api/v1/evals/{agent_id}/chat
+---
+
+Run one user-authorized evaluation turn through the ordinary chat executor.
+
+Request contract: path parameters: `agent_id` required; request body: `BaseAgentRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

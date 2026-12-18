@@ -1,0 +1,11 @@
+---
+title: "Get Agent MCP Server"
+description: "Show whether this agent is exposed as an MCP server, with its URL and install snippets."
+api: GET /api/v1/agents/{agent_id}/mcp-server
+---
+
+Show whether this agent is exposed as an MCP server, with its URL and install snippets.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `AgentMcpExposureResponse`. Other documented outcomes: `422` `ApiErrorBody`.

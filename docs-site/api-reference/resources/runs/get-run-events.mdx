@@ -1,0 +1,11 @@
+---
+title: "Get Run Events"
+description: "Get Run Events in the authenticated tenant API."
+api: GET /api/v1/runs/{run_id}/events
+---
+
+Use this operation when you need to get Run Events
+
+Request contract: path parameters: `run_id` required; query parameters: `after` optional; header parameters: `Last-Event-ID` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

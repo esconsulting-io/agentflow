@@ -1,0 +1,11 @@
+---
+title: "List Wiki Trash Endpoint"
+description: "List the caller's deleted pages in this scope partition, newest first."
+api: GET /api/v1/wiki/trash
+---
+
+List the caller's deleted pages in this scope partition, newest first.
+
+Request contract: query parameters: `cursor` optional, `limit` optional.
+
+Success: `200` `WikiPageVersionListResponse`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

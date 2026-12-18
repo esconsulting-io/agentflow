@@ -1,0 +1,13 @@
+---
+title: "Cancel Event Binding"
+description: "Stop the actual owned invocation, including retained completed/failed targets."
+api: POST /api/v1/delegation-events/cancel
+---
+
+Stop the actual owned invocation, including retained completed/failed targets.
+
+Request contract: request body: `DelegatedExecutionTarget` required.
+
+Success: `200` `DelegationCancellationReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

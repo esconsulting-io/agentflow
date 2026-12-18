@@ -23,8 +23,8 @@ curl -sS -X POST \
   -d '{}'
 ```
 
-Use the [MCP catalog API reference](/api-reference/mcp/list-mcp-catalog) and
-[install operation](/api-reference/mcp/install-mcp-catalog-item) for the
+Use the [MCP catalog API reference](/api-reference/mcp/list-installable-mcp-catalog-entries) and
+[install operation](/api-reference/mcp/install-a-catalog-entry-as-an-mcp-server) for the
 catalog response and install payload. After installation, use
 `client.mcp_servers.discover(...)` from either SDK.
 
@@ -42,4 +42,4 @@ Set `background_safe` only when a credential may be used after the initiating re
 
 Deleting a server also permanently deletes its imported tool definitions, removes their agent assignments, and deletes stored credentials. The response reports how many imported tools were removed. Treat server deletion as a destructive tenant-admin operation.
 
-See [SDK: MCP](/sdk/mcp) and the [MCP API reference](/api-reference/mcp/list-mcp-catalog).
+See [SDK: MCP](/sdk/mcp) and the [MCP API reference](/api-reference/mcp/list-installable-mcp-catalog-entries).

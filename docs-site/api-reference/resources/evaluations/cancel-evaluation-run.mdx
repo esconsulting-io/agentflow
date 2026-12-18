@@ -1,0 +1,18 @@
+---
+title: "Cancel Evaluation Run"
+description: "Stop a queued or running run and keep everything it has already produced."
+api: POST /api/v1/evals/runs/{run_id}/cancel
+---
+
+Stop a queued or running run and keep everything it has already produced.
+
+Any user of the tenant may cancel any run. Slots not yet started become ``not_run`` and are never sent.
+In-flight candidate and judge chats are cancelled through the conversation cancellation path; their worker
+records each outcome. A cancelled run is final: cancelling it again returns it unchanged, and every rerun is
+refused.
+
+Request contract: path parameters: `run_id` required.
+
+Success: `200` `EvaluationRunResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

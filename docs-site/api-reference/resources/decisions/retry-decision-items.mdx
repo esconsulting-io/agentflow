@@ -1,0 +1,13 @@
+---
+title: "Retry Decision Items"
+description: "Retry Decision Items in the authenticated tenant API."
+api: POST /api/v1/llm/decisions/{job_id}/retry
+---
+
+Use this operation when you need to retry Decision Items
+
+Request contract: path parameters: `job_id` required; request body: `DecisionRetry` required.
+
+Success: `200` `DecisionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

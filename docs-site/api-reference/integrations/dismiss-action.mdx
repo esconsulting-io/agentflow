@@ -1,0 +1,13 @@
+---
+title: "Dismiss Action"
+description: "Dismiss Action in the authenticated tenant API."
+api: POST /api/v1/integration-actions/{request_id}/dismiss
+---
+
+Use this operation when you need to dismiss Action
+
+Request contract: path parameters: `request_id` required; request body: `EmptyBody` optional.
+
+Success: `200` `IntegrationActionDismissed`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

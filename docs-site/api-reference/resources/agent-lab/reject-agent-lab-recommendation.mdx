@@ -1,0 +1,13 @@
+---
+title: "Reject Agent Lab Recommendation"
+description: "Reject Agent Lab Recommendation in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/reject
+---
+
+Use this operation when you need to reject Agent Lab Recommendation
+
+Request contract: path parameters: `session_id` required, `proposal_id` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

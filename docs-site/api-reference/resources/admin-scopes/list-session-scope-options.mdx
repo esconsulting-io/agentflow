@@ -1,0 +1,15 @@
+---
+title: "List Session Scope Options"
+description: "List selectable scopes beneath a parent the session already holds."
+api: GET /api/v1/scopes/options
+---
+
+List selectable scopes beneath a parent the session already holds.
+
+This is the same provider-neutral directory lookup the admin selector
+uses, so no provider vocabulary enters core. A runtime session may only
+enumerate beneath a scope that is already on its own asserted path.
+
+Request contract: query parameters: `provider_id` required, `level_id` optional, `parent_level_id` required, `parent_value` required, `q` optional.
+
+Success: `200` `ScopeOptionListResponse`. Other documented outcomes: `422` `ApiErrorBody`.

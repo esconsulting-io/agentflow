@@ -144,7 +144,7 @@ async with AsyncAgentFlow.from_profile("prod") as client:
 You can also pass knowledge base IDs per-request for ad-hoc retrieval:
 
 ```bash
-POST /api/v1/agent/{id}/chat
+POST /api/v1/agents/{agent_id}/chat
 {
   "message": "How do I configure SSO?",
   "message_id": "<unique-message-id>",
@@ -178,37 +178,37 @@ The default deployment uses **PGVector** for vector storage with:
 POST /api/v1/knowledge-bases
 
 # Create from URL
-POST /api/v1/knowledge-bases/create-from-url
+POST /api/v1/knowledge-bases/from-url
 
 # List all knowledge bases
 GET /api/v1/knowledge-bases
 
 # Get KB details
-GET /api/v1/knowledge-bases/{id}
+GET /api/v1/knowledge-bases/{knowledge_base_id}
 
 # Search
-POST /api/v1/knowledge-bases/{id}/search
+POST /api/v1/knowledge-bases/{knowledge_base_id}/search
 
 # Get files in a KB
-GET /api/v1/knowledge-bases/{id}/files
+GET /api/v1/knowledge-bases/{knowledge_base_id}/files
 
 # Get documents (chunks)
-GET /api/v1/knowledge-bases/{id}/documents
+GET /api/v1/knowledge-bases/{knowledge_base_id}/documents
 
-# Get summary / stats
-GET /api/v1/knowledge-bases/{id}/summary
+# Browse KB content
+GET /api/v1/knowledge-bases/{knowledge_base_id}/content
 
 # Update KB metadata
-PUT /api/v1/knowledge-bases/{id}
+PATCH /api/v1/knowledge-bases/{knowledge_base_id}
 
 # Refresh / re-index
-POST /api/v1/knowledge-bases/{id}/refresh
+POST /api/v1/knowledge-bases/{knowledge_base_id}/refresh
 
-# Delete a document
-DELETE /api/v1/knowledge-bases/{id}/documents/{document_id}
+# Remove a retained source
+DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}
 
 # Delete the KB
-DELETE /api/v1/knowledge-bases/{id}
+DELETE /api/v1/knowledge-bases/{knowledge_base_id}
 ```
 
 ## Asynchronous ingestion and refresh
@@ -228,14 +228,16 @@ stateDiagram-v2
 Creation and refresh can outlive the HTTP request. Treat the returned operation
 or job ID as the source of truth for readiness:
 
-1. Submit the create, upload, or refresh request and capture its `operation_id`
-   or `job_id`.
-2. Poll `GET /api/v1/knowledge-base-operations/{operation_id}` or the
-   operation-specific status route until the status is terminal.
-3. Use the operation's `allowed_actions` to decide whether cancellation,
-   retry, or dismissal is valid; do not replay a request blindly.
-4. Use the returned `knowledge_base_id` only after the operation reaches
-   `completed`.
+1. Submit the create, upload, or refresh request and capture the returned
+   `knowledge_base_id` (or `deletion_id` when deleting).
+2. Poll `GET /api/v1/knowledge-bases/{knowledge_base_id}` and
+   `GET /api/v1/knowledge-bases/{knowledge_base_id}/sources` (or
+   `GET /api/v1/knowledge-bases/deletions/{deletion_id}` for deletions) until the
+   status is terminal.
+3. Retry failed sources with `POST /api/v1/knowledge-bases/{knowledge_base_id}/sources/retry`
+   rather than replaying a create request blindly.
+4. Use the knowledge base for retrieval only after ingestion reaches a ready
+   state.
 
 Typical statuses are `queued`, `processing`, `completed`, `failed`, and
 `cancelled`. Failed operations expose a safe error summary and a bounded retry
@@ -244,17 +246,17 @@ configured retention window, so persist the IDs and terminal outcome needed by
 your job runner.
 
 ```bash
-# List recent creation operations
+# Inspect knowledge base status
 curl -H "Authorization: Bearer $TOKEN" \
-  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-base-operations"
+  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-bases/<knowledge-base-id>"
 
-# Inspect one operation
+# List ingestion sources and their statuses
 curl -H "Authorization: Bearer $TOKEN" \
-  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-base-operations/<operation-id>"
+  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-bases/<knowledge-base-id>/sources"
 
-# Retry only when allowed_actions includes "retry"
+# Retry failed sources
 curl -X POST -H "Authorization: Bearer $TOKEN" \
-  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-base-operations/<operation-id>/retry"
+  "https://customer-agentflow-endpoint.example.com/api/v1/knowledge-bases/<knowledge-base-id>/sources/retry"
 ```
 
 Do not start retrieval or assign a KB to a production agent merely because the
@@ -265,14 +267,14 @@ verify the KB summary or document list.
 
 ```bash
 # List KBs bound to an agent
-GET /api/v1/agents/{id}/knowledge-bases
+GET /api/v1/agents/{agent_id}/knowledge-bases
 
 # Bind a KB to an agent
-POST /api/v1/agents/{id}/knowledge-bases/{knowledge_base_id}
+PUT /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}
 
 # Unbind a KB from an agent
-DELETE /api/v1/agents/{id}/knowledge-bases/{knowledge_base_id}
+DELETE /api/v1/agents/{agent_id}/knowledge-bases/{knowledge_base_id}
 
-# Search a specific KB through an agent
-POST /api/v1/agents/{id}/knowledge-bases/{knowledge_base_id}/search
+# Search across selected knowledge bases
+POST /api/v1/knowledge-bases/search
 ```

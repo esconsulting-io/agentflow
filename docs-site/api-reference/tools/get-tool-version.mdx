@@ -1,0 +1,11 @@
+---
+title: "Get Tool Version"
+description: "Get Tool Version in the authenticated tenant API."
+api: GET /api/v1/tools/{tool_id}/versions/{revision}
+---
+
+Use this operation when you need to get Tool Version
+
+Request contract: path parameters: `tool_id` required, `revision` required.
+
+Success: `200` `ToolDefinitionDocument`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

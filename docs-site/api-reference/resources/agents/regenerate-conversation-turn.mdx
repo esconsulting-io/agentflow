@@ -1,0 +1,15 @@
+---
+title: "Regenerate Conversation Turn"
+description: "Answer accepted input afresh; current authority and tail-settlement rules still apply."
+api: POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate
+---
+
+Answer accepted input afresh; current authority and tail-settlement rules still apply.
+
+Request contract: path parameters: `conversation_id` required, `message_id` required; request body: `RegenerateTurnRequest` required.
+
+Success: `200` `AgentChatReceipt`, `202` `CallbackChatAccepted`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

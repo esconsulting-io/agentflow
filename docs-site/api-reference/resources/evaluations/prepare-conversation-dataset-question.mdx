@@ -1,0 +1,11 @@
+---
+title: "Prepare Conversation Dataset Question"
+description: "Prepare Conversation Dataset Question in the authenticated tenant API."
+api: GET /api/v1/conversations/{conversation_id}/parts/{part_id}/dataset-question
+---
+
+Use this operation when you need to prepare Conversation Dataset Question
+
+Request contract: path parameters: `conversation_id` required, `part_id` required.
+
+Success: `200` `PreparedDatasetQuestion`. Other documented outcomes: `422` `ApiErrorBody`.

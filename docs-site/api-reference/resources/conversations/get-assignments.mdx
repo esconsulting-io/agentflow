@@ -1,0 +1,13 @@
+---
+title: "Get Assignments"
+description: "Get Assignments in the authenticated tenant API."
+api: POST /api/v1/conversation-topics/assignments
+---
+
+Use this operation when you need to get Assignments
+
+Request contract: request body: `AssignmentRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

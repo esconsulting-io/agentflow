@@ -1,0 +1,13 @@
+---
+title: "Connect Account"
+description: "Connect Account in the authenticated tenant API."
+api: POST /api/v1/teams/bots/{bot_id}/connect-account
+---
+
+Use this operation when you need to connect Account
+
+Request contract: path parameters: `bot_id` required; request body: `TeamsAccountConnection` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

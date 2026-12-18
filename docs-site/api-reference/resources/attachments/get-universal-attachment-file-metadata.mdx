@@ -1,0 +1,11 @@
+---
+title: "Get Universal Attachment File Metadata"
+description: "Read display metadata without loading or parsing stored file content."
+api: GET /api/v1/attachments/{file_id}/metadata
+---
+
+Read display metadata without loading or parsing stored file content.
+
+Request contract: path parameters: `file_id` required; query parameters: `artifact_id` optional.
+
+Success: `200` `AttachmentFileMetadataResponse`. Other documented outcomes: `422` `ApiErrorBody`.

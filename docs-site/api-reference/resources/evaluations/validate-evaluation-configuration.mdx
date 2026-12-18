@@ -1,0 +1,15 @@
+---
+title: "Validate Evaluation Configuration"
+description: "Validate Evaluation Configuration in the authenticated tenant API."
+api: POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate
+---
+
+Use this operation when you need to validate Evaluation Configuration
+
+Request contract: path parameters: `run_id` required, `candidate_position` required; header parameters: `Idempotency-Key` required; request body: `EvaluationConfigurationValidationRequest` required.
+
+Success: `202` `EvaluationRunResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

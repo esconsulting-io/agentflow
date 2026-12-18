@@ -1,0 +1,13 @@
+---
+title: "Receive Tenant Slack Command"
+description: "Receive Tenant Slack Command in the authenticated tenant API."
+api: POST /api/v1/slack/tenants/{tenant_id}/commands
+---
+
+Use this operation when you need to receive Tenant Slack Command
+
+Request contract: path parameters: `tenant_id` required; query parameters: `bot_id` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

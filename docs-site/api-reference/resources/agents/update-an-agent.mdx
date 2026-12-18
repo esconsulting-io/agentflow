@@ -1,0 +1,13 @@
+---
+title: "Update an agent"
+description: "Update an agent in the authenticated tenant API."
+api: PATCH /api/v1/agents/{agent_id}
+---
+
+Use this operation when you need to update an agent
+
+Request contract: path parameters: `agent_id` required; request body: `AgentUpdateRequest` required.
+
+Success: `200` `AgentDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

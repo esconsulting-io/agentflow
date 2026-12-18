@@ -1,0 +1,11 @@
+---
+title: "Stream Run Events"
+description: "Replay retained public frames, then follow the same run across workers."
+api: GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events
+---
+
+Replay retained public frames, then follow the same run across workers.
+
+Request contract: path parameters: `conversation_id` required, `run_id` required; query parameters: `after` optional; header parameters: `Last-Event-ID` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

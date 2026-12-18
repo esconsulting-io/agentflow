@@ -1,0 +1,11 @@
+---
+title: "Get a knowledge base"
+description: "Get a knowledge base in the authenticated tenant API."
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}
+---
+
+Use this operation when you need to get a knowledge base
+
+Request contract: path parameters: `knowledge_base_id` required.
+
+Success: `200` `KnowledgeBaseDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

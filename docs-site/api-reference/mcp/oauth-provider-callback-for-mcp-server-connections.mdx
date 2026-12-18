@@ -1,0 +1,16 @@
+---
+title: "OAuth provider callback for MCP server connections"
+description: "The OAuth provider redirect target for MCP server connections."
+api: GET /api/v1/mcp/oauth/callback
+---
+
+The OAuth provider redirect target for MCP server connections.
+
+Its URL is registered with OAuth providers and configured as ``MCP_OAUTH_PUBLIC_CALLBACK_URL``. The callback is
+unauthenticated, so it never accepts a grant: it hands ``code`` and the flow id to the app's completion URL, and
+``POST /mcp-servers/&#123;mcp_server_id&#125;/oauth-flows/&#123;flow_id&#125;/complete`` accepts the grant only for the authenticated
+user who started the flow.
+
+Request contract: query parameters: `state` required, `code` optional, `error` optional, `iss` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

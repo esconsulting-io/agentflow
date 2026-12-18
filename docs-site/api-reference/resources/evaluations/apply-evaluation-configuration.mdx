@@ -1,0 +1,13 @@
+---
+title: "Apply Evaluation Configuration"
+description: "Apply the candidate to the run's agent in place; roll back with the receipt's lab-source-changes route."
+api: POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply
+---
+
+Apply the candidate to the run's agent in place; roll back with the receipt's lab-source-changes route.
+
+Request contract: path parameters: `run_id` required, `candidate_position` required; request body: `EvaluationConfigurationApplyRequest` required.
+
+Success: `200` `AgentLabPromotedAgent`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

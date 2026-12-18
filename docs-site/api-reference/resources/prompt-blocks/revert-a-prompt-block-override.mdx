@@ -1,0 +1,13 @@
+---
+title: "Revert a prompt block override"
+description: "Restore the stored row's one previous snapshot."
+api: POST /api/v1/prompt-blocks/{prompt_block_id}/revert
+---
+
+Restore the stored row's one previous snapshot.
+
+Request contract: path parameters: `prompt_block_id` required; query parameters: `expected_revision` required.
+
+Success: `200` `PromptBlockDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

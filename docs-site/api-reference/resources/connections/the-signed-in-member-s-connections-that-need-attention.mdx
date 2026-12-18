@@ -1,0 +1,13 @@
+---
+title: "The signed-in member's connections that need attention"
+description: "The in-app 'needs attention' notice: accounts a provider stopped accepting, which the member must reconnect"
+api: GET /api/v1/connections/attention
+---
+
+The in-app "needs attention" notice: accounts a provider stopped accepting, which the member must reconnect
+before a chat or automation that uses them fails. An item clears when the member reconnects or disconnects.
+Accounts of providers the deployment no longer offers cannot be reconnected and are not listed.
+
+Request contract: query parameters: `limit` optional.
+
+Success: `200` `ConnectionAttention`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

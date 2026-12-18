@@ -1,0 +1,11 @@
+---
+title: "List Tool Versions"
+description: "List Tool Versions in the authenticated tenant API."
+api: GET /api/v1/tools/{tool_id}/versions
+---
+
+Use this operation when you need to list Tool Versions
+
+Request contract: path parameters: `tool_id` required; query parameters: `before_revision` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

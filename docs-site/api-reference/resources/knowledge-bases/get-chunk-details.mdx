@@ -1,11 +1,11 @@
 ---
 title: "Get Chunk Details"
 description: "Get Chunk Details in the authenticated tenant API."
-api: GET /api/v1/knowledge-bases/{id}/chunks/{chunk_id}
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}
 ---
 
 Use this operation when you need to get Chunk Details
 
-Request contract: path parameters: `id` required, `chunk_id` required.
+Request contract: path parameters: `knowledge_base_id` required, `chunk_id` required.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `KnowledgeBaseChunkResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

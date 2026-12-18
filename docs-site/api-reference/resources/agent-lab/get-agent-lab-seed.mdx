@@ -1,0 +1,11 @@
+---
+title: "Get Agent Lab Seed"
+description: "Preview what a seeded session would replay. Only creating the session reads the source on record."
+api: GET /api/v1/agent-lab/seed
+---
+
+Preview what a seeded session would replay. Only creating the session reads the source on record.
+
+Request contract: query parameters: `source_conversation_id` required, `source_assistant_part_id` required, `source_user_part_id` required, `source_agent_id` required.
+
+Success: `200` `AgentLabSeed`. Other documented outcomes: `422` `ApiErrorBody`.

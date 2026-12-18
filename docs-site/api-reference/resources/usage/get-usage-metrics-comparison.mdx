@@ -1,0 +1,11 @@
+---
+title: "Get Usage Metrics Comparison"
+description: "Compare tile totals across two equal UTC calendar windows."
+api: GET /api/v1/admin/usage/metrics/comparison
+---
+
+Compare tile totals across two equal UTC calendar windows.
+
+Request contract: query parameters: `since` required, `range` optional.
+
+Success: `200` `UsageMetricsComparisonResponse`. Other documented outcomes: `422` `ApiErrorBody`.

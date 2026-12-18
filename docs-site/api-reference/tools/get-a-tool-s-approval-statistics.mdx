@@ -1,0 +1,11 @@
+---
+title: "Get a tool's approval statistics"
+description: "Get a tool's approval statistics in the authenticated tenant API."
+api: GET /api/v1/tools/{tool_id}/stats
+---
+
+Use this operation when you need to get a tool's approval statistics
+
+Request contract: path parameters: `tool_id` required.
+
+Success: `200` `ToolApprovalStats`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.

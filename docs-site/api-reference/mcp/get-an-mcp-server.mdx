@@ -1,0 +1,11 @@
+---
+title: "Get an MCP server"
+description: "Get an MCP server in the authenticated tenant API."
+api: GET /api/v1/mcp-servers/{mcp_server_id}
+---
+
+Use this operation when you need to get an MCP server
+
+Request contract: path parameters: `mcp_server_id` required.
+
+Success: `200` `McpServer`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

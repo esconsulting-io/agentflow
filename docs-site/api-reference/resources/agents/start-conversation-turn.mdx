@@ -1,0 +1,15 @@
+---
+title: "Start Conversation Turn"
+description: "Start a new turn in an existing conversation under current admission policy."
+api: POST /api/v1/conversations/{conversation_id}/turns
+---
+
+Start a new turn in an existing conversation under current admission policy.
+
+Request contract: path parameters: `conversation_id` required; request body: `ConversationTurnRequest` required.
+
+Success: `200` `AgentChatReceipt`, `202` `CallbackChatAccepted`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

@@ -1,0 +1,13 @@
+---
+title: "Preflight Evaluation Run"
+description: "Show the planned slots and enforced budget headroom before anything is queued."
+api: POST /api/v1/evals/runs/preflight
+---
+
+Show the planned slots and enforced budget headroom before anything is queued.
+
+Request contract: request body: `EvaluationRunCreateRequest` required.
+
+Success: `200` `EvaluationRunPreflightResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

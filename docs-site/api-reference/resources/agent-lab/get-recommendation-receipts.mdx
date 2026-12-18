@@ -1,0 +1,11 @@
+---
+title: "Get Recommendation Receipts"
+description: "Get Recommendation Receipts in the authenticated tenant API."
+api: GET /api/v1/agent-lab/sessions/{session_id}/recommendation-receipts
+---
+
+Use this operation when you need to get Recommendation Receipts
+
+Request contract: path parameters: `session_id` required; query parameters: `before_seq` optional, `limit` optional.
+
+Success: `200` `AgentLabRecommendationHistory`. Other documented outcomes: `422` `ApiErrorBody`.

@@ -1,0 +1,11 @@
+---
+title: "List the system values a tool argument can be bound to"
+description: "Any tool author reads the catalog; binding an argument to a value remains a tenant-admin setting."
+api: GET /api/v1/tool-system-values
+---
+
+Any tool author reads the catalog; binding an argument to a value remains a tenant-admin setting.
+
+Request contract: query parameters: `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

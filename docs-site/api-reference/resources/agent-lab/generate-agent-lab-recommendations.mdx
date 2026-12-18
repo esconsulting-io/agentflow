@@ -1,0 +1,15 @@
+---
+title: "Generate Agent Lab Recommendations"
+description: "Generate Agent Lab Recommendations in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions/{session_id}/recommendations
+---
+
+Use this operation when you need to generate Agent Lab Recommendations
+
+Request contract: path parameters: `session_id` required; request body: `AgentLabRecommendationRequest` required.
+
+Success: `202` `AgentLabSession`. Other documented outcomes: `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

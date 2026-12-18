@@ -1,0 +1,11 @@
+---
+title: "Search a mention type's options"
+description: "Search a mention type's options in the authenticated tenant API."
+api: GET /api/v1/mention-types/{mention_type_id}/search
+---
+
+Use this operation when you need to search a mention type's options
+
+Request contract: path parameters: `mention_type_id` required; query parameters: `q` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

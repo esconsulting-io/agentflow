@@ -1,0 +1,20 @@
+---
+title: "Prepare Budget"
+description: "Prepare only the selected funder for ordinary budget management."
+api: POST /api/v1/admin/budget/prepare
+---
+
+Prepare only the selected funder for ordinary budget management.
+
+This explicit mutation shares chat's first-use barriers. It is also the
+administrator's re-enrollment after an extension stops funding the tenant.
+Existing accounting, rebuilding authorities and lost Redis state still
+require recovery. Budget GETs remain read-only; callers can safely retry
+this operation after a save or when opening a scope in a new month, without
+sending a paid request.
+
+Request contract: no additional parameters.
+
+Success: `200` `BudgetResponse`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

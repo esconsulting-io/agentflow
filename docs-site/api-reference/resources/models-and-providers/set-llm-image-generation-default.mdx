@@ -1,0 +1,13 @@
+---
+title: "Set Llm Image Generation Default"
+description: "Choose the tenant image model; null leaves image calls without an explicit model unavailable."
+api: PUT /api/v1/llm/config/image-generation-default
+---
+
+Choose the tenant image model; null leaves image calls without an explicit model unavailable.
+
+Request contract: request body: `LLMImageGenerationDefaultRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "List Evaluation Conversations"
+description: "List the tenant's evaluation conversations, most recently active first; every tenant user reads all of them."
+api: GET /api/v1/evals
+---
+
+List the tenant's evaluation conversations, most recently active first; every tenant user reads all of them.
+
+Request contract: query parameters: `limit` optional, `offset` optional, `cursor` optional.
+
+Success: `200` `EvaluationConversationListResponse`. Other documented outcomes: `422` `ApiErrorBody`.

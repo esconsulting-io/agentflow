@@ -1,11 +1,11 @@
 ---
 title: "List Attachments"
 description: "List attachments for an agent, optionally filtered by conversation, type, or name."
-api: GET /api/v1/agents/{id}/attachments
+api: GET /api/v1/agents/{agent_id}/attachments
 ---
 
 List attachments for an agent, optionally filtered by conversation, type, or name.
 
-Request contract: path parameters: `id` required; query parameters: `conversation_id` optional, `file_type` optional, `query` optional, `limit` optional.
+Request contract: path parameters: `agent_id` required; query parameters: `conversation_id` optional, `file_type` optional, `file_types` optional, `query` optional, `size_category` optional, `limit` optional, `offset` optional, `cursor` optional.
 
-Success: `200` `AttachmentListResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `AttachmentListResponse`. Other documented outcomes: `422` `ApiErrorBody`.

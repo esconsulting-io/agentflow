@@ -1,0 +1,13 @@
+---
+title: "Prepare Durable Client Request"
+description: "Inspect the real execution namespace without starting or stopping a root."
+api: POST /api/v1/runs/client-request/prepare
+---
+
+Inspect the real execution namespace without starting or stopping a root.
+
+Request contract: request body: `PrepareClientRequest` required.
+
+Success: `200` `PreparedClientRequestScope`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

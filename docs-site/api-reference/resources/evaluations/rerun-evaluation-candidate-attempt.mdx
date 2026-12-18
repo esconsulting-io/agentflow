@@ -1,0 +1,15 @@
+---
+title: "Rerun Evaluation Candidate Attempt"
+description: "Queue a new attempt and judge of one candidate attempt, refused like rerun-failed."
+api: POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun
+---
+
+Queue a new attempt and judge of one candidate attempt, refused like rerun-failed.
+
+Request contract: path parameters: `run_id` required, `attempt_id` required; header parameters: `Idempotency-Key` required; request body: `EvaluationRerunRequest` optional.
+
+Success: `202` `EvaluationRunResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

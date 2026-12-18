@@ -1,0 +1,13 @@
+---
+title: "Delete My MCP Connection"
+description: "Revoke a connection belonging to the signed-in user, including its upstream session."
+api: DELETE /api/v1/agent-mcp-connections/{grant_id}
+---
+
+Revoke a connection belonging to the signed-in user, including its upstream session.
+
+Request contract: path parameters: `grant_id` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

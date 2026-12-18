@@ -1,0 +1,13 @@
+---
+title: "Start connecting one of the signed-in member's provider accounts"
+description: "Start connecting one of the signed-in member's provider accounts in the authenticated tenant API."
+api: POST /api/v1/connections/oauth-flows
+---
+
+Use this operation when you need to start connecting one of the signed-in member's provider accounts
+
+Request contract: request body: `ConnectionOauthFlowStart` required.
+
+Success: `201` `ConnectionOauthFlow`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

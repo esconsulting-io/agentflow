@@ -1,0 +1,13 @@
+---
+title: "Set Llm Embedding Model Availability"
+description: "Set tenant-wide embedding-model availability independently of chat models."
+api: PUT /api/v1/llm/config/embedding-availability
+---
+
+Set tenant-wide embedding-model availability independently of chat models.
+
+Request contract: request body: `LLMEmbeddingModelAvailabilityRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

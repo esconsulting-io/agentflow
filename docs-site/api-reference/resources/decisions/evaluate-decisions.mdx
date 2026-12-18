@@ -1,0 +1,13 @@
+---
+title: "Evaluate Decisions"
+description: "Evaluate Decisions in the authenticated tenant API."
+api: POST /api/v1/llm/decisions
+---
+
+Use this operation when you need to evaluate Decisions
+
+Request contract: request body: `DecisionSubmission` required.
+
+Success: `200` `DecisionResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

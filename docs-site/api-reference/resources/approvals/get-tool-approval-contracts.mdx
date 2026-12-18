@@ -1,0 +1,14 @@
+---
+title: "Get Tool Approval Contracts"
+description: "Each tool's declared approval contract: whether an automation owner can pre-authorize it, and the fingerprint"
+api: POST /api/v1/approvals/tool-contracts
+---
+
+Each tool's declared approval contract: whether an automation owner can pre-authorize it, and the fingerprint
+a grant records (the workflow engine stores it so a later approval-config change clears the grant).
+
+Request contract: request body: `ToolApprovalContractsRequest` required.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

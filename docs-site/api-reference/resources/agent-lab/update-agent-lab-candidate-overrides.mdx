@@ -1,0 +1,13 @@
+---
+title: "Update Agent Lab Candidate Overrides"
+description: "Update Agent Lab Candidate Overrides in the authenticated tenant API."
+api: PATCH /api/v1/agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides
+---
+
+Use this operation when you need to update Agent Lab Candidate Overrides
+
+Request contract: path parameters: `session_id` required, `candidate_id` required; request body: `AgentLabUpdateCandidateOverridesRequest` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

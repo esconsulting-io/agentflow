@@ -1,0 +1,11 @@
+---
+title: "List the agent's guardrails"
+description: "List the agent's guardrails in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/guardrails
+---
+
+Use this operation when you need to list the agent's guardrails
+
+Request contract: path parameters: `agent_id` required; query parameters: `include_unavailable` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

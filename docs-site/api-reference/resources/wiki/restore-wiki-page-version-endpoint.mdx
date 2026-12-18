@@ -1,0 +1,17 @@
+---
+title: "Restore Wiki Page Version Endpoint"
+description: "Restore a version to its path without ever silently overwriting a live page."
+api: POST /api/v1/wiki/versions/{version_id}/restore
+---
+
+Restore a version to its path without ever silently overwriting a live page.
+
+Without ``expected_updated_at`` the path must be empty (409 ``wiki_page_exists`` otherwise). With it, the live page
+must still be at that ``updated_at`` (409 ``wiki_page_conflict`` / 404 ``wiki_page_not_found`` otherwise) and its
+content is recorded in the page history before it is replaced.
+
+Request contract: path parameters: `version_id` required; request body: `WikiPageRestoreRequest` required.
+
+Success: `200` `WikiPageResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

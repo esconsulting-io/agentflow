@@ -1,0 +1,16 @@
+---
+title: "Run Tool"
+description: "Run a tool directly for a user or an ``agentflow:agent:chat`` machine principal."
+api: POST /api/v1/agents/{agent_id}/tools/{tool_id}/run
+---
+
+Run a tool directly for a user or an ``agentflow:agent:chat`` machine principal.
+
+User bearer tokens propagate to user-auth tools. Machine callers retain
+delegated tenant/user context without forwarding their machine bearer token.
+
+Request contract: path parameters: `agent_id` required, `tool_id` required; header parameters: `Idempotency-Key` optional; request body: `ToolCallRequest` required.
+
+Success: `200` `DirectRunReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

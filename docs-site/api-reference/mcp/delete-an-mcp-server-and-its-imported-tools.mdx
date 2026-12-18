@@ -1,0 +1,13 @@
+---
+title: "Delete an MCP server and its imported tools"
+description: "Delete an MCP server and its imported tools in the authenticated tenant API."
+api: DELETE /api/v1/mcp-servers/{mcp_server_id}
+---
+
+Use this operation when you need to delete an MCP server and its imported tools
+
+Request contract: path parameters: `mcp_server_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Complete the signed-in member's connection with the provider's authorization code"
+description: "Complete the signed-in member's connection with the provider's authorization code in the authenticated tenant API."
+api: POST /api/v1/connections/oauth-flows/{flow_id}/complete
+---
+
+Use this operation when you need to complete the signed-in member's connection with the provider's authorization code
+
+Request contract: path parameters: `flow_id` required; request body: `ConnectionOauthFlowCompletion` required.
+
+Success: `200` `ConnectionSummary`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Set Llm Default Model"
+description: "Set the tenant Default model (or clear it); calls without an explicit model run on it."
+api: PUT /api/v1/llm/config/default-model
+---
+
+Set the tenant Default model (or clear it); calls without an explicit model run on it.
+
+Request contract: request body: `LLMDefaultModelRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

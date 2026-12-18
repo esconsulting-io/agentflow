@@ -1,0 +1,13 @@
+---
+title: "Delete a mention type"
+description: "Delete a custom mention type and unassign it from every agent. Saved mentions of it still render."
+api: DELETE /api/v1/mention-types/{mention_type_id}
+---
+
+Delete a custom mention type and unassign it from every agent. Saved mentions of it still render.
+
+Request contract: path parameters: `mention_type_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

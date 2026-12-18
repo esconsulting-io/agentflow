@@ -1,0 +1,11 @@
+---
+title: "List the agent's sub-agents"
+description: "List the agent's sub-agents in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/sub-agents
+---
+
+Use this operation when you need to list the agent's sub-agents
+
+Request contract: path parameters: `agent_id` required; query parameters: `include_unavailable` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

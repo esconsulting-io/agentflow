@@ -1,0 +1,11 @@
+---
+title: "List models eligible for guardrail creation"
+description: "List models eligible for guardrail creation in the authenticated tenant API."
+api: GET /api/v1/guardrails/models
+---
+
+Use this operation when you need to list models eligible for guardrail creation
+
+Request contract: query parameters: `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

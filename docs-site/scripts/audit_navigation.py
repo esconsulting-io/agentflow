@@ -89,7 +89,9 @@ def main() -> None:
             detail.append("navigation entries without pages: " + ", ".join(sorted(missing_files)))
         raise SystemExit("\n".join(detail))
     public_docs = {page.relative_to(ROOT).as_posix(): page.read_text() for page in ROOT.rglob("*.mdx")}
-    public_docs["openapi.json"] = (ROOT / "openapi.json").read_text()
+    spec_path = ROOT / "openapi.json"
+    if not spec_path.is_symlink():
+        public_docs["openapi.json"] = spec_path.read_text()
     forbidden = _forbidden_references(public_docs)
     if forbidden:
         raise SystemExit(

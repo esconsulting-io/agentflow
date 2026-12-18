@@ -1,0 +1,13 @@
+---
+title: "Set Decision Default"
+description: "Set Decision Default in the authenticated tenant API."
+api: PUT /api/v1/llm/config/decision-default
+---
+
+Use this operation when you need to set Decision Default
+
+Request contract: request body: `DecisionDefaultRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

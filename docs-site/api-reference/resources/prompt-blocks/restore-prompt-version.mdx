@@ -1,0 +1,13 @@
+---
+title: "Restore Prompt Version"
+description: "Restore Prompt Version in the authenticated tenant API."
+api: POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore
+---
+
+Use this operation when you need to restore Prompt Version
+
+Request contract: path parameters: `prompt_block_id` required, `revision` required; query parameters: `owner_agent_id` optional; request body: `RestorePromptVersionRequest` required.
+
+Success: `200` `PromptBlockDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

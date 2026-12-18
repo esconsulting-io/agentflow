@@ -1,0 +1,13 @@
+---
+title: "Set Slack Bot Appearance"
+description: "Set Slack Bot Appearance in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/bots/{bot_id}/appearance
+---
+
+Use this operation when you need to set Slack Bot Appearance
+
+Request contract: path parameters: `bot_id` required; request body: `SlackBotAppearanceRequest` required.
+
+Success: `200` `SlackBotAppearance`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

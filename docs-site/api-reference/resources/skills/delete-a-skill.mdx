@@ -1,0 +1,13 @@
+---
+title: "Delete a skill"
+description: "Delete a skill in the authenticated tenant API."
+api: DELETE /api/v1/skills/{skill_id}
+---
+
+Use this operation when you need to delete a skill
+
+Request contract: path parameters: `skill_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

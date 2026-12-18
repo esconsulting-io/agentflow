@@ -1,0 +1,13 @@
+---
+title: "Unlink Current Slack User"
+description: "Unlink Current Slack User in the authenticated tenant API."
+api: DELETE /api/v1/slack/user-link/{slack_team_id}
+---
+
+Use this operation when you need to unlink Current Slack User
+
+Request contract: path parameters: `slack_team_id` required.
+
+Success: `200` `SlackUserUnlinkResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

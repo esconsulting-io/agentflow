@@ -1,0 +1,11 @@
+---
+title: "List Knowledge Base Sources"
+description: "List Knowledge Base Sources in the authenticated tenant API."
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}/sources
+---
+
+Use this operation when you need to list Knowledge Base Sources
+
+Request contract: path parameters: `knowledge_base_id` required; query parameters: `limit` optional, `after` optional.
+
+Success: `200` `KnowledgeBaseSourcesResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

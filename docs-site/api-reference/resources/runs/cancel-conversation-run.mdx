@@ -1,0 +1,13 @@
+---
+title: "Cancel Conversation Run"
+description: "Cancel an active conversation run by run ID (owner, conversation editor, or tenant admin)."
+api: POST /api/v1/runs/{run_id}/cancel
+---
+
+Cancel an active conversation run by run ID (owner, conversation editor, or tenant admin).
+
+Request contract: path parameters: `run_id` required.
+
+Success: `200` `RunCancellationResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

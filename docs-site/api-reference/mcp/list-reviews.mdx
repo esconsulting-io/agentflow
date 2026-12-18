@@ -1,0 +1,11 @@
+---
+title: "List Reviews"
+description: "List Reviews in the authenticated tenant API."
+api: GET /api/v1/mcp-servers/{server_id}/catalog-reviews
+---
+
+Use this operation when you need to list Reviews
+
+Request contract: path parameters: `server_id` required; query parameters: `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

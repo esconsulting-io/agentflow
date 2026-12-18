@@ -1,0 +1,11 @@
+---
+title: "Export a custom tool definition"
+description: "Export authored source for the tool's creator or an admin, without destination grants or review receipts."
+api: GET /api/v1/tools/{tool_id}/export
+---
+
+Export authored source for the tool's creator or an admin, without destination grants or review receipts.
+
+Request contract: path parameters: `tool_id` required.
+
+Success: `200` `ToolDocument`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

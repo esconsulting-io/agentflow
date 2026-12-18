@@ -1,0 +1,13 @@
+---
+title: "Configure Slack Provisioner"
+description: "Configure Slack Provisioner in the authenticated tenant API."
+api: PUT /api/v1/admin/slack/provisioning
+---
+
+Use this operation when you need to configure Slack Provisioner
+
+Request contract: request body: `SlackProvisionerRequest` required.
+
+Success: `200` `SlackProvisionerResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,11 @@
+---
+title: "Integration States"
+description: "Integration States in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/integrations/states
+---
+
+Use this operation when you need to integration States
+
+Request contract: path parameters: `agent_id` required; query parameters: `entry_ids` optional.
+
+Success: `200` `IntegrationStatesResponse`. Other documented outcomes: `422` `ApiErrorBody`.

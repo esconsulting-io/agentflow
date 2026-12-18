@@ -1,0 +1,13 @@
+---
+title: "Review authored skill text"
+description: "Review authored skill text in the authenticated tenant API."
+api: POST /api/v1/skills/review
+---
+
+Use this operation when you need to review authored skill text
+
+Request contract: request body: `SkillDraftContent` required.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,16 @@
+---
+title: "Delete a workspace guardrail"
+description: "Archive a workspace guardrail and deactivate every agent instance of it."
+api: DELETE /api/v1/guardrails/{guardrail_id}
+---
+
+Archive a workspace guardrail and deactivate every agent instance of it.
+
+Allowed for a tenant admin or the user who created the guardrail. Built-in guardrails return 409. Saved run
+metadata keeps the slug, so past reviews still name the guardrail.
+
+Request contract: path parameters: `guardrail_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

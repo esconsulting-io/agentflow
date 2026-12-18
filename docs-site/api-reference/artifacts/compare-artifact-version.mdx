@@ -1,0 +1,11 @@
+---
+title: "Compare Artifact Version"
+description: "Compare Artifact Version in the authenticated tenant API."
+api: GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}/comparison
+---
+
+Use this operation when you need to compare Artifact Version
+
+Request contract: path parameters: `artifact_type_id` required, `revision` required.
+
+Success: `200` `ArtifactVersionComparison`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

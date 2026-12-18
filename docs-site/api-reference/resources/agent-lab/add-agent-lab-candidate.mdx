@@ -1,0 +1,13 @@
+---
+title: "Add Agent Lab Candidate"
+description: "Add Agent Lab Candidate in the authenticated tenant API."
+api: POST /api/v1/agent-lab/sessions/{session_id}/candidates
+---
+
+Use this operation when you need to add Agent Lab Candidate
+
+Request contract: path parameters: `session_id` required; request body: `AgentLabCandidateMutationRequest` required.
+
+Success: `200` `AgentLabSession`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

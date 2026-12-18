@@ -1,0 +1,11 @@
+---
+title: "List guardrails"
+description: "List guardrails in the authenticated tenant API."
+api: GET /api/v1/guardrails
+---
+
+Use this operation when you need to list guardrails
+
+Request contract: query parameters: `include_unavailable` optional, `limit` optional.
+
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

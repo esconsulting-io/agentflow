@@ -1,0 +1,13 @@
+---
+title: "Update an MCP server"
+description: "Update an MCP server in the authenticated tenant API."
+api: PATCH /api/v1/mcp-servers/{mcp_server_id}
+---
+
+Use this operation when you need to update an MCP server
+
+Request contract: path parameters: `mcp_server_id` required; request body: `McpServerUpdateRequest` required.
+
+Success: `200` `McpServer`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

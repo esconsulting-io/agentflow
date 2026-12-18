@@ -1,0 +1,11 @@
+---
+title: "Export a portable skill definition and its support files"
+description: "Return a document accepted by skill creation, without tenant grants or owner identity."
+api: GET /api/v1/skills/{skill_id}/export
+---
+
+Return a document accepted by skill creation, without tenant grants or owner identity.
+
+Request contract: path parameters: `skill_id` required.
+
+Success: `200` `SkillDraftContent`. Other documented outcomes: `404` `ApiErrorBody`, `422` `ApiErrorBody`.

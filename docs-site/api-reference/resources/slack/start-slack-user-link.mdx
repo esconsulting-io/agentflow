@@ -1,0 +1,15 @@
+---
+title: "Start Slack User Link"
+description: "Start Slack User Link in the authenticated tenant API."
+api: POST /api/v1/slack/user-link/oauth/start
+---
+
+Use this operation when you need to start Slack User Link
+
+Request contract: request body: `SlackUserLinkStartRequest` required.
+
+Success: `200` `SlackUserLinkStartResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+Open the returned authorization URL in your application and preserve the single-use `state` for the exchange request.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

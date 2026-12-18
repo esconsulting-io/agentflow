@@ -1,0 +1,17 @@
+---
+title: "Get Skill Usage"
+description: "Bundle calls, or read-only file activity for one exact requested skill name."
+api: GET /api/v1/admin/usage/metrics/skills
+---
+
+Bundle calls, or read-only file activity for one exact requested skill name.
+
+Names come from recorded requests, including unsuccessful guesses, rather
+than the current catalog. Removed skills remain visible in historical usage.
+Rows rank by calls, then by a stable digest of the name and file (unnamed
+rows last); ``next_cursor`` resumes after the last row and keeps the first
+page's window start, so later pages do not drift as ``range`` slides.
+
+Request contract: query parameters: `range` optional, `skill_name` optional, `limit` optional, `offset` optional, `cursor` optional.
+
+Success: `200` `SkillUsageResponse`. Other documented outcomes: `422` `ApiErrorBody`.

@@ -1,0 +1,13 @@
+---
+title: "Create a workspace LLM guardrail"
+description: "Create a workspace LLM guardrail in the authenticated tenant API."
+api: POST /api/v1/guardrails
+---
+
+Use this operation when you need to create a workspace LLM guardrail
+
+Request contract: request body: `GuardrailCreateRequest` required.
+
+Success: `201` `GuardrailDetail`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

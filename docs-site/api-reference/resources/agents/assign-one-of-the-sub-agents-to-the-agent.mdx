@@ -1,0 +1,13 @@
+---
+title: "Assign one of the sub-agents to the agent"
+description: "Assign one of the sub-agents to the agent in the authenticated tenant API."
+api: PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}
+---
+
+Use this operation when you need to assign one of the sub-agents to the agent
+
+Request contract: path parameters: `agent_id` required, `sub_agent_id` required.
+
+Success: `200` `AgentSummary`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

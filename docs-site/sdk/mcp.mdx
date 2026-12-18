@@ -21,9 +21,8 @@ curl -sS -X POST \
   -d '{}'
 ```
 
-See the [catalog operation](/api-reference/mcp/list-mcp-catalog), [catalog
-item operation](/api-reference/mcp/get-mcp-catalog-item), and [install
-operation](/api-reference/mcp/install-mcp-catalog-item) for the full REST
+See the [catalog operation](/api-reference/mcp/list-installable-mcp-catalog-entries) and [install
+operation](/api-reference/mcp/install-a-catalog-entry-as-an-mcp-server) for the full REST
 contract.
 
 ## Register a server
@@ -54,7 +53,7 @@ Server definitions can also include an icon, tenant-context header, and OAuth is
 
 Python also exposes `client.mcp_servers.retrieve(server_id)` for one server;
 the TypeScript client uses `list()` or the [get-server REST
-operation](/api-reference/mcp/get-mcp-server) for that lookup.
+operation](/api-reference/mcp/get-an-mcp-server) for that lookup.
 
 ## Credentials and OAuth
 

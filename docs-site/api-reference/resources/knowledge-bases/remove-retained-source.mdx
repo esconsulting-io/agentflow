@@ -1,0 +1,13 @@
+---
+title: "Remove Retained Source"
+description: "Remove Retained Source in the authenticated tenant API."
+api: DELETE /api/v1/knowledge-bases/{knowledge_base_id}/sources/{document_id}
+---
+
+Use this operation when you need to remove Retained Source
+
+Request contract: path parameters: `knowledge_base_id` required, `document_id` required; query parameters: `generation` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

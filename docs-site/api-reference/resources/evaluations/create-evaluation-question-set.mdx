@@ -1,0 +1,13 @@
+---
+title: "Create Evaluation Question Set"
+description: "Create Evaluation Question Set in the authenticated tenant API."
+api: POST /api/v1/evals/question-sets
+---
+
+Use this operation when you need to create Evaluation Question Set
+
+Request contract: header parameters: `Idempotency-Key` optional; request body: `EvaluationQuestionSetRequest` required.
+
+Success: `201` `EvaluationQuestionSetResponse`. Other documented outcomes: `400` `ApiErrorBody`, `409` `ApiErrorBody`, `410` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

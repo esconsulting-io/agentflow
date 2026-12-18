@@ -1,0 +1,12 @@
+---
+title: "Get everything an agent's model receives, and what could be added"
+description: "The agent's model settings, its prompt block by block, its tools as sent, its resources, and a table of"
+api: GET /api/v1/agents/{agent_id}/context
+---
+
+The agent's model settings, its prompt block by block, its tools as sent, its resources, and a table of
+contents of the prompt blocks, tools, skills, knowledge bases, artifact types and models it does not have.
+
+Request contract: path parameters: `agent_id` required.
+
+Success: `200` `AgentContextResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

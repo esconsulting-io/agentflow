@@ -1,16 +1,16 @@
 ---
 title: "Upload Attachment"
 description: "Upload and process file attachment for agent conversation."
-api: POST /api/v1/agents/{id}/attachments
+api: POST /api/v1/agents/{agent_id}/attachments
 ---
 
 Upload and process file attachment for agent conversation.
 
 The file will be parsed and prepared for inclusion in chat context.
-Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+Supports the document, image, audio, video, and WebVTT extensions declared by FileType.
 
-Request contract: path parameters: `id` required; request body: `Body_upload_attachment_api_v1_agents__id__attachments_post` required.
+Request contract: path parameters: `agent_id` required; request body: `Body_upload_attachment_api_v1_agents__agent_id__attachments_post` required.
 
-Success: `200` `AttachmentResponse`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200` `AttachmentResponse`. Other documented outcomes: `422` `ApiErrorBody`.
 
 This is a state-changing operation; validate the target tenant and identifier before retrying.

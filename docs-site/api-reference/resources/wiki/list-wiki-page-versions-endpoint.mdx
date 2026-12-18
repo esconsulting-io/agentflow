@@ -1,0 +1,11 @@
+---
+title: "List Wiki Page Versions Endpoint"
+description: "List every recorded version (deleted, replaced, edited) of one page path, newest first."
+api: GET /api/v1/wiki/page/versions
+---
+
+List every recorded version (deleted, replaced, edited) of one page path, newest first.
+
+Request contract: query parameters: `path` required, `cursor` optional, `limit` optional.
+
+Success: `200` `WikiPageVersionListResponse`. Other documented outcomes: `403` `ApiErrorBody`, `422` `ApiErrorBody`.

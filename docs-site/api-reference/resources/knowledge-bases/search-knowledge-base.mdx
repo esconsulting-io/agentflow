@@ -1,0 +1,13 @@
+---
+title: "Search Knowledge Base"
+description: "Search a specific knowledge base using various search methods and parameters"
+api: POST /api/v1/knowledge-bases/{knowledge_base_id}/search
+---
+
+Search a specific knowledge base using various search methods and parameters
+
+Request contract: path parameters: `knowledge_base_id` required; request body: `KBSearchRequest` required.
+
+Success: `200` `KnowledgeBaseSearchResponse`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`, `500` `ApiErrorBody`, `504` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

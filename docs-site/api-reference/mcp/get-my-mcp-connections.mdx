@@ -1,0 +1,13 @@
+---
+title: "Get My MCP Connections"
+description: "The signed-in user's external MCP clients, across all agent exposures, newest first."
+api: GET /api/v1/agent-mcp-connections
+---
+
+The signed-in user's external MCP clients, across all agent exposures, newest first.
+
+The list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.
+
+Request contract: query parameters: `limit` optional, `offset` optional, `cursor` optional.
+
+Success: `200`. Other documented outcomes: `422` `ApiErrorBody`.

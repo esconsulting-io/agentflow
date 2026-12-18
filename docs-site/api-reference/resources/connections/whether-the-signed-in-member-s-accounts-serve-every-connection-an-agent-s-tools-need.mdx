@@ -1,0 +1,14 @@
+---
+title: "Whether the signed-in member's accounts serve every connection an agent's tools need"
+description: "One entry per provider the agent's tools require, merged across tools, with the reason an account is"
+api: GET /api/v1/connections/availability
+---
+
+One entry per provider the agent's tools require, merged across tools, with the reason an account is
+unusable. The agent's tools come from its loaded catalog; the member's accounts are read in one query.
+
+Request contract: query parameters: `agent_id` required.
+
+Success: `200` `AgentConnectionAvailability`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+Availability controls catalog selection; it does not rewrite the underlying definition.

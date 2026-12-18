@@ -1,0 +1,13 @@
+---
+title: "Create Topic"
+description: "Create Topic in the authenticated tenant API."
+api: POST /api/v1/conversation-topics/catalog
+---
+
+Use this operation when you need to create Topic
+
+Request contract: request body: `TopicWrite` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Deliver Event"
+description: "Accept one immutable delivery; acceptance does not mean task completion."
+api: POST /api/v1/delegation-events/deliver
+---
+
+Accept one immutable delivery; acceptance does not mean task completion.
+
+Request contract: request body: `DelegationEventDeliveryRequest` required.
+
+Success: `200` `DelegationEventReceipt`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

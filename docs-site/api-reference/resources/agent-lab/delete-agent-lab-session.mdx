@@ -1,0 +1,13 @@
+---
+title: "Delete Agent Lab Session"
+description: "Delete Agent Lab Session in the authenticated tenant API."
+api: DELETE /api/v1/agent-lab/sessions/{session_id}
+---
+
+Use this operation when you need to delete Agent Lab Session
+
+Request contract: path parameters: `session_id` required.
+
+Success: `204`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

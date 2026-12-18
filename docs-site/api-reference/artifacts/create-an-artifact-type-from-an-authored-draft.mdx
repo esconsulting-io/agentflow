@@ -1,0 +1,15 @@
+---
+title: "Create an artifact type from an authored draft"
+description: "Save a custom artifact draft as a catalog type, assigning it to ``agent_ids`` in the same transaction."
+api: POST /api/v1/artifact-types/from-draft
+---
+
+Save a custom artifact draft as a catalog type, assigning it to ``agent_ids`` in the same transaction.
+
+Saving an already-saved draft returns its type unchanged (``agent_ids`` apply to the first save only).
+
+Request contract: request body: `ArtifactTypeFromDraftRequest` required.
+
+Success: `201` `ArtifactTypeDetail`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

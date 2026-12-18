@@ -1,0 +1,11 @@
+---
+title: "Get Prompt Composition"
+description: "Snapshot estimates and their coverage, separate from authoritative provider input counts."
+api: GET /api/v1/admin/usage/prompt-composition
+---
+
+Snapshot estimates and their coverage, separate from authoritative provider input counts.
+
+Request contract: query parameters: `range` optional.
+
+Success: `200` `PromptCompositionResponse`. Other documented outcomes: `422` `ApiErrorBody`.

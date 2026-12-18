@@ -1,0 +1,13 @@
+---
+title: "Cancel Evaluation Request"
+description: "Cancel Evaluation Request in the authenticated tenant API."
+api: POST /api/v1/evals/requests/{idempotency_key}/cancel
+---
+
+Use this operation when you need to cancel Evaluation Request
+
+Request contract: path parameters: `idempotency_key` required.
+
+Success: `200` `EvaluationRequestLookup`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

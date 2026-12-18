@@ -41,7 +41,7 @@ Prompt text is managed through [Prompt Builder blocks](/concepts/prompt-system),
 
 ## Run contract
 
-`POST /api/v1/agent/{id}/chat` requires `message` and `message_id`. Omit `conversation_id` to create a new conversation, or pass an existing accessible conversation ID returned by the API.
+`POST /api/v1/agents/{agent_id}/chat` requires `message` and `message_id`. Omit `conversation_id` to create a new conversation, or pass an existing accessible conversation ID returned by the API.
 
 <CodeGroup>
 ```python Python

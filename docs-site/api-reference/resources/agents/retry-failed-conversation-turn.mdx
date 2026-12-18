@@ -1,0 +1,15 @@
+---
+title: "Retry Failed Conversation Turn"
+description: "Retry the owned failed turn's accepted input, changing only delivery options."
+api: POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry
+---
+
+Retry the owned failed turn's accepted input, changing only delivery options.
+
+Request contract: path parameters: `conversation_id` required, `message_id` required; request body: `FailedTurnRetryRequest` required.
+
+Success: `200` `AgentChatReceipt`, `202` `CallbackChatAccepted`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

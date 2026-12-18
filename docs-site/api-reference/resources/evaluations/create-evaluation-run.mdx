@@ -1,0 +1,15 @@
+---
+title: "Create Evaluation Run"
+description: "Queue every question against the selected agent with each candidate's model and overrides."
+api: POST /api/v1/evals/runs
+---
+
+Queue every question against the selected agent with each candidate's model and overrides.
+
+Request contract: header parameters: `Idempotency-Key` required; request body: `EvaluationRunCreateRequest` required.
+
+Success: `202` `EvaluationRunResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.
+
+The operation is asynchronous; persist the returned job or operation identifier and poll its status before assuming completion.

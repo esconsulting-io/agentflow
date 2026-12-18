@@ -1,0 +1,13 @@
+---
+title: "Create an MCP server"
+description: "Create an MCP server in the authenticated tenant API."
+api: POST /api/v1/mcp-servers
+---
+
+Use this operation when you need to create an MCP server
+
+Request contract: request body: `McpServerCreateRequest` required.
+
+Success: `201` `McpServer`. Other documented outcomes: `403` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`, `503` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

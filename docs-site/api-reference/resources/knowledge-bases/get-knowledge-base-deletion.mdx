@@ -1,0 +1,11 @@
+---
+title: "Get Knowledge Base Deletion"
+description: "Get Knowledge Base Deletion in the authenticated tenant API."
+api: GET /api/v1/knowledge-bases/deletions/{deletion_id}
+---
+
+Use this operation when you need to get Knowledge Base Deletion
+
+Request contract: path parameters: `deletion_id` required.
+
+Success: `200` `KBDeletionStatus`. Other documented outcomes: `404` `ApiErrorBody`, `422` `ApiErrorBody`.

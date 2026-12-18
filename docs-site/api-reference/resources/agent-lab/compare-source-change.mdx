@@ -1,0 +1,11 @@
+---
+title: "Compare Source Change"
+description: "Compare Source Change in the authenticated tenant API."
+api: GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}
+---
+
+Use this operation when you need to compare Source Change
+
+Request contract: path parameters: `agent_id` required, `change_id` required.
+
+Success: `200` `SourceChangeComparison`. Other documented outcomes: `422` `ApiErrorBody`.

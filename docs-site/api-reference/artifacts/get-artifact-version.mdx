@@ -1,0 +1,11 @@
+---
+title: "Get Artifact Version"
+description: "Get Artifact Version in the authenticated tenant API."
+api: GET /api/v1/artifact-types/{artifact_type_id}/versions/{revision}
+---
+
+Use this operation when you need to get Artifact Version
+
+Request contract: path parameters: `artifact_type_id` required, `revision` required.
+
+Success: `200` `ArtifactDefinitionDocument`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

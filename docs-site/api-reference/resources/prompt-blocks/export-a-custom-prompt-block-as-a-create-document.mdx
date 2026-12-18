@@ -1,0 +1,11 @@
+---
+title: "Export a custom prompt block as a create document"
+description: "Export a custom prompt block as a create document in the authenticated tenant API."
+api: GET /api/v1/prompt-blocks/{prompt_block_id}/export
+---
+
+Use this operation when you need to export a custom prompt block as a create document
+
+Request contract: path parameters: `prompt_block_id` required; query parameters: `owner_agent_id` optional.
+
+Success: `200` `PromptBlockCreateRequest`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.

@@ -1,11 +1,11 @@
 ---
 title: "List Kb Files"
-description: "List Kb Files in the authenticated tenant API."
-api: GET /api/v1/knowledge-bases/{id}/files
+description: "Historical list contract with the continuation in a response header."
+api: GET /api/v1/knowledge-bases/{knowledge_base_id}/files
 ---
 
-Use this operation when you need to list Kb Files
+Historical list contract with the continuation in a response header.
 
-Request contract: path parameters: `id` required.
+Request contract: path parameters: `knowledge_base_id` required; query parameters: `limit` optional, `after` optional.
 
-Success: `200`. Other documented outcomes: `422` `HTTPValidationError`.
+Success: `200`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `422` `ApiErrorBody`.

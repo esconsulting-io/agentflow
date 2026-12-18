@@ -1,0 +1,13 @@
+---
+title: "Unassign one of the mention-types from the agent"
+description: "Unassign one of the mention-types from the agent in the authenticated tenant API."
+api: DELETE /api/v1/agents/{agent_id}/mention-types/{mention_type_id}
+---
+
+Use this operation when you need to unassign one of the mention-types from the agent
+
+Request contract: path parameters: `agent_id` required, `mention_type_id` required.
+
+Success: `204`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

@@ -1,0 +1,13 @@
+---
+title: "Set Llm Council Default"
+description: "Replace the workspace default council models."
+api: PUT /api/v1/llm/config/council-default
+---
+
+Replace the workspace default council models.
+
+Request contract: request body: `LLMCouncilDefaultRequest` required.
+
+Success: `200` `LLMConfigListResponse`. Other documented outcomes: `422` `ApiErrorBody`.
+
+This is a state-changing operation; validate the target tenant and identifier before retrying.

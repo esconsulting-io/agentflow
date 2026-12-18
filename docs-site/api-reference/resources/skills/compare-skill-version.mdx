@@ -1,0 +1,11 @@
+---
+title: "Compare Skill Version"
+description: "Compare Skill Version in the authenticated tenant API."
+api: GET /api/v1/skills/{skill_id}/versions/{revision}/comparison
+---
+
+Use this operation when you need to compare Skill Version
+
+Request contract: path parameters: `skill_id` required, `revision` required.
+
+Success: `200` `SkillVersionComparison`. Other documented outcomes: `403` `ApiErrorBody`, `404` `ApiErrorBody`, `409` `ApiErrorBody`, `422` `ApiErrorBody`.
