@@ -10,7 +10,8 @@ import pytest
 
 import framework.integrations.mcp_projection_refresh as projection_refresh
 from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.mcp.client import McpClientError, McpDiscoveryResult
+from framework.mcp.client import McpDiscoveryResult
+from framework.mcp.errors import McpClientError
 from framework.mcp.service import McpService
 from framework.workers import mcp_projection_refresh_worker
 from tests.fixtures.redis_scripts import RegisteredScriptRedis

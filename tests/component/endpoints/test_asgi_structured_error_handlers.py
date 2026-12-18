@@ -14,7 +14,7 @@ from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.mcp.errors import McpReauthRequiredError
 
 
 def _request(path: str = "/api/v1/agents/MainAgent/chat") -> Request:

@@ -14,7 +14,6 @@ from urllib.parse import urlparse
 
 import aiohttp
 from pydantic import AfterValidator, Field
-import trafilatura
 
 from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_tenant_id
@@ -372,6 +371,8 @@ async def _read_page(url: str, *, session: aiohttp.ClientSession) -> dict[str, A
         if is_pdf:
             title, text = None, await asyncio.to_thread(_pdf_text, response.body)
         else:
+            import trafilatura  # noqa: PLC0415  # LAYER-1[optional-sdk]: trafilatura and its date parsers load only when a page is read
+
             document = await asyncio.to_thread(
                 trafilatura.bare_extraction,
                 response.text,

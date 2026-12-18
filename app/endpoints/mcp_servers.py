@@ -58,17 +58,15 @@ from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.mcp.client import McpClientError, McpDiscoveryResult
+from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
+from framework.mcp.errors import McpClientError, McpTokenRefreshError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
     revoke_oauth_credentials,
 )
 from framework.mcp.service import McpService, McpToolAlreadyImportedError
-from framework.mcp.token_refresh import (
-    McpTokenRefreshError,
-    oauth_refresh_lock_key,
-)
+from framework.mcp.token_refresh import oauth_refresh_lock_key
 from framework.mcp_contract import (
     McpServerRecord,
     McpServerSummaryRecord,

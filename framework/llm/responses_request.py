@@ -66,10 +66,8 @@ from framework.llm.provider_stream import (
     _prime_async_stream,
     _ResponsesEventHeartbeat,
 )
-from framework.llm.providers import litellm_transport
 from framework.llm.providers.chat import JSON_OBJECT_INSTRUCTION
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
-from framework.llm.providers.litellm_transport import send_response
 from framework.llm.providers.responses import (
     messages_to_responses_input,
     responses_tool_choice,
@@ -216,6 +214,11 @@ class _ResponsesRequest:
         return await self._stream()
 
     async def _open_responses_stream(self) -> Any:
+        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
+            send_response,
+            shared_request_client,
+        )
+
         self.provider_attempt_number += 1
         provider_event_key = attempt_usage_event_key(self.usage_event_key, self.provider_attempt_number)
         provider_started = False
@@ -237,7 +240,7 @@ class _ResponsesRequest:
                     input_data={"operation": "responses_api", "model": self.target_model},
                 ) as open_span,
             ):
-                responses_http_client = litellm_transport.shared_request_client(
+                responses_http_client = shared_request_client(
                     path="responses_api",
                 )
                 try:
@@ -677,6 +680,11 @@ class _ResponsesRequest:
                 self.llmobs_span_handle = None
 
     async def _complete(self):
+        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
+            send_response,
+            shared_request_client,
+        )
+
         with _redacted_provider_span(
             "llm.response", resource=self.target_model, tags=self.llmobs_tags
         ) as self._resp_span:
@@ -692,7 +700,7 @@ class _ResponsesRequest:
                 with llmobs.annotation_context(prompt=self.llmobs_prompt):
                     self.llmobs_span_handle = self.start_request_observation()
                     async with self.service._provider_capacity.slot(self.tenant_id):
-                        responses_http_client = litellm_transport.shared_request_client(
+                        responses_http_client = shared_request_client(
                             path="responses_api",
                         )
                         request_params, provider_dispatch_attempt = await self.prepare_response_attempt(

@@ -47,6 +47,7 @@ from framework.mcp.connection import (
     negotiate,
 )
 from framework.mcp.credentials import validate_mcp_header_map
+from framework.mcp.errors import McpClientError, McpRequestTimeoutError, McpToolResultError
 from framework.mcp.notifications import invalidate_notified_catalog
 from framework.mcp.session_pool import McpSessionScope, current_session_pool
 from framework.mcp_contract import (
@@ -63,40 +64,6 @@ from framework.utils.async_tasks import event_signals
 from framework.utils.http_client import create_http2_client
 
 _Result = TypeVar("_Result")
-
-
-class McpClientError(RuntimeError):
-    """Raised when an MCP server call fails.
-
-    ``status_code`` carries the underlying HTTP status when the failure was an
-    HTTP error response (extracted from the SDK ExceptionGroup), so callers can
-    distinguish 401 (dead credential) from 403 (permission) without string
-    matching. It is ``None`` for non-HTTP failures (transport, protocol, etc.).
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        status_code: int | None = None,
-        required_scopes: str | None = None,
-        resource_metadata_url: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.required_scopes = required_scopes
-        self.resource_metadata_url = resource_metadata_url
-
-
-class McpToolResultError(McpClientError):
-    """The server completed tools/call and declared an application-level failure."""
-
-
-class McpRequestTimeoutError(McpClientError):
-    """A request timed out; diagnostics deliberately contain no request content."""
-
-    def __init__(self) -> None:
-        super().__init__("MCP server request timed out")
 
 
 _REMOTE_FAILURES = (

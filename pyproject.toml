@@ -368,7 +368,9 @@ ban-relative-imports = "all"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
-addopts = "-v --tb=short --strict-markers"
+# langsmith and ddtrace register pytest plugins on install; neither is used here, and loading them costs every pytest
+# process about half a second at startup (the mutation gate disables them the same way).
+addopts = "-v --tb=short --strict-markers -p no:langsmith_plugin -p no:ddtrace"
 markers = [
     "protected_behavior(id): owns a registered security behavior for the protected-test gate (AF-5)",
     "integration: exercises several AgentFlow components together, usually against PostgreSQL and Redis",

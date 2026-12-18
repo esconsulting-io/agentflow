@@ -18,10 +18,9 @@ from framework.artifacts.authored_content import draft_attachments
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.artifacts.reader import ArtifactReader
-from framework.attachments import docx_export, get_attachment_metadata, ingest_bytes, search_attachment_files
+from framework.attachments import get_attachment_metadata, ingest_bytes, search_attachment_files
 from framework.attachments.html_chart_export import html_canvas_export_source
 from framework.attachments.html_pdf_export import html_to_pdf
-from framework.attachments.pdf_export import markdown_to_pdf
 from framework.attachments.saved_file import SavedFileResult
 from framework.exceptions import ToolError
 from framework.observability.enhanced_logger import get_logger
@@ -272,10 +271,12 @@ async def _build_report_docx(
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
 
-    title, markdown_text = _report_content(content)
-    docx_bytes = await docx_export.markdown_to_docx(
-        markdown_text, title=title, tenant=tenant, conversation_id=conversation_id
+    from framework.attachments.docx_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the DOCX renderer loads only when a report is exported as DOCX
+        markdown_to_docx,
     )
+
+    title, markdown_text = _report_content(content)
+    docx_bytes = await markdown_to_docx(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)
     return docx_bytes, f"{_slugify(title)}.docx", _DOCX_CONTENT_TYPE
 
 
@@ -285,6 +286,10 @@ async def _build_report_pdf(
     tenant: str,
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
+
+    from framework.attachments.pdf_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the PDF renderer loads only when a report is exported as PDF
+        markdown_to_pdf,
+    )
 
     title, markdown_text = _report_content(content)
     pdf_bytes = await markdown_to_pdf(markdown_text, title=title, tenant=tenant, conversation_id=conversation_id)

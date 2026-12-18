@@ -26,11 +26,10 @@ from framework.integrations.action_completion import (
     validate_integration_action_in_session,
 )
 from framework.integrations.states import resolve_integration_states
-from framework.mcp.client import McpClientError
+from framework.mcp.errors import McpClientError, McpTokenRefreshError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.server_assignment import assign_integration_to_agent, require_agent_mcp_manager
 from framework.mcp.service import McpService
-from framework.mcp.token_refresh import McpTokenRefreshError
 from framework.mcp_contract import McpServerRecord, credential_scope_for_auth_type
 from framework.provider_catalog.directory import get_integration_directory
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS

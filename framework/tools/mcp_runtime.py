@@ -20,20 +20,22 @@ from framework.cancellation import await_with_cancellation
 from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.integrations.failure_actions import clear_integration_transport_failures
-from framework.mcp.client import McpClientError, McpRequestTimeoutError, McpToolResultError, StreamableHttpMcpClient
+from framework.mcp.client import StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialError,
     McpCredentialRecord,
     headers_for_credential,
 )
+from framework.mcp.errors import (
+    McpClientError,
+    McpReauthRequiredError,
+    McpRequestTimeoutError,
+    McpTokenRefreshError,
+    McpToolResultError,
+)
 from framework.mcp.service import McpService
 from framework.mcp.session_pool import McpSessionScope
-from framework.mcp.token_refresh import (
-    McpReauthRequiredError,
-    McpTokenRefreshError,
-    oauth_token_needs_refresh,
-    refresh_oauth_credential,
-)
+from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import (
     CredentialScope,
     McpServerRecord,

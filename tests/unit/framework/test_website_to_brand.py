@@ -69,7 +69,7 @@ def test_extract_main_text_falls_back_to_soup_and_caps_llm_input(monkeypatch: py
         assert include_tables is False
         return None
 
-    monkeypatch.setattr("framework.first_party.brand.website.trafilatura.extract", trafilatura_extract)
+    monkeypatch.setattr("trafilatura.extract", trafilatura_extract)
     long_body = "A" * 20_050
     html = f"<html><script>ignored()</script><body><h1>Welcome</h1><p>{long_body}</p></body></html>"
 

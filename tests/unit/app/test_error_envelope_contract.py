@@ -42,7 +42,7 @@ from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
 from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.mcp.errors import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
 from framework.prompts.prompt_config_service import PromptConfigReadTimeout
 from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable

@@ -385,6 +385,15 @@ services = "none"
 command = "uv run python scripts/check_cold_imports.py"
 
 [[checks]]
+name = "startup-imports"
+workflow = "ci.yml"
+ci_job = "cold-imports"
+ci_step = "Core startup imports only its budgeted third-party packages (LAYER-1 startup import budget)"
+scope = "code"
+services = "none"
+command = "uv run python scripts/check_startup_imports.py"
+
+[[checks]]
 name = "secrets"
 workflow = "ci.yml"
 ci_job = "security"

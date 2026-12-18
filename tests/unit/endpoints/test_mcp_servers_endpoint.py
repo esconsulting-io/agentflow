@@ -26,12 +26,12 @@ from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp import client as mcp_client_module, oauth_config
-from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
+from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.connection import McpSessionInfo
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
+from framework.mcp.errors import McpClientError, McpReauthRequiredError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService, McpToolAlreadyImportedError
-from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.mcp_contract import McpServerRecord, McpServerSummaryRecord
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

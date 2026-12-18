@@ -13,13 +13,6 @@ from framework.first_party.brand import BrandUnavailableError
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 
-try:
-    import extruct
-    import tldextract
-except ImportError:  # the optional [brand] extra is not installed
-    extruct = None
-    tldextract = None
-
 logger = get_logger()
 
 _SEMANTIC_METADATA_SYNTAXES = ["json-ld", "microdata", "opengraph"]
@@ -31,8 +24,10 @@ def _missing_extra() -> BrandUnavailableError:
 
 @cache
 def _tld_extractor() -> Any:
-    if tldextract is None:
-        raise _missing_extra()
+    try:
+        import tldextract  # noqa: PLC0415  # LAYER-1[optional-sdk]: the optional [brand] extra loads only when a website is read
+    except ImportError:  # the optional [brand] extra is not installed
+        raise _missing_extra() from None
     return tldextract.TLDExtract(suffix_list_urls=(), fallback_to_snapshot=True, include_psl_private_domains=True)
 
 
@@ -43,8 +38,10 @@ def registered_domain_parts(hostname: str) -> Any:
 
 def extract_semantic_metadata(html: str, base_url: str) -> dict[str, Any]:
     """Embedded JSON-LD, microdata and OpenGraph metadata; empty when the page's structured data is malformed."""
-    if extruct is None:
-        raise _missing_extra()
+    try:
+        import extruct  # noqa: PLC0415  # LAYER-1[optional-sdk]: the optional [brand] extra loads only when a website is read
+    except ImportError:  # the optional [brand] extra is not installed
+        raise _missing_extra() from None
     try:
         metadata = extruct.extract(
             html,

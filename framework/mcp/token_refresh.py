@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.catalog_locks import acquire_locks
 from framework.database.connection import get_database
 from framework.mcp.credentials import McpCredentialRecord
+from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import (
     McpOauthFlowError,
@@ -36,31 +37,6 @@ logger = get_logger()
 
 _HTTP_TIMEOUT_SECONDS = 15.0
 _DEFAULT_SKEW_SECONDS = 60
-
-
-class McpReauthRequiredError(RuntimeError):
-    """Raised when an MCP OAuth credential is dead and a human must re-authorize.
-
-    Carries the scope so the caller can tell the user who must act. The message
-    is redaction-safe and scope-aware.
-    """
-
-    def __init__(self, *, server_id: str, server_name: str, credential_scope: str) -> None:
-        self.server_id = server_id
-        self.server_name = server_name
-        self.credential_scope = credential_scope
-        action = "re-authorize" if credential_scope == "user" else "a tenant admin must re-authorize"
-        super().__init__(
-            f"MCP server '{server_name}' requires OAuth re-authorization; {action} the connection to continue"
-        )
-
-
-class McpTokenRefreshError(RuntimeError):
-    """Raised on a transient (retryable-by-human-retry, non-definitive) refresh failure.
-
-    Network errors and token-endpoint 5xx responses raise this WITHOUT changing
-    the credential status. Messages are redaction-safe.
-    """
 
 
 def oauth_token_needs_refresh(

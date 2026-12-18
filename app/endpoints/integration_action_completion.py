@@ -21,8 +21,7 @@ from framework.integrations.action_completion import (
     stop_integration_action,
 )
 from framework.integrations.retry import retry_integration_entry
-from framework.mcp.client import McpClientError
-from framework.mcp.token_refresh import McpTokenRefreshError
+from framework.mcp.errors import McpClientError, McpTokenRefreshError
 
 router = APIRouter(tags=["integrations"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

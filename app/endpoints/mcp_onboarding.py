@@ -13,7 +13,8 @@ from app.authorization import authorize, resource_writer
 from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES, _MCP_ADMIN_MESSAGE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient
+from framework.mcp.client import StreamableHttpMcpClient
+from framework.mcp.errors import McpClientError
 from framework.mcp_contract import validate_streamable_http_endpoint
 from framework.security.redaction import redact_text
 

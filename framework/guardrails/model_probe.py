@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import time
 
-import litellm
-
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.context.usage import LLMUsageContext
@@ -27,6 +25,7 @@ from framework.guardrails.parsing import (
     build_structured_guardrail_messages,
 )
 from framework.llm.model_registry import supports_json_schema_response_format
+from framework.llm.providers.errors import sdk_authentication_errors
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
@@ -100,7 +99,7 @@ async def probe_guardrail_model(
             usage_context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context),
             request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
         )
-    except litellm.exceptions.AuthenticationError:
+    except sdk_authentication_errors():
         # Never surface the provider's credential-bearing exception text.
         raise ValueError(f"Guardrail model {model!r} credentials were unavailable or rejected") from None
     try:

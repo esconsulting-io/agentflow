@@ -9,15 +9,12 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import require_resolved_tenant_name
 from framework.error_codes import ErrorCode
-from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
+from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
+from framework.mcp.errors import McpClientError, McpReauthRequiredError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
-from framework.mcp.token_refresh import (
-    McpReauthRequiredError,
-    oauth_token_needs_refresh,
-    refresh_oauth_credential,
-)
+from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import (
     CredentialScope,
     McpServerRecord,

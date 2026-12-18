@@ -15,7 +15,6 @@ import json
 import time
 from typing import Annotated, Any, Literal
 
-import pandas as pd
 from pydantic import Field
 
 from artifacts.python_execution_result.content import PythonDatasetInput, PythonExecutionResult
@@ -84,6 +83,8 @@ def _export_table(resolved: ResolvedDataset) -> _TableInput:
             tool_name=PYTHON_ANALYSIS_TOOL_NAME,
             error_type="PythonAnalysisInputTooLarge",
         )
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[optional-sdk]: pandas loads only when a dataset is handed to the sandbox
+
     frame = pd.DataFrame(resolved.dataset.rows, columns=resolved.dataset.column_names)
     csv_text = frame.to_csv(index=False)
     csv_bytes = len(csv_text.encode("utf-8"))

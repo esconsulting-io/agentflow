@@ -14,8 +14,9 @@ from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.database.connection import get_database
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
-from framework.mcp.client import McpClientError, McpDiscoveryResult
+from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
+from framework.mcp.errors import McpClientError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
 from framework.mcp.service import McpService

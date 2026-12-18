@@ -9,8 +9,6 @@ import asyncio
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-import pypdfium2 as pdfium
-
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.document_parsing.image_reader import ImageMetadata
 from framework.document_parsing.native_parser import read_native_document, run_native_parser
@@ -46,6 +44,8 @@ class PDFParser:
     """PDF parser using PDFium."""
 
     async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
+        import pypdfium2 as pdfium  # noqa: PLC0415  # LAYER-1[optional-sdk]: PDFium loads only when a PDF attachment is read
+
         try:
             text, metadata = await read_native_document("pdf", file_path, style="attachment", max_length=max_length)
             page_count, page_truncated = metadata["page_count"], metadata["page_truncated"]

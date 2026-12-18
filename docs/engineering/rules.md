@@ -72,6 +72,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | block | ruff |
+| [LAYER-1/startup-imports](#layer_1_startup_imports) | core startup loads a heavyweight package outside its budget | external | external |
 | [LAYER-2/postgresql-database-methods](#layer_2_postgresql_database_methods) | public methods on PostgreSQLDatabase | block | script |
 | [LAYER-3/api-snapshot](#layer_3_api_snapshot) | public extension API differs from its snapshot | block | script |
 | [LAYER-3/public-imports](#layer_3_public_imports) | example or extension doc imports a non-public first-party module | block | script |
@@ -3386,6 +3387,18 @@ if TYPE_CHECKING:
 def render(rows: list["Event"]) -> str:
     return json.dumps(rows)
 ```
+
+<a id="layer_1_startup_imports"></a>
+
+## LAYER-1/startup-imports: core startup loads a heavyweight package outside its budget
+
+- Mode: external
+- Detector: CI job `cold imports`: `uv run python scripts/check_startup_imports.py` (state: `verification/startup_imports.json`)
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: Every process pays for what startup imports at module scope: the app, each worker and every pytest run (the mutation gate starts one per suite). A feature's SDK imported eagerly costs seconds per process.
+- Fix: Import the package where the feature uses it, with a `LAYER-1[optional-sdk]` waiver, or move the code that needs it out of the modules startup imports (an exception class or data type into a leaf module). `python scripts/check_startup_imports.py --update` drops allowed packages that left startup.
+- Good example in the tree: `framework/attachments/artifact_export.py`
 
 <a id="layer_2_postgresql_database_methods"></a>
 

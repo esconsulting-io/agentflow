@@ -42,8 +42,9 @@ from framework.integrations.action_completion import (
     bind_integration_action_flow,
 )
 from framework.integrations.mcp_projection_refresh import activate_projected_oauth_grant
-from framework.mcp.client import McpClientError, McpDiscoveryResult
+from framework.mcp.client import McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
+from framework.mcp.errors import McpClientError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
 from framework.mcp.oauth_flow import (

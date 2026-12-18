@@ -34,7 +34,6 @@ import aiohttp
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field
 import tinycss2
-import trafilatura
 
 from framework.context.tool_context import get_tenant_id
 from framework.context.usage import LLMUsageContext
@@ -643,6 +642,8 @@ def _extract_main_text(html: str) -> str:
     a page where it returns nothing we fall back to BeautifulSoup
     ``get_text``.
     """
+    import trafilatura  # noqa: PLC0415  # LAYER-1[optional-sdk]: trafilatura and its date parsers load only when a page is read
+
     extracted = trafilatura.extract(html, include_comments=False, include_tables=False)
     if not extracted:
         soup = BeautifulSoup(html, "html.parser")

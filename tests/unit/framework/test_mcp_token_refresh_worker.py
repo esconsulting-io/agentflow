@@ -14,8 +14,8 @@ import uuid
 import pytest
 
 from framework.mcp.credentials import McpCredentialRecord
+from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
 from framework.mcp.service import McpService
-from framework.mcp.token_refresh import McpReauthRequiredError, McpTokenRefreshError
 from framework.mcp_contract import McpServerRecord
 from framework.workers import mcp_token_refresh_worker
 

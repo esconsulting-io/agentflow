@@ -7,7 +7,6 @@ import json
 from typing import Any, Literal, get_type_hints
 
 from jsonschema.validators import validator_for
-from mcp_types import CallToolResult
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -120,6 +119,10 @@ def validate_tool_mock(mock: EvaluationToolMock, tool: Any) -> None:
     if getattr(tool, "mcp_config", None) is not None:
         if tool.mcp_config.catalog_status != "active":
             raise ValueError("Saved MCP response requires an active tool catalog entry")
+        from mcp_types import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: MCP result types load only to check a saved MCP mock
+            CallToolResult,
+        )
+
         try:
             CallToolResult.model_validate(response, strict=True)
         except ValidationError as exc:

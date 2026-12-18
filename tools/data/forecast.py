@@ -17,7 +17,6 @@ from typing import Annotated, Any, Literal
 import warnings
 
 import numpy as np
-import pandas as pd
 from pydantic import Field
 
 from framework import ToolRuntimeContext
@@ -152,6 +151,7 @@ def _axis(labels: list[Any], date_key: str) -> _Axis:
 
 
 def _fit(values: np.ndarray, season: int | None, error: Literal["add", "mul"] = "add") -> Any:
+    import pandas as pd  # noqa: PLC0415  # LAYER-1[optional-sdk]: load the statistical fitting backend only when fitting a forecast
     from statsmodels.tsa.exponential_smoothing.ets import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load the statistical fitting backend only when fitting a forecast
         ETSModel,
     )

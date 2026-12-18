@@ -8,7 +8,7 @@ import mcp_types as types
 import pytest
 
 from framework.mcp import client as client_module
-from framework.mcp.client import McpClientError, McpRequestTimeoutError
+from framework.mcp.errors import McpClientError, McpRequestTimeoutError
 from tests.fixtures.mcp_wire import SCHEMA, RecordingTransport, wire
 
 

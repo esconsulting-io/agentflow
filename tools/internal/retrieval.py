@@ -11,13 +11,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import uuid
 
 import httpx
-from litellm.exceptions import (
-    APIConnectionError as LiteLLMAPIConnectionError,
-    InternalServerError as LiteLLMInternalServerError,
-    RateLimitError as LiteLLMRateLimitError,
-    ServiceUnavailableError as LiteLLMServiceUnavailableError,
-    Timeout as LiteLLMTimeout,
-)
 from pydantic import Field
 import sqlalchemy as sa
 
@@ -42,6 +35,7 @@ from framework.knowledge.multi_kb_search import nest_context_chunks, search_mult
 from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
+from framework.llm.providers.errors import sdk_transient_errors
 from framework.models.agent_models import RetrievalResult
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -62,16 +56,8 @@ KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE = (
     "None of the requested knowledge bases are available to you. Use KB IDs from your context, "
     "or omit knowledge_bases to search all of your knowledge bases."
 )
-# Provider and network failures that can succeed on a later attempt.
-_TRANSIENT_PROVIDER_ERRORS: tuple[type[BaseException], ...] = (
-    LiteLLMRateLimitError,
-    LiteLLMServiceUnavailableError,
-    LiteLLMInternalServerError,
-    LiteLLMAPIConnectionError,
-    LiteLLMTimeout,
-    httpx.TimeoutException,
-    httpx.NetworkError,
-)
+# Network failures that can succeed on a later attempt; LiteLLM's transient errors join them once the SDK is loaded.
+_TRANSIENT_NETWORK_ERRORS: tuple[type[BaseException], ...] = (httpx.TimeoutException, httpx.NetworkError)
 
 logger = get_logger()
 TIMEOUT_CONFIG = TimeoutConfig()
@@ -359,7 +345,7 @@ async def retrieval(
 
     except Exception as e:
         safe_error = redact_text(str(e))
-        transient = isinstance(e, _TRANSIENT_PROVIDER_ERRORS)
+        transient = isinstance(e, (*sdk_transient_errors(), *_TRANSIENT_NETWORK_ERRORS))
         logger.error(
             f"[Retrieval] Failed: {safe_error}",
             event="retrieval.failed",

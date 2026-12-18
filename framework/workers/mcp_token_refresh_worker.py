@@ -14,12 +14,9 @@ from __future__ import annotations
 
 from config.settings import MCP_TOKEN_REFRESH_LEAD_SECONDS
 from framework.database.connection import tenant_context
+from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
 from framework.mcp.service import McpService
-from framework.mcp.token_refresh import (
-    McpReauthRequiredError,
-    McpTokenRefreshError,
-    refresh_oauth_credential,
-)
+from framework.mcp.token_refresh import refresh_oauth_credential
 from framework.observability.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 

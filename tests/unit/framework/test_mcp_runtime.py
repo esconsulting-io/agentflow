@@ -19,14 +19,7 @@ from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.mcp.client import (
-    DiscoveredMcpTool,
-    McpClientError,
-    McpDiscoveryResult,
-    McpRequestTimeoutError,
-    StreamableHttpMcpClient,
-    _client_error,
-)
+from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient, _client_error
 from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
@@ -34,6 +27,7 @@ from framework.mcp.credentials import (
     validate_mcp_credential_payload,
     validate_mcp_header_map,
 )
+from framework.mcp.errors import McpClientError, McpRequestTimeoutError
 from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService, _row_to_server
 from framework.mcp_contract import (

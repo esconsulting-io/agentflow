@@ -24,7 +24,6 @@ from framework.llm.model_dispatch import _STREAM_MODEL_RESPONSE_DIAGNOSTIC, Resp
 from framework.llm.model_registry import get_model_spec
 from framework.llm.provider_stream import _ResponsesEventHeartbeat
 from framework.llm.providers.errors import LLMProtocolError
-from framework.llm.providers.litellm_transport import responses_events
 from framework.llm.providers.responses import ResponsesFunctionItem
 from framework.llm.stream_protocol import (
     _RESPONSES_COMPLETED,
@@ -242,6 +241,9 @@ class ResponsesAdapterMixin:
             allow_pre_output_eof_retry=allow_pre_output_eof_retry,
         )
         adapter.initialize()
+        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: a Responses stream exists only after LiteLLM sent the request
+            responses_events,
+        )
 
         async for event in responses_events(stream):
             et = adapter.observe(event)
