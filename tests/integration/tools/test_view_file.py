@@ -19,6 +19,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 from typing import Any
+import uuid
 
 from botocore.exceptions import ClientError
 import httpx
@@ -37,6 +38,7 @@ from framework.agents.hydration_retention import (
     replay_tool_result_evictions,
 )
 from framework.attachments.ingestion import ingest_file
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.citations.citation_locator import build_kb_document_locator
@@ -50,17 +52,17 @@ from framework.knowledge.sources import slide_deck
 from framework.model_requests.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.storage.s3_service import get_s3_service
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.seeded_tenants import seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import (
     DeterministicEmbeddingProvider,
     InMemoryS3,
     cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
     create_agent,
-    disposable_tenant,
+    in_memory_s3,
     provider_environment as provider_environment,
     publish_user_budget_projection,
     run_tool,
@@ -239,10 +241,64 @@ def office_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(slide_archive.subprocess, "run", tesseract)
 
 
+@dataclass(frozen=True)
+class _Seed:
+    """The module's uploads and KB sources: their stored objects and the ids that name them."""
+
+    s3_objects: dict[str, bytes]
+    conversation: str
+    agent_x: str
+    ids: dict[str, str]
+    capture_id: str
+    kb_id: str
+    kb_deck: str
+    kb_pdf: str
+
+
+async def _seed_world(tenant: str, directory: Path) -> _Seed:
+    """Bootstrap the catalog, upload every file and build the KB through the production ingestion paths."""
+    await bootstrap_tenant(await get_database())
+    with in_memory_s3(tenant, _SlideCacheS3()) as s3:
+        await publish_user_budget_projection(tenant)
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+        conversation = (await ConversationService.create_conversation(owner_user_id=_U1, title="Quarterly review")).id
+        ids = {
+            name: await _upload(directory, tenant=tenant, name=name, conversation_id=conversation) for name in _FILES
+        }
+        capture_id = await _upload(
+            directory, tenant=tenant, name="chart.png", conversation_id=conversation, source="artifact_image"
+        )
+        agent_x = await create_agent("view-file-x")
+        kb_id, kb_deck, kb_pdf = await _kb_sources(tenant, directory, agent_x)
+        clear_context()
+    return _Seed(
+        s3_objects=dict(s3.objects),
+        conversation=conversation,
+        agent_x=agent_x,
+        ids=ids,
+        capture_id=capture_id,
+        kb_id=kb_id,
+        kb_deck=kb_deck,
+        kb_pdf=kb_pdf,
+    )
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def view_file_template(tmp_path_factory: pytest.TempPathFactory):
+    """The files every test views, ingested once per module and worker inside the first test's environment."""
+
+    async def seed(tenant: str) -> _Seed:
+        return await _seed_world(tenant, tmp_path_factory.mktemp("view-file"))
+
+    async with seeded_template(seed) as template:
+        yield template
+
+
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def view_file_world(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, office_processes: None
+    view_file_template, monkeypatch: pytest.MonkeyPatch, office_processes: None
 ) -> AsyncIterator[World]:
+    """The module's files in this test's own tenant database and object store, both discarded afterwards."""
     if not _REDIS_URL:
         pytest.fail("view_file integration tests require REDIS_URL for KB admission")
     monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
@@ -254,41 +310,30 @@ async def view_file_world(
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
+    tenant = f"processing-test-view-file-{uuid.uuid4().hex[:12]}"
     try:
-        async with disposable_tenant("processing-test-view-file-") as tenant:
-            async with tenant_context(tenant):
-                await publish_user_budget_projection(tenant)
-                s3 = _SlideCacheS3()
-                get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", s3)
-                set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
-                directory = tmp_path_factory.mktemp("view-file")
-                conversation = (
-                    await ConversationService.create_conversation(owner_user_id=_U1, title="Quarterly review")
-                ).id
-                ids = {
-                    name: await _upload(directory, tenant=tenant, name=name, conversation_id=conversation)
-                    for name in _FILES
-                }
-                capture_id = await _upload(
-                    directory, tenant=tenant, name="chart.png", conversation_id=conversation, source="artifact_image"
-                )
-                agent_x = await create_agent("view-file-x")
-                kb_id, kb_deck, kb_pdf = await _kb_sources(tenant, directory, agent_x)
+        async with seeded_tenant(view_file_template, tenant) as seed:
+            try:
+                with in_memory_s3(tenant, _SlideCacheS3()) as s3:
+                    s3.objects.update(seed.s3_objects)
+                    await publish_user_budget_projection(tenant)
+                    yield World(
+                        tenant=tenant,
+                        s3=s3,
+                        conversation=seed.conversation,
+                        agent_x=seed.agent_x,
+                        pdf_id=seed.ids["quarterly.pdf"],
+                        image_id=seed.ids["chart.png"],
+                        note_id=seed.ids["notes.txt"],
+                        deck_id=seed.ids["review.pptx"],
+                        kb_id=seed.kb_id,
+                        kb_deck=seed.kb_deck,
+                        kb_pdf=seed.kb_pdf,
+                        capture_id=seed.capture_id,
+                    )
+            finally:
                 clear_context()
-            yield World(
-                tenant=tenant,
-                s3=s3,
-                conversation=conversation,
-                agent_x=agent_x,
-                pdf_id=ids["quarterly.pdf"],
-                image_id=ids["chart.png"],
-                note_id=ids["notes.txt"],
-                deck_id=ids["review.pptx"],
-                kb_id=kb_id,
-                kb_deck=kb_deck,
-                kb_pdf=kb_pdf,
-                capture_id=capture_id,
-            )
+                kb_registry.clear(global_clear=True)
     finally:
         await close_funder_runtime()
         litellm.aclient_session = previous_session

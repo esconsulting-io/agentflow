@@ -34,6 +34,7 @@ from tests.integration.tools.test_retrieval import (  # noqa: F401
     budget_runtime,
     cleanup_created_knowledge_bases,
     retrieval_provider,
+    retrieval_template,
     seeded,
 )
 

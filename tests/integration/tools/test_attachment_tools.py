@@ -28,6 +28,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.attachment_metadata import metadata_conversation_id
 from framework.attachments import get_attachment_metadata
 from framework.attachments.ingestion import ingest_file
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.authority import admitted_citation_authority
 from framework.citations.egress import prepare_citation_invocation
@@ -37,15 +38,16 @@ from framework.conversation_management.conversation_service import ConversationS
 from framework.database.connection import get_database, tenant_context
 from framework.first_party.builtins import attachment_reads as attachment_tools
 from framework.first_party.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
+from framework.knowledge import kb_registry
 from framework.line_pages import READ_PAGE_CHARS
 from framework.models.executable import ExecutionContext
 from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.seeded_tenants import seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import (
     InMemoryS3,
-    disposable_tenant,
     in_memory_s3,
     provider_environment as provider_environment,
     run_tool,
@@ -103,56 +105,80 @@ async def _conversation(tenant: str, owner: str, title: str) -> str:
     return conversation.id
 
 
-@pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def attachment_world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World]:
-    async with disposable_tenant("processing-test-attachments-") as tenant:
-        with in_memory_s3(tenant) as s3:
-            directory = tmp_path_factory.mktemp("uploads")
-            conversation_a = await _conversation(tenant, _U1, "Heronfield rollout")
-            conversation_b = await _conversation(tenant, _U2, "Plover budget")
-            async with tenant_context(tenant):
-                notes_id = await _upload(
-                    directory,
-                    tenant=tenant,
-                    name="rollout_notes.md",
-                    text=_NOTES,
-                    conversation_id=conversation_a,
-                    owner=_U1,
-                )
-                vendors_id = await _upload(
-                    directory,
-                    tenant=tenant,
-                    name="vendor_spend_2026.csv",
-                    text=_VENDORS,
-                    conversation_id=conversation_a,
-                    owner=_U1,
-                )
-                trace_id = await _upload(
-                    directory,
-                    tenant=tenant,
-                    name="sensor_trace.txt",
-                    text=_TRACE,
-                    conversation_id=conversation_a,
-                    owner=_U1,
-                )
-                u2_file_id = await _upload(
-                    directory,
-                    tenant=tenant,
-                    name="plover_budget.md",
-                    text="# Plover budget\n\nnot for U1\n",
-                    conversation_id=conversation_b,
-                    owner=_U2,
-                )
-            yield World(
-                tenant=tenant,
-                s3=s3,
-                conversation_a=conversation_a,
-                conversation_b=conversation_b,
-                notes_id=notes_id,
-                vendors_id=vendors_id,
-                trace_id=trace_id,
-                u2_file_id=u2_file_id,
+@dataclass(frozen=True)
+class _Seed:
+    """The module's uploads: their stored objects and the conversation and file ids that name them."""
+
+    s3_objects: dict[str, bytes]
+    conversation_a: str
+    conversation_b: str
+    notes_id: str
+    vendors_id: str
+    trace_id: str
+    u2_file_id: str
+
+
+async def _seed_world(tenant: str, directory: Path) -> _Seed:
+    """Bootstrap the catalog and ingest every upload through the production attachment path."""
+    await bootstrap_tenant(await get_database())
+    with in_memory_s3(tenant) as s3:
+        conversation_a = await _conversation(tenant, _U1, "Heronfield rollout")
+        conversation_b = await _conversation(tenant, _U2, "Plover budget")
+        uploads = {
+            name: await _upload(
+                directory, tenant=tenant, name=name, text=text, conversation_id=conversation, owner=owner
             )
+            for name, text, conversation, owner in (
+                ("rollout_notes.md", _NOTES, conversation_a, _U1),
+                ("vendor_spend_2026.csv", _VENDORS, conversation_a, _U1),
+                ("sensor_trace.txt", _TRACE, conversation_a, _U1),
+                ("plover_budget.md", "# Plover budget\n\nnot for U1\n", conversation_b, _U2),
+            )
+        }
+    clear_context()
+    return _Seed(
+        s3_objects=dict(s3.objects),
+        conversation_a=conversation_a,
+        conversation_b=conversation_b,
+        notes_id=uploads["rollout_notes.md"],
+        vendors_id=uploads["vendor_spend_2026.csv"],
+        trace_id=uploads["sensor_trace.txt"],
+        u2_file_id=uploads["plover_budget.md"],
+    )
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def attachment_template(tmp_path_factory: pytest.TempPathFactory):
+    """The uploads every test reads, ingested once per module and worker."""
+
+    async def seed(tenant: str) -> _Seed:
+        return await _seed_world(tenant, tmp_path_factory.mktemp("uploads"))
+
+    async with seeded_template(seed) as template:
+        yield template
+
+
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def attachment_world(attachment_template) -> AsyncIterator[World]:
+    """The module's uploads in this test's own tenant database and object store, both discarded afterwards."""
+    tenant = f"processing-test-attachments-{uuid.uuid4().hex[:12]}"
+    async with seeded_tenant(attachment_template, tenant) as seed:
+        try:
+            with in_memory_s3(tenant) as s3:
+                s3.objects.update(seed.s3_objects)
+                yield World(
+                    tenant=tenant,
+                    s3=s3,
+                    conversation_a=seed.conversation_a,
+                    conversation_b=seed.conversation_b,
+                    notes_id=seed.notes_id,
+                    vendors_id=seed.vendors_id,
+                    trace_id=seed.trace_id,
+                    u2_file_id=seed.u2_file_id,
+                )
+        finally:
+            clear_context()
+            kb_registry.clear(global_clear=True)
 
 
 async def _read(attachment_world: World, file_id: str, *, user_id: str = _U1, **arguments: int) -> list:

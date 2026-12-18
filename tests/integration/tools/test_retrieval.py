@@ -50,6 +50,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
@@ -61,13 +62,11 @@ from framework.context.tool_context import clear_context
 from framework.conversation_management.conversation_service import ConversationService
 from framework.database.connection import (
     _build_tenant_database_url,
-    close_database,
     get_async_session,
     get_database,
     tenant_context,
 )
 from framework.database.migration_models import Agent, ConversationCitationHandle, KnowledgeBaseModel
-from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.first_party.builtins.cached_result import get_cached_result
 from framework.knowledge import kb_registry
@@ -93,6 +92,7 @@ from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.retrieval_metrics import labelled_relevance_metrics
+from tests.fixtures.seeded_tenants import seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import (
     cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
     embedding_response,
@@ -309,125 +309,195 @@ async def _create_kb(
     return kb
 
 
-@pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def seeded(
-    clone_catalog_tenant,
-    retrieval_provider: DeterministicEmbeddingProvider,
-    budget_runtime: None,
-    tmp_path_factory: pytest.TempPathFactory,
-) -> AsyncIterator[Seeded]:
-    if not os.getenv("DATABASE_URL"):
-        pytest.fail("retrieval integration tests require DATABASE_URL for a disposable tenant database")
-    provisioner = TenantProvisioner()
-    tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    await clone_catalog_tenant(tenant)
-    try:
-        async with tenant_context(tenant):
-            await _publish_user_budget_projection(tenant)
-            get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", InMemoryS3())
-            set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+_S3_HANDLER_ID = "agentflow-tests-retrieval-in-memory-s3"
 
-            source_dir = tmp_path_factory.mktemp("retrieval-sources")
-            kb_a = await _create_kb(tenant, source_dir, name="Heronfield Handbook", owner=_U1)
-            kb_b = await _create_kb(tenant, source_dir, name="Heronfield Archive", owner=_U1)
-            kb_c = await _create_kb(tenant, source_dir, name="Heronfield Private Notes", owner=_U2)
-            kb_d = await _create_kb(tenant, source_dir, name="Heronfield Broken Config", owner=_U1)
-            kb_e = await _create_kb(
-                tenant,
-                source_dir,
-                name="Heronfield Legacy Embeddings",
-                owner=_U1,
-                embedding_model=f"openai/{_REJECTED_QUERY_MODEL}",
+
+@contextmanager
+def _in_memory_s3(tenant: str, s3: InMemoryS3) -> Iterator[InMemoryS3]:
+    """Serve ``tenant``'s cached S3 client from ``s3`` for the block only."""
+    events = get_s3_service(tenant)._get_s3_client().meta.events
+    events.unregister("before-call.s3", unique_id=_S3_HANDLER_ID)
+    events.register("before-call.s3", s3, unique_id=_S3_HANDLER_ID)
+    try:
+        yield s3
+    finally:
+        events.unregister("before-call.s3", unique_id=_S3_HANDLER_ID)
+
+
+@dataclass(frozen=True)
+class _Seed:
+    """The module's KBs and agents: their stored source objects and the ids that name them."""
+
+    s3_objects: dict[str, bytes]
+    kb_ids: dict[str, str]
+    kb_d_id: str
+    kb_d_name: str
+    agents: dict[str, str]
+    document_id: str
+
+
+async def _seed_world(tenant: str, source_dir: Path) -> _Seed:
+    """Bootstrap the catalog, build every KB through the production build path and assign the agents."""
+    await bootstrap_tenant(await get_database())
+    await _publish_user_budget_projection(tenant)
+    with _in_memory_s3(tenant, InMemoryS3()) as s3:
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+        kb_a = await _create_kb(tenant, source_dir, name="Heronfield Handbook", owner=_U1)
+        kb_b = await _create_kb(tenant, source_dir, name="Heronfield Archive", owner=_U1)
+        kb_c = await _create_kb(tenant, source_dir, name="Heronfield Private Notes", owner=_U2)
+        kb_d = await _create_kb(tenant, source_dir, name="Heronfield Broken Config", owner=_U1)
+        kb_e = await _create_kb(
+            tenant,
+            source_dir,
+            name="Heronfield Legacy Embeddings",
+            owner=_U1,
+            embedding_model=f"openai/{_REJECTED_QUERY_MODEL}",
+        )
+        kb_web = await _create_kb(tenant, source_dir, name="Heronfield Public Site", owner=_U1)
+        kb_single_word = await _create_kb(tenant, source_dir, name="Handbook", owner=_U1)
+        kb_ledger = await _create_kb(
+            tenant, source_dir, name="Heronfield Panel Ledger", owner=_U1, text=_LEDGER, chunk_size=4000
+        )
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            # D's stored config loses a required key, so loading its runtime fails.
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == uuid.UUID(kb_d.id))
+                .values(config=KnowledgeBaseModel.config.op("-")("context_max_chars"))
             )
-            kb_web = await _create_kb(tenant, source_dir, name="Heronfield Public Site", owner=_U1)
-            kb_single_word = await _create_kb(tenant, source_dir, name="Handbook", owner=_U1)
-            kb_ledger = await _create_kb(
-                tenant, source_dir, name="Heronfield Panel Ledger", owner=_U1, text=_LEDGER, chunk_size=4000
+            # The web KB becomes a website-sourced KB; its chunks carry the fingerprint of its website config.
+            web_url = "https://heronfield.example/handbook"
+            web_fingerprint = kb_cache_fingerprint(
+                kb_web.settings.model_copy(update={"source_type": "website", "source_paths": [web_url]}),
+                kb_web.kb_metadata,
             )
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                # D's stored config loses a required key, so loading its runtime fails.
-                await session.execute(
-                    sa.update(KnowledgeBaseModel)
-                    .where(KnowledgeBaseModel.id == uuid.UUID(kb_d.id))
-                    .values(config=KnowledgeBaseModel.config.op("-")("context_max_chars"))
-                )
-                # The web KB becomes a website-sourced KB; its chunks carry the fingerprint of its website config.
-                web_url = "https://heronfield.example/handbook"
-                web_fingerprint = kb_cache_fingerprint(
-                    kb_web.settings.model_copy(update={"source_type": "website", "source_paths": [web_url]}),
-                    kb_web.kb_metadata,
-                )
-                await session.execute(
-                    sa.update(KnowledgeBaseModel)
-                    .where(KnowledgeBaseModel.id == uuid.UUID(kb_web.id))
-                    .values(
-                        config=KnowledgeBaseModel.config.op("||")(
-                            sa.cast(
-                                {
-                                    "source_type": "website",
-                                    "source_paths": [web_url],
-                                    "cache_fingerprint": web_fingerprint,
-                                },
-                                JSONB,
-                            )
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == uuid.UUID(kb_web.id))
+                .values(
+                    config=KnowledgeBaseModel.config.op("||")(
+                        sa.cast(
+                            {
+                                "source_type": "website",
+                                "source_paths": [web_url],
+                                "cache_fingerprint": web_fingerprint,
+                            },
+                            JSONB,
                         )
                     )
                 )
-                await session.execute(
-                    sa.text(
-                        "UPDATE kb_documents SET chunk_metadata = jsonb_set(chunk_metadata, '{kb_cache_fingerprint}', "
-                        "to_jsonb(CAST(:fingerprint AS text))), kb_cache_fingerprint = :fingerprint "
-                        "WHERE kb_id = :kb_id"
-                    ),
-                    {"kb_id": kb_web.id, "fingerprint": web_fingerprint},
-                )
-                await session.commit()
-            kb_registry.clear(global_clear=True)
-
-            agent_x = await _create_agent("retrieval-x")
-            agent_y = await _create_agent("retrieval-y")
-            agent_w = await _create_agent("retrieval-w")
-            agent_web = await _create_agent("retrieval-web")
-            agent_z = await _create_agent("retrieval-z")
-            agent_ledger = await _create_agent("retrieval-ledger")
-            for agent_id, kbs in (
-                (agent_x, (kb_a.id, kb_c.id)),
-                (agent_y, (kb_a.id, kb_d.id, kb_e.id)),
-                (agent_web, (kb_web.id,)),
-                (agent_z, (kb_a.id, kb_b.id, kb_web.id, kb_single_word.id)),
-                (agent_ledger, (kb_ledger.id,)),
-            ):
-                for kb_id in kbs:
-                    assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb_id)
-            document_id = await _document_id(kb_a.id)
-            clear_context()
-        yield Seeded(
-            tenant=tenant,
-            agent_x=agent_x,
-            agent_y=agent_y,
-            agent_w=agent_w,
-            kb_a=kb_a,
-            kb_b=kb_b,
-            kb_c=kb_c,
-            kb_d_id=kb_d.id,
-            kb_d_name=kb_d.name,
-            kb_e=kb_e,
-            kb_web=kb_web,
-            agent_web=agent_web,
-            agent_z=agent_z,
-            kb_single_word=kb_single_word,
-            kb_ledger=kb_ledger,
-            agent_ledger=agent_ledger,
-            document_id=document_id,
-            provider=retrieval_provider,
-        )
-    finally:
-        clear_context()
+            )
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_documents SET chunk_metadata = jsonb_set(chunk_metadata, '{kb_cache_fingerprint}', "
+                    "to_jsonb(CAST(:fingerprint AS text))), kb_cache_fingerprint = :fingerprint "
+                    "WHERE kb_id = :kb_id"
+                ),
+                {"kb_id": kb_web.id, "fingerprint": web_fingerprint},
+            )
+            await session.commit()
         kb_registry.clear(global_clear=True)
-        # Dispose the engine on the same per-test loop that provisioned and used it.
-        await close_database()
-        await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+
+        agent_x = await _create_agent("retrieval-x")
+        agent_y = await _create_agent("retrieval-y")
+        agent_w = await _create_agent("retrieval-w")
+        agent_web = await _create_agent("retrieval-web")
+        agent_z = await _create_agent("retrieval-z")
+        agent_ledger = await _create_agent("retrieval-ledger")
+        for agent_id, kbs in (
+            (agent_x, (kb_a.id, kb_c.id)),
+            (agent_y, (kb_a.id, kb_d.id, kb_e.id)),
+            (agent_web, (kb_web.id,)),
+            (agent_z, (kb_a.id, kb_b.id, kb_web.id, kb_single_word.id)),
+            (agent_ledger, (kb_ledger.id,)),
+        ):
+            for kb_id in kbs:
+                assert await AgentCatalogStore(db).assign_knowledge_base(agent_id, kb_id)
+        document_id = await _document_id(kb_a.id)
+        for kb in (kb_a, kb_b, kb_c, kb_d, kb_e, kb_web, kb_single_word, kb_ledger):
+            await kb.close()
+        kb_registry.clear(global_clear=True)
+        clear_context()
+    return _Seed(
+        s3_objects=dict(s3.objects),
+        kb_ids={
+            "a": kb_a.id,
+            "b": kb_b.id,
+            "c": kb_c.id,
+            "e": kb_e.id,
+            "web": kb_web.id,
+            "single_word": kb_single_word.id,
+            "ledger": kb_ledger.id,
+        },
+        kb_d_id=kb_d.id,
+        kb_d_name=kb_d.name,
+        agents={
+            "x": agent_x,
+            "y": agent_y,
+            "w": agent_w,
+            "web": agent_web,
+            "z": agent_z,
+            "ledger": agent_ledger,
+        },
+        document_id=document_id,
+    )
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def retrieval_template(tmp_path_factory: pytest.TempPathFactory):
+    """The KBs every test searches, built once per module and worker inside the first test's provider environment."""
+
+    async def seed(tenant: str) -> _Seed:
+        return await _seed_world(tenant, tmp_path_factory.mktemp("retrieval-sources"))
+
+    async with seeded_template(seed) as template:
+        yield template
+
+
+async def _load_kb(kb_id: str) -> KnowledgeBase:
+    kb = await KnowledgeBase.load_from_database(kb_id)
+    assert kb is not None
+    return kb
+
+
+@pytest_asyncio.fixture(scope="function", loop_scope="function")
+async def seeded(
+    retrieval_template, retrieval_provider: DeterministicEmbeddingProvider, budget_runtime: None
+) -> AsyncIterator[Seeded]:
+    """The module's KBs in this test's own tenant database and object store, both discarded afterwards."""
+    if not os.getenv("DATABASE_URL"):
+        pytest.fail("retrieval integration tests require DATABASE_URL for a disposable tenant database")
+    tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
+    async with seeded_tenant(retrieval_template, tenant) as seed:
+        try:
+            with _in_memory_s3(tenant, InMemoryS3()) as s3:
+                s3.objects.update(seed.s3_objects)
+                await _publish_user_budget_projection(tenant)
+                kbs = {key: await _load_kb(kb_id) for key, kb_id in seed.kb_ids.items()}
+                yield Seeded(
+                    tenant=tenant,
+                    agent_x=seed.agents["x"],
+                    agent_y=seed.agents["y"],
+                    agent_w=seed.agents["w"],
+                    kb_a=kbs["a"],
+                    kb_b=kbs["b"],
+                    kb_c=kbs["c"],
+                    kb_d_id=seed.kb_d_id,
+                    kb_d_name=seed.kb_d_name,
+                    kb_e=kbs["e"],
+                    kb_web=kbs["web"],
+                    agent_web=seed.agents["web"],
+                    agent_z=seed.agents["z"],
+                    kb_single_word=kbs["single_word"],
+                    kb_ledger=kbs["ledger"],
+                    agent_ledger=seed.agents["ledger"],
+                    document_id=seed.document_id,
+                    provider=retrieval_provider,
+                )
+        finally:
+            clear_context()
+            kb_registry.clear(global_clear=True)
 
 
 async def _publish_user_budget_projection(tenant: str) -> None:

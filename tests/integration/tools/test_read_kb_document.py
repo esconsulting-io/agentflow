@@ -29,6 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.citations.authority import admitted_citation_authority
@@ -50,12 +51,12 @@ from framework.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.seeded_tenants import FileSnapshot, seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import (
     DeterministicEmbeddingProvider,
     InMemoryS3,
     cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
     create_agent,
-    disposable_tenant,
     in_memory_s3,
     provider_environment as provider_environment,
     publish_user_budget_projection,
@@ -148,10 +149,119 @@ async def _document_ids(kb_id: str) -> dict[str, str]:
         return {Path(row.source_file).name: row.document_id for row in rows}
 
 
+@dataclass(frozen=True)
+class _Seed:
+    """What the module's world holds besides its database rows: storage objects, source files and row ids."""
+
+    s3_objects: dict[str, bytes]
+    sources: FileSnapshot
+    source_dir: Path
+    agent_x: str
+    kb_ids: dict[str, str]
+    documents: dict[str, str]
+
+
+async def _seed_world(tenant: str, source_dir: Path) -> _Seed:
+    """Bootstrap the catalog, build every KB through the production ingestion path and assign agent X."""
+    await bootstrap_tenant(await get_database())
+    with in_memory_s3(tenant) as s3:
+        await publish_user_budget_projection(tenant)
+        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
+        kb_a = await _create_kb(
+            tenant,
+            source_dir,
+            name="Kestrel Operations",
+            owner=_U1,
+            documents={"kestrel_restart.md": _HANDBOOK, "calibration_ledger.md": _LEDGER},
+        )
+        kb_c = await _create_kb(
+            tenant, source_dir, name="Plover Notes", owner=_U2, documents={"plover.md": "# Plover\n\nprivate\n"}
+        )
+        kb_d = await _create_kb(
+            tenant,
+            source_dir,
+            name="Kestrel Archive",
+            owner=_U1,
+            documents={"archive.md": "# Archive\n\nKestrel archive notes from 2019.\n"},
+        )
+        kb_w = await _create_kb(
+            tenant, source_dir, name="Kestrel Public Site", owner=_U1, documents={"site.md": _HANDBOOK}
+        )
+        structured_dir = source_dir / "structured"
+        structured_dir.mkdir()
+        for name in _STRUCTURED_SENTINELS:
+            (structured_dir / name).write_bytes(_structured_source(name))
+        kb_s = make_knowledge_base(
+            name="Kestrel Structured Sources",
+            description="structured sources",
+            source_paths=[str(structured_dir / name) for name in _STRUCTURED_SENTINELS],
+            tenant=tenant,
+            created_by_user_id=_U1,
+        )
+        await kb_s.save_to_database()
+        await kb_s.initialize()
+        await kb_s.build_or_load()
+        documents = {
+            **{f"A/{name}": document_id for name, document_id in (await _document_ids(kb_a.id)).items()},
+            "C/plover.md": (await _document_ids(kb_c.id))["plover.md"],
+            "D/archive.md": (await _document_ids(kb_d.id))["archive.md"],
+            "W/site.md": (await _document_ids(kb_w.id))["site.md"],
+            **{f"S/{name}": document_id for name, document_id in (await _document_ids(kb_s.id)).items()},
+        }
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            # W becomes a website-sourced KB whose document is a public page.
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == uuid.UUID(kb_w.id))
+                .values(config=KnowledgeBaseModel.config.op("||")(sa.cast({"source_type": "website"}, JSONB)))
+            )
+            await session.execute(
+                sa.text(
+                    "UPDATE kb_documents SET source_file = 'https://kestrel.example/restart.md', "
+                    'chunk_metadata = chunk_metadata || \'{"source_type": "website"}\'::jsonb '
+                    "WHERE kb_id = :kb_id"
+                ),
+                {"kb_id": kb_w.id},
+            )
+            await session.commit()
+        agent_x = await create_agent("kb-reader-x")
+        for kb in (kb_a, kb_c, kb_w, kb_s):
+            assert await AgentCatalogStore(db).assign_knowledge_base(agent_x, kb.id)
+        for kb in (kb_a, kb_c, kb_d, kb_w, kb_s):
+            await kb.close()
+        kb_registry.clear(global_clear=True)
+        clear_context()
+    return _Seed(
+        s3_objects=dict(s3.objects),
+        sources=FileSnapshot(path for path in source_dir.rglob("*") if path.is_file()),
+        source_dir=source_dir,
+        agent_x=agent_x,
+        kb_ids={"a": kb_a.id, "c": kb_c.id, "d": kb_d.id, "w": kb_w.id, "s": kb_s.id},
+        documents=documents,
+    )
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def kb_document_template(tmp_path_factory: pytest.TempPathFactory):
+    """The world every test reads, built once per module and worker inside the first test's provider environment."""
+
+    async def seed(tenant: str) -> _Seed:
+        return await _seed_world(tenant, tmp_path_factory.mktemp("kb-sources"))
+
+    async with seeded_template(seed) as template:
+        yield template
+
+
+async def _load_kb(kb_id: str) -> KnowledgeBase:
+    kb = await KnowledgeBase.load_from_database(kb_id)
+    assert kb is not None
+    return kb
+
+
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
-async def kb_document_world(
-    clone_catalog_tenant, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[World]:
+async def kb_document_world(kb_document_template, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    """The module's world as this test's own tenant: its writes, storage objects and source edits end with it."""
     if not _REDIS_URL:
         pytest.fail("KB document integration tests require REDIS_URL for admission")
     monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
@@ -162,94 +272,30 @@ async def kb_document_world(
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
+    tenant = f"processing-test-read-kb-document-{uuid.uuid4().hex[:12]}"
     try:
-        async with disposable_tenant("processing-test-read-kb-document-", clone_catalog=clone_catalog_tenant) as tenant:
-            with in_memory_s3(tenant) as s3:
-                async with tenant_context(tenant):
+        async with seeded_tenant(kb_document_template, tenant) as seed:
+            try:
+                with in_memory_s3(tenant) as s3:
+                    s3.objects.update(seed.s3_objects)
                     await publish_user_budget_projection(tenant)
-                    set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)
-                    source_dir = tmp_path_factory.mktemp("kb-sources")
-                    kb_a = await _create_kb(
-                        tenant,
-                        source_dir,
-                        name="Kestrel Operations",
-                        owner=_U1,
-                        documents={"kestrel_restart.md": _HANDBOOK, "calibration_ledger.md": _LEDGER},
-                    )
-                    kb_c = await _create_kb(
-                        tenant,
-                        source_dir,
-                        name="Plover Notes",
-                        owner=_U2,
-                        documents={"plover.md": "# Plover\n\nprivate\n"},
-                    )
-                    kb_d = await _create_kb(
-                        tenant,
-                        source_dir,
-                        name="Kestrel Archive",
-                        owner=_U1,
-                        documents={"archive.md": "# Archive\n\nKestrel archive notes from 2019.\n"},
-                    )
-                    kb_w = await _create_kb(
-                        tenant, source_dir, name="Kestrel Public Site", owner=_U1, documents={"site.md": _HANDBOOK}
-                    )
-                    structured_dir = source_dir / "structured"
-                    structured_dir.mkdir()
-                    for name in _STRUCTURED_SENTINELS:
-                        (structured_dir / name).write_bytes(_structured_source(name))
-                    kb_s = make_knowledge_base(
-                        name="Kestrel Structured Sources",
-                        description="structured sources",
-                        source_paths=[str(structured_dir / name) for name in _STRUCTURED_SENTINELS],
+                    kbs = {key: await _load_kb(kb_id) for key, kb_id in seed.kb_ids.items()}
+                    yield World(
                         tenant=tenant,
-                        created_by_user_id=_U1,
+                        s3=s3,
+                        source_dir=seed.source_dir,
+                        agent_x=seed.agent_x,
+                        kb_a=kbs["a"],
+                        kb_c=kbs["c"],
+                        kb_d=kbs["d"],
+                        kb_w=kbs["w"],
+                        kb_s=kbs["s"],
+                        documents=dict(seed.documents),
                     )
-                    await kb_s.save_to_database()
-                    await kb_s.initialize()
-                    await kb_s.build_or_load()
-                    documents = {
-                        **{f"A/{name}": document_id for name, document_id in (await _document_ids(kb_a.id)).items()},
-                        "C/plover.md": (await _document_ids(kb_c.id))["plover.md"],
-                        "D/archive.md": (await _document_ids(kb_d.id))["archive.md"],
-                        "W/site.md": (await _document_ids(kb_w.id))["site.md"],
-                        **{f"S/{name}": document_id for name, document_id in (await _document_ids(kb_s.id)).items()},
-                    }
-                    db = await get_database()
-                    async with db.async_session_factory() as session:
-                        # W becomes a website-sourced KB whose document is a public page.
-                        await session.execute(
-                            sa.update(KnowledgeBaseModel)
-                            .where(KnowledgeBaseModel.id == uuid.UUID(kb_w.id))
-                            .values(
-                                config=KnowledgeBaseModel.config.op("||")(sa.cast({"source_type": "website"}, JSONB))
-                            )
-                        )
-                        await session.execute(
-                            sa.text(
-                                "UPDATE kb_documents SET source_file = 'https://kestrel.example/restart.md', "
-                                'chunk_metadata = chunk_metadata || \'{"source_type": "website"}\'::jsonb '
-                                "WHERE kb_id = :kb_id"
-                            ),
-                            {"kb_id": kb_w.id},
-                        )
-                        await session.commit()
-                    kb_registry.clear(global_clear=True)
-                    agent_x = await create_agent("kb-reader-x")
-                    for kb in (kb_a, kb_c, kb_w, kb_s):
-                        assert await AgentCatalogStore(db).assign_knowledge_base(agent_x, kb.id)
-                    clear_context()
-                yield World(
-                    tenant=tenant,
-                    s3=s3,
-                    source_dir=source_dir,
-                    agent_x=agent_x,
-                    kb_a=kb_a,
-                    kb_c=kb_c,
-                    kb_d=kb_d,
-                    kb_w=kb_w,
-                    kb_s=kb_s,
-                    documents=documents,
-                )
+            finally:
+                clear_context()
+                kb_registry.clear(global_clear=True)
+                seed.sources.restore()
     finally:
         await close_funder_runtime()
         litellm.aclient_session = previous_session
