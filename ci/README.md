@@ -5,6 +5,13 @@ Fetch the base and tags first (`git fetch origin main --tags`). Commit all chang
 to run all PR checks, including both test jobs, the mutation matrix, checkout budget, quickstart
 and the registered suites. The script accepts `--full` directly. Make consumes long options itself.
 
+Run `make preflight-fast` for a Bugspray receipt. The `[fast]` tables map each eligible workflow
+and job ID to the exact check name requested by its receipt action. This mode runs every manifest
+step for those jobs regardless of changed paths. In `.preflight/result.json`, each job reports
+the first nonzero exit code (or zero), summed step seconds, newline-joined commands and the SHA-256
+of concatenated step logs in manifest order. Individual step logs remain in `.preflight/`.
+Fast mode waits for exclusive use of the local preflight budget so cold imports can use spare CPUs.
+
 Run only trusted code. Checks execute shell commands from the merged revision on your machine.
 Use Git with `merge-tree --write-tree`, Bash 5 on PATH (including on macOS), jq, uv 0.13.4 and
 Docker with BuildKit, Linux/amd64 support and Compose v2.24.4 or newer. Docker must be able to
@@ -128,7 +135,7 @@ action it is the install and import check. The project's Dockerfile builds the p
 Named setup commands are also used locally. Runner disk cleanup and publishing never run locally.
 
 Run `uv run python scripts/check_preflight_manifest.py` to check the manifest against CI.
-Lint checks every `run` step in the six workflows listed in the script, including the dispatched
+Lint checks every `run` step in the seven workflows listed in the script, including the dispatched
 stack suites and only the PR job `checkout-budget` in `load-profiles.yml`. Use the step name
 for `ci_step`, falling back to the action path, step ID or unnamed shell command. Keep each
 identifier unique within its job. List provisioning steps under `[[setup]]`.
@@ -151,6 +158,9 @@ GitHub expressions are compared literally. The checker never executes the comman
 * The runner binds the base and head, paths, job status and matrix values locally. It assumes
   no migration-history exception label. It reserves separate ports for the load harness, health
   check and README example. The quickstart runs in a second disposable copy to isolate its .env.
+* `runner = "package"` builds Core distributions in a separate clone and verifies the installed
+  wheel from outside the checkout and the source runtime inside it. A receipt skips the PR
+  artifact upload along with the build. Pushes to main still build and upload the distributions.
 * `runner = "amd64"` uses Linux x86-64 for Gitleaks and the SugarBun wheel check.
   `runner = "linux"` uses the native Linux architecture with the development dependencies and
   a native build of the pinned wheel. It restores the merged commit inside the container to keep
@@ -192,7 +202,7 @@ check still gets a log and result. A setup failure counts against the affected c
 | `checks` | Ordered list of executed checks. Missing names have no evidence |
 | `coverage` | Repository-relative `.preflight/lcov.info` with relative SF paths, or null without combined coverage |
 
-Each check has `name`, `command` (manifest text before local bindings), integer `exit_code`,
+Outside fast mode, each check has `name`, `command` (manifest text before local bindings), integer `exit_code`,
 `duration_seconds` (elapsed time including local setup), and `log_sha256` for the combined output
 in `.preflight/<name>.log`. Suite groups also carry `suites`, the exact list of suite IDs requested.
 All SHA-256 values are lowercase hex. The full run combines the two shard files using CI's

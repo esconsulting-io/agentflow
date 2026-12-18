@@ -11,6 +11,7 @@ import yaml
 # Keep scope independent of the manifest so removing a whole workflow cannot hide drift.
 WORKFLOWS = (
     "ci.yml",
+    "package-runtime.yml",
     "quickstart-e2e.yml",
     "load-profiles.yml",
     "mutation-gate.yml",
@@ -76,9 +77,14 @@ def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str
                 errors.append(f"{' / '.join(key)}: duplicate manifest entry")
             entries[key] = section, entry
 
+    receipts = {(wf, job): name for wf, jobs in manifest.get("fast", {}).items() for job, name in jobs.items()}
     for filename in workflows:
         seen = set()
         for job, name, step in workflow_steps(root, filename):
+            if step.get("uses") == "./.github/actions/preflight-receipt":
+                receipt = receipts.pop((filename, job), None)
+                if receipt is not None and step["with"]["checks"].splitlines() != [receipt]:
+                    errors.append(f"{filename} / {job}: expected receipt check {receipt!r}")
             key = filename, job, name
             label = " / ".join(key)
             if key in seen:
@@ -104,6 +110,8 @@ def problems(root: Path, manifest: dict, workflows: tuple[str, ...]) -> list[str
             if actual is None or normalized(actual) != normalized(expected):
                 errors.append(f"{label}: command differs from ci/checks.toml")
 
+    for filename, job in receipts:
+        errors.append(f"{filename} / {job}: missing receipt lookup")
     for key in entries:
         errors.append(f"{' / '.join(key)}: manifest entry has no matching workflow step")
     return errors

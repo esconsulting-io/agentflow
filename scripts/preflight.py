@@ -126,10 +126,14 @@ COST = {
     "slim": Allocation(1, 3),
     "first-chat": Allocation(2, 10),
     "checkout-budget": Allocation(2, 8),
+    "package": Allocation(1, 6),
     "wheel": Allocation(2, 8),
     "secrets": Allocation(1, 2),
 }
 REQUIRES = {
+    "package-install": ("package-build",),
+    "package-runtime": ("package-install",),
+    "package-source": ("package-install",),
     "schema-drift": ("migrate",),
     "diff-coverage": ("unit", "integration"),
     "shards": ("diff-coverage",),
@@ -138,8 +142,8 @@ REQUIRES = {
 
 def group(check):
     name = check["name"]
-    if check.get("runner") == "linux":
-        return "linux"
+    if check.get("runner") in ("linux", "package"):
+        return check["runner"]
     if name in ("no-vendors", "health"):
         return "slim"
     if name in ("pyright", "type-contracts"):
@@ -197,13 +201,28 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled,
     return key, rows, local.versions
 
 
-def schedule(checks, root, output, identity, setup, budget):
+def schedule(checks, root, output, identity, setup, budget, *, fast=False):
     serial = os.getenv("PREFLIGHT_SERIAL") == "1"
     lanes = preflight_suites.partition(checks, budget, serial)
     pending = {}
     for check in checks:
         if not lanes or "suites" not in check:
-            pending.setdefault(group(check), []).append(check)
+            key = group(check)
+            if fast and key == "host" and check["ci_job"] == "security":
+                key = "security"
+            pending.setdefault(key, []).append(check)
+    costs = COST.copy()
+    if fast:
+        costs["security"] = COST["host"]
+        # Reserve room for quickstart, typecheck and lint alongside cold imports.
+        peers = [costs[key] for key in ("first-chat", "types", "host")]
+        cpu = budget.cpus - sum(peer.cpus for peer in peers)
+        memory = budget.gib - sum(peer.gib for peer in peers)
+        workers = max(1, min(cpu, memory // 2))
+        costs["cold-imports"] = Allocation(workers, workers * 2)
+        # Schema drift needs no pytest workers. Match the wheel probe's
+        # CARGO_BUILD_JOBS so BuildKit can reuse its SugarBun build stage.
+        costs["linux"] = COST["wheel"]
     pending.update(lanes)
     parts = {}
     running = {}
@@ -215,7 +234,7 @@ def schedule(checks, root, output, identity, setup, budget):
                 cpu = budget.cpus - sum(a.cpus for a in running.values())
                 memory = budget.gib - sum(a.gib for a in running.values())
                 for key in list(pending):
-                    cost = preflight_suites.cost(key) if key in lanes else COST[key]
+                    cost = preflight_suites.cost(key) if key in lanes else costs[key]
                     allocation = Allocation(min(cost.cpus, budget.cpus), min(cost.gib, budget.gib))
                     if allocation.cpus > cpu or allocation.gib > memory or (serial and running):
                         continue
@@ -251,7 +270,37 @@ def schedule(checks, root, output, identity, setup, budget):
     return [row for row, _ in ordered], versions
 
 
-def run(source: Path, root: Path, output: Path, full: bool) -> int:
+def fast_jobs(root: Path, manifest: dict) -> dict[str, list[dict]]:
+    policy = json.loads((root / ".bugspray/preflight.json").read_text())
+    jobs = {}
+    for workflow, mapping in manifest["fast"].items():
+        for job, name in mapping.items():
+            steps = [c for c in manifest["checks"] if c["workflow"] == workflow and c["ci_job"] == job]
+            if not steps or name in jobs:
+                raise ValueError(f"Missing steps or duplicate receipt name for {name}")
+            jobs[name] = steps
+    if sorted(jobs) != sorted(policy["eligibleChecks"]) or policy["manifestPath"] != MANIFEST:
+        raise ValueError("Fast jobs disagree with Bugspray policy")
+    return {name: jobs[name] for name in policy["eligibleChecks"]}
+
+
+def job_results(jobs, results, output):
+    rows = {row["name"]: row for row in results}
+    for name, steps in jobs.items():
+        members = [rows[step["name"]] for step in steps]
+        digest = sha256()
+        for row in members:
+            digest.update((output / (row["name"] + ".log")).read_bytes())
+        yield {
+            "name": name,
+            "command": "\n".join(row["command"] for row in members),
+            "exit_code": next((row["exit_code"] for row in members if row["exit_code"]), 0),
+            "duration_seconds": round(sum(row["duration_seconds"] for row in members), 3),
+            "log_sha256": digest.hexdigest(),
+        }
+
+
+def run(source: Path, root: Path, output: Path, full: bool, fast: bool = False) -> int:
     with span("checkout"):
         identity = checkout(source, root)
     raw = (root / MANIFEST).read_bytes()
@@ -265,7 +314,10 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
         raise ValueError("Expected a nonempty manifest with unique check names")
     paths = git(root, "diff", "--name-only", "-z", BASE, "HEAD").split("\0")[:-1]
     with span("selection"):
-        checks = list(selected(root, manifest, paths, full))
+        jobs = fast_jobs(root, manifest) if fast else {}
+        checks = (
+            [step for steps in jobs.values() for step in steps] if fast else list(selected(root, manifest, paths, full))
+        )
     if not checks:
         raise ValueError("No checks selected")
     result = dict(
@@ -277,8 +329,10 @@ def run(source: Path, root: Path, output: Path, full: bool) -> int:
         uv_lock_sha256=sha256((root / "uv.lock").read_bytes()).hexdigest(),
         coverage=None,
     )
-    with capacity() as budget:
-        results, result["versions"] = schedule(checks, root, output, identity, manifest["setup"], budget)
+    with capacity(exclusive=fast) as budget:
+        results, result["versions"] = schedule(checks, root, output, identity, manifest["setup"], budget, fast=fast)
+    if fast:
+        results = list(job_results(jobs, results, output))
     result["checks"] = results
     failures = [row["name"] for row in results if row["exit_code"]]
     if full and (output / "lcov.info").is_file():
@@ -306,7 +360,9 @@ def publish(output, result):
 def main() -> int:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fast", action="store_true")
+    mode.add_argument("--full", action="store_true")
     args = parser.parse_args()
     source = Path.cwd()
     output = source / ".preflight"
@@ -317,10 +373,10 @@ def main() -> int:
         except BlockingIOError:
             print("Preflight is already running in this checkout.", file=sys.stderr)
             return 1
-        return run_locked(source, output, args.full)
+        return run_locked(source, output, args.full, args.fast)
 
 
-def run_locked(source, output, full):
+def run_locked(source, output, full, fast=False):
     for filename in ("result.json", "lcov.info", "result.tmp", "spans.jsonl"):
         (output / filename).unlink(missing_ok=True)
     if (output / "suites").exists():
@@ -328,7 +384,7 @@ def run_locked(source, output, full):
     try:
         directory = TemporaryDirectory(prefix="agentflow-")
         try:
-            return run(source, Path(directory.name) / "merge", output, full)
+            return run(source, Path(directory.name) / "merge", output, full, fast)
         finally:
             with span("teardown", "checkout"):
                 directory.cleanup()

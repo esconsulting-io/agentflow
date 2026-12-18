@@ -50,6 +50,10 @@ PREFLIGHT_SCRIPT ?= scripts/preflight.py
 preflight: ## Check the merged tree against origin/main (FULL=1 runs all PR checks)
 	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" $(if $(filter 1,$(FULL)),--full)
 
+.PHONY: preflight-fast
+preflight-fast: ## Run all receipt-eligible jobs on the merged tree
+	@uv run --no-project --python 3.11 python "$(PREFLIGHT_SCRIPT)" --fast
+
 .PHONY: local local-stop
 local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)
 ifeq ($(LOCAL_STORAGE_ONLY),1)

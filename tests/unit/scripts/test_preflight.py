@@ -459,3 +459,46 @@ def test_registered_partition_matches_registry_without_paid_suite(runner, full):
                 assert all(not check["stack"] for check in lane)
     assert expected
     assert sorted(dispatched) == sorted(expected)
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_fast_reports_all_and_only_eligible_job_steps(diverged_repo, code):
+    policy = diverged_repo / ".bugspray/preflight.json"
+    policy.parent.mkdir()
+    policy.write_text('{"eligibleChecks":["cold imports"],"manifestPath":"ci/checks.toml"}')
+    manifest = diverged_repo / "ci/checks.toml"
+    manifest.write_text(
+        manifest.read_text().replace('name = "lock"', 'name = "excluded"')
+        + f"""
+workflow = "other.yml"
+ci_job = "cold-imports"
+
+[fast."ci.yml"]
+cold-imports = "cold imports"
+
+[[checks]]
+name = "lock"
+workflow = "ci.yml"
+ci_job = "cold-imports"
+command = "printf first; exit {code}"
+
+[[checks]]
+name = "migration-lock"
+workflow = "ci.yml"
+ci_job = "cold-imports"
+command = "printf second"
+"""
+    )
+    git(diverged_repo, "add", ".")
+    git(diverged_repo, "commit", "-qm", "Configure fast checks")
+    process = subprocess.run([sys.executable, str(RUNNER), "--fast"], cwd=diverged_repo)
+    assert process.returncode == int(bool(code))
+    output = diverged_repo / ".preflight"
+    result = json.loads((output / "result.json").read_text())
+    assert result["passed"] is (code == 0)
+    assert not (output / "excluded.log").exists()
+    (job,) = result["checks"]
+    assert job["name"] == "cold imports"
+    assert job["exit_code"] == code
+    assert job["command"] == f"printf first; exit {code}\nprintf second"
+    assert job["log_sha256"] == sha256(b"firstsecond").hexdigest()

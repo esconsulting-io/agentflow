@@ -1,6 +1,21 @@
 # Commands are the Actions run blocks. See ci/README.md for local bindings.
 version = 1
 
+# Receipt names by workflow and job. Include every check step of each job.
+[fast."ci.yml"]
+lint = "lint"
+typecheck = "typecheck"
+cold-imports = "cold imports"
+schema-drift = "schema drift"
+security = "security"
+sugarbun-wheel = "sugarbun-wheel"
+
+[fast."quickstart-e2e.yml"]
+quickstart = "quickstart / first chat without AWS"
+
+[fast."package-runtime.yml"]
+wheel = "wheel"
+
 [scope.code]
 exclude = ["*.md", "docs/*", "docs-site/*", ".cursor/*"]
 [scope.quickstart]
@@ -407,6 +422,100 @@ uv pip install --python "$TARGET_PYTHON" --no-deps "$RUNNER_TEMP"/sugarbun-wheel
 "$TARGET_PYTHON" -c "import sugarbun; print(sugarbun.info())"
 '''
 
+[[setup]]
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "./.github/actions/preflight-receipt"
+
+[[setup]]
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "actions/setup-python@v6"
+
+[[setup]]
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b"
+
+[[checks]]
+name = "package-build"
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "Build the wheel and source distribution"
+scope = "always"
+mode = "full"
+services = "none"
+runner = "package"
+command = '''
+uv build
+sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
+'''
+
+[[checks]]
+name = "package-install"
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "Install the wheel outside the checkout"
+scope = "always"
+mode = "full"
+services = "none"
+runner = "package"
+command = '''
+uv export --locked --no-dev --extra brand --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/core-requirements.txt"
+uv venv "$RUNNER_TEMP/package-env"
+uv pip install --python "$RUNNER_TEMP/package-env/bin/python" -r "$RUNNER_TEMP/core-requirements.txt" dist/*.whl
+'''
+
+[[checks]]
+name = "package-runtime"
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "Verify package-only runtime"
+scope = "always"
+mode = "full"
+services = "none"
+runner = "package"
+command = '''
+"$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"
+'''
+[checks.env]
+AGENTFLOW_ALLOW_NO_DATABASE = "true"
+CUSTOMER_TOOLKITS_ENABLED = "false"
+DD_TRACE_ENABLED = "false"
+ENVIRONMENT = "development"
+LITELLM_LOCAL_MODEL_COST_MAP = "true"
+
+[[checks]]
+name = "package-source"
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "Verify existing source runtime"
+scope = "always"
+mode = "full"
+services = "none"
+runner = "package"
+command = '''
+"$RUNNER_TEMP/package-env/bin/python" tests/package_runtime.py --source
+'''
+[checks.env]
+PYTHONPATH = "${{ github.workspace }}"
+PYTHON_DOTENV_DISABLED = "1"
+AGENTFLOW_ALLOW_NO_DATABASE = "true"
+CUSTOMER_TOOLKITS_ENABLED = "false"
+DD_TRACE_ENABLED = "false"
+ENVIRONMENT = "development"
+LITELLM_LOCAL_MODEL_COST_MAP = "true"
+
+[[setup]]
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "actions/upload-artifact@v7"
+
 [[checks]]
 name = "first-chat"
 workflow = "quickstart-e2e.yml"
@@ -731,6 +840,11 @@ ci_step = "Sync project environment"
 workflow = "ci.yml"
 ci_job = "sugarbun-wheel"
 ci_step = "actions/checkout@v6"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "sugarbun-wheel"
+ci_step = "./.github/actions/preflight-receipt"
 
 [[setup]]
 workflow = "ci.yml"

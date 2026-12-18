@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "manifestPath": "ci/checks.toml",
+  "command": "make preflight-fast",
+  "eligibleChecks": [
+    "lint",
+    "typecheck",
+    "cold imports",
+    "quickstart / first chat without AWS",
+    "schema drift",
+    "security",
+    "sugarbun-wheel",
+    "wheel"
+  ],
+  "maxAgeHours": 24
+}

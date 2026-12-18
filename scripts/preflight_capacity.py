@@ -88,11 +88,11 @@ def ceiling(key: str, maximum: int) -> int:
 
 
 @contextmanager
-def capacity():
+def capacity(*, exclusive=False):
     # Cooperating worktrees share two fixed halves on large machines. Smaller
     # machines queue behind an exclusive lock. Kernel releases on process exit.
     available = limits()
-    slots = 2 if available.cpus >= 8 and available.gib >= 48 else 1
+    slots = 2 if not exclusive and available.cpus >= 8 and available.gib >= 48 else 1
     budget = Allocation(
         ceiling("PREFLIGHT_CPUS", available.cpus // slots),
         ceiling("PREFLIGHT_MEMORY_GIB", available.gib // slots),

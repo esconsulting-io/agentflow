@@ -416,6 +416,13 @@ class LocalRun(ExitStack):
         name = check["name"]
         env = check.get("env", {}).copy()
         command = check["command"]
+        if check.get("runner") == "package":
+            env["GITHUB_WORKSPACE"] = str(self.root)
+            if name == "package-runtime":
+                command = 'cd "$RUNNER_TEMP"\n' + command
+            if name == "package-source":
+                env["PYTHONPATH"] = str(self.root)
+            return self.call([*BASH, command], env=env, check=False)
         if check.get("runner") == "amd64":
             with span("setup", "amd64"):
                 image = self.build("scan" if name == "secrets" else "wheel")

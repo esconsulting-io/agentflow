@@ -480,20 +480,31 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
+      - id: receipt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/preflight-receipt
+        with:
+          origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
+          checks: sugarbun-wheel
+
       - name: Install uv
+        if: steps.receipt.outputs.covered != 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           version: "0.13.4"
 
       - name: Create a throwaway interpreter for the install check
+        if: steps.receipt.outputs.covered != 'true'
         run: python3 -m venv "$RUNNER_TEMP/sugarbun-check"
 
       - uses: ./.github/actions/install-sugarbun
+        if: steps.receipt.outputs.covered != 'true'
         with:
           python: ${{ runner.temp }}/sugarbun-check/bin/python
 
