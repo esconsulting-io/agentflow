@@ -11,6 +11,8 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine
+import inspect
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -23,6 +25,7 @@ from framework.llm import litellm_service, provider_stream
 from framework.llm.billing import usage_recording
 from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
 from framework.llm.provider_stream import _LLMSlotStream
+from framework.utils.async_tasks import fire_and_forget
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 
@@ -116,32 +119,25 @@ def test_emit_llm_histograms_async_swallows_scheduling_errors_off_loop():
     )
 
 
-def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(recwarn):
-    """Regression for the Bugbot finding: when ``fire_and_forget``
-    raises, the inner ``_emit`` coroutine object must be explicitly
-    closed so Python's GC doesn't emit a
-    "coroutine '_emit' was never awaited" ``RuntimeWarning``.
+def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(monkeypatch):
+    """Fails when scheduling raises and the unscheduled ``_emit`` coroutine is left open, which Python later reports as
+    "coroutine '_emit' was never awaited".
+
+    The coroutine's state is checked directly. The logged scheduling failure keeps a traceback that references the
+    coroutine, so log capture holds it past the end of the test and the warning would arrive too late to assert on.
     """
-    import gc
-    import warnings
+    handed_over: list[Coroutine[Any, Any, Any]] = []
 
-    # No running loop here, so create_task fails without awaiting or closing
-    # the coroutine: the helper must handle cleanup itself.
-    with warnings.catch_warnings():
-        warnings.simplefilter("always")
-        _emit_llm_histograms_async(
-            model="openai/gpt-5.4",
-            histograms={"llm.input_tokens": 10.0},
-        )
-        # Force a GC pass so any still-referenced coroutine object
-        # gets finalized. If the helper didn't close it, Python emits
-        # a ``RuntimeWarning: coroutine '_emit' was never awaited``.
-        gc.collect()
+    def record_then_schedule(coro: Coroutine[Any, Any, Any], *, description: str) -> asyncio.Task[Any]:
+        handed_over.append(coro)
+        return fire_and_forget(coro, description=description)
 
-    coroutine_warnings = [
-        w for w in recwarn.list if issubclass(w.category, RuntimeWarning) and "was never awaited" in str(w.message)
-    ]
-    assert not coroutine_warnings, f"Expected no coroutine-leak warnings, got: {coroutine_warnings}"
+    monkeypatch.setattr(provider_stream, "fire_and_forget", record_then_schedule)
+
+    # No running loop here, so the real ``fire_and_forget`` raises without awaiting or closing the coroutine.
+    _emit_llm_histograms_async(model="openai/gpt-5.4", histograms={"llm.input_tokens": 10.0})
+
+    assert [inspect.getcoroutinestate(coro) for coro in handed_over] == [inspect.CORO_CLOSED]
 
 
 @pytest.mark.asyncio
