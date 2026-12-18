@@ -16,6 +16,50 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.14.0] - 2026-12-18
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.14.0 -->
+
+### What's Changed
+#### Other changes
+* Release 0.13.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3557
+* [ES-1046]: Separate tool execution and progress streaming from Tool by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3558
+* [ES-1047]: Split batch storage, MCP catalog updates and artifact stream parsing by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3560
+* [ES-1096]: Give the conversation artifact listing test its own catalog by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3562
+* [ES-1046]: Separate LiteLLM request preparation, streaming and usage accounting by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3563
+* [ES-1046]: Separate tool runner setup and results from batch execution by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3561
+* [ES-1042]: Move tenant model settings and provider resolution into their own package by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3559
+* [ES-1042]: Let the dead-code checker verify exact file renames by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3566
+* [ES-1046]: Separate the agent turn loop from streaming and response handling by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3565
+* [ES-1042]: Move the background goal guard beside the follow-up runners by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3567
+* [ES-1042]: Move pending questions into the chat runtime by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3568
+* [ES-1042]: Move ownership activation beside the catalog writers by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3569
+* [ES-1042]: Move the ownership reference query into scoping by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3571
+* [ES-1048]: Split long and complex functions and enforce both limits by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3564
+* [ES-1042]: Move resource bindings beside the other scoped stores by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3573
+* [ES-1042]: Move effective configuration beside its scoped inputs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3574
+* [ES-1042]: Move root-turn transaction guards beside their database authority by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3575
+* [ES-1042]: Move approval coordination beside tool dispatch by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3577
+* [ES-1042]: Group model request snapshots and replay checks together by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3578
+* [ES-1042]: Move tenant bucket setup and teardown into storage by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3579
+* [ES-1042]: Move artifact state and approval handling into the artifacts package by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3580
+* Preserve agent-owned scoped instructions during prompt bootstrap by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3572
+* [ES-1096]: Require AgentFlow agents to run preflight before every push by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3581
+* Rehearsal: create the tenant bucket from either S3Service path by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3582
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.13.0...v0.14.0
+
 ## [0.15.0rc1] - 2026-12-17
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
