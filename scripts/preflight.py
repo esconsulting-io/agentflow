@@ -119,7 +119,7 @@ def selected(root: Path, manifest: dict, paths: list[str], full: bool):
 # Each group owns one writable clone and its services. In particular the Linux
 # runner retains the database, worker ports and report files across commands.
 COST = {
-    "linux": Allocation(3, 20),
+    "linux": Allocation(4, 24),
     "host": Allocation(1, 6),
     "cold-imports": Allocation(3, 6),
     "types": Allocation(1, 5),
@@ -185,6 +185,8 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled,
                 "duration_seconds": round(time.monotonic() - start, 3),
                 "log_sha256": sha256(log.read_bytes()).hexdigest(),
             }
+            if "workers" in check and name in local.plans:
+                row["workers"], row["partitions"] = local.plans[name]
             if "suites" in check:
                 row.update(start=start, end=time.monotonic())
             rows[name] = row

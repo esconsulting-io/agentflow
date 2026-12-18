@@ -14,6 +14,7 @@ DYNAMIC = (
     _.get_tenant_overview,  # called by the dynamically loaded prompts/dynamic/company_context/PROMPT.py
     _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
     _.model_post_init,  # pydantic model hook
+    _.pytest_collection_finish,  # pytest discovers the preflight_partitions selection hook by name
     _.pytest_fixture_setup,  # pytest discovers the preflight_pytest profiling plugin hooks by name
     _.pytest_runtest_logreport,  # pytest reports worker phase duration to preflight_pytest
     _.pytest_runtest_makereport,  # pytest passes each setup, call and teardown report to mutation_probe

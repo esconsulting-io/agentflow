@@ -95,6 +95,7 @@ class LocalRun(ExitStack):
         self.ready = False
         self.started = False
         self.status = {}
+        self.plans = {}
         self.log: BinaryIO
 
     def __exit__(self, *args):
@@ -284,30 +285,29 @@ class LocalRun(ExitStack):
             )
         self.ready = True
 
-    def integration(self, command, env, partitions):
-        # Use the same serial partitioner as make test-db. Restarting pytest
-        # between partitions bounds memory without dropping cases or coverage.
+    def partitioned(self, name, command, env, partitions):
         reports = env["CI_REPORT_DIR"]
-        directories = [f"{reports}-{i}" for i in range(partitions)]
+        tier = env["CI_TEST_SHARD"].upper()
+        directories = [f"{reports}-{i}" for i in range(partitions)] if partitions > 1 else [reports]
         codes = []
         for index, directory in enumerate(directories):
-            partition = dict(
-                env,
-                CI_SERIAL_SHARD_INDEX=str(index),
-                CI_SERIAL_SHARD_TOTAL=str(partitions),
-                CI_REPORT_DIR=directory,
-                COVERAGE_FILE=f"{directory}/.coverage",
-            )
-            with span("partition", "integration", index=index, workers=int(env["WORKERS"])):
+            partition = {
+                **env,
+                f"CI_{tier}_SHARD_INDEX": str(index),
+                f"CI_{tier}_SHARD_TOTAL": str(partitions),
+                "CI_REPORT_DIR": directory,
+                "COVERAGE_FILE": f"{directory}/.coverage",
+            }
+            with span("partition", name, index=index, workers=int(env["WORKERS"])):
                 codes.append(self.linux(command, partition, check=False))
 
-        # Require evidence from every partition before publishing a job report.
-        junit = " ".join(f"{directory}/pytest-junit.xml" for directory in directories)
-        coverage = " ".join(f"{directory}/.coverage" for directory in directories)
-        with span("reports", "integration"):
-            self.linux(f'for file in {junit} {coverage}; do test -s "$file"; done')
-            self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
-            self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
+        with span("reports", name):
+            self.linux(f"python -I scripts/preflight_partitions.py {tier} {' '.join(directories)}")
+            if partitions > 1:
+                junit = " ".join(f"{directory}/pytest-junit.xml" for directory in directories)
+                coverage = " ".join(f"{directory}/.coverage" for directory in directories)
+                self.linux(f"python -I scripts/merge_ci_junit.py --output {reports}/pytest-junit.xml {junit}")
+                self.linux(f"python -m coverage combine --keep --data-file={reports}/.coverage {coverage}")
         return next((code for code in codes if code), 0)
 
     def reports(self):
@@ -330,7 +330,14 @@ class LocalRun(ExitStack):
         name = check["name"]
         command = check["command"]
         # Unit tests inspect unconfigured settings, including the Redis default.
-        env = dict(TEST_ENV, WORKERS=str(self.allocation.workers))
+        env = TEST_ENV.copy()
+        if name in ("unit", "integration", "changed"):
+            workers_count, partitions = self.plans[name] = self.allocation.pytest_plan(check)
+            env["WORKERS"] = str(workers_count)
+            # -n 0 avoids an xdist controller and uses the project's dedicated Redis.
+            if workers_count == 1:
+                command = command.replace('-n "$WORKERS"', "-n 0").replace("-n $WORKERS", "-n 0")
+
         if self.profile and name in ("unit", "integration", "changed"):
             env.update(PYTHONPATH="/app:/tmp", PYTEST_PLUGINS="preflight_pytest", PREFLIGHT_PROFILES="/tmp/profiles")
         if check["services"] != "none":
@@ -340,15 +347,17 @@ class LocalRun(ExitStack):
             env.update(
                 TENANT="schema_drift", DATABASE_URL=env["DATABASE_URL"].removesuffix("/postgres") + "/schema_drift"
             )
-        if name in ("integration", "changed"):
+        if name in ("integration", "changed") and workers_count > 1:
             env["CI_REDIS_WORKER_PORT_BASE"] = env["REDIS_PORT_BASE"]
             # The image already includes redis-cli and redis-server.
             workers = self.setup["workers"].splitlines()
             with span("setup", "workers", workers=int(env["WORKERS"])):
                 self.linux("\n".join(line for line in workers if not line.startswith("docker cp ")), env)
         if name in ("unit", "integration"):
-            command = 'ci_tests() { make test-ci-local CI_TEST_ARGS="$*"; }\n' + command.replace(
-                "uv run bash scripts/run_ci_tests.sh", "ci_tests"
+            command = (
+                'ci_tests() { make test-ci-local CI_TEST_ARGS="$* --max-worker-restart=0 '
+                '-p scripts.preflight_partitions"; }\n'
+                + command.replace("uv run bash scripts/run_ci_tests.sh", "ci_tests")
             )
         if name == "diff-coverage":
             with span("reports", "coverage"):
@@ -387,8 +396,8 @@ class LocalRun(ExitStack):
                 )
                 with span("setup", "tenant"):
                     self.linux(self.setup["tenant"], env)
-        if name == "integration":
-            code = self.integration(command, env, check["partitions"])
+        if name in ("unit", "integration"):
+            code = self.partitioned(name, command, env, partitions)
         else:
             with span("linux", name, workers=int(env["WORKERS"]) if name in ("changed", "unit") else 1):
                 code = self.linux(command, env, check=False)

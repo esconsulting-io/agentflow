@@ -416,9 +416,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         plan = _serial_plan(config, shard_config)
         module_shards = {item: plan.shard_for_module(item.nodeid.split("::", 1)[0]) for item in candidates}
         # Every shard collects the split modules, so each computes the same per-test placement.
+        durations = RecordedDurations.load(SERIAL_DURATIONS_PATH)
         split_shards = balanced_shard_assignments(
             nodeids=(item.nodeid for item in candidates if module_shards[item] is None),
-            durations=RecordedDurations.load(SERIAL_DURATIONS_PATH),
+            durations=durations,
             shard_total=shard_config.serial_shard_total,
             initial_loads=plan.loads,
         )
@@ -430,23 +431,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         ]
     else:
         candidates = [item for item in items if is_parallel_test_path(item_paths[item])]
-        unit_durations = RecordedDurations.load(UNIT_DURATIONS_PATH)
+        durations = RecordedDurations.load(UNIT_DURATIONS_PATH)
         module_shards = unit_module_assignments(
             nodeids=(item.nodeid for item in candidates),
-            durations=unit_durations,
+            durations=durations,
             shard_total=shard_config.unit_shard_total,
         )
         selected = [
             item for item in candidates if module_shards[item.nodeid.split("::", 1)[0]] == shard_config.unit_shard_index
         ]
-        # One unit job across xdist workers: start the slow tests first so none of them runs alone at the end.
+    # Local single-batch database runs also need to spread the recorded long tail.
+    if shard_config.mode == "unit" or config.pluginmanager.hasplugin("scripts.preflight_partitions"):
         by_nodeid = {item.nodeid: item for item in selected}
         if len(by_nodeid) == len(selected):
             selected = [
                 by_nodeid[nodeid]
                 for nodeid in front_load_slow_tests(
                     nodeids=[item.nodeid for item in selected],
-                    durations=unit_durations,
+                    durations=durations,
                     worker_count=_xdist_worker_count(),
                 )
             ]

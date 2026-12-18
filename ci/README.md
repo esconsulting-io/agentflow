@@ -42,6 +42,21 @@ trees, including cold imports, compilers and services. Docker enforces limits
 on the Linux runner and amd64 probes. Host tools and BuildKit can exceed their
 estimates. Profile spans record each group's reservation on each check.
 
+### Local pytest settings
+
+The Linux group requests four CPUs and 24 GiB. The manifest defaults to four workers and one
+batch per tier. Below 24 GiB integration uses four sequential duration-balanced batches to
+release memory between runs. Below 20 GiB the runner reserves four GiB plus eight per worker,
+otherwise eight plus four per worker. One process is the minimum. Three GiB of the allocation
+are kept outside the runner for services. The result records the effective workers and partitions.
+
+Use `PREFLIGHT_INTEGRATION_WORKERS=1 make preflight FULL=1` for a serial database run
+without an xdist controller. `PREFLIGHT_UNIT_WORKERS` and `PREFLIGHT_CHANGED_WORKERS`
+independently lower the other limits. Set `PREFLIGHT_INTEGRATION_PARTITIONS` or
+`PREFLIGHT_UNIT_PARTITIONS` to a positive integer to reproduce a particular split.
+Changed mode runs its selected files once. A worker crash fails the check without restarting.
+These settings are local only.
+
 ## Optional timing benchmark
 
 With the prerequisites above, a complete Git history and Docker Buildx with the
@@ -141,11 +156,10 @@ GitHub expressions are compared literally. The checker never executes the comman
   a native build of the pinned wheel. It restores the merged commit inside the container to keep
   host binaries and cached bytecode out of Linux tests. The remaining commands run on the host.
 * `make local LOCAL_STORAGE_ONLY=1` uses the local Compose storage without launching a persistent
-  API. The test overlay shares one isolated network namespace per run. Tests use up to two workers to
+  API. The test overlay shares one isolated network namespace per run. Tests use up to four workers to
   limit memory use, a Redis per integration worker, and a disposable pgvector PostgreSQL 16
   volume with smaller buffers than CI. `make test-env` provisions test assets. `make test-ci-local` forwards
-  the CI arguments to the shared test script. The integration job uses the existing serial
-  partitioner to restart pytest between four batches. All four must supply JUnit and coverage.
+  the CI arguments to the shared test script. Every partition must supply a unique selection, JUnit and coverage.
   The two memory-pressure cases launch a private Redis 7 process on a temporary Unix socket
   inside the runner. They need no Docker socket or shared Redis configuration changes.
   With at least four CPUs and 20 GiB available to preflight and multiple suites

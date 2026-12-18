@@ -447,14 +447,18 @@ command = "uv run python scripts/check_alembic_autogenerate.py"
 
 [changed]
 name = "changed"
+workers = 4
+partitions = 1
 scope = "code"
 mode = "changed"
 services = "postgres+redis"
 runner = "linux"
-command = 'make test-changed BASE=origin/main ARGS="-n $WORKERS -p scripts.ci_worker_isolation"'
+command = 'make test-changed BASE=origin/main ARGS="-n $WORKERS --max-worker-restart=0 -p scripts.ci_worker_isolation"'
 
 [[checks]]
 name = "unit"
+workers = 4
+partitions = 1
 workflow = "ci.yml"
 ci_job = "test-unit"
 ci_step = "Run unit and component tests across ${{ env.WORKERS }} workers"
@@ -479,6 +483,8 @@ COVERAGE_FILE = "test-reports/unit/.coverage"
 
 [[checks]]
 name = "integration"
+workers = 4
+partitions = 1
 workflow = "ci.yml"
 ci_job = "test-integration"
 ci_step = "Run database tests across ${{ env.WORKERS }} workers"
@@ -486,8 +492,8 @@ scope = "code"
 services = "postgres+redis"
 runner = "linux"
 mode = "full"
-note = "Four sequential partitions with two workers and one Redis per worker. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
-partitions = 4
+note = "Local preflight uses one Redis per worker. Local Compose uses pgvector pg16 with less shared memory and disk-backed disposable storage. See preflight.compose.yml."
+constrained_partitions = 4
 command = '''
 mkdir -p "$CI_REPORT_DIR"
 start=$SECONDS

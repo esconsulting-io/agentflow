@@ -16,7 +16,9 @@ def git(repo: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def diverged_repo(tmp_path: Path) -> Path:
+def diverged_repo(tmp_path: Path, tmp_path_factory, monkeypatch) -> Path:
+    # Synthetic checks must never queue behind real preflight runs on the host.
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "config", "user.name", "Example")
     git(tmp_path, "config", "user.email", "example@localhost")
@@ -181,20 +183,34 @@ def test_failed_prerequisite_blocks_drift_and_missing_partition_blocks_consumers
     def execute(self, check, stream):
         executed.append(check["name"])
         if check["name"] == "integration":
-            return self.integration("true", {"CI_REPORT_DIR": "reports", "WORKERS": "1"}, 2)
+            return self.partitioned(
+                "integration", "true", {"CI_REPORT_DIR": "reports", "CI_TEST_SHARD": "serial", "WORKERS": "1"}, 2
+            )
         return int(check["name"] == "migrate")
 
     def linux(self, command, env=None, *, check=True):
         if env:
             folder = self.root / env["CI_REPORT_DIR"]
             folder.mkdir()
-            (folder / "pytest-junit.xml").write_text("<testsuite/>")
+            index = int(env["CI_SERIAL_SHARD_INDEX"])
+            (folder / "selection.json").write_text(
+                json.dumps({"tier": "SERIAL", "index": index, "total": 2, "ids": [str(index)]})
+            )
+            (folder / "pytest-junit.xml").write_text("<testsuite><testcase/></testsuite>")
             if env["CI_SERIAL_SHARD_INDEX"] == "0":
                 (folder / ".coverage").write_text("data")
             return 0
         # Execute the real file completeness guard. A merge here would mask a missing partition.
         assert "combine" not in command and "merge_ci_junit" not in command
-        return subprocess.run(["bash", "-ec", command], cwd=self.root, check=check).returncode
+        return subprocess.run(
+            [
+                "bash",
+                "-ec",
+                command.replace("scripts/preflight_partitions.py", str(RUNNER.with_name("preflight_partitions.py"))),
+            ],
+            cwd=self.root,
+            check=check,
+        ).returncode
 
     monkeypatch.setattr(runner.LocalRun, "execute", execute)
     monkeypatch.setattr(runner.LocalRun, "linux", linux)
@@ -304,6 +320,38 @@ def test_cold_import_command_cannot_expand_to_host_cpu_count(diverged_repo, runn
         with (diverged_repo / "args").open("wb") as stream:
             assert local.execute({"name": "cold-imports", "command": "echo probe"}, stream) == 0
         assert (diverged_repo / "args").read_text().strip() == "probe --jobs 2"
+
+
+def test_tiers_respect_memory_cpu_and_serial_override(runner, monkeypatch):
+    import tomllib
+
+    manifest = tomllib.loads((RUNNER.parents[1] / "ci/checks.toml").read_text())
+    checks = {entry["name"]: entry for entry in manifest["checks"]}
+    for tier in ("UNIT", "INTEGRATION", "CHANGED"):
+        monkeypatch.setenv(f"PREFLIGHT_{tier}_WORKERS", "12")
+        monkeypatch.delenv(f"PREFLIGHT_{tier}_PARTITIONS", raising=False)
+    plan = runner.Allocation(8, 24).pytest_plan
+    assert plan(checks["integration"]) == (4, 1)
+    assert runner.Allocation(8, 16).pytest_plan(checks["integration"]) == (1, 4)
+    assert runner.Allocation(2, 24).pytest_plan(manifest["changed"]) == (2, 1)
+    monkeypatch.setenv("PREFLIGHT_INTEGRATION_WORKERS", "1")
+    monkeypatch.setenv("PREFLIGHT_INTEGRATION_PARTITIONS", "2")
+    assert plan(checks["integration"]) == (1, 2)
+    assert plan(checks["unit"]) == (4, 1)
+
+
+def test_replayed_partition_cannot_supply_missing_results(tmp_path):
+    from scripts.preflight_partitions import verify
+
+    report = tmp_path / "selection.json"
+    (tmp_path / "pytest-junit.xml").write_text("<testsuite><testcase/></testsuite>")
+    (tmp_path / ".coverage").write_bytes(b"data")
+    report.write_text(json.dumps({"tier": "UNIT", "index": 0, "total": 2, "ids": ["a"]}))
+    with pytest.raises(ValueError, match="duplicate partition"):
+        verify("UNIT", [tmp_path, tmp_path])
+    report.write_text(json.dumps({"tier": "UNIT", "index": 0, "total": 1, "ids": ["a", "a"]}))
+    with pytest.raises(ValueError, match="Duplicate test"):
+        verify("UNIT", [tmp_path])
 
 
 @pytest.mark.parametrize(("serial", "cpus", "projects"), [(False, 4, 2), (True, 4, 1), (False, 3, 1)])

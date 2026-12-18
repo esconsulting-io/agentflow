@@ -83,6 +83,7 @@ from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import (
@@ -444,9 +445,11 @@ async def seed_request_snapshot(principal: AuthenticatedPrincipal, conversation_
         await session.commit()
 
 
-async def test_reads_every_allowlisted_route_in_process_without_locked_argument_values(improver):
+async def test_reads_every_allowlisted_route_in_process_without_locked_argument_values(improver, monkeypatch):
     """Fails if any allowlisted route cannot be read in process as the user, or if a workspace-locked argument value
     reaches the model through any of them."""
+    # /models probes both configured providers. Own the HTTP responses on this test's loop.
+    install_provider_model_listing(monkeypatch, {"openai": {"gpt-5.4-mini"}, "anthropic": {"claude-sonnet-4-6"}})
     await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
     agent_id = await evaluated_agent(improver)
     block_id, skill_id = await revise_resources(improver, agent_id)

@@ -19,7 +19,21 @@ class Allocation:
     @property
     def workers(self) -> int:
         # Leave space for the controller, services and cold imports.
-        return max(1, min(2, self.cpus, (self.gib - 4) // 8))
+        return max(1, min(4, self.cpus, (self.gib - 8) // 4 if self.gib >= 20 else (self.gib - 4) // 8))
+
+    def pytest_plan(self, check: dict) -> tuple[int, int]:
+        tier = check["name"].upper()
+        key = f"PREFLIGHT_{tier}_WORKERS"
+        workers = ceiling(key, min(self.workers, check["workers"]))
+        partitions = check["partitions"]
+        if tier == "INTEGRATION" and self.gib < 24:
+            partitions = check["constrained_partitions"]
+        if tier != "CHANGED":
+            key = f"PREFLIGHT_{tier}_PARTITIONS"
+            partitions = int(os.getenv(key, partitions))
+            if partitions < 1:
+                raise ValueError(f"{key} must be positive")
+        return workers, partitions
 
     def environment(self) -> dict[str, str]:
         return {
