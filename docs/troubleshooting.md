@@ -40,7 +40,6 @@ For local work, set:
 ```bash
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 ```
 
 For production, send a valid Auth0 bearer token whose issuer/audience pair

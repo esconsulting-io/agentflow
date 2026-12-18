@@ -126,10 +126,9 @@ REDIS_PORT=6379
 
 # Security Settings
 ENVIRONMENT=development
-# true lets requests without a bearer token act as DEV_USER_ID; it also needs LOCAL_DEVELOPMENT=true.
+# true lets requests without a bearer token act as dev|local-dev-user; it also needs LOCAL_DEVELOPMENT=true.
 DEV_AUTH_BYPASS=$dev_auth_bypass
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 # Master key for tenant secrets saved through the API (64 hex characters)
 ENCRYPTION_KEY=$(openssl rand -hex 32)
 
@@ -158,7 +157,7 @@ check_production_auth() {
         return 0
     fi
     if [[ "${LOCAL_DEVELOPMENT:-}" =~ ^(true|1|yes)$ ]] || env_file_enables LOCAL_DEVELOPMENT; then
-        print_warning "DEV_AUTH_BYPASS=true with LOCAL_DEVELOPMENT=true: unauthenticated requests act as DEV_USER_ID. Local use only."
+        print_warning "DEV_AUTH_BYPASS=true with LOCAL_DEVELOPMENT=true: unauthenticated requests act as dev|local-dev-user. Local use only."
         return 0
     fi
     print_error "$ENV_FILE sets DEV_AUTH_BYPASS=true, which production mode refuses."

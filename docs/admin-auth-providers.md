@@ -6,6 +6,54 @@ keeps AgentFlow's own user authentication. Any other registered id activates
 that provider without a second flag. Unknown ids, including `noop`, fail
 extension startup validation.
 
+## Registering a provider
+
+An extension registers its providers from its `register()` callback. Every name below is exported by
+`framework.extensions`, so `python -m framework.extensions.check_imports` accepts the package without an exceptions
+file entry. `framework.plugins` is the host's provider registry, not a public import root.
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+from framework.extensions import (
+    AuthPrincipal,
+    AuthProvider,
+    ScopeRef,
+    TenantMapping,
+    register_admin_auth_provider,
+    register_tenant_mapping_provider,
+)
+
+
+class CustomerAuthProvider(AuthProvider):
+    async def authenticate(
+        self,
+        *,
+        token: str | None,
+        headers: Mapping[str, str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AuthPrincipal | None: ...
+
+
+class CustomerTenantMapper:
+    async def resolve_tenant_mapping(
+        self, *, principal: AuthPrincipal, scope: ScopeRef | None = None
+    ) -> TenantMapping | None: ...
+
+
+def register() -> None:
+    register_admin_auth_provider("customer", CustomerAuthProvider())
+    register_tenant_mapping_provider("customer", CustomerTenantMapper())
+```
+
+`register_runtime_auth_provider`, `register_scope_directory_provider` and `register_scope_resolver`, with the
+`ScopePath` and `ScopeOption` contracts, come from the same module. Each registered id is selected by its own
+setting: `AGENTFLOW_ADMIN_AUTH_PROVIDER`, `AGENTFLOW_RUNTIME_AUTH_PROVIDER`, `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER`,
+`AGENTFLOW_SCOPE_RESOLVER_PROVIDER` and `AGENTFLOW_TENANT_MAPPING_PROVIDER` (here, `customer`).
+
+## Provider behaviour
+
 The enabled provider owns validation of user bearer credentials and returns an
 `AuthPrincipal`. Returning `None` or raising a PyJWT `InvalidTokenError` (including
 expired/signature/audience errors) rejects with 401. HTTP exceptions retain their

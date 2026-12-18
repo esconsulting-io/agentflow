@@ -24,7 +24,6 @@ Hosted deployments share the Core releases published from `main` by the Release 
    DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
    DEV_AUTH_BYPASS=true
    DEV_TENANT_NAME=agentflow
-   DEV_USER_ID=local-dev
    TENANT=agentflow
    TENANT_NAMES=agentflow
    PREWARM_TENANTS=agentflow
@@ -947,7 +946,6 @@ Local development can use:
 ```bash
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 ```
 
 Production user calls use Auth0 bearer tokens. Internal machine-to-machine

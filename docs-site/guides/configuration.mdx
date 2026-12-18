@@ -22,7 +22,6 @@ PREWARM_TENANTS=agentflow
 # Local development auth bypass
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 
 # Runtime
 ENVIRONMENT=development          # development | staging | production
@@ -49,7 +48,7 @@ hostname `postgres`. For host-run scripts, override it with
 | `TENANT_NAMES` | Multi-tenant workers and migration jobs | Comma or whitespace separated tenant database names. |
 | `PREWARM_TENANTS` | Low-latency startup | Comma or whitespace separated tenants to bootstrap at API startup. |
 | `DEV_AUTH_BYPASS` | Local development only | Must be false or unset outside local development. |
-| `DEV_TENANT_NAME`, `DEV_USER_ID` | Local development only | Tenant/user identity used when `DEV_AUTH_BYPASS=true`. |
+| `DEV_TENANT_NAME` | Local development only | Tenant used when `DEV_AUTH_BYPASS=true`; the user is always the fixed local developer subject. |
 | `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production human auth | Verifies issuer-bound user JWTs. Format: `issuer|audience[;audience]`, with comma-separated entries. |
 | `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES`, `AUTH0_M2M_REQUIRED_SCOPE` | Production machine auth | Verifies issuer-bound machine JWTs and the required scope. |
 | `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | Signed M2M delegation | Additional scope for verified actor claims; defaults to `agentflow:delegate`. |
@@ -70,7 +69,6 @@ Local development can bypass Auth0:
 ```env
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 ```
 
 Production uses bearer tokens from issuer/audience trust lists. Machine clients

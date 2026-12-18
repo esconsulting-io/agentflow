@@ -13,7 +13,8 @@ Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an
 
 ## Local website with the standalone app
 
-For one local installation with no sign-in, tenant switching, scopes, or customer extension:
+For one local installation with no sign-in, tenant switching, scopes, or customer extension (unless you opt in
+below):
 
 ```bash
 make local
@@ -38,6 +39,18 @@ settings, and encrypted credentials. Restart with `make local`. Never use this u
 as a hosted deployment. `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, and
 `AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local` override the local ports; point standalone's
 `AGENTFLOW_LOCAL_API_URL` at the corresponding loopback API origin.
+
+`make local` runs Core alone: it does not inherit `AGENTFLOW_EXTENSION_MODULES` or
+`AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell. To develop an extension against it, opt in from
+`.env.local` and restart `make local`:
+
+```bash
+# .env.local (PYTHONPATH is relative to this checkout)
+PYTHONPATH=examples/hello_extension
+AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
+# Optional: also load the bundled packs under content_packs/
+AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=true
+```
 
 ## Quick start
 
@@ -68,9 +81,12 @@ To run the API on the host instead, see [Running on the host](#running-on-the-ho
 
 ## First chat
 
-With `DEV_AUTH_BYPASS=true`, a request without a bearer token acts as
-`DEV_USER_ID` in the `DEV_TENANT_NAME` tenant. Agent ids are per-tenant UUIDs,
-so look up the built-in `MainAgent` first:
+With `DEV_AUTH_BYPASS=true`, a request without an `Authorization: Bearer` header
+acts as the local developer `dev|local-dev-user` in the `DEV_TENANT_NAME`
+tenant (`DEV_USER_NAME` and `DEV_USER_EMAIL` set its display name and email).
+Sending any `Authorization: Bearer` header turns the bypass off for that request:
+the token is verified like any other. Agent ids are per-tenant UUIDs, so look up
+the built-in `MainAgent` first:
 
 ```bash
 BASE=http://localhost:8001
@@ -102,12 +118,15 @@ The `end` event of that request looked like this (abridged):
 ```
 
 Continue the same conversation by sending the `conversation_id` from
-`stream_accepted` with a new `message_id`. Under dev bypass in a development
-environment, the `x-agentflow-tenant` and `x-agentflow-user-id` request headers
+`stream_accepted` with a new `message_id`. Under dev bypass with
+`LOCAL_DEVELOPMENT=true`, the `x-agentflow-tenant` and `x-agentflow-user-id` request headers
 select a different tenant database and user id for one request (the
 `snc-tenant` / `snc-userid` names are also accepted; sending both names with
-different values is rejected with 400). Interactive request and
-response schemas are at `$BASE/docs`.
+different values is rejected with 400). There is no environment variable for the
+default user id. Every dev-bypass user is a tenant admin, but only the default
+`dev|local-dev-user` subject also administers agent resources (shared agents,
+tools, and skills); with an `x-agentflow-user-id` override those routes treat you
+as an ordinary member. Interactive request and response schemas are at `$BASE/docs`.
 
 ## Running on the host
 

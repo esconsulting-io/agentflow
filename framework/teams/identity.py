@@ -1,39 +1,67 @@
 """Resolve the signed-in user's verified email when an access token omits it."""
 
-from urllib.parse import urlsplit
+import ipaddress
 from uuid import UUID
 
 import httpx
 
 from framework.domain_errors import DomainOperationError
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.security.public_http import public_http_transport
+from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 from framework.utils.http_client import create_http_client
 from framework.utils.principal_ref import TEAMS_BOT_PROVIDER, PrincipalRef
+
+USERINFO_TIMEOUT_SECONDS = 10
+
+
+def _userinfo_url(principal: AuthenticatedPrincipal, bearer: str | None) -> str | None:
+    """The issuer's OIDC ``/userinfo`` URL when the bearer is this human's own token for a public HTTPS issuer.
+
+    Any verified human principal qualifies, whichever auth provider admitted it. Delegated, machine and runtime-session
+    principals never qualify: their bearer is not the user's own identity-provider token.
+    """
+    identity = principal.identity
+    if (
+        bearer is None
+        or principal.delegated_actor is not None
+        or principal.credential_identity not in (None, identity)
+        or principal.is_runtime_session
+        or identity.kind != "human"
+    ):
+        return None
+    try:
+        issuer = parse_http_url(identity.issuer)
+    except UnsafeUrlError:
+        return None
+    if issuer.scheme != "https" or issuer.params or issuer.query or issuer.fragment:
+        return None
+    try:
+        ipaddress.ip_address(issuer.hostname or "")
+    except ValueError:
+        pass
+    else:
+        if not is_public_ip(issuer.hostname or ""):
+            return None
+    return f"{identity.issuer.rstrip('/')}/userinfo"
 
 
 async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | None) -> str:
     if principal.email and principal.token_claims.get("email_verified") is True:
         return principal.email
-    identity = principal.credential_identity or principal.identity
-    issuer = urlsplit(identity.issuer)
-    if (
-        identity != principal.identity
-        or identity.provider != "auth0"
-        or bearer is None
-        or issuer.scheme != "https"
-        or not issuer.hostname
-        or issuer.username
-        or issuer.password
-        or issuer.query
-        or issuer.fragment
-    ):
+    url = _userinfo_url(principal, bearer)
+    if url is None:
         raise DomainOperationError("conflict", "Your identity provider must supply a verified email to connect Teams.")
     try:
-        async with create_http_client(timeout=10, follow_redirects=False) as client:
-            response = await client.get(
-                f"{identity.issuer.rstrip('/')}/userinfo",
-                headers={"Authorization": f"Bearer {bearer}"},
-            )
+        # The public-network transport vets every resolved address before connecting, so the bearer never reaches a
+        # loopback, private or link-local host even when the issuer's DNS points there.
+        async with create_http_client(
+            timeout=USERINFO_TIMEOUT_SECONDS,
+            follow_redirects=False,
+            transport=public_http_transport(),
+            trust_env=False,
+        ) as client:
+            response = await client.get(url, headers={"Authorization": f"Bearer {bearer}"})
             response.raise_for_status()
             profile = response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -42,7 +70,7 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
         ) from exc
     if (
         not isinstance(profile, dict)
-        or profile.get("sub") != identity.subject
+        or profile.get("sub") != principal.identity.subject
         or profile.get("email_verified") is not True
         or not isinstance(profile.get("email"), str)
         or not profile["email"].strip()

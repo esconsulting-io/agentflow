@@ -97,3 +97,31 @@ def test_hello_extension_example_uses_only_the_public_api() -> None:
     root = Path(__file__).resolve().parents[3]
 
     assert check_imports.check([root / "examples" / "hello_extension" / "hello_extension"], root, None) == []
+
+
+def test_auth_and_scope_provider_registration_needs_no_exceptions(tmp_path: Path) -> None:
+    package = tmp_path / "customer"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "extension.py").write_text(
+        "from framework.extensions import (\n"
+        "    AuthPrincipal,\n"
+        "    AuthProvider,\n"
+        "    ScopeOption,\n"
+        "    ScopePath,\n"
+        "    ScopeRef,\n"
+        "    TenantMapping,\n"
+        "    register_admin_auth_provider,\n"
+        "    register_runtime_auth_provider,\n"
+        "    register_scope_directory_provider,\n"
+        "    register_scope_resolver,\n"
+        "    register_tenant_mapping_provider,\n"
+        ")\n"
+        "from framework.plugins import register_admin_auth_provider as host_registry_import\n",
+        encoding="utf-8",
+    )
+
+    failures = check_imports.check([package], tmp_path, None)
+
+    assert len(failures) == 1
+    assert failures[0].startswith("customer/extension.py:14 LAYER-3/core-import framework.plugins.")

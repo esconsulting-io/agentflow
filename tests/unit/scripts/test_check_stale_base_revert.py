@@ -70,6 +70,18 @@ def test_pr_rewriting_its_own_lines_passes(repo: Path) -> None:
     assert find_reverts(repo, "main", "pr") == []
 
 
+def test_recent_commit_with_a_binary_file_is_still_judged(repo: Path) -> None:
+    # One line of bytes that are not UTF-8: git blame prints them verbatim.
+    (repo / "logo.png").write_bytes(b"\x89PNG\xff\xfe\x00" * 8)
+    feature = _commit(repo, "feat: write_scope with a logo", {"db_session.py": _WRITE_SCOPE})
+    _git(repo, "checkout", "-q", "-b", "pr")
+    _commit(repo, "drop write_scope", {"db_session.py": _BASE_DB})
+
+    [revert] = find_reverts(repo, "main", "pr")
+
+    assert (revert.commit, revert.removed) == (feature, 23)
+
+
 def test_editing_part_of_a_recent_commit_passes(repo: Path) -> None:
     _commit(repo, "feat: write_scope", {"db_session.py": _WRITE_SCOPE})
     _git(repo, "checkout", "-q", "-b", "pr")

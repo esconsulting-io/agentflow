@@ -56,11 +56,7 @@ FIRST_PARTY = frozenset(
 DOC_GLOBS = ("docs/**/*.md", "*.md", "examples/**/*.md")
 EXAMPLE_GLOBS = ("examples/**/*.py",)
 # (file, imported module) pairs that may import a non-public module, each with its reason. Shrink-only.
-ADVANCED_HOST_IMPORTS: dict[tuple[str, str], str] = {
-    ("docs/extending.md", "framework.plugins"): (
-        "runtime auth providers are a host-operator hook (register_runtime_auth_provider), not yet on the extension API"
-    ),
-}
+ADVANCED_HOST_IMPORTS: dict[tuple[str, str], str] = {}
 # Docs written for Core contributors, not extension authors: their examples are Core code and import Core internals.
 CORE_CONTRIBUTOR_DOCS: dict[str, str] = {
     "docs/engineering/": "the rulebook and rules-engine guides show Core code that rules accept or reject",

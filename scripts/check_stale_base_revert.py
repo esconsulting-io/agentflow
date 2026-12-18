@@ -43,7 +43,8 @@ class Revert:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+    # Blame and show print file content, which may be binary; only commit ids and paths are read from the output.
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, errors="replace").stdout
 
 
 def _removed_ranges(root: Path, base: str, head: str) -> dict[str, list[tuple[int, int]]]:

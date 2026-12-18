@@ -168,12 +168,11 @@ For local backend work, set:
 ```env
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 ```
 
 When `DEV_AUTH_BYPASS=true` and no `Authorization` header is sent, AgentFlow
-uses the local dev tenant and user. If a bearer token is sent, the backend
-verifies it normally.
+uses the `DEV_TENANT_NAME` tenant and the local developer `dev|local-dev-user`.
+If a bearer token is sent, the backend verifies it normally.
 
 Example local smoke test:
 

@@ -1,4 +1,8 @@
-"""Start one persistent local installation, with no customer extension or external identity provider."""
+"""Start one persistent local installation with no external identity provider.
+
+Customer extensions and bundled content packs stay off unless ``.env.local`` opts in with
+``AGENTFLOW_EXTENSION_MODULES`` or ``AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED``; the shell's values are never inherited.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ import sys
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent
+# Settings a hosted shell may carry that would load code into the local API. Only `.env.local` can set them here.
+LOCAL_OPT_IN_DEFAULTS = {"AGENTFLOW_EXTENSION_MODULES": "", "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED": "false"}
 
 
 def local_environment() -> dict[str, str]:
@@ -47,13 +53,12 @@ def local_environment() -> dict[str, str]:
         DATABASE_URL=f"postgresql://postgres:postgres@127.0.0.1:{postgres_port}/agentflow",
         REDIS_URL=f"redis://127.0.0.1:{redis_port}/0",
         AGENTFLOW_TENANT_ROUTING_MODE="configured",
-        AGENTFLOW_EXTENSION_MODULES="",
-        AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED="false",
         PLATFORM_LLM_API_KEY_SOURCE="environment",
         DD_TRACE_ENABLED="false",
         DD_LLMOBS_ENABLED="false",
         WORKER_MODE="both",
     )
+    env.update({key: values.get(key, default) for key, default in LOCAL_OPT_IN_DEFAULTS.items()})
     return env
 
 
@@ -71,6 +76,8 @@ def main() -> None:
     subprocess.run([sys.executable, "scripts/migrate_tenants.py"], cwd=ROOT, env=env, check=True)
     port = env.get("AGENTFLOW_LOCAL_API_PORT", "8001")
     print(f"Local Core: http://127.0.0.1:{port} (one installation, no sign-in)", flush=True)
+    if env["AGENTFLOW_EXTENSION_MODULES"]:
+        print(f"Extensions from .env.local: {env['AGENTFLOW_EXTENSION_MODULES']}", flush=True)
     print("Open standalone with `pnpm dev:local`. Ctrl-C stops the API; `make local-stop` stops storage.", flush=True)
     os.chdir(ROOT)
     os.execve(

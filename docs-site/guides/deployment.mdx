@@ -35,7 +35,6 @@ OPENAI_API_KEY=<openai-api-key>
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 TENANT=agentflow
 TENANT_NAMES=agentflow
 PREWARM_TENANTS=agentflow
@@ -61,8 +60,9 @@ curl http://localhost:8001/ready
 curl http://localhost:8001/api/v1/agents
 ```
 
-`DEV_AUTH_BYPASS=true` is local-only. It lets the backend bind requests to
-`DEV_TENANT_NAME` and `DEV_USER_ID` when no bearer token is sent.
+`DEV_AUTH_BYPASS=true` is local-only. It lets the backend bind requests to the
+`DEV_TENANT_NAME` tenant and the local developer `dev|local-dev-user` when no
+bearer token is sent.
 
 ## Health/docs-only mode
 

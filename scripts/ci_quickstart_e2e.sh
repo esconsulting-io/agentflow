@@ -26,7 +26,6 @@ DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
 LOCAL_DEVELOPMENT=true
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 TENANT=agentflow
 PREWARM_TENANTS=agentflow
 TENANT_NAMES=agentflow

@@ -26,7 +26,11 @@ Folder name = canonical identifier. Template folders (`prompts/static/_template/
 
 ## Supported Python imports
 
-Use `framework.extensions` for installation descriptors and registrations. The authoring API groups the contracts used in extension code by capability.
+Use `framework.extensions` for installation descriptors and registrations, including the admin/runtime auth, scope
+directory, scope resolver and tenant mapping providers and their contracts (`AuthProvider`, `AuthPrincipal`,
+`ScopeRef`, `ScopePath`, `ScopeOption`, `TenantMapping`). `framework.plugins` is the host's provider registry and is
+not a public import root, so an exceptions-file entry for it is stale once a package imports these names from
+`framework.extensions`. The authoring API groups the contracts used in extension code by capability.
 
 Check that a package uses only these imports with the default-deny checker Core ships (CI runs it on
 `examples/hello_extension`). Record any reviewed private host dependency in an exceptions file; stale entries fail:
@@ -159,6 +163,9 @@ uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_loggin
 
 With Docker Compose, mount the package into the API container and set the same two variables in `.env`
 (`PYTHONPATH` must name the path inside the container).
+
+With `make local`, put them in `.env.local` instead (`PYTHONPATH=examples/hello_extension`, relative to the checkout);
+`make local` ignores `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell.
 
 HelloAgent is now in the catalog with `pick_greeting`, the `greeting-etiquette` skill, and the `hello_role` prompt
 block assigned, and MainAgent can delegate to it. Chat with it directly as in [First chat](../README.md#first-chat):
@@ -816,10 +823,10 @@ from framework.extensions import (
     register_integration_manifest_bindings,
     register_integration_probe,
     register_request_user_profile_provider,
+    register_runtime_auth_provider,
     register_shared_integration_provider,
     register_workflow_event_provider,
 )
-from framework.plugins import register_runtime_auth_provider
 
 # Every extension route depends on the host's principal check. Routers missing it are rejected at startup.
 api_router = APIRouter(prefix="/customer", tags=["customer"], dependencies=[Depends(get_current_principal)])
@@ -930,7 +937,7 @@ export AGENTFLOW_EXTENSION_MODULES=customer_agentflow.extension
 
 The descriptor is a composition boundary, not a second framework. Tools still
 use `@tool`; agents use `AgentFactory.register_implementation`; auth, scope, and
-tenant providers use `framework.plugins`; integration manifests and probes use
+tenant providers use the provider helpers in `framework.extensions`; integration manifests and probes use
 their existing registries. The callback imports/registers those code capabilities
 explicitly. The content root supplies prompts, artifacts, skills, knowledge
 bases, mentions, and entity resolvers through the same discovery code as core.
@@ -948,7 +955,7 @@ Supported extension capabilities are:
 | Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
 | Resource assignment and access policy | `register_resource_policy` in `register()` |
 | Tools | `@tool` modules imported by `register()` |
-| Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
+| Admin/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
@@ -1071,7 +1078,7 @@ does not reactivate its previously excluded assignments; they can be reassigned 
 ### Transactional scope reference guards
 
 A registered scope resolver can also implement the optional
-`TransactionalScopeWriteValidator` protocol from `framework.plugins`. Core calls
+`TransactionalScopeWriteValidator` protocol from `framework.extensions`. Core calls
 `validate_scope_writes_in_session(session=..., requests=...)` before saving scoped
 overrides, resource bindings, or tenant mappings. Each `ScopeWriteRequest` carries
 the owner `ScopeRef` and any included/excluded scope IDs in that provider's

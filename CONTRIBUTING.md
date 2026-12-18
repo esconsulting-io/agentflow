@@ -26,7 +26,6 @@ OPENAI_API_KEY=sk-...                 # docker/docker-start.sh requires this key
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
 DEV_AUTH_BYPASS=true                  # local only; refused outside development environments
 DEV_TENANT_NAME=agentflow
-DEV_USER_ID=local-dev
 TENANT=agentflow
 TENANT_NAMES=agentflow
 PREWARM_TENANTS=agentflow

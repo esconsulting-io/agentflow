@@ -1,6 +1,7 @@
-"""Public contracts for replaceable AgentFlow providers.
+"""Contracts for replaceable AgentFlow providers, as Core host code uses them.
 
-Extension authors import from here. Host code reads the provider registry
+Extension authors import these contracts and the ``register_*`` helpers from ``framework.extensions``, the public
+extension root that ``python -m framework.extensions.check_imports`` accepts. Host code reads the provider registry
 from ``framework.plugins.registry``.
 """
 
