@@ -160,6 +160,10 @@ jobs:
             echo "::error::The OpenAPI spec is stale. Run make sdk-gen and commit the updated spec."
             exit 1
           fi
+          if [ -L docs-site/openapi.json ] || ! cmp -s contracts/openapi/agentflow.openapi.json docs-site/openapi.json; then
+            echo "::error::docs-site/openapi.json is out of sync with contracts/openapi/agentflow.openapi.json. Run make sdk-schema and commit both files."
+            exit 1
+          fi
 
       - name: Identify SDK generation changes
         id: sdk

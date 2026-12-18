@@ -435,16 +435,22 @@ urls: ## Show application URLs
 
 SDK_GEN_DIR := .scratch/sdk-generation
 SDK_SCHEMA := contracts/openapi/agentflow.openapi.json
+DOCS_SITE_SCHEMA := docs-site/openapi.json
 
 .PHONY: sdk-schema sdk-schema-check cli-build cli-pack
-sdk-schema: ## Export bare Core's public v1 API for SDK generation
+sdk-schema: ## Export bare Core's public v1 API for SDK generation and docs-site
 	AGENTFLOW_EXTENSION_MODULES='' AGENTFLOW_ALLOW_NO_DATABASE=true PYTHONPATH=. \
 		$(PYTHON_BIN) scripts/export_openapi.py $(SDK_SCHEMA) --path-prefix /api/v1
+	@if [ "$(SDK_SCHEMA)" = "contracts/openapi/agentflow.openapi.json" ]; then \
+		cp $(SDK_SCHEMA) $(DOCS_SITE_SCHEMA); \
+	fi
 
-sdk-schema-check: ## Fail if the committed public API spec differs from bare Core
+sdk-schema-check: ## Fail if the committed public API spec differs from bare Core or docs-site
 	@mkdir -p $(SDK_GEN_DIR)
 	@$(MAKE) sdk-schema SDK_SCHEMA=$(SDK_GEN_DIR)/candidate.openapi.json
 	@diff -u $(SDK_SCHEMA) $(SDK_GEN_DIR)/candidate.openapi.json
+	@test ! -L $(DOCS_SITE_SCHEMA) && cmp -s $(SDK_SCHEMA) $(DOCS_SITE_SCHEMA) || \
+		{ echo "$(DOCS_SITE_SCHEMA) is out of sync with $(SDK_SCHEMA). Run make sdk-schema."; exit 1; }
 
 SDK_TS := packages/sdk-ts
 SDK_PY := packages/sdk-python

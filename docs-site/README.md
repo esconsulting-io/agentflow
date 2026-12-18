@@ -54,6 +54,10 @@ npx mintlify dev
 
 The docs site will be available at `http://localhost:3000`.
 
+## OpenAPI Spec
+
+`docs-site/openapi.json` is a tracked copy of `../contracts/openapi/agentflow.openapi.json`. Run `make sdk-schema` (or `make sdk-gen`) from the repository root to regenerate and update both files together.
+
 ## Deployment
 
 Docs are deployed automatically from `main` (`docs-site/` subdirectory) through the configured Mintlify integration.

@@ -46,6 +46,13 @@ jobs:
         with:
           version: "0.13.4"
 
+      - name: Verify docs-site OpenAPI matches canonical contract
+        run: |
+          if [ -L docs-site/openapi.json ] || ! cmp -s contracts/openapi/agentflow.openapi.json docs-site/openapi.json; then
+            echo "::error::docs-site/openapi.json is out of sync with contracts/openapi/agentflow.openapi.json. Run make sdk-schema and commit both files."
+            exit 1
+          fi
+
       - name: Audit docs navigation
         run: python docs-site/scripts/audit_navigation.py
 

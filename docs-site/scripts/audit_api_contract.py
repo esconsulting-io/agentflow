@@ -93,8 +93,9 @@ def main() -> None:
     raw_published_operations = _operations(published)
     expected_operations = set(source_operations) - EXCLUDED_OPERATIONS
 
-    if published_path.is_symlink():
-        # When symlinked to the canonical Core contract, deferred Core operations
+    canonical_spec = ROOT.parent / "contracts" / "openapi" / "agentflow.openapi.json"
+    if canonical_spec.exists() and published_path.read_bytes() == canonical_spec.read_bytes():
+        # When synced directly from the canonical Core contract, deferred Core operations
         # (e.g. goals) remain in the raw spec while staying filtered out of docs.
         _fail(
             "published OpenAPI contains excluded extension or internal operations",
