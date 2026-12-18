@@ -2,13 +2,54 @@ from __future__ import annotations
 
 import ast
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event, Thread
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from scripts import mutation_gate
+
+# What a source tree needs for the gate to run suites from it.
+_GATE_SCRIPTS = ("mutation_probe", "ci_test_sharding", "mutation_forkserver", "cold_import_worker")
+
+
+@pytest.fixture(autouse=True)
+def _private_cancellation(monkeypatch):
+    # A failed or interrupted run cancels every other suite of that run through this event.
+    monkeypatch.setattr(mutation_gate, "_CANCELLED", Event())
+
+
+@pytest.fixture
+def fork_server(tmp_path):
+    with mutation_gate._fork_server(Path.cwd(), {}, tmp_path / "forkserver") as server:
+        yield server
+
+
+def _gate_tree(root: Path) -> None:
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    for name in _GATE_SCRIPTS:
+        path = Path(f"scripts/{name}.py")
+        (root / path).write_bytes(path.read_bytes())
+
+
+def _gone(pid: int) -> bool:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        # A killed grandchild is reparented and reaped asynchronously.
+        if Path(f"/proc/{pid}/stat").exists() and Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+            return True
+        time.sleep(0.05)
+    return False
 
 
 @pytest.mark.parametrize(
@@ -75,7 +116,7 @@ def test_mutation_tokens_preserve_literal_whitespace_and_unicode_columns():
     ],
     ids=["survivor", "caught", "skip", "connection", "teardown-after-failure"],
 )
-def test_only_observed_test_failures_kill_mutants(tmp_path, body, teardown, expected):
+def test_only_observed_test_failures_kill_mutants(tmp_path, fork_server, body, teardown, expected):
     test = tmp_path / "test_example.py"
     test.write_text(f"""import pytest
 @pytest.fixture
@@ -86,31 +127,126 @@ def test_example(resource):
     {body}
 """)
     outcome, _ = mutation_gate._run_suite(
-        (test.name,), root=tmp_path, env={"PYTHONPATH": str(Path.cwd()), "CI_FAIL_ON_SKIP": "1"}, label="example"
+        (test.name,),
+        root=tmp_path,
+        env={"PYTHONPATH": str(Path.cwd()), "CI_FAIL_ON_SKIP": "1"},
+        label="example",
+        server=fork_server,
     )
     assert outcome == expected
 
 
-def test_setup_failure_and_red_baseline_abort_before_mutation(tmp_path):
-    test = tmp_path / "test_example.py"
+def test_setup_failure_and_red_baseline_abort_before_mutation(tmp_path, fork_server):
+    source = tmp_path / "source"
+    _gate_tree(source)
+    test = source / "test_example.py"
     test.write_text("import pytest\n@pytest.fixture\ndef resource(): assert False\ndef test_example(resource): pass\n")
     outcome, _ = mutation_gate._run_suite(
-        (test.name,), root=tmp_path, env={"PYTHONPATH": str(Path.cwd())}, label="setup"
+        (test.name,), root=source, env={"PYTHONPATH": str(Path.cwd())}, label="setup", server=fork_server
     )
     assert outcome is mutation_gate.SuiteOutcome.INVALID
     test.write_text("def test_example(): assert False\n")
+    # Applying this mutation would fail on the missing file, so the gate must stop at the red baseline first.
     mutation = mutation_gate.Mutation("red", "absent.py", "True", "False", "broken", (test.name,))
-    for name in ("mutation_probe", "ci_test_sharding"):
-        path = Path(f"scripts/{name}.py")
-        (tmp_path / "scripts").mkdir(exist_ok=True)
-        (tmp_path / path).write_bytes(path.read_bytes())
+    work = tmp_path / "work"
+    work.mkdir()
     with pytest.raises(RuntimeError, match="red baseline"):
-        list(mutation_gate._lane(tmp_path, {1: [mutation]}, False))
+        mutation_gate._run_groups(
+            [mutation_gate._Group(1, False, [mutation])],
+            source=source,
+            directory=work,
+            env={"PYTHONPYCACHEPREFIX": str(work / "cache")},
+            workers=2,
+        )
 
 
-def test_timeout_aborts_instead_of_reporting_a_kill(tmp_path):
+def test_suites_leave_no_process_behind_on_exit_or_timeout(tmp_path, fork_server):
+    pid = tmp_path / "pid"
+    leaves = f"import subprocess; open({str(pid)!r}, 'w').write(str(subprocess.Popen(['sleep', '60']).pid))"
+    assert fork_server.execute([sys.executable, "-c", leaves], tmp_path, {})[0] == 0
+    assert _gone(int(pid.read_text()))
+    hangs = f"import os, time; open({str(pid)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
     with pytest.raises(subprocess.TimeoutExpired):
-        mutation_gate._execute([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, {}, timeout=0.05)
+        fork_server.execute([sys.executable, "-c", hangs], tmp_path, {}, timeout=2)
+    assert _gone(int(pid.read_text()))
+
+
+def test_interruption_kills_every_suite_process_and_leaves_sources_unmutated(tmp_path):
+    source = tmp_path / "source"
+    _gate_tree(source)
+    (source / "target.py").write_text("flag = True\n")
+    pids = tmp_path / "pids"
+    (source / "test_target.py").write_text(f"""import os, subprocess, time
+from pathlib import Path
+from target import flag
+
+def test_target():
+    if not flag:
+        child = subprocess.Popen(["sleep", "60"])
+        Path({str(pids)!r}).write_text(f"{{os.getpid()}} {{child.pid}}")
+        time.sleep(60)
+""")
+    mutation = mutation_gate.Mutation("hangs", "target.py", "True", "False", "hangs", ("test_target.py",))
+    work = tmp_path / "work"
+    work.mkdir()
+
+    interrupted = []
+
+    def interrupt_once_running():
+        while not pids.exists():
+            time.sleep(0.05)
+        interrupted.append(time.monotonic())
+        mutation_gate._CANCELLED.set()
+
+    Thread(target=interrupt_once_running, daemon=True).start()
+    with pytest.raises(InterruptedError):
+        mutation_gate._run_groups(
+            [mutation_gate._Group(1, False, [mutation])],
+            source=source,
+            directory=work,
+            env={"PYTHONPYCACHEPREFIX": str(work / "cache")},
+            workers=1,
+        )
+    # The suite would sleep for a minute; interruption kills it instead of waiting.
+    assert time.monotonic() - interrupted[0] < 30
+    suite, grandchild = map(int, pids.read_text().split())
+    assert _gone(suite)
+    assert _gone(grandchild)
+    assert (source / "target.py").read_text() == "flag = True\n"
+    assert (work / "worker-1" / "target.py").read_text() == "flag = True\n"
+
+
+def test_forked_suites_start_with_third_party_modules_and_no_first_party_module(tmp_path):
+    root = tmp_path / "source"
+    _gate_tree(root)
+    package = root / "firstparty"
+    package.mkdir()
+    # Stands in for a third-party package that only first-party code imports.
+    (package / "__init__.py").write_text("import email.mime.text\nVALUE = 1\n")
+    (root / "conftest.py").write_text("import os\nos.environ['GATE_CONFTEST'] = 'set'\n")
+    (root / "test_probe.py").write_text("import firstparty\n\ndef test_probe():\n    pass\n")
+    env = {"PYTHONPATH": str(root)}
+    show = [
+        sys.executable,
+        "-c",
+        "import json, sys, firstparty; print(json.dumps([sorted(sys.modules), firstparty.VALUE]))",
+    ]
+    with mutation_gate._fork_server(root, {}, tmp_path / "forkserver") as server:
+        with pytest.raises(RuntimeError, match="PYTHONHASHSEED differs"):
+            server.execute(show, root, {**env, "PYTHONHASHSEED": "1"})
+        assert server.preload(root, env, ("-p", "no:cacheprovider", "test_probe.py")) == {"GATE_CONFTEST": "set"}
+        code, output = server.execute(
+            [sys.executable, "-c", "import json, sys; print(json.dumps(sorted(sys.modules)))"], root, env
+        )
+        assert code == 0
+        preloaded = json.loads(output.splitlines()[-1])
+        assert "email.mime.text" in preloaded
+        assert not {"firstparty", "test_probe", "conftest"} & set(preloaded)
+        # Every child imports first-party sources afresh, so an edit between two suites is always seen.
+        for value in (1, 22):  # sizes differ: bytecode is keyed on whole-second mtime and size
+            (package / "__init__.py").write_text(f"import email.mime.text\nVALUE = {value}\n")
+            code, output = server.execute(show, root, env)
+            assert (code, json.loads(output.splitlines()[-1])[1]) == (0, value)
 
 
 def test_a_crashed_suite_reports_the_fatal_error_and_the_crashing_thread() -> None:
@@ -211,7 +347,9 @@ def test_history_gate_reports_missing_or_duplicate_invalidation(copies, tmp_path
     monkeypatch.setattr("sys.argv", ["mutation_gate.py", "--id", mutation.id])
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    monkeypatch.setattr(mutation_gate, "_template", lambda _root, env: nullcontext(env))
+    monkeypatch.setattr(mutation_gate, "_template", lambda _root, env, _server: nullcontext(env))
+    server = SimpleNamespace(preload=lambda *_args: {}, close=lambda: None)
+    monkeypatch.setattr(mutation_gate, "_fork_server", lambda *_args: nullcontext(server))
     monkeypatch.setattr(
         mutation_gate, "_run_suite", lambda *_args, **_kwargs: (mutation_gate.SuiteOutcome.GREEN, "passed")
     )
@@ -225,10 +363,7 @@ def test_history_gate_reports_missing_or_duplicate_invalidation(copies, tmp_path
 def test_survivor_fails_gate_without_exposing_mutation_to_reader(tmp_path, monkeypatch, capsys):
     source = tmp_path / "target.py"
     source.write_text("flag = True\n")
-    (tmp_path / "scripts").mkdir()
-    for name in ("mutation_probe", "ci_test_sharding"):
-        path = Path(f"scripts/{name}.py")
-        (tmp_path / path).write_bytes(path.read_bytes())
+    _gate_tree(tmp_path)
     (tmp_path / "test_target.py").write_text(f"""from pathlib import Path
 from target import flag
 

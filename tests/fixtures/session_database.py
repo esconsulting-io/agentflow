@@ -38,6 +38,7 @@ from dataclasses import dataclass
 import functools
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,12 @@ from framework.database import connection as tenant_connection
 from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 
-SESSION_TENANT = f"test-session-{uuid.uuid4().hex[:12]}"
+# The mutation gate (scripts/mutation_gate.py) builds each suite's session database itself, in a process forked after
+# third-party imports, and names it, with the file that reports whether it is ready, before this module is imported.
+PREPARED_SESSION_ENV = "AGENTFLOW_TEST_PREPARED_SESSION"
+PREPARED_SESSION_READY_ENV = "AGENTFLOW_TEST_PREPARED_SESSION_READY"
+
+SESSION_TENANT = os.environ.get(PREPARED_SESSION_ENV) or f"test-session-{uuid.uuid4().hex[:12]}"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _provisioned_databases: set[str] = set()
@@ -630,12 +636,14 @@ def _session_environment(server_url: str, session: str) -> dict[str, str]:
 
 @dataclass
 class _PendingProvision:
-    process: subprocess.Popen[bytes]
+    # The child building the session database, or None when the mutation gate builds it and reports in ``ready``.
+    process: subprocess.Popen[bytes] | None
     template: str
-    log: IO[bytes]
+    log: IO[bytes] | None
     # The controller's template, shared by every xdist worker: the worker clones it but never drops it.
     shared_template: bool = False
     started: float = 0.0
+    ready: Path | None = None
 
 
 _pending_provision: _PendingProvision | None = None
@@ -715,6 +723,17 @@ def provision_session_database(config: pytest.Config) -> None:
     if mutation:
         Path(os.environ["MUTATION_SESSION"]).write_text(SESSION_TENANT)
     shared_template = os.environ.get(SHARED_TEMPLATE_ENV) if mutation or hasattr(config, "workerinput") else None
+    prepared = os.environ.get(PREPARED_SESSION_READY_ENV) if mutation else None
+    if prepared and shared_template:
+        _pending_provision = _PendingProvision(
+            process=None,
+            template=shared_template,
+            log=None,
+            shared_template=True,
+            started=time.monotonic(),
+            ready=Path(prepared),
+        )
+        return
     if shared_template:
         template = shared_template
         arguments = ["--from-shared", shared_template, SESSION_TENANT]
@@ -742,16 +761,22 @@ def await_session_database() -> None:
     if pending is None:
         return
     _pending_provision = None
-    with pending.log:
-        join = time.monotonic()
-        returncode = pending.process.wait()
-        if "MUTATION_SESSION" in os.environ:
-            os.environ["MUTATION_DB_JOIN"] = str(time.monotonic() - join)
-            os.environ["MUTATION_DB_PREP"] = str(time.monotonic() - pending.started)
-        if returncode != 0:
-            pending.log.seek(0)
-            output = pending.log.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Building the test session database failed (exit {returncode}):\n{output}")
+    join = time.monotonic()
+    if pending.ready is not None:
+        outcome = _wait_until_ready(pending.ready, f"The session database {SESSION_TENANT}")
+        if outcome != "ok":
+            raise RuntimeError(f"Building the test session database failed: {outcome}")
+    else:
+        assert pending.process is not None and pending.log is not None
+        with pending.log:
+            returncode = pending.process.wait()
+            if returncode != 0:
+                pending.log.seek(0)
+                output = pending.log.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"Building the test session database failed (exit {returncode}):\n{output}")
+    if "MUTATION_SESSION" in os.environ:
+        os.environ["MUTATION_DB_JOIN"] = str(time.monotonic() - join)
+        os.environ["MUTATION_DB_PREP"] = str(time.monotonic() - pending.started)
     _migrated_template = pending.template
     _provisioned_databases.add(SESSION_TENANT)
     if not pending.shared_template:
@@ -798,16 +823,20 @@ def _build_shared_template_main(template: str, ready: Path) -> None:
     print(f"Shared template {template} migrated in {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
-def _clone_from_shared_main(template: str, session: str) -> None:
-    """Build an xdist worker's session database as a copy of the controller's shared template."""
-    global _migrated_template
-    ready = Path(os.environ[SHARED_TEMPLATE_READY_ENV])
+def _wait_until_ready(ready: Path, what: str) -> str:
+    """Wait for the file that reports how building ``what`` ended, and return its outcome."""
     deadline = time.monotonic() + _SHARED_TEMPLATE_WAIT_SECONDS
     while not ready.exists():
         if time.monotonic() > deadline:
-            raise RuntimeError(f"The shared template {template} was not ready after {_SHARED_TEMPLATE_WAIT_SECONDS} s")
-        time.sleep(0.2)
-    outcome = ready.read_text(encoding="utf-8")
+            raise RuntimeError(f"{what} was not ready after {_SHARED_TEMPLATE_WAIT_SECONDS} s")
+        time.sleep(0.05)
+    return ready.read_text(encoding="utf-8")
+
+
+def _clone_from_shared_main(template: str, session: str) -> None:
+    """Build an xdist worker's session database as a copy of the controller's shared template."""
+    global _migrated_template
+    outcome = _wait_until_ready(Path(os.environ[SHARED_TEMPLATE_READY_ENV]), f"The shared template {template}")
     if outcome != "ok":
         raise RuntimeError(f"Migrating the shared template {template} failed: {outcome}")
     _migrated_template = template
@@ -815,24 +844,44 @@ def _clone_from_shared_main(template: str, session: str) -> None:
     _sync_session_catalog(session)
 
 
+def _sync_environment(session: str) -> dict[str, str]:
+    """The variables the system catalog sync of ``session`` runs with, on top of this process's environment."""
+    return {
+        **_session_environment(os.environ["DATABASE_URL"], session),
+        "PLATFORM_LLM_API_KEY_SOURCE": "environment",
+        "OPENAI_API_KEY": "dummy-openai-key-for-testing",
+    }
+
+
 def _sync_session_catalog(session: str, *owned: str) -> None:
     """Apply the system catalog sync to ``session``; drop it and the ``owned`` databases if the sync fails."""
-    server_url = os.environ["DATABASE_URL"]
     try:
         subprocess.run(
             [sys.executable, "scripts/sync_system_catalog.py"],
             cwd=_REPO_ROOT,
-            env={
-                **os.environ,
-                **_session_environment(server_url, session),
-                "PLATFORM_LLM_API_KEY_SOURCE": "environment",
-                "OPENAI_API_KEY": "dummy-openai-key-for-testing",
-            },
+            env={**os.environ, **_sync_environment(session)},
             check=True,
         )
     except BaseException:
         asyncio.run(_drop_provisioned(session, *owned))
         raise
+
+
+def _prepare_session_main(template: str, session: str) -> None:
+    """Build a mutation-gate suite's session database: a copy of ``template`` with the system catalog synced.
+
+    The gate forks this process after third-party imports, so the sync runs here rather than in a fresh interpreter
+    that would import them again. The gate drops ``session`` itself however this ends.
+    """
+    global _migrated_template
+    _migrated_template = template
+    asyncio.run(clone_migrated_tenant(session))
+    os.environ.update(_sync_environment(session))
+    try:
+        runpy.run_path(str(_REPO_ROOT / "scripts" / "sync_system_catalog.py"), run_name="__main__")
+    except SystemExit as exit_:
+        if exit_.code:
+            raise RuntimeError(f"The system catalog sync of {session} failed (exit {exit_.code})") from None
 
 
 def drop_session_database() -> None:
@@ -855,6 +904,8 @@ if __name__ == "__main__":
             _build_shared_template_main(template, Path(ready))
         case ["--from-shared", template, session]:
             _clone_from_shared_main(template, session)
+        case ["--prepare", template, session]:
+            _prepare_session_main(template, session)
         case [template, session]:
             _provision_main(template, session)
         case arguments:

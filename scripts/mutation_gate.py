@@ -16,8 +16,12 @@ Usage:
     uv run python scripts/mutation_gate.py --id M18-guard-skips-remeasure  # run one exact ID
     uv run python scripts/mutation_gate.py --list          # show the catalog
     uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation of each kind, from the second
-    WORKERS=2 uv run python scripts/mutation_gate.py --require-database --shard all/6  # local preflight
+    WORKERS=4 uv run python scripts/mutation_gate.py --require-database --shard all/6  # local preflight
     uv run python scripts/mutation_gate.py --require-database  # fail instead of skipping database mutations
+
+``WORKERS`` (1 to 4, default 1) runs that many suites at once, each on its own copy of the sources, with its own
+Redis server and session database. Every suite runs in a child of ``scripts/mutation_forkserver.py`` forked after
+the third-party imports and before any AgentFlow import.
 
 Exit code is the number of *unaccounted* survivors, so CI can gate on it.
 An entry that no longer applies is reported as a survivor, because a stale
@@ -33,9 +37,8 @@ from __future__ import annotations
 
 import argparse
 import ast
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import io
 import json
@@ -48,20 +51,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-from threading import Event
+from threading import Condition, Event, Lock, Thread
 import time
 import tokenize
 import uuid
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-# The gate runs inside the project environment, so each suite reuses its
-# interpreter instead of re-resolving the environment through ``uv run``.
-_SUITE_PREFIX = (
-    sys.executable,
-    "-c",
-    "import time,os; os.environ['MUTATION_PYTHON']=str(time.monotonic()); "
-    "import pytest; code=pytest.main(); from scripts.mutation_probe import publish; publish(); raise SystemExit(code)",
+_PYTEST_ARGS = (
     "-p",
     "scripts.mutation_probe",
     "-p",
@@ -77,6 +74,15 @@ _SUITE_PREFIX = (
     "scripts.ci_test_sharding",
     "-p",
     "no:randomly",
+)
+# The gate runs inside the project environment, so each suite reuses its
+# interpreter instead of re-resolving the environment through ``uv run``.
+_SUITE_PREFIX = (
+    sys.executable,
+    "-c",
+    "import time,os; os.environ['MUTATION_PYTHON']=str(time.monotonic()); "
+    "import pytest; code=pytest.main(); from scripts.mutation_probe import publish; publish(); raise SystemExit(code)",
+    *_PYTEST_ARGS,
 )
 
 
@@ -1492,32 +1498,210 @@ def _failure_excerpt(output: str) -> str:
 
 
 _CANCELLED = Event()
+# Concurrent suites, each with its own sources, Redis server and session database.
+_MAX_WORKERS = 4
 
 
-def _execute(command, root, env, timeout=3600):
-    with tempfile.TemporaryFile() as log:
+@dataclass
+class _Job:
+    pid: int | None = None
+    reply: dict | None = None
+    started: Event = field(default_factory=Event)
+    done: Event = field(default_factory=Event)
+
+
+# PYTHONHASHSEED, PYTHONWARNINGS, PYTHONDEVMODE ...: what the interpreter reads before it runs any code.
+_STARTUP_VARIABLE = re.compile(r"PYTHON[A-Z0-9]+")
+
+
+def _kill_session(pid: int | None) -> None:
+    if pid is None:
+        return
+    # The child may not have called setsid yet, in which case it has no group but also no children.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+    with suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+
+
+class _ForkServer:
+    """Runs ``python ...`` commands in children of ``scripts/mutation_forkserver.py``.
+
+    The server imports the suites' third-party modules once (``preload``) and forks a child per command, so a suite
+    starts like a fresh interpreter with no AgentFlow module loaded, without importing litellm, SQLAlchemy or FastAPI
+    again. ``execute`` keeps the contract the gate had with a ``Popen`` per suite: the command's exit status and
+    combined output, its whole session killed on timeout, interruption or exit.
+    """
+
+    def __init__(self, process: subprocess.Popen, environ: dict[str, str], directory: Path):
+        self._process = process
+        self._environ = environ
+        self._directory = directory
+        self._lock = Lock()
+        self._jobs: dict[str, _Job] = {}
+        self._closed = False
+        self._reader = Thread(target=self._read, name="mutation-forkserver", daemon=True)
+        self._reader.start()
+
+    def _read(self) -> None:
+        assert self._process.stdout is not None
+        for line in self._process.stdout:
+            message = json.loads(line)
+            job = self._jobs[message["id"]]
+            if "pid" in message:
+                job.pid = message["pid"]
+            else:
+                job.reply = message
+                job.done.set()
+            job.started.set()
+        with self._lock:
+            self._closed = True
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            job.started.set()
+            job.done.set()
+
+    def _submit(self, request: dict) -> _Job:
         if _CANCELLED.is_set():
             raise InterruptedError
-        proc = subprocess.Popen(
-            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
-        )
+        job = _Job()
+        request["id"] = uuid.uuid4().hex
+        with self._lock:
+            if self._closed:
+                raise RuntimeError(f"mutation fork server exited\n{self.log_tail()}")
+            self._jobs[request["id"]] = job
+            assert self._process.stdin is not None
+            try:
+                self._process.stdin.write(json.dumps(request) + "\n")
+                self._process.stdin.flush()
+            except BrokenPipeError:
+                raise RuntimeError(f"mutation fork server exited\n{self.log_tail()}") from None
+        return job
+
+    def _wait(self, job: _Job, command, timeout: float, *, child: bool = True) -> dict:
+        """Wait for ``job``'s reply; on timeout or interruption kill its ``child`` and wait for the server to reap it.
+
+        Until the server reports a child's exit, the child is the server's unreaped process, so its id is still its.
+        """
+        deadline = time.monotonic() + timeout
         try:
-            deadline = time.monotonic() + timeout
-            while proc.poll() is None:
+            while not job.done.wait(0.2):
                 if _CANCELLED.is_set():
                     raise InterruptedError
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(command, timeout)
-                try:
-                    proc.wait(timeout=0.2)
-                except subprocess.TimeoutExpired:
-                    continue
         finally:
-            with suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-        log.seek(0)
-        return proc.returncode, log.read().decode(errors="replace")
+            if child and not job.done.is_set():
+                job.started.wait()
+                _kill_session(job.pid)
+                job.done.wait()
+        if job.reply is None:
+            # The server died: its children were orphaned, not reaped, and nothing else will stop them.
+            _kill_session(job.pid)
+            raise RuntimeError(f"mutation fork server exited\n{self.log_tail()}")
+        if "error" in job.reply:
+            raise RuntimeError(job.reply["error"])
+        return job.reply
+
+    def _check_startup(self, env: dict[str, str]) -> None:
+        """A child keeps the server's interpreter flags, so the variables Python reads at startup must match."""
+        for key in sorted({*env, *self._environ}):
+            if (
+                _STARTUP_VARIABLE.fullmatch(key)
+                and key not in ("PYTHONPATH", "PYTHONPYCACHEPREFIX")
+                and env.get(key) != self._environ.get(key)
+            ):
+                raise RuntimeError(f"{key} differs from the fork server's; a forked child could not honor it")
+
+    def execute(self, command, root, env, timeout=3600):
+        """Run ``command`` (``sys.executable`` and its arguments) in ``root``; return its exit status and output."""
+        if command[0] != sys.executable:
+            raise ValueError(f"the fork server only runs {sys.executable}, not {command[0]}")
+        self._check_startup(env)
+        descriptor, log = tempfile.mkstemp(dir=self._directory, suffix=".log")
+        os.close(descriptor)
+        try:
+            job = self._submit({"op": "run", "argv": list(command[1:]), "cwd": str(root), "env": env, "log": log})
+            reply = self._wait(job, command, timeout)
+            return reply["status"], Path(log).read_bytes().decode(errors="replace")
+        finally:
+            os.unlink(log)
+
+    def preload(self, root, env, args) -> dict[str, str | None]:
+        """Collect ``args`` in a child, then import the third-party modules it loaded into the server.
+
+        Returns the environment changes the suites' conftest made, which the server applied before importing.
+        """
+        self._check_startup(env)
+        out = self._directory / "discovered.json"
+        log = self._directory / "discovery.log"
+        started = time.monotonic()
+        job = self._submit(
+            {"op": "discover", "cwd": str(root), "env": env, "log": str(log), "out": str(out), "args": list(args)}
+        )
+        status = self._wait(job, ("discover",), 3600)["status"]
+        if status != 0 or not out.exists():
+            raise RuntimeError(f"collecting the suites failed (exit {status})\n{_failure_excerpt(log.read_text())}")
+        discovered = json.loads(out.read_text())
+        collected = time.monotonic() - started
+        reply = self._wait(
+            self._submit({"op": "preload", "modules": discovered["modules"], "environ": discovered["environ"]}),
+            ("preload",),
+            3600,
+            child=False,
+        )
+        print(
+            f"fork server discovery={collected:.3f}s preload={reply['seconds']:.3f}s "
+            f"modules={reply['loaded']}/{len(discovered['modules'])}",
+            flush=True,
+        )
+        return discovered["environ"]
+
+    def log_tail(self) -> str:
+        log = self._directory / "server.log"
+        return "\n".join(log.read_text(errors="replace").splitlines()[-20:]) if log.exists() else ""
+
+    def close(self) -> None:
+        """End the server; at end of input it kills and reaps every child still running, then exits."""
+        assert self._process.stdin is not None
+        if self._process.returncode is not None:
+            return
+        with self._lock, suppress(BrokenPipeError):
+            self._process.stdin.close()
+        try:
+            self._process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Busy importing. Its children are still unreaped, so their ids are still theirs to kill.
+            for job in list(self._jobs.values()):
+                if not job.done.is_set():
+                    _kill_session(job.pid)
+            _kill_session(self._process.pid)
+            self._process.wait()
+        self._reader.join()
+
+
+@contextmanager
+def _fork_server(source: Path, env: dict[str, str], directory: Path):
+    """Start a fork server whose children run with ``env``, which puts its own checkout on ``PYTHONPATH``."""
+    directory.mkdir()
+    # The server imports nothing first-party: no checkout is on its path.
+    environ = {key: value for key, value in env.items() if key != "PYTHONPATH"}
+    with open(directory / "server.log", "wb") as log:
+        process = subprocess.Popen(
+            [sys.executable, str(source / "scripts" / "mutation_forkserver.py"), str(source)],
+            cwd=directory,
+            env=environ,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+            start_new_session=True,
+        )
+    server = _ForkServer(process, environ, directory)
+    try:
+        yield server
+    finally:
+        server.close()
 
 
 def _drop(database):
@@ -1533,12 +1717,12 @@ def _drop(database):
 
 
 @contextmanager
-def _template(root, env):
+def _template(root, env, server):
     name = f"tenant-template-{uuid.uuid4().hex[:12]}"
     ready = root.parent / f"{name}.ready"
     started = time.monotonic()
     try:
-        code, output = _execute(
+        code, output = server.execute(
             [sys.executable, "-m", "tests.fixtures.session_database", "--shared-template", name, str(ready)], root, env
         )
         if code or ready.read_text() != "ok":
@@ -1546,6 +1730,7 @@ def _template(root, env):
         print(f"template database={time.monotonic() - started:.3f}s", flush=True)
         yield dict(env, AGENTFLOW_TEST_SHARED_TEMPLATE=name, AGENTFLOW_TEST_SHARED_TEMPLATE_READY=str(ready))
     finally:
+        ready.unlink(missing_ok=True)
         _drop(name)
 
 
@@ -1587,13 +1772,55 @@ def _redis(env, directory):
         proc.wait()
 
 
-def _run_suite(tests, *, root, env, label, mutation: Mutation | None = None):
+@contextmanager
+def _prepared_session(server, root, env, prepare_environ, directory):
+    """Build this suite's session database next to its collection, in a child forked after third-party imports.
+
+    The suite (``tests/fixtures/session_database.py``) waits for the ready file before its first test. The database
+    is a copy of the disconnected template with the system catalog synced from this suite's own sources, exactly what
+    the suite's own provisioning child built; this gate drops it afterwards whatever happened.
+    """
+    session = f"test-session-{uuid.uuid4().hex[:12]}"
+    ready = directory / "session.ready"
+    command = [sys.executable, "-m", "tests.fixtures.session_database", "--prepare"]
+    command += [env["AGENTFLOW_TEST_SHARED_TEMPLATE"], session]
+
+    def prepare():
+        try:
+            # The suite's own provisioning child inherited what its conftest set at import; so does this one.
+            environ = {**env, **prepare_environ}
+            code, output = server.execute(command, root, {k: v for k, v in environ.items() if v is not None})
+            outcome = "ok" if code == 0 else f"failed (exit {code}):\n{_failure_excerpt(output)}"
+        except InterruptedError:
+            outcome = "failed: interrupted"
+        except BaseException as error:  # noqa: BLE001 - reported to the suite, which then fails the gate
+            outcome = f"failed: {error!r}"
+        staging = ready.with_name(ready.name + ".tmp")
+        staging.write_text(outcome)
+        staging.replace(ready)
+
+    thread = Thread(target=prepare, name=f"prepare-{session}")
+    thread.start()
+    try:
+        yield dict(env, AGENTFLOW_TEST_PREPARED_SESSION=session, AGENTFLOW_TEST_PREPARED_SESSION_READY=str(ready))
+    finally:
+        thread.join()
+        _drop(session)
+
+
+def _run_suite(tests, *, root, env, label, server, mutation: Mutation | None = None, prepare_environ=None):
     with tempfile.TemporaryDirectory(dir=root.parent) as work, ExitStack() as stack:
         directory = Path(work)
         report = directory / "report"
         session = directory / "session"
         env = dict(
-            env, TMPDIR=work, HOME=work, XDG_CACHE_HOME=work, MUTATION_REPORT=str(report), MUTATION_SESSION=str(session)
+            env,
+            TMPDIR=work,
+            HOME=work,
+            XDG_CACHE_HOME=work,
+            CI_REPORT_DIR=work,
+            MUTATION_REPORT=str(report),
+            MUTATION_SESSION=str(session),
         )
         if mutation and mutation.failure:
             env["MUTATION_FAILURE"] = mutation.failure
@@ -1604,11 +1831,12 @@ def _run_suite(tests, *, root, env, label, mutation: Mutation | None = None):
             # A schema edit changes the template itself. Replay the migration
             # from this mutant's private source and discard its template afterwards.
             if mutation and mutation.path.startswith("migrations/"):
-                env = stack.enter_context(_template(root, env))
+                env = stack.enter_context(_template(root, env, server))
             env = stack.enter_context(_redis(env, directory))
+            env = stack.enter_context(_prepared_session(server, root, env, prepare_environ or {}, directory))
         start = time.monotonic()
         try:
-            code, output = _execute((*_SUITE_PREFIX, *tests), root, env)
+            code, output = server.execute((*_SUITE_PREFIX, *tests), root, env)
         finally:
             if session.exists():
                 name = session.read_text()
@@ -1849,91 +2077,255 @@ def mutated_source(mutation: Mutation, source: bytes) -> bytes | None:
     return source[:start] + mutation.new.encode() + source[end:]
 
 
-def _lane(source, shards, database):
-    """One serial lane per service class, each with private writable state.
+@dataclass
+class _Group:
+    """One shard's mutations of one kind, with the baseline that must pass before any of them can count."""
 
-    Non-migration edits share a pristine migrated template. Every DB invocation clones the
-    disconnected template, syncs its own catalog and gets a new Redis process.
+    index: int
+    database: bool
+    mutations: list[Mutation]
+    passed: Event = field(default_factory=Event)
+
+    @property
+    def label(self) -> str:
+        return f"shard={self.index} database={self.database}"
+
+    @property
+    def tests(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(test for mutation in self.mutations for test in mutation.tests))
+
+
+@dataclass
+class _Task:
+    group: _Group
+    mutation: Mutation | None  # None runs the group's baseline
+
+
+class _Schedule:
+    """Hands tasks to workers: baselines first, database work first, and nothing before what it depends on.
+
+    A mutation counts only after its group's baseline passed on the same sources; database work waits for the
+    migrated template and for the environment the suites' conftest sets, which its session database is built with.
     """
-    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-        directory = Path(temp)
-        root = directory / "template"
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.endswith(("_DATABASE_URL", "REDIS_URL"))
-            and not k.startswith(("PYTEST_", "AGENTFLOW_TEST_SHARED_TEMPLATE", "MUTATION_", "CI_SERIAL_SHARD_"))
-        }
-        env.update(
-            PYTHONPATH=str(root),
-            PYTHONPYCACHEPREFIX=str(directory / "cache"),
-            CI_FAIL_ON_SKIP="1",
-            CI_TEST_SHARD="all",
-            CI_REPORT_DIR=str(directory),
-            TMPDIR=temp,
-            HOME=temp,
+
+    def __init__(self, groups: list[_Group], database: tuple[Event, ...]):
+        self._database = database
+        self._condition = Condition()
+        self._tasks = sorted(
+            [_Task(group, mutation) for group in groups for mutation in (None, *group.mutations)],
+            key=lambda task: (task.mutation is not None, not task.group.database),
         )
-        if database:
-            shutil.copytree(source, root, symlinks=True)
-            env = stack.enter_context(_template(root, env))
-        else:
-            env.pop("DATABASE_URL", None)
-        for index, mutations in shards.items():
-            subset = [m for m in mutations if m.requires_database == database]
-            if not subset:
-                continue
-            started = time.monotonic()
-            root = directory / f"shard-{index}"
-            shutil.copytree(source, root, symlinks=True)
-            env["PYTHONPATH"] = str(root)
-            tests = tuple(dict.fromkeys(t for m in subset for t in m.tests))
-            label = f"shard={index} database={database}"
-            outcome, summary = _run_suite(tests, root=root, env=env, label=f"{label} baseline")
-            if outcome is not SuiteOutcome.GREEN:
-                raise RuntimeError(f"{label} red baseline: {summary}")
-            print(f"{label} baseline green | {summary}", flush=True)
-            for mutation in subset:
-                if _CANCELLED.is_set():
-                    raise InterruptedError
-                path = root / mutation.path
-                if not path.resolve().is_relative_to(root):
-                    raise ValueError(mutation.path)
-                original = path.read_bytes()
-                changed = mutated_source(mutation, original)
-                if changed is None:
-                    print(
-                        f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}; "
-                        "update the catalog"
-                    )
-                    continue
-                cache = directory / "cache" / str(path.parent).lstrip("/")
+        self.errors: list[BaseException] = []
+
+    def _ready(self, task: _Task) -> bool:
+        return (task.mutation is None or task.group.passed.is_set()) and (
+            not task.group.database or all(event.is_set() for event in self._database)
+        )
+
+    def take(self) -> _Task | None:
+        with self._condition:
+            while self._tasks and not self.errors and not _CANCELLED.is_set():
+                task = next((task for task in self._tasks if self._ready(task)), None)
+                if task is not None:
+                    self._tasks.remove(task)
+                    return task
+                self._condition.wait(0.2)
+            return None
+
+    def notify(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+    def fail(self, error: BaseException) -> None:
+        with self._condition:
+            self.errors.append(error)
+            self._condition.notify_all()
+        # Stop every other worker's suite: the run is already decided.
+        _CANCELLED.set()
+
+
+def _run_task(task, *, tree, cache, env, server, prepare_environ, worker) -> bool:
+    """Run one baseline or mutant in ``tree``; return whether it caught its mutant."""
+    group = task.group
+    label = f"{group.label} worker={worker}"
+    run_env = dict(env, PYTHONPATH=str(tree))
+    if not group.database:
+        run_env.pop("DATABASE_URL", None)
+    started = time.monotonic()
+    if task.mutation is None:
+        outcome, summary = _run_suite(
+            group.tests,
+            root=tree,
+            env=run_env,
+            label=f"{label} baseline",
+            server=server,
+            prepare_environ=prepare_environ,
+        )
+        if outcome is not SuiteOutcome.GREEN:
+            raise RuntimeError(f"{group.label} red baseline: {summary}")
+        print(f"{group.label} baseline green | {summary} | {time.monotonic() - started:.3f}s", flush=True)
+        return False
+    mutation = task.mutation
+    path = tree / mutation.path
+    if not path.resolve().is_relative_to(tree):
+        raise ValueError(mutation.path)
+    original = path.read_bytes()
+    changed = mutated_source(mutation, original)
+    if changed is None:
+        print(f"{mutation.id}: STALE — expected exactly one mutation target in {mutation.path}; update the catalog")
+        return False
+    bytecode = cache / str(path.parent).lstrip("/")
+    try:
+        path.write_bytes(changed)
+        for stale in bytecode.glob(f"{path.stem}.*.pyc"):
+            stale.unlink()
+        outcome, summary = _run_suite(
+            mutation.tests,
+            root=tree,
+            env=run_env,
+            label=f"{label} {mutation.id}",
+            server=server,
+            mutation=mutation,
+            prepare_environ=prepare_environ,
+        )
+    finally:
+        path.write_bytes(original)
+        for stale in bytecode.glob(f"{path.stem}.*.pyc"):
+            stale.unlink()
+    print(f"{mutation.id}: {outcome.value.upper()} | {summary}", flush=True)
+    if outcome is SuiteOutcome.INVALID:
+        raise RuntimeError(f"invalid run for {mutation.id}")
+    return outcome is SuiteOutcome.CAUGHT
+
+
+class _Servers:
+    """The fork server new suites start from: a bare one until the preloaded one is ready.
+
+    Discovering and importing the suites' third-party modules takes about a minute, so suites start at once from a
+    server that has imported nothing; each still starts like a fresh interpreter, only without the head start.
+    """
+
+    def __init__(self, bare: _ForkServer):
+        self._current = bare
+
+    def current(self) -> _ForkServer:
+        return self._current
+
+    def use(self, server: _ForkServer) -> None:
+        self._current = server
+
+
+def _run_groups(groups: list[_Group], *, source: Path, directory: Path, env: dict[str, str], workers: int) -> set[str]:
+    """Run every group on ``workers`` private copies of ``source``, one suite per worker at a time.
+
+    Each worker owns a copy of the sources it mutates in place and restores. Service-free suites share nothing else.
+    Every database suite gets its own Redis server and its own session database, cloned from one disconnected
+    migrated template (a migration mutant replays its own) and synced from that worker's sources, so database work
+    runs on every worker at once.
+    """
+    caught: set[str] = set()
+    cache = Path(env["PYTHONPYCACHEPREFIX"])
+    trees = [directory / f"worker-{index}" for index in range(1, workers + 1)]
+    # Never mutated: the migrated template and the module discovery read it while workers edit their own copies.
+    pristine = directory / "pristine"
+    for tree in (pristine, *trees):
+        shutil.copytree(source, tree, symlinks=True)
+    template_ready, preloaded = Event(), Event()
+    database = any(group.database for group in groups)
+    schedule = _Schedule(groups, (template_ready, preloaded))
+    busy = [0.0] * (workers + 1)
+    started = time.monotonic()
+    with ExitStack() as stack:
+        servers = _Servers(stack.enter_context(_fork_server(source, env, directory / "forkserver-bare")))
+        warm = stack.enter_context(_fork_server(source, env, directory / "forkserver"))
+        database_env = env
+        prepare_environ: dict[str, str | None] = {}
+
+        def preload():
+            nonlocal prepare_environ
+            tests = tuple(dict.fromkeys(test for group in groups for test in group.tests))
+            discovery_env = dict(env, PYTHONPATH=str(pristine))
+            discovery_env.pop("DATABASE_URL", None)
+            prepare_environ = warm.preload(pristine, discovery_env, (*_PYTEST_ARGS, *tests))
+            servers.use(warm)
+            preloaded.set()
+            schedule.notify()
+
+        def build_template():
+            nonlocal database_env
+            template_env = dict(env, PYTHONPATH=str(pristine))
+            database_env = stack.enter_context(_template(pristine, template_env, servers.current()))
+            template_ready.set()
+            schedule.notify()
+
+        def work(worker: int, tree: Path):
+            while task := schedule.take():
+                task_started = time.monotonic()
                 try:
-                    path.write_bytes(changed)
-                    for bytecode in cache.glob(f"{path.stem}.*.pyc"):
-                        bytecode.unlink()
-                    outcome, summary = _run_suite(
-                        mutation.tests, root=root, env=env, label=f"{label} {mutation.id}", mutation=mutation
-                    )
+                    if _run_task(
+                        task,
+                        tree=tree,
+                        cache=cache,
+                        env=database_env if task.group.database else env,
+                        server=servers.current(),
+                        prepare_environ=prepare_environ,
+                        worker=worker,
+                    ):
+                        caught.add(task.mutation.id)
+                    if task.mutation is None:
+                        task.group.passed.set()
+                        schedule.notify()
+                except BaseException as error:  # noqa: BLE001 - the first failure decides the run
+                    schedule.fail(error)
                 finally:
-                    path.write_bytes(original)
-                    for bytecode in cache.glob(f"{path.stem}.*.pyc"):
-                        bytecode.unlink()
-                print(f"{mutation.id}: {outcome.value.upper()} | {summary}", flush=True)
-                if outcome is SuiteOutcome.INVALID:
-                    raise RuntimeError(f"invalid run for {mutation.id}")
-                if outcome is SuiteOutcome.CAUGHT:
-                    yield mutation.id
-            print(f"{label} elapsed={time.monotonic() - started:.3f}", flush=True)
+                    busy[worker] += time.monotonic() - task_started
+
+        def guarded(target, *args):
+            try:
+                target(*args)
+            except BaseException as error:  # noqa: BLE001 - the first failure decides the run
+                schedule.fail(error)
+
+        def preload_until_done():
+            try:
+                preload()
+            except BaseException as error:  # noqa: BLE001 - irrelevant once every task has run
+                if not finished.is_set():
+                    schedule.fail(error)
+
+        finished = Event()
+        threads = [Thread(target=guarded, args=(work, index, tree)) for index, tree in enumerate(trees, start=1)]
+        if database:
+            threads.append(Thread(target=guarded, args=(build_template,)))
+        preloading = Thread(target=preload_until_done)
+        preloading.start()
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        # A short run can finish before the preloaded server is ready; stop preparing it.
+        finished.set()
+        warm.close()
+        preloading.join()
+    print(f"workers={workers} wall={time.monotonic() - started:.3f}s worker_seconds={sum(busy):.3f}s", flush=True)
+    if schedule.errors:
+        real = [error for error in schedule.errors if not isinstance(error, InterruptedError)]
+        raise (real or schedule.errors)[0]
+    if _CANCELLED.is_set():
+        raise InterruptedError
+    return caught
 
 
 def _run_shards(shards, workers, *, preflight):
-    """Snapshot the index once. Only the lane copies ever receive edits.
+    """Snapshot the index once. Only the worker copies ever receive edits.
 
     The preflight runner restores the merged commit to its own index before
     testing. Earlier checks may have generated files in its working tree.
     """
     with tempfile.TemporaryDirectory() as temp:
-        source = Path(temp)
+        directory = Path(temp)
+        source = directory / "source"
+        source.mkdir()
         if preflight:
             subprocess.run(["git", "checkout-index", "--all", f"--prefix={source}/"], cwd=PROJECT_ROOT, check=True)
         else:
@@ -1942,14 +2334,30 @@ def _run_shards(shards, workers, *, preflight):
                 target = source / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(PROJECT_ROOT / path, target, follow_symlinks=False)
-        kinds = {m.requires_database for group in shards.values() for m in group}
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(set, _lane(source, shards, db)) for db in kinds]
-            try:
-                return set().union(*(future.result() for future in as_completed(futures)))
-            except BaseException:
-                _CANCELLED.set()
-                raise
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.endswith(("_DATABASE_URL", "REDIS_URL"))
+            and not k.startswith(
+                ("PYTEST_", "AGENTFLOW_TEST_SHARED_TEMPLATE", "AGENTFLOW_TEST_PREPARED_SESSION", "MUTATION_")
+            )
+            and not k.startswith("CI_SERIAL_SHARD_")
+        }
+        env.update(
+            PYTHONPYCACHEPREFIX=str(directory / "cache"),
+            CI_FAIL_ON_SKIP="1",
+            CI_TEST_SHARD="all",
+            CI_REPORT_DIR=str(directory),
+            TMPDIR=temp,
+            HOME=temp,
+        )
+        groups = [
+            _Group(index, database, subset)
+            for index, mutations in shards.items()
+            for database in (False, True)
+            if (subset := [m for m in mutations if m.requires_database == database])
+        ]
+        return _run_groups(groups, source=source, directory=directory, env=env, workers=workers)
 
 
 def _shard(value: str) -> tuple[int, int]:
@@ -1964,7 +2372,13 @@ def _shard(value: str) -> tuple[int, int]:
 
 
 def guarded_paths() -> list[str]:
-    paths = {"scripts/mutation_gate.py", "scripts/mutation_probe.py", "tests/fixtures/session_database.py"}
+    paths = {
+        "scripts/cold_import_worker.py",
+        "scripts/mutation_forkserver.py",
+        "scripts/mutation_gate.py",
+        "scripts/mutation_probe.py",
+        "tests/fixtures/session_database.py",
+    }
     for mutation in MUTATIONS:
         paths.add(mutation.path)
         paths.update(test.split("::", 1)[0] for test in mutation.tests)
@@ -2032,7 +2446,7 @@ def main() -> None:
 
     if any(not group for group in shards.values()):
         parser.error("empty mutation shard")
-    workers = min(2, max(1, int(os.environ.get("WORKERS", "1")))) if not shard_index else 1
+    workers = min(_MAX_WORKERS, max(1, int(os.environ.get("WORKERS", "1"))))
     try:
         caught = _run_shards(shards, workers, preflight=not shard_index)
     except InterruptedError:

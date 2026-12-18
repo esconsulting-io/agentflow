@@ -14,6 +14,7 @@ DYNAMIC = (
     _.get_tenant_overview,  # called by the dynamically loaded prompts/dynamic/company_context/PROMPT.py
     _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
     _.model_post_init,  # pydantic model hook
+    _.pycache_prefix,  # the interpreter reads sys.pycache_prefix, set per forked suite by mutation_forkserver.py
     _.pytest_collection_finish,  # pytest discovers the preflight_partitions selection hook by name
     _.pytest_fixture_setup,  # pytest discovers the preflight_pytest profiling plugin hooks by name
     _.pytest_runtest_logreport,  # pytest reports worker phase duration to preflight_pytest
@@ -30,6 +31,7 @@ DYNAMIC = (
     _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
     _.stop_authority,  # SQLAlchemy flushes the authority checked by ck_client_request_fence_stop_authority
     _.stop_requested_by_user_id,  # the same fence constraint checks the requester against the owner on flush
+    _.tempdir,  # tempfile reads tempfile.tempdir, reset per forked suite by mutation_forkserver.py
     _.UNREFERENCED_TABLE_ALLOWLIST,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.YouTubeClientSingleton,  # registered by the @client decorator; resolved by name "youtube"
 )

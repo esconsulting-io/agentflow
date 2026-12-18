@@ -133,7 +133,7 @@ red suite makes every mutation look caught), restores each file byte-identically
 number of survivors:
 
 ```bash
-uv run python scripts/mutation_gate.py            # whole catalog (~15 min)
+WORKERS=4 uv run python scripts/mutation_gate.py --require-database --shard all/6  # whole catalog (~6 min)
 uv run python scripts/mutation_gate.py --id M24-sent-at-anchor-wall-clock  # one behaviour, while iterating
 uv run python scripts/mutation_gate.py --list     # what is covered and why it matters
 ```
