@@ -293,6 +293,18 @@ suite_files "$suite"
 
 report_dir="test-reports/$suite"
 mkdir -p "$report_dir"
+# Keep CI's selection and pytest flags. Local preflight also retains each invocation's evidence.
+run_pytest() {
+  if [[ "${PREFLIGHT_SUITE_REPORTS:-}" != 1 ]]; then
+    exec "$@"
+  fi
+  local status=0 started=$EPOCHREALTIME
+  PREFLIGHT_SUITE_PHASES="$reports/phases.json" "$@" -p scripts.preflight_pytest >"$reports/run.log" 2>&1 || status=$?
+  echo "$status $started $EPOCHREALTIME" >"$reports/status"
+  cat "$reports/run.log"
+  exit "$status"
+}
+reports="$PWD/$report_dir"
 if [[ "$suite" == stack-* ]]; then
   junit="$PWD/$report_dir/pytest-junit.xml"
   # E2E_STATE_DIR names one of several stacks already up (scripts/run_stack_suites.sh).
@@ -304,7 +316,7 @@ if [[ "$suite" == stack-* ]]; then
     # shellcheck disable=SC1091
     source "$stack_state/env"
     set +a
-    exec uv run --no-sync pytest "${files[@]}" -m stack --confcutdir=tests/stack_e2e -p no:cacheprovider \
+    run_pytest uv run --no-sync pytest "${files[@]}" -m stack --confcutdir=tests/stack_e2e -p no:cacheprovider \
       --junitxml="$junit" -v --tb=short --timeout=300 "$@"
   fi
   exec env E2E_APP_DIR="$PWD" E2E_REDIS_URL="${E2E_REDIS_URL:-redis://127.0.0.1:6379/2}" \
@@ -321,7 +333,7 @@ ordered=()
 for file in "${files[@]}"; do [[ "$file" == tests/security/* ]] || ordered+=("$file"); done
 for file in "${files[@]}"; do [[ "$file" == tests/security/* ]] && ordered+=("$file"); done
 files=("${ordered[@]}")
-CI_TEST_SHARD=all CI_FAIL_ON_SKIP=1 uv run --no-sync python -m pytest "${files[@]}" \
+CI_TEST_SHARD=all CI_FAIL_ON_SKIP=1 run_pytest uv run --no-sync python -m pytest "${files[@]}" \
   -o "addopts=--strict-markers" \
   -m "not real_api and not flaky and not slow and not very_slow and not live and not performance" \
   -p scripts.ci_test_sharding \

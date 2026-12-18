@@ -29,6 +29,8 @@ def pytest_runtest_logreport(report):
 
 
 def pytest_sessionfinish():
-    if modules:
+    if report := os.getenv("PREFLIGHT_SUITE_PHASES"):
+        Path(report).write_text(json.dumps(phases))
+    elif modules:
         path = Path(os.environ["PREFLIGHT_PROFILES"]) / f"{uuid.uuid4().hex}.json"
         path.write_text(json.dumps({"modules": modules, "fixtures": fixtures, "phases": phases}))

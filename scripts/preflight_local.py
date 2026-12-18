@@ -11,7 +11,7 @@ import secrets
 import signal
 import socket
 import subprocess
-from threading import Event
+from threading import Event, Lock
 from typing import BinaryIO
 
 from preflight_capacity import Allocation
@@ -32,6 +32,23 @@ SERVICE_ENV = {
     "BUDGET_TEST_REDIS_URL": CI_REDIS + "/1",
     "PROVIDER_ACCOUNTING_TEST_REDIS_URL": CI_REDIS + "/0",
 }
+
+
+class ChecksImage(ExitStack):
+    """One immutable checks image per schedule, removed after the last project exits."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = Lock()
+        self.tag = None
+
+    def get(self, local):
+        with self.lock:
+            if self.tag is None:
+                if local.cancelled.is_set():
+                    raise InterruptedError("Preflight cancelled")
+                self.tag = local.build("checks", owner=self)
+            return self.tag
 
 
 class LocalRun(ExitStack):
@@ -72,6 +89,8 @@ class LocalRun(ExitStack):
             "redis": None,
         }
         self.synced = set()
+        self.checks_image: ChecksImage | None = None
+        self.collect_profiles = True
         self.coverage = False
         self.ready = False
         self.started = False
@@ -205,7 +224,7 @@ class LocalRun(ExitStack):
                     cleanup=True,
                 )
 
-    def build(self, target):
+    def build(self, target, *, owner=None):
         dockerfile = self.temp / "Dockerfile"
         dockerfile.write_text(
             (self.root / "Dockerfile").read_text() + "\n" + (self.root / "ci/preflight.Dockerfile").read_text()
@@ -219,7 +238,8 @@ class LocalRun(ExitStack):
             args.extend(["--build-context", "sugarbun-source=.sugarbun-source"])
             args.extend(["--build-arg", "CARGO_BUILD_JOBS"])
         self.call([*args, "."])
-        self.callback(subprocess.run, ["docker", "image", "rm", image], stdout=subprocess.DEVNULL, check=True)
+        cleanup = self if owner is None else owner
+        cleanup.callback(subprocess.run, ["docker", "image", "rm", image], stdout=subprocess.DEVNULL, check=True)
         return image
 
     def linux(self, command, env=None, *, check=True):
@@ -234,7 +254,7 @@ class LocalRun(ExitStack):
             raise ValueError("Linux test environment setup failed. See the first Linux check log.")
         self.started = True
         self.env["PREFLIGHT_RUNNER_GIB"] = str(max(1, self.allocation.gib - 3))
-        self.env["PREFLIGHT_IMAGE"] = self.build("checks")
+        self.env["PREFLIGHT_IMAGE"] = self.checks_image.get(self) if self.checks_image else self.build("checks")
         self.callback(
             subprocess.run, [*COMPOSE, "--profile", "stack", "down", "-v"], env=self.env, cwd=self.root, check=True
         )
@@ -251,7 +271,7 @@ class LocalRun(ExitStack):
         self.call([*COMPOSE, "exec", "-T", "postgres", "createdb", "-U", "agentflow", "schema_drift"])
         self.linux("make test-env")
         self.linux("uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
-        if self.profile:
+        if self.profile and self.collect_profiles:
             self.linux("mkdir /tmp/profiles")
             plugin = Path(__file__).with_name("preflight_pytest.py")
             self.call([*COMPOSE, "cp", str(plugin), "runner:/tmp/preflight_pytest.py"])
@@ -349,7 +369,9 @@ class LocalRun(ExitStack):
             ]
             return max(codes)
         if "suites" in check:
-            env.update(SUITES=" ".join(check["suites"]), HARNESS="/app", SUITE_APP_DIR="/app")
+            env.update(
+                PREFLIGHT_SUITE_REPORTS="1", SUITES=" ".join(check["suites"]), HARNESS="/app", SUITE_APP_DIR="/app"
+            )
             if check["stack"]:
                 with span("setup", "stack"):
                     self.call([*COMPOSE, "--profile", "stack", "up", "-d", "storage"])
@@ -377,6 +399,12 @@ class LocalRun(ExitStack):
         else:
             with span("linux", name, workers=int(env["WORKERS"]) if name in ("changed", "unit") else 1):
                 code = self.linux(command, env, check=False)
+        if "suites" in check:
+            reports = self.reports
+            reports.mkdir(exist_ok=True)
+            for suite in check["suites"]:
+                if self.call([*COMPOSE, "cp", f"runner:/app/test-reports/{suite}", str(reports)], check=False):
+                    code = 1
         if name in ("unit", "integration"):
             self.status[name.upper() + "_RESULT"] = "failure" if code else "success"
         return code

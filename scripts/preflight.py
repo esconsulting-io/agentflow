@@ -20,7 +20,8 @@ import time
 import tomllib
 
 from preflight_capacity import Allocation, capacity
-from preflight_local import LocalRun
+from preflight_local import ChecksImage, LocalRun
+import preflight_suites
 from preflight_trace import span
 
 BASE = "origin/main"
@@ -146,7 +147,7 @@ def group(check):
     return name if name in COST else "host"
 
 
-def run_group(key, checks, allocation, root, output, identity, setup, cancelled):
+def run_group(key, checks, allocation, root, output, identity, setup, cancelled, image):
     directory = root.parent / f"{root.parent.name}-{key}"
     directory.mkdir()
     work = directory / "merge"
@@ -154,16 +155,22 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled)
     git(work, "update-ref", "refs/remotes/origin/main", identity["base_commit"])
     rows = {}
     with LocalRun(work, identity["head_commit"], setup, allocation, cancelled) as local:
+        local.checks_image = image
+        local.reports = output / "suites"
+        local.collect_profiles = any(c["name"] in ("unit", "integration", "changed") for c in checks)
         for check in checks:
             if cancelled.is_set():
                 raise InterruptedError("Preflight cancelled")
             name = check["name"]
             print(f"Running {name}", flush=True)
             start = time.monotonic()
-            log = output / f"{name}.log"
+            folder = output / key if "suites" in check else output
+            folder.mkdir(exist_ok=True)
+            log = folder / f"{name}.log"
             with log.open("wb") as stream:
                 try:
-                    with span("check", name, cpus=allocation.cpus, gib=allocation.gib):
+                    label = f"{name}/{key}" if "suites" in check else name
+                    with span("check", label, cpus=allocation.cpus, gib=allocation.gib):
                         for required in REQUIRES.get(name, ()):
                             if required not in rows or rows[required]["exit_code"]:
                                 raise ValueError(f"Blocked by missing or failed {required}")
@@ -179,35 +186,39 @@ def run_group(key, checks, allocation, root, output, identity, setup, cancelled)
                 "log_sha256": sha256(log.read_bytes()).hexdigest(),
             }
             if "suites" in check:
-                row["suites"] = check["suites"]
+                row.update(start=start, end=time.monotonic())
             rows[name] = row
             if code:
                 print(f"Failed {name}, see {log}", file=sys.stderr)
         if local.coverage:
             shutil.copyfile(work / "lcov.info", output / "lcov.info")
-    return rows, local.versions
+    return key, rows, local.versions
 
 
 def schedule(checks, root, output, identity, setup, budget):
+    serial = os.getenv("PREFLIGHT_SERIAL") == "1"
+    lanes = preflight_suites.partition(checks, budget, serial)
     pending = {}
     for check in checks:
-        pending.setdefault(group(check), []).append(check)
-    serial = os.getenv("PREFLIGHT_SERIAL") == "1"
+        if not lanes or "suites" not in check:
+            pending.setdefault(group(check), []).append(check)
+    pending.update(lanes)
+    parts = {}
     running = {}
     completed = {}
     cancelled = Event()
-    with ThreadPoolExecutor(max_workers=min(len(pending), budget.cpus)) as pool:
+    with ChecksImage() as image, ThreadPoolExecutor(max_workers=min(len(pending), budget.cpus)) as pool:
         try:
             while pending or running:
                 cpu = budget.cpus - sum(a.cpus for a in running.values())
                 memory = budget.gib - sum(a.gib for a in running.values())
                 for key in list(pending):
-                    cost = COST[key]
+                    cost = preflight_suites.cost(key) if key in lanes else COST[key]
                     allocation = Allocation(min(cost.cpus, budget.cpus), min(cost.gib, budget.gib))
                     if allocation.cpus > cpu or allocation.gib > memory or (serial and running):
                         continue
                     future = pool.submit(
-                        run_group, key, pending.pop(key), allocation, root, output, identity, setup, cancelled
+                        run_group, key, pending.pop(key), allocation, root, output, identity, setup, cancelled, image
                     )
                     running[future] = allocation
                     cpu -= allocation.cpus
@@ -215,12 +226,19 @@ def schedule(checks, root, output, identity, setup, budget):
                 done, _ = wait(running, return_when=FIRST_COMPLETED)
                 for future in done:
                     del running[future]
-                    rows, versions = future.result()
+                    key, rows, versions = future.result()
                     for name, row in rows.items():
                         completed[name] = row, versions
+                        if "start" in row:
+                            parts.setdefault(name, {})[key] = row
         except BaseException:
             cancelled.set()
             raise
+    for check in checks:
+        if "suites" in check:
+            name = check["name"]
+            row = preflight_suites.combine(check, sorted(parts[name].items()), output)
+            completed[name] = row, completed[name][1]
     ordered = [completed[c["name"]] for c in checks]
     versions = ordered[0][1].copy()
     for _, values in ordered:
@@ -303,6 +321,8 @@ def main() -> int:
 def run_locked(source, output, full):
     for filename in ("result.json", "lcov.info", "result.tmp", "spans.jsonl"):
         (output / filename).unlink(missing_ok=True)
+    if (output / "suites").exists():
+        shutil.rmtree(output / "suites")
     try:
         directory = TemporaryDirectory(prefix="agentflow-")
         try:

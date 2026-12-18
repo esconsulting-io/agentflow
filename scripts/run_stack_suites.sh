@@ -73,7 +73,7 @@ fi
 # (three cold boots took 118s against 37s warm). Compile the app and harness checkouts and their environments once,
 # in parallel, first (about 8s).
 for dir in $(printf '%s\n' "${E2E_APP_DIR:-$HARNESS_DIR}" "$HARNESS_DIR" | sort -u); do
-  (cd "$dir" && uv run --no-sync python -m compileall -q -j 0 -x '(^|/)(\.git|node_modules|tests/stack_e2e/\.stack[^/]*)(/|$)' .) \
+  (cd "$dir" && uv run --no-sync python -m compileall -q -j "${PREFLIGHT_CPUS:-0}" -x '(^|/)(\.git|node_modules|tests/stack_e2e/\.stack[^/]*)(/|$)' .) \
     >"$runs_dir/compile.log" 2>&1 || echo "[stack-suites] bytecode warm-up incomplete in $dir (see $runs_dir/compile.log); booting anyway"
 done
 echo "[stack-suites] bytecode compiled after ${SECONDS}s"

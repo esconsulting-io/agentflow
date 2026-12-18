@@ -304,3 +304,110 @@ def test_cold_import_command_cannot_expand_to_host_cpu_count(diverged_repo, runn
         with (diverged_repo / "args").open("wb") as stream:
             assert local.execute({"name": "cold-imports", "command": "echo probe"}, stream) == 0
         assert (diverged_repo / "args").read_text().strip() == "probe --jobs 2"
+
+
+@pytest.mark.parametrize(("serial", "cpus", "projects"), [(False, 4, 2), (True, 4, 1), (False, 3, 1)])
+def test_registered_lanes_preserve_selection_and_fail_closed(
+    diverged_repo, runner, monkeypatch, serial, cpus, projects
+):
+    from threading import Barrier
+
+    monkeypatch.setenv("PREFLIGHT_SERIAL", str(int(serial)))
+    rendezvous = Barrier(projects, timeout=10)
+    seen = []
+    cleaned = []
+    removed = []
+
+    def build(self, target, *, owner):
+        owner.callback(lambda: removed.append((target, len(cleaned))))
+        return self.project + ":checks"
+
+    monkeypatch.setattr(runner.LocalRun, "build", build)
+
+    def execute(self, check, stream):
+        if check["stack"]:
+            self.callback(cleaned.append, self.project)
+            rendezvous.wait()
+            self.checks_image.get(self)
+        stream.write(self.project.encode())
+        for suite in check["suites"]:
+            seen.append((suite, self.project, self.root))
+            folder = self.reports / suite
+            folder.mkdir(parents=True)
+            (folder / "run.log").write_text(suite)
+            (folder / "status").write_text("0 10 12")
+            (folder / "phases.json").write_text('{"setup":0.1,"call":1,"teardown":0.2}')
+            if suite != "missing":
+                failure = "<failure/>" if suite == "failed" else ""
+                (folder / "pytest-junit.xml").write_text(f"<testsuite><testcase>{failure}</testcase></testsuite>")
+        return 0
+
+    monkeypatch.setattr(runner.LocalRun, "execute", execute)
+    root = diverged_repo / "merge"
+    identity = runner.checkout(diverged_repo, root)
+    checks = [
+        {"name": name, "runner": "linux", "command": "true", "stack": stack, "suites": ids}
+        for name, stack, ids in (
+            ("stack-suites", True, ["stack-a", "stack-b", "stack-c"]),
+            ("other-suites", False, ["missing", "ok", "failed"]),
+        )
+    ]
+    rows, _ = runner.schedule(checks, root, diverged_repo, identity, [], runner.Allocation(cpus, 20))
+    assert sorted(s for s, _, _ in seen) == sorted(s for check in checks for s in check["suites"])
+    assert len({root for _, _, root in seen}) == len(set(cleaned)) == len(cleaned) == projects
+    assert set(cleaned) == {project for _, project, _ in seen}
+    assert removed == [("checks", projects)]
+    assert [row["suites"] for row in rows] == [check["suites"] for check in checks]
+    assert [row["exit_code"] for row in rows] == [0, 1]
+    assert {s: r["exit_code"] for s, r in rows[1]["suite_results"].items()} == {"missing": 1, "ok": 0, "failed": 1}
+    assert rows[1]["suite_results"]["ok"]["duration_seconds"] == 2
+
+
+def test_registered_startup_failure_releases_every_project(diverged_repo, runner, monkeypatch):
+    started = []
+    closed = []
+
+    def provision(self):
+        started.append(self.project)
+        self.callback(closed.append, self.project)
+        raise subprocess.CalledProcessError(1, "start")
+
+    monkeypatch.setattr(runner.LocalRun, "provision", provision)
+    monkeypatch.delenv("PREFLIGHT_SERIAL", raising=False)
+    root = diverged_repo / "merge"
+    identity = runner.checkout(diverged_repo, root)
+    check = {"name": "stack-suites", "runner": "linux", "command": "true", "suites": ["stack-a", "stack-b"]}
+    rows, _ = runner.schedule([check], root, diverged_repo, identity, [], runner.Allocation(4, 20))
+    assert len(set(started)) == 2
+    assert sorted(closed) == sorted(started)
+    assert rows[0]["exit_code"] == 1
+    assert [r["exit_code"] for r in rows[0]["suite_results"].values()] == [1, 1]
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_registered_partition_matches_registry_without_paid_suite(runner, full):
+    import tomllib
+
+    root = RUNNER.parents[1]
+    manifest = tomllib.loads((root / runner.MANIFEST).read_text())
+    registry = json.loads((root / ".bugspray/suites.json").read_text())["suites"]
+    path = "tests/stack_e2e/test_chat.py"
+    expected = [s["id"] for s in registry if s["id"] != "live-e2e" and (full or path in s["changePaths"])]
+    selected = list(
+        runner.selected(
+            root, {**manifest, "checks": [c for c in manifest["checks"] if c["scope"] == "registered"]}, [path], full
+        )
+    )
+    lanes = runner.preflight_suites.partition(selected, runner.Allocation(5, 27), False)
+    dispatched = (
+        [s for lane in lanes.values() for check in lane for s in check["suites"]]
+        if lanes
+        else [s for check in selected for s in check.get("suites", [])]
+    )
+    if full:
+        assert len(lanes) == 3
+        for key, lane in lanes.items():
+            if runner.preflight_suites.cost(key).cpus == 1:
+                assert all(not check["stack"] for check in lane)
+    assert expected
+    assert sorted(dispatched) == sorted(expected)

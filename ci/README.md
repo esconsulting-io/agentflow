@@ -26,7 +26,9 @@ minimum budget of one CPU and one GiB. With at least eight remaining CPUs and
 are local to the user under `~/.cache/agentflow/preflight`.
 
 Each group uses a separate merged clone, scratch directory and Compose project.
-Checks sharing a writable environment run in order. Linux checks share one
+Linux runners share the immutable checks image built by the first project
+to request it. Preflight removes its tag after all projects exit.
+Checks sharing a writable environment run in order. Linux checks outside the registered suites share one
 runner and database. A failed migration blocks drift comparison. Failed test
 jobs or missing reports block coverage and its consumers. The result always
 lists checks in manifest order. A second invocation in the same checkout exits
@@ -146,7 +148,17 @@ GitHub expressions are compared literally. The checker never executes the comman
   partitioner to restart pytest between four batches. All four must supply JUnit and coverage.
   The two memory-pressure cases launch a private Redis 7 process on a temporary Unix socket
   inside the runner. They need no Docker socket or shared Redis configuration changes.
-  Stack suites use one stack at a time. The public
+  With at least four CPUs and 20 GiB available to preflight and multiple suites
+  in a group, two lanes each reserve two CPUs and 10 GiB through the scheduler.
+  The two lanes alternate selected stack IDs. When at least three ordinary
+  suites are selected and another CPU and seven GiB fit, a third lane can run
+  ordinary suites alongside the other Linux checks. Estimated durations balance
+  ordinary suites across lanes, preserving registry order within each subset.
+  Each runs the manifest commands with its own
+  checkout, network namespace, fixture environment, storage, Postgres and Redis.
+  Each lane with stack IDs boots one stack, runs its stack suites in sequence, then tears it down
+  before provisioning the ordinary tenant. Smaller budgets, single-suite groups
+  and `PREFLIGHT_SERIAL=1` retain the shared Linux runner and one stack. The public
   site address for the fake internet is bound only on that project's loopback interface.
 
 ## Result format, version 1
@@ -171,3 +183,11 @@ Each check has `name`, `command` (manifest text before local bindings), integer 
 in `.preflight/<name>.log`. Suite groups also carry `suites`, the exact list of suite IDs requested.
 All SHA-256 values are lowercase hex. The full run combines the two shard files using CI's
 coverage command and enforces its 16 MiB and relative path checks.
+
+Registered checks keep their original `suites` order. Each entry of
+`suite_results` records the exit code, wall time in `duration_seconds` and
+pytest `seconds` summed by setup, call and teardown. Wall time also includes
+collection and interpreter startup. Shared provisioning and shutdown belong
+to the lane and are recorded separately in profiling spans and group logs.
+See `.preflight/suites/<id>/` for the log, JUnit and timing files. Missing
+evidence fails the group. Logs can contain fixture data and stay local.
