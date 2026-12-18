@@ -605,9 +605,12 @@ jobs:
         if: env.TESTS_COVERED != 'true'
         # Containers started as steps rather than services, so PostgreSQL can take server flags: room for every
         # worker's pools, its data on tmpfs, and no durability work for databases dropped at the end of the run.
+        # Tests open thousands of connections. One SCRAM iteration keeps password checks without the hashing cost; it
+        # must be an initdb argument, because initdb hashes the role's password before the server flags apply.
         run: |
           docker run -d --name postgres -p 5432:5432 --shm-size=4g --tmpfs /var/lib/postgresql/data:rw,size=24g \
             -e POSTGRES_USER=agentflow -e POSTGRES_PASSWORD=agentflow \
+            -e POSTGRES_INITDB_ARGS="-c scram_iterations=1" \
             pgvector/pgvector:pg16 \
             -c max_connections=2000 -c shared_buffers=8GB -c effective_cache_size=32GB -c work_mem=8MB \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c wal_level=minimal \

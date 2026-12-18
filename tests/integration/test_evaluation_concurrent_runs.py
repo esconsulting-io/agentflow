@@ -47,8 +47,8 @@ class _GatedProvider(_SlowProviderLLM):
             )
         )
         self.answering = asyncio.Event()
-        self.active = {"candidate": 0, "judge": 0}
-        self.peak = {"candidate": 0, "judge": 0}
+        self.active = {"candidate": 0, "judge": 0, "chat": 0}
+        self.peak = {"candidate": 0, "judge": 0, "chat": 0}
 
     def _get_intelligent_response(self, messages, tools):
         if self._label(messages)[0] != "candidate:CHAT":
@@ -61,7 +61,9 @@ class _GatedProvider(_SlowProviderLLM):
         return None, [call]
 
     async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
-        role = self._label(messages)[0].split(":")[0]
+        label = self._label(messages)[0]
+        # A live chat turn is not an evaluation candidate, so it never counts towards the candidate limit.
+        role = "chat" if label == "candidate:CHAT" else label.split(":")[0]
         self.active[role] += 1
         self.peak[role] = max(self.peak[role], self.active[role])
         try:
@@ -133,7 +135,7 @@ async def test_concurrent_runs_share_one_limit_in_turns_while_reads_and_worker_p
 
     await _eventually(runs_claimed)
     await _eventually(lambda: entry.active_leases == entry.pending_leases == 0)
-    assert provider.active == {"candidate": _CANDIDATE_LIMIT, "judge": 0}
+    assert provider.active == {"candidate": _CANDIDATE_LIMIT, "judge": 0, "chat": 0}
 
     loaded = asyncio.gather(first, *others)
     provider.answering.set()
@@ -148,7 +150,7 @@ async def test_concurrent_runs_share_one_limit_in_turns_while_reads_and_worker_p
     runs = await loaded
 
     assert reads > 1
-    assert provider.peak == {"candidate": _CANDIDATE_LIMIT, "judge": _JUDGE_LIMIT}
+    assert provider.peak == {"candidate": _CANDIDATE_LIMIT, "judge": _JUDGE_LIMIT, "chat": 0}
     candidates = [label.removeprefix("candidate:")[0] for label in provider.requests if label.startswith("candidate:")]
     # Run A holds the whole limit when B and C arrive; each then gets turns before either has had all of its own.
     assert set(candidates[_CANDIDATE_LIMIT : _CANDIDATE_LIMIT + 4]) == {"B", "C"}

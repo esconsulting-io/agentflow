@@ -26,7 +26,8 @@ services:
       POSTGRES_PASSWORD: agentflow
       # In this namespace test connections arrive on loopback. Use the same
       # password checks as CI's published port, even for 127.0.0.1 and ::1.
-      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      # One SCRAM iteration, as in CI, makes each of the thousands of test logins cheap.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 -c scram_iterations=1
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agentflow"]
     command: >-

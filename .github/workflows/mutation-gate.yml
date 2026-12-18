@@ -85,6 +85,8 @@ jobs:
         env:
           POSTGRES_USER: agentflow
           POSTGRES_PASSWORD: agentflow
+          # One SCRAM iteration, as in ci.yml, makes each test login cheap and keeps the password check.
+          POSTGRES_INITDB_ARGS: -c scram_iterations=1
         ports:
           - 5432:5432
         options: >-
