@@ -12,8 +12,9 @@ storage, access-policy and tool code. External services are replaced at their tr
 
 from __future__ import annotations
 
+import base64
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -22,6 +23,7 @@ import json
 import math
 import os
 import re
+import struct
 from typing import Any
 import uuid
 
@@ -120,19 +122,32 @@ class DeterministicEmbeddingProvider:
     async def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         inputs = body["input"] if isinstance(body["input"], list) else [body["input"]]
-        dimensions = body.get("dimensions") or 1536
-        return httpx.Response(
-            200,
-            json={
-                "object": "list",
-                "model": body["model"],
-                "data": [
-                    {"object": "embedding", "index": index, "embedding": self.vector(text, dimensions)}
-                    for index, text in enumerate(inputs)
-                ],
-                "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
-            },
-        )
+        return embedding_response(body, inputs, self.vector)
+
+
+def embedding_response(
+    body: dict[str, Any], inputs: list[str], vector: Callable[[str, int], list[float]]
+) -> httpx.Response:
+    """Honor the SDK's base64 request so it decodes float32 buffers instead of parsing thousands of JSON numbers."""
+
+    def encode(text: str) -> str | list[float]:
+        values = vector(text, dimensions)
+        if body.get("encoding_format") == "base64":
+            return base64.b64encode(struct.pack(f"<{dimensions}f", *values)).decode("ascii")
+        return values
+
+    dimensions = body.get("dimensions") or 1536
+    return httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "model": body["model"],
+            "data": [
+                {"object": "embedding", "index": index, "embedding": encode(text)} for index, text in enumerate(inputs)
+            ],
+            "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
+        },
+    )
 
 
 def isolated_provider_environment() -> Iterator[None]:
@@ -161,16 +176,20 @@ def provider_environment() -> Iterator[None]:
 
 
 @asynccontextmanager
-async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
+async def disposable_tenant(
+    prefix: str, *, clone_catalog: Callable[[str], Awaitable[None]] | None = None
+) -> AsyncIterator[str]:
     """Provision, migrate and bootstrap a tenant database, and drop it afterwards."""
     if not os.getenv("DATABASE_URL"):
         pytest.fail("this suite requires DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     tenant = f"{prefix}{uuid.uuid4().hex[:12]}"
-    await clone_migrated_tenant(tenant)
+    clone = clone_migrated_tenant if clone_catalog is None else clone_catalog
+    await clone(tenant)
     try:
-        async with tenant_context(tenant):
-            await bootstrap_tenant(await get_database())
+        if clone_catalog is None:
+            async with tenant_context(tenant):
+                await bootstrap_tenant(await get_database())
         yield tenant
     finally:
         clear_context()

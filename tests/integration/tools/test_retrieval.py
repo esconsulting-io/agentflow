@@ -50,7 +50,6 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
 from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_reconciliation import reconcile_users
@@ -94,8 +93,10 @@ from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.retrieval_metrics import labelled_relevance_metrics
-from tests.fixtures.session_database import clone_migrated_tenant
-from tests.integration.tools.kb_files_world import cleanup_created_knowledge_bases as cleanup_created_knowledge_bases
+from tests.integration.tools.kb_files_world import (
+    cleanup_created_knowledge_bases as cleanup_created_knowledge_bases,
+    embedding_response,
+)
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
 
@@ -173,19 +174,7 @@ class DeterministicEmbeddingProvider:
                     }
                 },
             )
-        dimensions = body.get("dimensions") or 1536
-        return httpx.Response(
-            200,
-            json={
-                "object": "list",
-                "model": body["model"],
-                "data": [
-                    {"object": "embedding", "index": index, "embedding": self.vector(text, dimensions)}
-                    for index, text in enumerate(inputs)
-                ],
-                "usage": {"prompt_tokens": 8 * len(inputs), "total_tokens": 8 * len(inputs)},
-            },
-        )
+        return embedding_response(body, inputs, self.vector)
 
 
 class InMemoryS3:
@@ -322,6 +311,7 @@ async def _create_kb(
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def seeded(
+    clone_catalog_tenant,
     retrieval_provider: DeterministicEmbeddingProvider,
     budget_runtime: None,
     tmp_path_factory: pytest.TempPathFactory,
@@ -330,10 +320,9 @@ async def seeded(
         pytest.fail("retrieval integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    await clone_migrated_tenant(tenant)
+    await clone_catalog_tenant(tenant)
     try:
         async with tenant_context(tenant):
-            await bootstrap_tenant(await get_database())
             await _publish_user_budget_projection(tenant)
             get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", InMemoryS3())
             set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)

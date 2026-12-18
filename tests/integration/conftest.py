@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.connection import (
@@ -35,7 +36,7 @@ from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
-from tests.fixtures.session_database import clone_migrated_tenant
+from tests.fixtures.session_database import clone_migrated_tenant, prepared_template
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.tools.background_children import background_children
 
@@ -217,8 +218,36 @@ async def disposable_processing_tenant() -> AsyncIterator[str]:
         await _drop_tenant_database(provisioner, tenant)
 
 
+@pytest.fixture(scope="module")
+def catalog_bootstrap():
+    return bootstrap_tenant
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def clone_catalog_tenant(catalog_bootstrap):
+    """Prepare one catalog per module and worker, inside the first test's provider environment."""
+
+    async def prepare(template: str) -> None:
+        try:
+            async with tenant_context(template):
+                await catalog_bootstrap(await get_database())
+        finally:
+            entry = _tenant_database_registry.detach_for_testing(template)
+            if entry is not None:
+                await entry.close()
+
+    async with prepared_template(prepare) as clone:
+        yield clone
+
+
+@pytest.fixture
+def clone_owned_tenant():
+    """Default to an empty catalog. Modules with a fixed catalog may opt into a prepared copy."""
+    return clone_migrated_tenant
+
+
 @pytest_asyncio.fixture
-async def owned_tenant(cleanup_created_knowledge_bases) -> AsyncIterator[str]:
+async def owned_tenant(cleanup_created_knowledge_bases, clone_owned_tenant) -> AsyncIterator[str]:
     """Bind a test to a freshly migrated database it owns outright.
 
     For tests whose real bootstrap or catalog writes would leak into, or
@@ -226,7 +255,7 @@ async def owned_tenant(cleanup_created_knowledge_bases) -> AsyncIterator[str]:
     """
     tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await clone_migrated_tenant(tenant)
+    await clone_owned_tenant(tenant)
     try:
         async with tenant_context(tenant):
             try:

@@ -150,7 +150,7 @@ async def _document_ids(kb_id: str) -> dict[str, str]:
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def kb_document_world(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+    clone_catalog_tenant, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[World]:
     if not _REDIS_URL:
         pytest.fail("KB document integration tests require REDIS_URL for admission")
@@ -163,7 +163,7 @@ async def kb_document_world(
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
     try:
-        async with disposable_tenant("processing-test-read-kb-document-") as tenant:
+        async with disposable_tenant("processing-test-read-kb-document-", clone_catalog=clone_catalog_tenant) as tenant:
             with in_memory_s3(tenant) as s3:
                 async with tenant_context(tenant):
                     await publish_user_budget_projection(tenant)

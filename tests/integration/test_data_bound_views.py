@@ -167,15 +167,7 @@ async def _machine_principal(tenant_name: str) -> AuthenticatedPrincipal:
     )
 
 
-@pytest.fixture
-async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPatch):  # noqa: ARG001 - owns tenant state
-    async def get_principal():
-        return await _machine_principal(processing_tenant)
-
-    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
-    register_sales_fixture_tools()
-    register_runtime_catalog_modules()
-    db = await get_database()
+async def _bootstrap_views(db):
     async with db.async_session_factory() as session:
         await session.execute(
             sa.update(TenantConfigModel).values(
@@ -185,6 +177,27 @@ async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPa
         )
         await session.commit()
     await bootstrap_tenant(db)
+
+
+@pytest.fixture(scope="module")
+def catalog_bootstrap():
+    return _bootstrap_views
+
+
+@pytest.fixture
+def clone_owned_tenant(clone_catalog_tenant, monkeypatch: pytest.MonkeyPatch):
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
+    register_sales_fixture_tools()
+    register_runtime_catalog_modules()
+    return clone_catalog_tenant
+
+
+@pytest.fixture
+async def data_view_harness(processing_tenant: str):
+    async def get_principal():
+        return await _machine_principal(processing_tenant)
+
+    db = await get_database()
     agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     for name in (*sales_fixture.SALES_FIXTURE_TOOL_NAMES, "forecast_timeseries"):

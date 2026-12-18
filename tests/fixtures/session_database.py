@@ -31,6 +31,8 @@ before a socket is opened.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import functools
 import os
@@ -167,7 +169,10 @@ async def _migrated_template_database() -> str:
 
 async def clone_migrated_tenant(tenant: str) -> None:
     """Create ``tenant`` as a copy of this process's migrated template and admit it to the guard."""
-    template = await _migrated_template_database()
+    await _clone_database(tenant, await _migrated_template_database())
+
+
+async def _clone_database(tenant: str, template: str) -> None:
     connection = await TenantProvisioner()._connect_admin_database()
     try:
         await connection.execute(
@@ -178,6 +183,35 @@ async def clone_migrated_tenant(tenant: str) -> None:
         record_provisioned_database(tenant)
     finally:
         await connection.close()
+
+
+@asynccontextmanager
+async def prepared_template(
+    prepare: Callable[[str], Awaitable[None]],
+) -> AsyncIterator[Callable[[str], Awaitable[None]]]:
+    """Cache only a disconnected source database. Never hand its name to a test."""
+    template: str | None = None
+
+    async def clone(tenant: str) -> None:
+        nonlocal template
+        if template is None:
+            candidate = f"catalog-template-{uuid.uuid4().hex[:12]}"
+            await clone_migrated_tenant(candidate)
+            try:
+                await prepare(candidate)
+            except BaseException:
+                await _drop_database(candidate)
+                raise
+            # Keep the source outside the test connection guard after preparation.
+            _provisioned_databases.discard(candidate)
+            template = candidate
+        await _clone_database(tenant, template)
+
+    try:
+        yield clone
+    finally:
+        if template is not None:
+            await _drop_database(template)
 
 
 async def _drop_database(database: str) -> None:
