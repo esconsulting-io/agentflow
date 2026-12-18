@@ -8,8 +8,7 @@ tests run the real tenant catalog against PostgreSQL:
 - the HTML template registry includes only the static canvas;
 - a tool that produces an artifact type includes that type and its playbook;
 - the stream middleware removes an artifact tag the run does not compose (whole
-  tag, cache ref, or unclosed at stream end) and leaves a short note instead of
-  passing raw tag text to the user.
+  tag, cache ref, or unclosed at stream end) and signals the agent to replace the response.
 
 Requires a migrated tenant database (``DATABASE_URL`` + ``TENANT``).
 """
@@ -33,7 +32,6 @@ from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import set_agent_id
 from framework.prompts.errors import PromptBlockEmpty
 from framework.skills.defaults import skill_id_for
-from framework.streaming.artifact_buffer import UNASSIGNED_ARTIFACT_NOTE
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tools.internal import load_skill as load_skill_module
@@ -185,30 +183,15 @@ async def test_unassigned_artifact_tags_never_reach_the_user(tenant_db) -> None:
         def middleware() -> ArtifactMiddleware:
             return ArtifactMiddleware(f"conv_{uuid.uuid4().hex}", "msg_enforcement", allowed_artifact_types=allowed)
 
-        note = UNASSIGNED_ARTIFACT_NOTE.format(label="report")
-
-        complete = middleware()
-        streamed = ""
-        for chunk in ("Here is the summary.\n<rep", 'ort title="Q3">\n# Q3\nRevenue grew.', "\n</report>\nDone."):
-            streamed += await complete.process_chunk(chunk)
-        streamed += await complete.flush()
-        assert streamed == f"Here is the summary.\n{note}\nDone."
-        assert complete.streamed_artifact_ids == []
-
-        cache_ref = middleware()
-        streamed = await cache_ref.process_chunk('See <report ref="cr_0123456789abcdef" /> below.')
-        streamed += await cache_ref.flush()
-        assert streamed == f"See {note} below."
-
-        unclosed = middleware()
-        streamed = await unclosed.process_chunk("Draft:\n<report>\n# Never closed")
-        streamed += await unclosed.flush()
-        assert streamed == f"Draft:\n{note}"
-
-        repeated = middleware()
-        streamed = await repeated.process_chunk("<report># A</report> and <report># B</report>")
-        streamed += await repeated.flush()
-        assert "<report" not in streamed
-        assert streamed.count(note) == 1
+        for chunks in (
+            ("Here is the summary.\n<rep", "ort>\n# Q3\nRevenue grew.", "</report>", "Done."),
+            ('See <report ref="cr_0123456789abcdef" /> below.',),
+            ("Draft:\n<report>\n# Never closed",),
+        ):
+            stream = middleware()
+            streamed = "".join([await stream.process_chunk(chunk) for chunk in chunks]) + await stream.flush()
+            assert chunks[0].partition("<")[0].startswith(streamed)
+            assert stream.generation_feedback and "unavailable" in stream.generation_feedback
+            assert stream.streamed_artifact_ids == []
     finally:
         await _delete(db, agent_id=agent_id)

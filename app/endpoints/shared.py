@@ -34,6 +34,7 @@ from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_chat_error_classifier import (
     classification_from_error_info,
     enrich_error_info,
+    error_part_content,
     error_part_extra_metadata,
 )
 from framework.agent_request_options import (
@@ -1870,7 +1871,7 @@ async def _persist_error_assistant_message(
             call_id=root_call_id,
             parent_call_id=None,
             root_call_id=root_call_id,
-            content="**Error**: Agent run failed.",
+            content=error_part_content(safe_error_type),
             seq=error_seq,
             # Root endpoint failures carry no structured extras beyond the
             # top-level diagnostics, so no nested ``error_info`` is persisted.

@@ -78,12 +78,12 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from framework.artifacts import view_controls
     from framework.artifacts.catalog import Artifact
     from framework.artifacts.custom_renderer import CustomArtifactDefinition
     from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import EventType
+    from framework.runtime_resources import view_controls
     from framework.tool_results.result_bounding import tool_result_budget_tokens
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.internal import interact_artifact as module
@@ -143,7 +143,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=storage))
     monkeypatch.setattr(view_controls, "get_database", AsyncMock(return_value=storage))
-    monkeypatch.setattr(view_controls, "list_artifacts", AsyncMock(return_value=[spec]))
+    monkeypatch.setattr("framework.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[spec]))
     monkeypatch.setattr(module.ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
     runtime = build_tool_runtime_context(
         call_id="call-view",

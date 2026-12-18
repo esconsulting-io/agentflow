@@ -465,6 +465,7 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
         "size": 4096,
         "content_type": "audio/mpeg",
         "artifact_ids": ["art_saved_file_test"],
+        "display": '<artifact ref="art_saved_file_test" />',
     }
     ingest_bytes.assert_not_awaited()
 

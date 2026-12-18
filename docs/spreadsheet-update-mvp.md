@@ -3,7 +3,7 @@
 ## Decision
 
 Use IronCalc 0.9.0 for authored, formula-driven spreadsheet artifacts. The agent uses the existing
-`load_artifact_spec`, `create_artifact`, `read_artifact`, and `update_artifact` tools. There is no spreadsheet-specific
+`load_artifact_spec`, `read_artifact`, and `update_artifact` tools. There is no spreadsheet-specific
 editing protocol. Changes target ordinary JSON pointers such as `/sheets/0/cells/B2/value`, guarded by the existing
 whole-content revision hash. A successful update publishes the saved snapshot to the same artifact in the sidebar.
 

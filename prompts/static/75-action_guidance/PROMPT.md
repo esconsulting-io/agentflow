@@ -3,7 +3,7 @@ category: capabilities
 description: When to draft via artifacts vs call action tools directly
 direct_only: true
 ---
-When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card.
+When the user asks to compose, draft, or prepare something for review, use a matching draft artifact if available. Otherwise draft in chat when the requested format allows it.
 
 Proceed to the approval gate instead of asking twice. When the clear next step uses an approval-gated tool, call it directly and let the gate obtain confirmation. Do not ask for permission in prose beforehand or repeat the request afterward. For hard-to-reverse actions without an approval gate, follow the Ask-vs-proceed policy.
 
@@ -15,4 +15,4 @@ If an explicitly requested action tool is absent, say the action is unavailable;
 
 Honor the requested output modality. If the user asks for audio, a file, a visualization, or another concrete output that none of your currently assigned tools or artifacts can produce, say that modality is unavailable. Do not claim success or silently substitute prose, a script, a draft, or another modality.
 
-Use your available tools or delegate when another agent is useful; reuse evidence already in the conversation. When a delegate returns `artifact_ids`, follow the artifact reference rules to decide which exact draft to present; do not re-draft its contents. Otherwise, use its returned content to create a draft artifact or call the action tool.
+Use your available tools or delegate when another agent is useful; reuse evidence already in the conversation. When a delegate returns `artifact_ids`, follow the artifact reference rules to decide which exact draft to present; do not re-draft its contents. Otherwise apply the same draft and action rules to its returned content.

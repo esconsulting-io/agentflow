@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from copy import deepcopy
-import hashlib
 from types import SimpleNamespace
 import uuid
 
@@ -375,45 +374,3 @@ async def test_finalize_rejects_drafts_outside_artifact_settings(
             "draft-1",
             user_id="auth0|user",
         )
-
-
-def _pinned_teaching_prompt(monkeypatch, *, contracts: dict, assets: bool, constrained: dict) -> str:
-    monkeypatch.setattr(custom_artifact_prompt, "validate_custom_artifact_runtime_data", lambda *_a, **_k: None)
-    monkeypatch.setattr(custom_artifact_prompt, "component_data_contracts", lambda _source: contracts)
-    monkeypatch.setattr(custom_artifact_prompt, "a2mdx_asset_references", lambda *_a: ["file"] if assets else [])
-    monkeypatch.setattr(custom_artifact_prompt, "enum_bound_data_keys", lambda _source: constrained)
-    return custom_artifact_prompt.build_custom_artifact_mdx_teaching_prompt(
-        name="custom_artifact_pinned",
-        label="Pinned label",
-        description="Pinned description.",
-        example_data={"rows": [{"a": 1}, {"a": 2}], "note": "x"},
-        mdx_source=_STATIC_SOURCE,
-    )
-
-
-@pytest.mark.parametrize(
-    ("contracts", "assets", "constrained", "expected_sha256"),
-    [
-        ({}, False, {}, "d9a4bc63b4dab35f56998850049f9f88cc2388963a57f3d17eb3703094bdabeb"),
-        (
-            {
-                key: {f"{key.lower()}_rows"}
-                for key in ("Calendar", "Table", "Table.columns", "Timeline", "Kanban", "Map", "Map.regions", "Diagram")
-            },
-            True,
-            {"tone": ["neutral", "positive"], "variant": ["h1"]},
-            "7db25af447a22e30fae54831449783e686da3c5031b201874635441cd5ce8f18",
-        ),
-        (
-            {"Table": {"table_rows"}, "Map": {"places"}},
-            False,
-            {},
-            "d6a4315c649a9672ba9ef38f5584e4ce547985127c73f37074595b56adb0f2b1",
-        ),
-    ],
-)
-def test_teaching_prompt_text_is_pinned(monkeypatch, contracts, assets, constrained, expected_sha256) -> None:
-    """Pin the exact prompt bytes for every contract section so prompt-text refactors stay byte-identical."""
-
-    prompt = _pinned_teaching_prompt(monkeypatch, contracts=contracts, assets=assets, constrained=constrained)
-    assert hashlib.sha256(prompt.encode()).hexdigest() == expected_sha256

@@ -280,8 +280,13 @@ async def policy_kb(lab, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("mode", ["live", "isolated"])
 async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_kb, mode) -> None:
+    # Start without visual assignments so the candidate alone adds the table and its editor.
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, lab.agent_id, artifact_ids=[])
+        await session.commit()
     saved_skill = await _assigned_skill(lab)
-    calculator, create_artifact = await _tool_ids("calculator", "create_artifact")
+    calculator, save_as_file = await _tool_ids("calculator", "save_as_file")
     ((table_type,),) = await _rows("SELECT id::text FROM artifacts WHERE name = 'table' AND archived_at IS NULL")
     table = {"title": "Deadlines", "columns": [{"key": "hours", "label": "Hours"}], "rows": [{"hours": 19}]}
 
@@ -294,7 +299,7 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
                 *_function_call(1, "load_skill", {"skill_name": _SKILL["name"], "file_path": "references/steps.md"}),
                 *_function_call(2, "load_artifact_spec", {"name": "table"}),
                 *_function_call(3, "retrieval", {"query": "incident", "search_type": "keyword"}),
-                *_function_call(4, "create_artifact", {"artifact_type": "table", "content": table}),
+                *_function_call(4, "save_as_file", {"ref": "art_missing", "format": "csv"}),
                 *_function_call(5, lab.child_name, {"message": "Delegated check", "blocking": True}),
             ]
         handle = re.search(r'"cite": "(c\d+)"', _outputs(call)["retrieval"])
@@ -303,7 +308,7 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
     lab.script = script
     saved = await _saved_setup(lab.agent_id)
     overrides = {
-        "tools": {"add": [calculator, create_artifact]},
+        "tools": {"add": [calculator, save_as_file]},
         "skills": {"unsaved": [_SKILL]},
         "artifact_types": {"add": [table_type]},
         "knowledge_bases": {"add": [policy_kb.id]},
@@ -312,7 +317,7 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
     body = await lab.body(overrides, mode=mode)
     preflight = (await lab.client.post("/api/v1/evals/runs/preflight", json=body)).json()
     assert preflight["added_tools_with_effects"] == ["update_artifact"]
-    assert "create_artifact" in preflight["added_tools_with_undeclared_effects"]
+    assert "save_as_file" in preflight["added_tools_with_undeclared_effects"]
     assert not {"calculator", "retrieval", "load_artifact_spec", "read_kb_document"} & set(
         preflight["added_tools_with_undeclared_effects"]
     )
@@ -334,7 +339,7 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
         assert unacknowledged.status_code == 202, unacknowledged.text
         created = unacknowledged.json()
     recorded = created["candidates"][1]["overrides"]
-    assert recorded["tools"] == {"add": [calculator, create_artifact], "remove": []}
+    assert recorded["tools"] == {"add": [calculator, save_as_file], "remove": []}
     assert recorded["skills"]["unsaved"][0]["files"] == _SKILL["files"]
     assert recorded["knowledge_bases"]["add"] == [policy_kb.id]
     baseline, changed = await lab.execute(created["id"])
@@ -353,17 +358,17 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
         "SELECT artifact_type FROM artifact_instances WHERE conversation_id = :c", c=changed["conversation_id"]
     )
     if mode == "isolated":
-        assert "TOOL_MOCK_REQUIRED" in results["create_artifact"]
+        assert "TOOL_MOCK_REQUIRED" in results["save_as_file"]
         assert [kind for (kind,) in artifacts] == ["table"]
     else:
-        assert '"saved": true' in results["create_artifact"]
-        assert [kind for (kind,) in artifacts] == ["table", "table"]
+        assert "art_missing" in results["save_as_file"]
+        assert [kind for (kind,) in artifacts] == ["table"]
 
     # Neither the baseline nor the sub-agent the candidate called sees any of it.
     others = [call for call in lab.calls if "calculator" not in _tool_names(call)]
     assert {lab.child_name in _tool_names(call) for call in others} == {True, False}
     for call in others:
-        assert not {"calculator", "retrieval", "create_artifact"} & _tool_names(call)
+        assert not {"calculator", "retrieval", "save_as_file"} & _tool_names(call)
         assert policy_kb.name not in _prompt(call) and "Drafted supplier checks" not in _prompt(call)
     assert await _saved_setup(lab.agent_id) == saved
     unsaved_rows = await _rows("SELECT id::text FROM skills WHERE name = :name", name=_SKILL["name"])
@@ -442,10 +447,10 @@ async def test_a_resource_changed_after_creation_fails_only_the_candidate_that_a
         id=skill_id,
         name="added-" + skill_id[:8],
     )
-    ((table_type,),) = await _rows("SELECT id::text FROM artifacts WHERE name = 'table' AND archived_at IS NULL")
+    ((metric_type,),) = await _rows("SELECT id::text FROM artifacts WHERE name = 'metric' AND archived_at IS NULL")
     for resources, change, resource_id in (
         ("skills", "UPDATE skills SET body = 'Edited.' WHERE id = CAST(:id AS uuid)", skill_id),
-        ("artifact_types", "UPDATE artifacts SET body = body || ' Edited.' WHERE id = CAST(:id AS uuid)", table_type),
+        ("artifact_types", "UPDATE artifacts SET body = body || ' Edited.' WHERE id = CAST(:id AS uuid)", metric_type),
         (
             "knowledge_bases",
             "UPDATE knowledge_bases SET archived_at = now() WHERE id = CAST(:id AS uuid)",
@@ -726,12 +731,12 @@ async def _rerun(lab: _Lab, path: str, acknowledged: list[str] | None) -> Any:
 
 async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
     """Rerunning resolves the recorded setup for whoever reruns it, and acknowledges its live tools with effects."""
-    (create_artifact,) = await _tool_ids("create_artifact")
-    body = await lab.body({"tools": {"add": [create_artifact]}})
+    (save_as_file,) = await _tool_ids("save_as_file")
+    body = await lab.body({"tools": {"add": [save_as_file]}})
     acknowledged = (await lab.client.post("/api/v1/evals/runs/preflight", json=body)).json()[
         "tool_effects_to_acknowledge"
     ]
-    assert "create_artifact" in acknowledged
+    assert "save_as_file" in acknowledged
     created = await lab.create(body)
     _, changed = await lab.execute(created["id"])
     run = f"/api/v1/evals/runs/{created['id']}"
@@ -758,7 +763,7 @@ async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
     attempts = await lab.execute(created["id"])
     (again,) = [a for a in attempts if a["attempt_number"] == 2]
     assert (again["candidate_position"], again["status"]) == (1, "completed"), again["error"]
-    assert sorted("create_artifact" in _tool_names(call) for call in lab.calls) == [False, True, True]
+    assert sorted("save_as_file" in _tool_names(call) for call in lab.calls) == [False, True, True]
 
 
 async def test_another_users_rerun_runs_the_setup_with_the_prompt_settings_it_recorded(lab) -> None:

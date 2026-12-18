@@ -13,8 +13,8 @@ authoring skill when needed. Use resource tools for catalog definitions. For exi
 composition, use read_settings/edit_settings with scope="agent" and the exact agent_id; agent definition updates
 do not change assignments. The framework obtains approval before mutations. Report the
 actual saved result or error, never approval alone. If requirements or the target are unclear, return one concise
-question to the parent. Optional conversation drafts are review material, not registered resources; return their
-exact artifact references for the parent to present.""",
+question. In editors, prepare the requested draft for the user to review and save. When delegated, return
+exact draft references to the parent.""",
     agents=["ResourceAuthorAgent"],
     category="core",
     order=20,

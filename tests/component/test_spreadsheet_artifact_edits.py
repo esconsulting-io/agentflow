@@ -112,9 +112,6 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(
-        editor, "list_artifacts", AsyncMock(return_value=[SimpleNamespace(id="sheet", name="spreadsheet")])
-    )
     catalog = Artifact(
         id="sheet",
         name="spreadsheet",
@@ -125,6 +122,9 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         default_status="Ready",
         in_progress_status="Calculating",
         updated_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(
+        "framework.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[catalog])
     )
     # The write path reads the spreadsheet's catalog entry for its summary and its review-marker version.
     monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))

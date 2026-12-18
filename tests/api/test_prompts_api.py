@@ -98,7 +98,9 @@ class FakeAgent:
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()
 
-    async def resolve_turn_tools(self, _selected_tools, *, request_context: RuntimeContext, **_kwargs) -> TurnTools:
+    async def resolve_turn_tools(
+        self, _selected_tools, *, request_context: RuntimeContext, retrieval_mode
+    ) -> TurnTools:
         await self.bind_runtime_artifact_types(request_context)
         return TurnTools(definitions=[], names=set(), artifact_types=frozenset())
 

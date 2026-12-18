@@ -1606,6 +1606,25 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
     assert end_event.content["result"] == "visible answer"
 
 
+@pytest.mark.asyncio
+async def test_same_agent_leads_direct_chat_and_reports_child_events_only_when_delegated():
+    agent = _SingleTurnTextSubAgent(name="reusable_agent")
+    for parent, role in ((None, "agent"), ("parent", "sub_agent")):
+        events = [
+            event
+            async for event in agent.run(
+                input="Answer.", call_id="answer", parent_call_id=parent, root_call_id=parent or "answer", verbose=True
+            )
+            if event.call_id == "answer"
+        ]
+        assert events[0].type == EventType.START
+        assert events[0].content["role"] == role
+        assert events[-1].type == EventType.END
+        for event in events:
+            assert event.metadata.additional_data["role"] == role
+            assert event.metadata.additional_data["executable_type"] == role
+
+
 async def _run_sub_agent_result(sub_agent: Executable) -> str:
     events = [
         event

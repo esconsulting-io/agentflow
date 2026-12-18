@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 
+from framework.database.admission_retry import chat_admission_retry
 from framework.database.base import DatabaseConfig
 from framework.database.errors import DatabaseBusyError
 from framework.database.postgresql import PostgreSQLSessionPool
@@ -98,6 +99,34 @@ async def test_cancellation_during_capacity_eviction_does_not_strand_the_creatio
         await registry.shutdown()
         for database in databases:
             await database.close()
+
+
+@pytest.mark.asyncio
+async def test_chat_recovers_one_refused_checkout_without_replaying_the_transaction(monkeypatch):
+    registry, _ = _postgres_registry()
+    database = await registry.get_or_create("postgres-test")
+    refused = asyncio.Event()
+    writes = []
+
+    def observe(metric, **kwargs):
+        if metric == "database.admission.saturated":
+            refused.set()
+
+    monkeypatch.setattr("framework.database.tenant_registry.safe_increment", observe)
+
+    async def chat():
+        async with chat_admission_retry(), database.async_session_factory() as session:
+            writes.append(await session.scalar(text("SELECT 42")))
+
+    try:
+        async with database.async_session_factory() as holder:
+            await holder.execute(text("SELECT 1"))
+            task = asyncio.create_task(chat())
+            await asyncio.wait_for(refused.wait(), timeout=2)
+        await task
+        assert writes == [42]
+    finally:
+        await registry.shutdown()
 
 
 @pytest.mark.asyncio

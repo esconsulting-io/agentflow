@@ -83,6 +83,9 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
             def apply(sync_connection):
                 monkeypatch.setattr(_MIGRATION, "op", Operations(MigrationContext.configure(sync_connection)))
                 _MIGRATION.upgrade()
+                retire = importlib.import_module("migrations.versions.0512_retire_create_artifact")
+                monkeypatch.setattr(retire, "op", Operations(MigrationContext.configure(sync_connection)))
+                retire.upgrade()
 
             await connection.run_sync(apply)
             await session.commit()
@@ -91,7 +94,7 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
     await upgrade()
     after = await snapshots()
     expected = {
-        "successors": ["search_web", "model_council", "read_attachment", "create_artifact"],
+        "successors": ["search_web", "model_council", "read_attachment"],
         "existing-successor": ["model_council"],
         "removed": ["search_web"],
         "inactive": ["read_attachment"],
@@ -122,6 +125,7 @@ async def test_saved_skill_retired_tool_requirements_rewrite_and_bootstrap_conve
                 )
             ).scalars()
         )
-    assert {"model_council", "read_attachment", "create_artifact", "search_web"} <= granted
+    assert {"model_council", "read_attachment", "search_web"} <= granted
+    assert "create_artifact" not in granted
     skills = {skill.name for skill in await list_runtime_skills(db=db, agent_id=agent_id)}
     assert {f"retired-{key}-{suffix}" for key, (_, active) in saved.items() if active} <= skills

@@ -52,6 +52,7 @@ def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
                 "  <artifact>",
                 f"    <name>{escape(artifact.name)}</name>",
                 f"    <label>{escape(artifact.label)}</label>",
+                f"    <display_mode>{escape(artifact.display_mode)}</display_mode>",
                 f"    <description>{escape(artifact.description)}</description>",
                 "  </artifact>",
             )

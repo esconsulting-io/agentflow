@@ -945,7 +945,6 @@ class _PromptPreview:
                     memory_enabled=self.memory_enabled,
                     chat_search_enabled=self.chat_search_enabled,
                 ),
-                response_format=None,
                 retrieval_mode=self.retrieval_mode,
             )
 

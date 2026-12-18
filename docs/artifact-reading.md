@@ -33,7 +33,7 @@ cannot save a revision. `update_artifact` is the only revision path: an inline a
 `supersedes` is rejected with validation feedback naming `update_artifact`. Once an artifact reaches a state its type
 lists in `review_resolves_on` (for example a sent `draft_email`), every content write is refused with
 `ArtifactContentLocked`; author a new artifact instead. History replay elides the `content` and `patch` arguments of
-`create_artifact` and `update_artifact` calls, naming the artifact instead.
+review, edit and legacy creation calls, naming the artifact instead.
 
 `read_artifact(artifact_id="art_...")` returns the whole saved editable content in one call:
 
@@ -116,16 +116,22 @@ Regression coverage spans `tests/component/endpoints/test_conversation_timeline_
 SPA's `store/modules/__tests__/conversations.spec.ts`: completed edits retain the saved snapshot, both stream paths
 update a loaded artifact, and reconnect replay cannot regress content or cross a conversation boundary.
 
-## Creating before a downstream tool call
+## Display, downloads and review
 
-When another tool needs a new artifact's ID in the same turn, load its assigned spec and call `create_artifact` with
-the exact type and complete content JSON. The tool checks editor access, the assigned catalog, runtime resource policy,
-and the authored-type boundary. It validates and persists through the existing artifact service, then publishes the
-saved snapshot and returns `saved`, `artifact_ids`, `artifact_type`, and `content_hash`, plus the same `preview`
-when the artifact has a registered preview. Keep each result's IDs paired with its own preview; parallel completion
-order is not an identity mapping. A failed write returns no saved
-confirmation. Present the returned reference; do not also author a duplicate content tag. Revisions still use
-`read_artifact` and `update_artifact`.
+For inline visuals and panels, load the assigned specification and emit the content tag. AgentFlow validates,
+saves and presents the result. If the tag is unavailable, the agent receives feedback before the answer is
+published. Custom renderers use the supplied data. Their examples illustrate the expected shape.
+
+Edits, view controls, exports and reviews use the run's catalog, including types supplied by an assigned skill.
+An explicit scope can narrow the catalog. Conversation permissions and signed policy still apply.
+
+For a download, call `save_as_file` with the format and either new XML in `content` or an existing `ref`.
+Present the returned `display` tag once. For new XML, use `source_artifact_id` to edit the original later.
+The downloaded file remains a snapshot. For attachments, use `file_id` and `name`.
+
+For a goal review, pass draft XML in `content` or an existing `artifact_id` to `wait_for_artifact_response`.
+Present the returned reference once. Strict JSON runs return references only in fields declared by the caller.
+JSON fields never trigger implicit writes.
 
 Creation shares streamed-content preparation, including generated-tool validation and outbound draft attachment
 resolution. A draft may attach a saved report using `{art_id, format}` directly; the server resolves it in the owning

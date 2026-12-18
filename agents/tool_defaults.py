@@ -13,7 +13,6 @@ Capability-required tools are not listed here: the resource dependency graph
 attachment and mention tools to every agent except those
 ``SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS`` withholds, sub-agent controls to parents,
 ``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers,
-``create_artifact`` to holders of a capability that needs an artifact id mid-turn,
 and goal runtime tools to active goal runs.
 """
 

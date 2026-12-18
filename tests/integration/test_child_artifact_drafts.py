@@ -835,12 +835,18 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
             interactive_client=True,
         ),
     )
-    tool = tool_registry.get_tool("create_artifact")
+    original = await _create_report(calls.root, "Public version")
+    tool = tool_registry.get_tool("update_artifact")
 
     events = [
         event
         async for event in tool.run(
-            {"artifact_type": "report", "content": {"title": "Plan", "content": _SECRET}}, runtime=runtime
+            {
+                "artifact_id": original.id,
+                "expected_content_hash": canonical_json_hash(original.content),
+                "content": {"title": "Plan", "content": _SECRET},
+            },
+            runtime=runtime,
         )
     ]
 

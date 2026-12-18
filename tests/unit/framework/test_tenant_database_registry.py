@@ -446,6 +446,21 @@ async def test_capacity_waits_for_pinned_entries_then_evicts_one() -> None:
 
 
 @pytest.mark.asyncio
+async def test_waiter_reuses_an_idle_pool_when_its_first_lease_reservation_expires() -> None:
+    registry, _ = _registry(settings=_settings(admission_timeout_seconds=0.1), max_instances=1)
+    try:
+        unused = await registry.get_or_create("acme")
+        # No lease is ever acquired or released to signal the waiting tenant.
+        await asyncio.sleep(0.04)
+        other = await registry.get_or_create("globex")
+        assert unused.close_calls == 1
+        async with other.async_session_factory():
+            assert other.session_entries == 1
+    finally:
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_capacity_saturation_fails_with_retryable_instance_busy_within_timeout() -> None:
     registry, _ = _registry(settings=_settings(admission_timeout_seconds=0.02), max_instances=1)
     database = await registry.get_or_create("acme")

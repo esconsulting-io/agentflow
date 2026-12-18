@@ -15,12 +15,14 @@ from framework import outbox_service
 from framework.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
     classify_agent_chat_error,
+    error_part_content,
     error_part_extra_metadata,
 )
 from framework.cancellation import OperationCancelled, deregister_call
 from framework.context.call_registration import register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY
+from framework.database.errors import DatabaseBusyError
 from framework.exceptions import FrameworkError
 from framework.execution import recording as execution_service, trace_phases
 from framework.execution.approval_dispatch import ApprovalDispatchParked
@@ -150,10 +152,18 @@ class Executable(ABC):
         _ = tool_args
         return display_metadata
 
-    def _metadata_with_contract_fields(self, metadata: EventMetadata | None = None) -> EventMetadata:
+    def _execution_role(self, context: ExecutionContext) -> ExecutionType:
+        """Catalog role describes eligibility for delegation. A direct call leads its own chat."""
+        if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT):
+            return context.execution_role
+        return self.role
+
+    def _metadata_with_contract_fields(
+        self, context: ExecutionContext, metadata: EventMetadata | None
+    ) -> EventMetadata:
         """Attach stable executable identity fields to public event metadata."""
         base = metadata or EventMetadata()
-        role_value = self.role.value
+        role_value = self._execution_role(context).value
         additional_data = dict(base.additional_data or {})
         additional_data.update(
             {
@@ -170,10 +180,6 @@ class Executable(ABC):
                 display_name=self._resolve_display_name(base.display_name or self.label),
             )
         return replace(base, additional_data=additional_data)
-
-    def _event_with_contract_metadata(self, event: Event) -> Event:
-        """Attach this executable's identity contract to one of its own events."""
-        return replace(event, metadata=self._metadata_with_contract_fields(event.metadata))
 
     async def run(
         self,
@@ -261,7 +267,11 @@ class Executable(ABC):
         try:
             request_context = kwargs.get("request_context")
             run_trace.start(
-                context, input=input, executable_name=self.name, role=self.role, request_context=request_context
+                context,
+                input=input,
+                executable_name=self.name,
+                role=self._execution_role(context),
+                request_context=request_context,
             )
             if state.setup_phase is not None:
                 yield state.setup_phase.start_event()
@@ -308,7 +318,16 @@ class Executable(ABC):
             )
             raise
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
-            logger.warning("Execution failed", event="execution.failed", exc_info=True)
+            logger.warning(
+                "Execution failed",
+                event="execution.failed",
+                data={
+                    "root_call_id": context.root_call_id or context.call_id,
+                    "error_type": type(e).__name__,
+                    **({"admission_scope": e.scope} if isinstance(e, DatabaseBusyError) else {}),
+                },
+                exc_info=True,
+            )
             setup_end_event = self._fail_run(state, context, e)
             if setup_end_event is not None:
                 yield setup_end_event
@@ -379,7 +398,7 @@ class Executable(ABC):
             and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
         ):
             context.metadata = context.metadata.with_content_type("markdown")
-        context.metadata = self._metadata_with_contract_fields(context.metadata)
+        context.metadata = self._metadata_with_contract_fields(context, context.metadata)
         return context
 
     async def _open_run_lifecycle(
@@ -400,7 +419,7 @@ class Executable(ABC):
             execution_start_event = Event.start(
                 call_id=context.call_id,
                 name=self.name,
-                role=self.role,
+                role=self._execution_role(context),
                 input=input,
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
@@ -512,7 +531,7 @@ class Executable(ABC):
                     raise OperationCancelled(context.call_id)
 
                 if not is_nested_call:
-                    event = self._event_with_contract_metadata(event)
+                    event = replace(event, metadata=self._metadata_with_contract_fields(context, event.metadata))
 
                 content_type = getattr(event.metadata, "content_type", None)
                 event_additional_data = getattr(event.metadata, "additional_data", None) or {}
@@ -711,7 +730,7 @@ class Executable(ABC):
 
         await self._persist_terminal_marker(
             context,
-            content="**Error**: Agent run failed.",
+            content=error_part_content(report.safe_error_type),
             status="failed",
             metadata=error_part_extra_metadata(
                 error_type=report.safe_error_type,
@@ -735,7 +754,7 @@ class Executable(ABC):
                 **report.error_classification,
                 "executable": {
                     "name": self.name,
-                    "role": self.role.value,
+                    "role": self._execution_role(context).value,
                     "class": f"{self.__class__.__module__}.{self.__class__.__name__}",
                 },
             },
@@ -824,7 +843,7 @@ class Executable(ABC):
             state.terminal_error_type if state.execution_status == "failed" else None,
             state.terminal_error_message,
         )
-        record_execution_metrics(self.name, self.role, state, duration)
+        record_execution_metrics(self.name, self._execution_role(context), state, duration)
         self._dispatch_execution_metrics(context, state, duration)
 
         if state.success:
@@ -856,7 +875,7 @@ class Executable(ABC):
         elif (
             self.enable_metrics
             and not state.success
-            and self.role == ExecutionType.AGENT
+            and self._execution_role(context) == ExecutionType.AGENT
             and context.parent_call_id is None
             and context.conversation_id
         ):
@@ -1021,7 +1040,7 @@ class Executable(ABC):
     ) -> None:
         if (
             not context.conversation_id
-            or self.role != ExecutionType.AGENT
+            or self._execution_role(context) != ExecutionType.AGENT
             or context.parent_call_id is not None
             or _has_durable_assistant_message_state(context)
         ):

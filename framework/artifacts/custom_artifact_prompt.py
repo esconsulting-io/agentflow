@@ -10,6 +10,7 @@ from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_TITLE_GUIDANCE,
     a2mdx_asset_references,
     component_data_contracts,
+    custom_artifact_forms,
     enum_bound_data_keys,
     validate_custom_artifact_runtime_data,
 )
@@ -114,19 +115,9 @@ _TEACHING_PROMPT_TEMPLATE = """# {label}
 
 {description}
 
-Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
-For a general request matching this template, when the user has not supplied a replacement dataset,
-call create_artifact(artifact_type="{name}", use_template=true) with content omitted.
-The server copies the complete saved example, including all rows and button wiring. Do not reconstruct it from this
-representative shape. Use this only when that supplied data matches the request; preserve its demo labels and dates.
-Do not generate a replacement dataset merely to satisfy required fields. Do not invent measurements, satellite
-URLs or placeholder values. This default creation is one tool call, not a large XML response.
-For changes afterward, use read_artifact and update_artifact on the saved ID.
-
-For different authored data, emit exactly one raw `<{name}>` tag
-whose body is a single valid JSON object containing runtime data only.
-Use exactly this envelope, replacing the example values with the requested data while keeping the same keys and JSON
-value types, except any component-owned row contracts below:
+Emit one raw tag containing a JSON object. The example shows the required shape.
+Replace sample values with data for this request. Keep the keys and JSON types unless a component contract below
+allows variation.
 
 <{name}>
 {example_json}
@@ -135,27 +126,10 @@ value types, except any component-owned row contracts below:
 Example arrays show sample rows, not a fixed row count. Runtime arrays must satisfy the saved component contracts.
 Outside explicit component-owned contracts, every row must retain the first example row's keys and JSON value types.
 
-Do not wrap the tag or its JSON body in a Markdown fence or blockquote. Do not emit nested XML field tags,
-A2MDX components, HTML, or Markdown in place of the JSON object. Use JSON escaping for quotes and line breaks
-inside string values. Omit the id attribute so the server assigns it. Always close the outer tag with `</{name}>`.
-
-Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys
-outside the instance title and explicit row contracts below. Use only information supported by the conversation
-and available context.
-If a required value is unavailable, do not
-emit the artifact; explain what is missing instead of inventing a value.
+Use JSON escaping inside strings. Omit wrapper fields such as mdx, source, catalog_id or example_data.
+If required data is missing, explain what you need. Never present example values as facts.
 {row_contract}
 {asset_contract}
-
-Never emit or copy `<artifact-marker ...>` from conversation history: it is a server transport marker, not
-creation syntax. Do not use a self-closing tag. New creation must not include `ref`, `artifact_id`, `type`,
-or `stream_status` attributes.
-
-To revise an existing instance, read its complete saved content with `read_artifact`, then call `update_artifact`
-with the existing ID, the returned content_hash as expected_content_hash, and a focused patch or the complete revised
-JSON object. Claim a save only after it returns saved=true. An artifact reference cannot save changes.
-Preserve every field the user did not ask to change.
-A self-closing `<artifact ref="art_existing_id" />` only presents saved content; it does not save a revision.
 
 {title_guidance}
 """
@@ -216,6 +190,11 @@ def build_custom_artifact_mdx_teaching_prompt(
     example = _compact_teaching_example(example_data, label=label, mdx_source=mdx_source)
     example_json = json.dumps(example, indent=2, ensure_ascii=False)
     constraints = _enum_constraints(mdx_source)
+    if "<Form" in mdx_source and custom_artifact_forms(mdx_source, example_data):
+        constraints += (
+            "\nThe form sends answers to this chat automatically. Wait for the submission before acknowledging it. "
+            "Never ask users to repeat their answers in chat.\n"
+        )
     contracts = component_data_contracts(mdx_source)
     asset_contract = _ASSET_CONTRACT if a2mdx_asset_references(mdx_source, example_data) else ""
     return _TEACHING_PROMPT_TEMPLATE.format(

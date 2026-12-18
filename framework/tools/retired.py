@@ -26,11 +26,8 @@ _RETIRED_TOOL_MESSAGES = {
         "get_user_location was retired and no tool reads the user's position. Use the Location in <current_user> "
         "if present; otherwise ask the user where they are."
     ),
-    "create_artifact_for_review": (
-        "create_artifact_for_review was retired. Call create_artifact(artifact_type, content) with the complete "
-        "artifact content; a type that requires review opens its review request when saved. Pass the returned "
-        "artifact_id to wait_for_artifact_response."
-    ),
+    "create_artifact": "Emit the assigned artifact XML tag directly. The server saves it automatically.",
+    "create_artifact_for_review": ("Pass the complete draft XML as content to wait_for_artifact_response."),
     "validate_artifact": (
         "validate_artifact was retired. Emit the complete draft_artifact_renderer tag; the server validates it "
         "when saving and returns any errors to fix."

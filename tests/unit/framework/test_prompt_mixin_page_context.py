@@ -1534,3 +1534,25 @@ def test_injection_byte_identical_to_es_main_behavior_no_memo():
     assert no_memo[3]["content"].startswith("<selected_account>")
     assert "<page_context>home</page_context>" in no_memo[3]["content"]
     assert no_memo[3]["content"] == with_memo[3]["content"]
+
+
+def test_named_artifact_matches_only_the_current_turn_and_complete_label(monkeypatch):
+    artifacts = [
+        SimpleNamespace(name="custom_artifact_" + key, label=label, mdx_source="source")
+        for key, label in [("short", "Release Check"), ("west", "Release Check West"), ("east", "Release Check East")]
+    ]
+    monkeypatch.setattr(prompt_mixin_module, "get_runtime_resources", lambda: SimpleNamespace(artifacts=artifacts))
+    messages = [
+        {"role": "user", "content": "Release Check East"},
+        {"role": "user", "content": "Show release check WEST."},
+    ]
+    updated = _MixinHost()._inject_runtime_context_into_messages(
+        messages=messages, request_context=RuntimeContext(memory_enabled=True, memory_policy=MemoryPolicy())
+    )
+    assert updated[0] == messages[0]
+    assert "custom_artifact_west" in updated[1]["content"]
+    assert "custom_artifact_short" not in updated[1]["content"]
+    assert "custom_artifact_east" not in updated[1]["content"]
+    artifacts.append(SimpleNamespace(name="other", label="Release Check West", mdx_source="source"))
+    assert "clarify" in prompt_mixin_module._named_artifact_hint("Release Check West")
+    assert prompt_mixin_module._named_artifact_hint("Prerelease Checks") is None

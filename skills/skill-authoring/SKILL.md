@@ -14,16 +14,13 @@ required_skills:
 # Skill authoring
 
 Create or revise AgentFlow skills. Use read_resource to load the authoritative skill schemas and complete existing definition.
-Use create_resource or update_resource for approved catalog writes; report creation only after success.
 Skill support files use files to add/replace and delete_files to remove. Preserve all other files.
 
 ## Workflow
 
-For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
-reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
-The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
-registration or use the preview's UI-only fields as catalog API fields.
-
+In a creation editor or on a preview request, draft for review. The panel handles registration.
+For direct catalog changes outside the editor, use the approval flow in resource-authoring.
+Keep preview-only fields out of catalog writes.
 
 1. Use the request and conversation to draft a useful skill. Ask for clarification only when an unresolved decision prevents a useful draft; otherwise make reasonable assumptions explicit.
 2. Ask only for missing information that materially changes the instructions or bundled resources.

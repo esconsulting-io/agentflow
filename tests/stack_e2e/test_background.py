@@ -307,12 +307,12 @@ def test_goal_waits_for_an_artifact_review_and_the_worker_resumes_it(api: httpx.
     user, other = new_user(), new_user()
     draft = {"to": "pat@example.com", "subject": f"Quote {uuid.uuid4().hex[:6]}", "body": "Hi Pat"}
     wait_turn = [
-        # create_artifact_for_review is retired: create_artifact opens the review request for a review type, and
-        # wait_for_artifact_response resolves the conversation's latest artifact of that type.
-        {"tool": "create_artifact", "arguments": {"artifact_type": "draft_email", "content": draft}},
         {
             "tool": "wait_for_artifact_response",
-            "arguments": {"summary": "Waiting for you to send the email.", "artifact_type": "draft_email"},
+            "arguments": {
+                "summary": "Waiting for you to send the email.",
+                "content": "<draft_email>" + "".join(f"<{k}>{v}</{k}>" for k, v in draft.items()) + "</draft_email>",
+            },
         },
         {"text": "Please review and send the draft."},
     ]

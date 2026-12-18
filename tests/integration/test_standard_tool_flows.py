@@ -774,9 +774,10 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
 ):
     """An output selection works end to end without turning its dependencies into saved choices."""
     from framework.artifacts.catalog import get_artifact
-    from framework.runtime_resources.artifacts import list_runtime_artifacts
+    from framework.runtime_resources.artifacts import list_runtime_artifacts, tool_artifact_spec
     from framework.runtime_resources.skills import list_runtime_skills
     from framework.skills.defaults import skill_id_for
+    from framework.tools.runtime_context import build_tool_runtime_context
 
     db, agent, conversation_id, user_id = custom_agent
     artifact = await get_artifact(db, artifact_name)
@@ -807,9 +808,7 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     else:
         assert artifact_name in await configured.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
         body = await dispatch(configured, conversation_id, user_id, "load_artifact_spec", {"name": artifact_name})
-        assert json.loads(body).startswith(
-            f"{artifact.body}\n\nWhen read_artifact and update_artifact are available, edit a saved instance"
-        )
+        assert json.loads(body) == artifact.body
     # The checks below read the agent's composition outside that bound run.
     set_runtime_resources(None)
     async with db.async_session_factory() as session:
@@ -833,7 +832,14 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     async with db.async_session_factory() as session:
         await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[])
         await session.commit()
-    assert artifact_name in {output.name for output in await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)}
+    configured = await AgentFactory.create_from_db(agent._db_agent_id)
+    await configured.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))
+    try:
+        runtime = build_tool_runtime_context(call_id="skill-only", agent_id=agent._db_agent_id)
+        spec = await tool_artifact_spec(db, runtime, artifact_name)
+        assert spec is not None and spec.id == artifact.id
+    finally:
+        set_runtime_resources(None)
 
 
 async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writing_grants(custom_agent):

@@ -112,8 +112,8 @@ async def test_unassigned_and_incomplete_visuals_do_not_create_or_leak_artifacts
         conversation_id="conv_visual_denied", message_id="part_visual_denied", allowed_artifact_types=frozenset()
     )
     output = await unassigned.process_chunk('<chart data=\'{"categories":["A"]}\' />')
-    assert "not enabled for this agent" in output
-    assert "artifact-marker" not in output
+    assert output == ""
+    assert unassigned.generation_feedback and "unavailable" in unassigned.generation_feedback
     incomplete = ArtifactMiddleware(
         conversation_id="conv_visual_incomplete",
         message_id="part_visual_incomplete",

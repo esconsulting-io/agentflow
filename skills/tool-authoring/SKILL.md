@@ -13,16 +13,13 @@ required_skills:
 
 # Tool authoring
 
-Create one reviewable JavaScript tool draft for the SugarBun sandbox from the user's goal. Read the authoritative create/update schemas with read_resource. Use create_resource or update_resource
-for explicit approval and registration. A generated draft is not saved until that operation succeeds.
+Create one reviewable JavaScript tool draft for the SugarBun sandbox from the user's goal.
 
 ## Workflow
 
-For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
-reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
-The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
-registration or use the preview's UI-only fields as catalog API fields.
-
+In a creation editor or on a preview request, draft for review. The panel handles registration.
+For direct catalog changes outside the editor, use the approval flow in resource-authoring.
+Keep preview-only fields out of catalog writes.
 
 1. Draft from the request and conversation. Ask only when an unresolved decision prevents a useful or safe draft; state meaningful assumptions and preserve explicit constraints.
 2. Export exactly one function named after the tool. Keep schemas, constants, and helpers unexported; the

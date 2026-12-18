@@ -826,6 +826,20 @@ def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, 
     return content
 
 
+def new_artifact_xml_type(xml: str) -> str:
+    """Require exactly one complete new document for an export or review."""
+    first = next(_iter_xml_tags(xml, include_self_closing=True), None)
+    if first is None or first[1] or first[2] != 0 or xml[: first[3]].endswith("/>"):
+        raise ValueError("Supply one complete artifact XML tag.")
+    name = first[0]
+    closing = f"</{name}>"
+    if not xml.endswith(closing) or xml.count(closing) != 1:
+        raise ValueError("Supply one complete artifact XML tag.")
+    if {"id", "ref", "supersedes"} & _xml_opening_attributes(name, xml).keys():
+        raise ValueError("Pass an existing reference separately. New XML must omit IDs and references.")
+    return name
+
+
 def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
 

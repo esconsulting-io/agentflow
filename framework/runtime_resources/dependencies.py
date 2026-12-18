@@ -4,7 +4,6 @@ from typing import Literal
 
 from framework.artifacts.defaults import get_artifact_defaults
 from framework.tool_catalog import (
-    ARTIFACT_CREATOR_TOOL_NAME,
     ARTIFACT_EDITOR_TOOL_NAMES,
     ARTIFACT_LOADER_TOOL_NAME,
     SKILL_LOADER_TOOL_NAME,
@@ -50,7 +49,7 @@ def resource_dependencies() -> ResourceGraph:
     required_skills=...)``); an artifact names the tools and skills it needs
     (``@artifact(required_tools=..., required_skills=...)``); a skill's own
     ``required_tools`` / ``required_artifacts`` / ``required_skills`` live on
-    its catalog row. An artifact that accepts attachments needs ``create_artifact``.
+    its catalog row.
     """
 
     graph: ResourceGraph = {}
@@ -71,9 +70,6 @@ def resource_dependencies() -> ResourceGraph:
         add(ref, {("skill", name) for name in artifact.required_skills})
         if artifact.llm_authored:
             add(ref, {("tool", name) for name in (ARTIFACT_LOADER_TOOL_NAME, *ARTIFACT_EDITOR_TOOL_NAMES)})
-        # Outbound drafts attach other artifacts by id, which only create_artifact returns within the turn.
-        if artifact.accepts_attachments:
-            add(ref, {("tool", ARTIFACT_CREATOR_TOOL_NAME)})
     return graph
 
 

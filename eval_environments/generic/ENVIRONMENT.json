@@ -7,7 +7,6 @@
     "cancel_wait",
     "checkpoint_goal",
     "complete_goal",
-    "create_artifact",
     "delay",
     "get_agent_progress",
     "get_cached_result",

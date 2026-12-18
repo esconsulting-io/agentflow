@@ -14,7 +14,7 @@ from framework.artifacts.inline_visuals import TableContent, summarize_visual
     auto_open="never",
     content_schema=TableContent,
     description="Present general structured data rows; not an editable CRM records table. Saved inline in the conversation.",
-    agent=["MainAgent"],
+    agent=["MainAgent", "DefaultSubAgent", "ResearchAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return summarize_visual("table", content)

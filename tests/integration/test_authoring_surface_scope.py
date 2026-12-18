@@ -8,7 +8,10 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
+from app.endpoints.agents import list_agents
+from framework.agent_catalog import shared_registry
 from framework.agents.agent_factory import AgentFactory
+from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
@@ -36,7 +39,7 @@ SKILLS = {pair[0] for pair in AUTHORING.values()}
 ARTIFACTS = {pair[1] for pair in AUTHORING.values()}
 
 
-async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing_tenant):
+async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing_tenant, monkeypatch):
     db = await get_database()
     await bootstrap_tenant(db)
     main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
@@ -45,7 +48,12 @@ async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing
         user_id="auth0|author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
     set_auth_principal(principal)
-    for row, expected in ((main, set()), (author, SKILLS)):
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
+    visible = await list_agents(principal)
+    root = next(agent for agent in visible if agent.name == "ResourceAuthorAgent")
+    assert root.id == author.id and root.source == "system" and root.available and root.can_be_chat_root
+    specialists = SKILLS | {"agent-authoring", "guardrail-authoring", "knowledge-base-authoring", "prompt-authoring"}
+    for row, expected in ((main, set()), (author, specialists)):
         agent = await AgentFactory.create_from_db(row.id)
         before = (
             await AgentAssignmentStore(db).get_skills(row.id),
@@ -56,7 +64,7 @@ async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing
                 RuntimeContext(memory_enabled=False, origin_type="user_chat", origin_surface=surface)
             )
             bound = get_runtime_resources()
-            assert SKILLS.intersection(s.name for s in bound.skills) == expected
+            assert specialists.intersection(s.name for s in bound.skills) == expected
         assert (
             await AgentAssignmentStore(db).get_skills(row.id),
             await AgentAssignmentStore(db).get_artifacts(row.id),

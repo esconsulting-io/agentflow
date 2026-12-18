@@ -326,7 +326,6 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         legacy_refs: list[str] = []
         resolvable: dict[int, tuple[str, str]] = {}
         dropped: set[int] = set()
-        unauthorized_refs: dict[int, str] = {}
         pending: dict[tuple[str, str], str] = {}
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
@@ -334,10 +333,8 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             tag_name = match.group(1)
             cache_id = _ref_attribute(match.group(2))
             if tag_name in self._known_artifact_types() and not self._artifact_type_is_allowed(tag_name):
-                unauthorized_refs[i] = self._strip_unassigned_artifact(
-                    tag_name, event="artifact.cache_ref.unauthorized_type"
-                )
-                continue
+                self._reject_unassigned_artifact(tag_name)
+                return None
             if cache_id is None or RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
                 runtime_events.log_artifact_cache_ref_malformed(logger, cache_id, self.conversation_id, tag_name)
                 dropped.add(i)
@@ -376,9 +373,6 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         for i, match in enumerate(matches):
             parts.append(text[last_end : match.start()])
             last_end = match.end()
-            if i in unauthorized_refs:
-                parts.append(unauthorized_refs[i])
-                continue
             if i in dropped:
                 continue
             if i not in resolvable:
@@ -483,11 +477,19 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         self._reject_generated_tag(view, issue, tag_xml, cache_id=cache_id)
         return False
 
+    def _reject_unassigned_artifact(self, tag_name: str) -> None:
+        self._reject_generated_tag(
+            tag_name,
+            "This type is unavailable for this turn. Do not retry it or claim it "
+            "was displayed. Explain the limitation and provide the useful information in an available format.",
+            None,
+        )
+
     def _record_validation_failure(self, tag_name: str, error: ValueError | str, rejected_xml: str | None) -> None:
         """Record the validation result the owning agent receives for a rejected tag or artifact.
 
         The result states facts only, so it reads the same when later turns replay it. The error
-        line is the one ``create_artifact`` and ``update_artifact`` return for the same content.
+        line matches the preview returned by update_artifact for the same content.
         """
         self.generation_feedback = (
             f"A <{tag_name}> you wrote failed server validation, so it was not saved or shown to the user. The "
@@ -769,26 +771,25 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         self._clear_pending_partial_tag_scan()
         self._advance_markdown_code_context(output)
 
-        if (
-            tag_type in self._known_artifact_types()
-            and not self._artifact_type_is_allowed(tag_type)
-            and any(
+        if tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(tag_type):
+            if any(
                 attr.group(1) == "id" and ARTIFACT_ID_PATTERN.fullmatch(attr.group(3))
                 for attr in HTML_ATTRIBUTE_PATTERN.finditer(tag_start)
-            )
-        ):
-            self.generation_feedback = (
-                f"The requested {tag_type} artifact revision was not saved: this artifact type is not assigned "
-                "to this agent. No artifact was read or changed. Do not emit another revision tag or claim "
-                "that the update succeeded. Return an unsaved proposal in plain text to the parent; an agent "
-                "assigned this artifact type must emit and save the complete revision itself. An existing "
-                "artifact reference only presents saved content and does not apply your proposed changes."
-            )
-            logger.warning(
-                "Rejected artifact revision outside the authoring catalog",
-                event="artifact.generation.unavailable_revision",
-                data={"artifact_type": tag_type, "conversation_id": self.conversation_id},
-            )
+            ):
+                self.generation_feedback = (
+                    f"The requested {tag_type} artifact revision was not saved: this artifact type is not assigned "
+                    "to this agent. No artifact was read or changed. Do not emit another revision tag or claim "
+                    "that the update succeeded. Return an unsaved proposal in plain text to the parent; an agent "
+                    "assigned this artifact type must emit and save the complete revision itself. An existing "
+                    "artifact reference only presents saved content and does not apply your proposed changes."
+                )
+                logger.warning(
+                    "Rejected artifact revision outside the authoring catalog",
+                    event="artifact.generation.unavailable_revision",
+                    data={"artifact_type": tag_type, "conversation_id": self.conversation_id},
+                )
+            else:
+                self._reject_unassigned_artifact(tag_type)
             self.buffer = ""
             self._reset_current_tag_state()
             return output
@@ -805,6 +806,14 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
                     else INLINE_RESULT_REVISION_UNSUPPORTED
                 ),
                 tag_start,
+            )
+        if (
+            tag_start.endswith("/>")
+            and tag_type in self._known_artifact_types()
+            and tag_type not in INLINE_VISUAL_ARTIFACT_TYPES
+        ):
+            return output + await self._reject_generated_artifact(
+                AuthoredArtifactValidationError(f"Supply content between <{tag_type}> and </{tag_type}>."), tag_start
             )
         # Streaming artifact tags become visible immediately with an in-progress marker.
         if tag_type in self._known_artifact_types():
@@ -939,11 +948,6 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         else:
             tag_xml = self.buffer[:tag_end]
             remaining = self.buffer[tag_end:]
-            if self.tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(self.tag_type):
-                note = self._strip_unassigned_artifact(self.tag_type, event="artifact.create.unauthorized_type")
-                self.buffer = remaining
-                self._reset_current_tag_state()
-                return note + await self._process_normal_buffer()
             if self.tag_type == "magazine":
                 tag_xml = await self._resolve_magazine_payload(tag_xml)
 
@@ -1665,12 +1669,6 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         existing non-artifact components can finish cleanly. Also resets the
         middleware tag state so subsequent chunks are treated as top-level text.
         """
-        if self.tag_type in self._known_artifact_types() and not self._artifact_type_is_allowed(self.tag_type):
-            note = self._strip_unassigned_artifact(self.tag_type, event="artifact.rescue.unauthorized_type")
-            self.buffer = ""
-            self._clear_pending_partial_tag_scan()
-            self._reset_current_tag_state()
-            return note
         if self.tag_type in INLINE_VISUAL_ARTIFACT_TYPES:
             return await self._reject_generated_artifact(
                 ValueError("The visual tag is incomplete; emit its complete attributes and closing delimiter."),
@@ -1749,7 +1747,6 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         if not artifact_type:
             return ""
         if not self._artifact_type_is_allowed(artifact_type):
-            # The tag stays buffered so the close (or stream end) can remove it whole.
             return ""
 
         initial_state: dict[str, Any] = {"stream_status": "in_progress"}
@@ -1805,16 +1802,18 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         except CitationHandleContractError as exc:
             raise AuthoredArtifactValidationError(str(exc)) from exc
 
+    async def _prepare_artifact(self, name: str, xml: str) -> dict[str, Any]:
+        content = parse_artifact_xml(name, xml)
+        self._raise_if_parse_error(name, content)
+        return await self._authored_content.prepare(name, self._citation_content(content))
+
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
         await self._await_partial_artifact_write()
         artifact_type = self.tag_type
         if not artifact_type:
             return await self._create_artifact_from_tag(artifact_xml, stream_status="complete")
 
-        content = parse_artifact_xml(artifact_type, artifact_xml)
-        self._raise_if_parse_error(artifact_type, content)
-        content = self._citation_content(content)
-        content = await self._authored_content.prepare(artifact_type, content)
+        content = await self._prepare_artifact(artifact_type, artifact_xml)
 
         cache_id = content.pop("_cache_id", None)
         write_context = not (isinstance(cache_id, str) and cache_id)
@@ -1881,10 +1880,7 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         if should_assert_stream_transition:
             stream_status_to_commit = self._validate_stream_status_transition(stream_status_to_emit)
 
-        content = parse_artifact_xml(self.tag_type, artifact_xml)
-        self._raise_if_parse_error(self.tag_type, content)
-        content = self._citation_content(content)
-        content = await self._authored_content.prepare(self.tag_type, content)
+        content = await self._prepare_artifact(self.tag_type, artifact_xml)
 
         cache_id = content.pop("_cache_id", None)
         write_context = not (isinstance(cache_id, str) and cache_id)

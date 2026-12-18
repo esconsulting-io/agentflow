@@ -126,7 +126,7 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     assert response["artifact_ids"] == ["art_2"]
 
 
-async def test_wait_for_artifact_response_missing_type_teaches_create_then_retry(
+async def test_missing_review_explains_how_to_supply_new_content(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
@@ -144,9 +144,8 @@ async def test_wait_for_artifact_response_missing_type_teaches_create_then_retry
         )
 
     message = str(exc_info.value)
-    assert "create_artifact" in message
-    assert "wait_for_artifact_response" in message
-    assert "checkpoint_goal" in message
+    assert "content" in message
+    assert "new review" in message
 
 
 async def test_wait_for_artifact_response_requires_artifact_target(
@@ -186,8 +185,21 @@ async def test_wait_for_artifact_response_rejects_artifact_from_other_conversati
 
     message = str(exc_info.value)
     assert "was not found in this conversation" in message
-    assert "create_artifact" in message
+    assert "content" in message
     record_checkpoint.assert_not_awaited()
+
+
+async def test_repeated_review_cannot_save_a_second_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    pending = _snapshot("waiting")
+    pending.goal.extra_metadata["waiting_on_artifact"] = {"artifact_id": "art_first"}
+    monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=pending))
+    save = AsyncMock()
+    monkeypatch.setattr(artifact_response, "save_action_input", save)
+    with pytest.raises(ToolError, match="already awaiting review"):
+        await wait_for_artifact_response(
+            summary="Review this.", content="<draft_email>...</draft_email>", runtime=_RUNTIME
+        )
+    save.assert_not_awaited()
 
 
 async def test_wait_for_artifact_response_rejects_terminal_goal(

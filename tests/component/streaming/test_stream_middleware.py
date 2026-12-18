@@ -28,7 +28,7 @@ import pytest
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.extensions import register_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
-from framework.streaming.artifact_buffer import PARTIAL_TAG_PATTERN, UNASSIGNED_ARTIFACT_NOTE, _get_tag_open_pattern
+from framework.streaming.artifact_buffer import PARTIAL_TAG_PATTERN, _get_tag_open_pattern
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     MAX_UNBUFFERED_TAG_CHARS,
@@ -288,8 +288,9 @@ class TestMiddlewareBasics:
                 assert "parent" in middleware.generation_feedback
                 assert "Secret" not in middleware.generation_feedback
             else:
-                assert result == UNASSIGNED_ARTIFACT_NOTE.format(label="restricted artifact")
-                assert middleware.generation_feedback is None
+                assert result == ""
+                assert middleware.generation_feedback and "unavailable" in middleware.generation_feedback
+                assert middleware.rejected_output is None
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:
@@ -367,7 +368,8 @@ class TestMiddlewareBasics:
             ref_tag = '<restricted_artifact ref="cr_abcdef123456" />'
             result = await middleware.process_chunk(f"Before {ref_tag} after")
 
-            assert result == f"Before {UNASSIGNED_ARTIFACT_NOTE.format(label='restricted artifact')} after"
+            assert ref_tag not in result
+            assert middleware.generation_feedback and "unavailable" in middleware.generation_feedback
         finally:
             _unregister_test_artifact("restricted_artifact")
 
@@ -401,7 +403,8 @@ class TestMiddlewareBasics:
             xml = "<non_llm_authored_fixture><verdict>fabricated deliberation</verdict></non_llm_authored_fixture>"
             result = await middleware.process_chunk(xml)
 
-            assert result == UNASSIGNED_ARTIFACT_NOTE.format(label="non llm authored fixture")
+            assert result == ""
+            assert middleware.generation_feedback and "unavailable" in middleware.generation_feedback
             assert middleware.in_tag is False
             assert middleware.streamed_artifact_ids == []
         finally:
@@ -2515,3 +2518,19 @@ async def test_nonstreaming_persistence_value_error_is_not_model_repair_feedback
     assert caught.value is failure
     assert middleware.generation_feedback is None
     save.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_empty_custom_tag_cannot_create_a_result(monkeypatch):
+    write = AsyncMock()
+    monkeypatch.setattr(ArtifactWriter, "create_artifact_with_context", write)
+    _register_test_artifact("regional_map", supports_streaming=False)
+    try:
+        stream = ArtifactMiddleware("conv_map", "msg_map", allowed_artifact_types={"regional_map"})
+        xml = "<regional_map />"
+        output = "".join([await stream.process_chunk(char) for char in xml]) + await stream.flush()
+        assert "artifact-marker" not in output
+        assert stream.generation_feedback
+        write.assert_not_awaited()
+    finally:
+        _unregister_test_artifact("regional_map")

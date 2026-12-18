@@ -191,7 +191,7 @@ class ArtifactDefault:
     server_managed_content_keys: frozenset[str] = field(default_factory=frozenset)
     derived_content_keys: frozenset[str] = field(default_factory=frozenset)
     content_preparer: ArtifactContentPreparer | None = None
-    # Async preparation of model-authored content (streamed tags, create_artifact, update_artifact) before
+    # Async preparation of model-authored content (streamed tags, update_artifact) before
     # persistence validation: ``(content, previous, author)`` where ``author`` is the per-stream author.
     authored_content_preparer: AuthoredContentPreparer | None = None
     # Server work started in the background once an artifact created with its content is committed. The artifact

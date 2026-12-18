@@ -15,8 +15,7 @@ Situation:
 
 Correct next step:
 
-- Call `create_artifact` with the complete artifact content, then use `wait_for_artifact_response` with its returned artifact id.
-- Present that same id in `<artifact ref="..." />` so the review action and visible draft cannot diverge.
+- Call `wait_for_artifact_response` with the complete draft XML in content. Present the returned artifact reference once. Do not checkpoint the same review.
 - Do not also create a `checkpoint_goal` review request; the artifact wait owns that state.
 - Tell the user exactly what decision is needed.
 

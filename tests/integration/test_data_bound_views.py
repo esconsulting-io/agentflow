@@ -1331,9 +1331,8 @@ async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(data_
     )
     chunks = ["Sub-agent result:\n", tag[:9], tag[9:40], tag[40:], "\nCache reference: cr_0123456789ab"]
     output = "".join([await middleware.process_chunk(chunk) for chunk in chunks]) + await middleware.flush()
-    assert "not enabled for this agent" in output
+    assert middleware.generation_feedback and "unavailable" in middleware.generation_feedback
     assert "<chart" not in output and "artifact-marker" not in output
-    assert middleware.generation_feedback is None
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
     # A later legacy reference must not drain an earlier protected JSON-body opener as raw text.
@@ -1346,9 +1345,9 @@ async def test_disabling_ref_expansion_does_not_bypass_artifact_assignment(data_
     body = '<chart kind="line">{"title":"Denied","categories":["A"],"series":[{"name":"Sales","data":[1]}]}</chart>'
     legacy = '<calendar ref="cr_0123456789ab" />'
     output = await middleware.process_chunk(body + legacy) + await middleware.flush()
-    assert "not enabled for this agent" in output
+    assert middleware.generation_feedback and "unavailable" in middleware.generation_feedback
     assert "<chart" not in output and "artifact-marker" not in output
-    assert legacy in output
+    assert legacy not in output
     assert await ArtifactService.get_artifacts_by_conversation(conversation_id) == []
 
 
@@ -5027,30 +5026,6 @@ async def test_artifacts_saved_before_a_rejected_one_are_named_as_kept_and_not_w
     assert body == bad_chart(latest_cache_id(data_view_harness.llm.requests[-1])).split("\n")[1]
     assert not [event for event in events if event.get("type") == "error"]
     assert "Profit by month" not in persisted and "only revenue is charted" in persisted
-
-
-async def test_inline_and_create_artifact_report_the_same_violation_for_the_same_content(data_view_harness):
-    """Fails when the two authoring paths describe one invalid artifact differently."""
-    conversation_id = await data_view_harness.new_conversation()
-    await data_view_harness.turn(
-        conversation_id,
-        "Make a sales canvas.",
-        fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
-        lambda _messages: (
-            None,
-            tool_call("create_artifact", {"artifact_type": "html_canvas", "content": UNSAFE_CANVAS}),
-        ),
-        lambda _messages: (f"<html_canvas>{json.dumps(UNSAFE_CANVAS)}</html_canvas>", None),
-        lambda _messages: ("The canvas cannot include scripts.", None),
-    )
-    final_request = data_view_harness.llm.requests[-1]
-    tool_error = tool_messages(final_request)[-1]
-    (result,) = validation_results(final_request)
-    header, issues = violation(result).split("\n", 1)
-    assert header == "Artifact content is invalid. Fields to correct:"
-    assert issues.startswith("html: Unsupported HTML tag <script>")
-    # The tool message is the JSON-serialized error, so the two lines are compared one at a time.
-    assert header in tool_error and issues in tool_error
 
 
 async def test_validation_result_replays_unchanged_on_the_next_turn_between_the_question_and_the_answer(

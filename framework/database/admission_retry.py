@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import random
 from typing import TypeVar
 
@@ -22,6 +23,24 @@ _MAX_RETRY_AFTER_SECONDS = 5
 logger = get_logger()
 
 
+@dataclass
+class _ChatRetry:
+    used: bool = False
+
+
+_chat_retry = ContextVar[_ChatRetry | None]("chat_admission_retry", default=None)
+
+
+@asynccontextmanager
+async def chat_admission_retry() -> AsyncIterator[None]:
+    """Share one extra admission attempt across a chat and its concurrent tasks."""
+    token = _chat_retry.set(_ChatRetry())
+    try:
+        yield
+    finally:
+        _chat_retry.reset(token)
+
+
 @asynccontextmanager
 async def retrying_database_admission(workflow: str) -> AsyncIterator[None]:
     token = _retry_scope.set(workflow)
@@ -36,9 +55,10 @@ def retrying_admission_active() -> bool:
     return _retry_scope.get() is not None
 
 
-async def acquire_with_retry(acquire: Callable[[], Awaitable[_Result]]) -> _Result:
+async def acquire_with_retry(acquire: Callable[[], Awaitable[_Result]], *, nested: bool = False) -> _Result:
     workflow = _retry_scope.get()
-    if workflow is None:
+    chat = _chat_retry.get() if workflow is None and not nested else None
+    if workflow is None and chat is None:
         return await acquire()
 
     loop = asyncio.get_running_loop()
@@ -50,11 +70,20 @@ async def acquire_with_retry(acquire: Callable[[], Awaitable[_Result]]) -> _Resu
         except DatabaseBusyError as exc:
             if loop.time() >= deadline or exc.retry_after_seconds > _MAX_RETRY_AFTER_SECONDS:
                 raise
+            if chat is not None:
+                if chat.used:
+                    logger.warning(
+                        "Chat database admission exhausted",
+                        event="database.admission.exhausted",
+                        data={"scope": exc.scope},
+                    )
+                    raise
+                chat.used = True
             refusals += 1
             if refusals == 1 or refusals % 10 == 0:
                 logger.warning(
                     "Retrying database admission",
                     event="database.admission.retry",
-                    data={"workflow": workflow, "scope": exc.scope, "refusals": refusals},
+                    data={"workflow": workflow or "chat", "scope": exc.scope, "refusals": refusals},
                 )
             await asyncio.sleep(_PAUSE_SECONDS + random.uniform(0, _PAUSE_SECONDS))

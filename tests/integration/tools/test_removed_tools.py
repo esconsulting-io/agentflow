@@ -36,6 +36,7 @@ REMOVED_TOOLS = (
     "convert_text_to_structured_data",
     "get_current_weather",
     "get_weather_forecast",
+    "create_artifact",
     "create_artifact_for_review",
     "validate_artifact",
     "get_user_location",

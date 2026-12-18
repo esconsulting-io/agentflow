@@ -301,18 +301,22 @@ class TenantDatabaseRegistry:
                 raise RuntimeError("Tenant database instance cache is at capacity")
             now = time.monotonic()
             victim = min(
-                (entry for entry in self._entries.values() if self._can_evict(entry) and entry.reserved_until <= now),
-                key=lambda item: item.last_used_at,
+                (entry for entry in self._entries.values() if self._can_evict(entry)),
+                key=lambda item: (max(now, item.reserved_until), item.last_used_at),
                 default=None,
             )
-            if victim is not None:
+            if victim is not None and victim.reserved_until <= now:
                 self._remove_entry_locked(victim)
                 self._creating.add(tenant_name)
                 return [victim]
+            # Reservations expire without a lease release, so no notification wakes the queue.
+            wake_at = min(deadline, victim.reserved_until) if victim is not None else deadline
             try:
-                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                async with asyncio.timeout(max(0.0, wake_at - time.monotonic())):
                     await self._capacity_changed.wait()
             except TimeoutError as exc:
+                if wake_at < deadline:
+                    continue
                 safe_increment("database.admission.saturated", tags=["scope:instance"], include_tenant=False)
                 raise DatabaseBusyError(
                     scope="instance",
@@ -350,7 +354,8 @@ class TenantDatabaseRegistry:
                 # Work that retries admission is background work. A nested lease already holds a background slot.
                 background = retrying_admission_active() and not lease.nested
                 session = await acquire_with_retry(
-                    lambda: stack.enter_async_context(self._admitted_session(entry, background=background))
+                    lambda: stack.enter_async_context(self._admitted_session(entry, background=background)),
+                    nested=lease.nested,
                 )
                 yield session
         finally:

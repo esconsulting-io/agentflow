@@ -14,11 +14,11 @@ from framework.artifacts.artifact_view_service import (
     wait_view_response,
 )
 from framework.artifacts.inspection import INSPECT_OPERATION
-from framework.artifacts.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 from framework.artifacts.view_models import ViewTarget
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.exceptions import ToolError
+from framework.runtime_resources.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 
 
 @tool(

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.chat_runs import agent_chat_runtime
+from framework.database.admission_retry import acquire_with_retry
 from framework.database.errors import DatabaseBusyError
 from framework.execution import request_lock as request_dedup_module
 from framework.execution_contract import (
@@ -642,6 +643,37 @@ def test_derive_run_status_ignores_child_end_error_when_root_completes() -> None
 
     assert status == "completed"
     assert error_info is None
+
+
+async def test_chat_retries_only_admission_once_and_reports_persistent_pressure():
+    busy = DatabaseBusyError(scope="tenant", retry_after_seconds=2)
+    first = AsyncMock(side_effect=[busy, "ready"])
+    second = AsyncMock(side_effect=busy)
+    writes = []
+
+    async def events():
+        writes.append(await acquire_with_retry(first))
+        await acquire_with_retry(second)
+        yield Event(EventType.END, call_id="root", content={"result": "ok"})
+
+    outcome = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=events(),
+        sink=CollectingSink(),
+        conversation_id="conv_busy",
+        user_id=None,
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id=None,
+        schedule_memory=False,
+    )
+    assert writes == ["ready"] and second.await_count == 1
+    assert outcome.status == "failed"
+    assert outcome.error_info is not None
+    assert outcome.error_info["error_category"] == "database_capacity"
+    assert outcome.error_info["retryable"] and outcome.error_info["retry_after_seconds"] == 2
+    assert "try again in a moment" in outcome.error_info["error_message"]
 
 
 async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypatch) -> None:

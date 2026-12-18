@@ -286,13 +286,18 @@ def serialize_tool_call_arguments(arguments: dict[str, Any]) -> str:
     return json.dumps(arguments, ensure_ascii=False, sort_keys=True)
 
 
-_ARTIFACT_BODY_ARGUMENTS = {"create_artifact": ("content",), "update_artifact": ("content", "patch")}
+_ARTIFACT_BODY_ARGUMENTS = {
+    "save_as_file": ("content",),
+    "wait_for_artifact_response": ("content",),
+    "create_artifact": ("content",),
+    "update_artifact": ("content", "patch"),
+}
 
 
 def replayed_tool_call_arguments(tool_name: str, arguments: dict[str, Any], response: Any | None) -> str:
     """Render a persisted tool call's arguments for history replay.
 
-    Artifact bodies a completed ``create_artifact`` or ``update_artifact`` call
+    Artifact bodies a completed export, review, legacy creation or edit call
     carried are saved on the artifact, so replay names the artifact instead of
     repeating the body, as inline artifact tags replay as references. A call that
     did not complete keeps its arguments so the model can see what it sent. Every

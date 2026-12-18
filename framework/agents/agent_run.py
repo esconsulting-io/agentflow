@@ -871,7 +871,6 @@ class _RunPreparation:
             turn_tools = await self.agent.resolve_turn_tools(
                 self.selected_tools,
                 request_context=self.request_context,
-                response_format=self.response_format,
                 retrieval_mode=retrieval_mode,
             )
             self.cached_tools, self.allowed_tool_names = turn_tools.definitions, turn_tools.names

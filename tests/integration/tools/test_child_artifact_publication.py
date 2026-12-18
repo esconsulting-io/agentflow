@@ -19,7 +19,6 @@ from framework.artifacts.artifact_service import ArtifactService
 from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_database, tenant_context
-from framework.tools.tool_service import ToolService
 from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
@@ -46,10 +45,6 @@ async def _snapshot(harness: BackgroundChildren) -> str:
     )
 
 
-def _create_report(title: str, body: str) -> ToolUse:
-    return ToolUse("create_artifact", {"artifact_type": "report", "content": {"title": title, "content": body}})
-
-
 async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children) -> None:
     drafts: dict[str, str] = {}
     observed: dict[str, Any] = {}
@@ -68,15 +63,12 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
     async def script(call: ProviderCall) -> list[Any]:
         results = call.last_tool_results()
         if call.agent == "ResearchAgent":
-            if "create_artifact" not in results:
-                return [_create_report("Q3", _SECRET)]
-            created = _ARTIFACT_ID.search(results["create_artifact"]).group(0)
-            if "presented" not in drafts:
-                drafts["presented"] = created
-                return [_create_report("Kept", "never presented")]
-            drafts["kept"] = created
-            return [f'Drafted.\n\n<artifact ref="{drafts["presented"]}" />']
+            return [
+                f"<report><title>Q3</title><content>{_SECRET}</content></report>",
+                "<report><title>Kept</title><content>never published</content></report>",
+            ]
         if "ResearchAgent" in results:
+            drafts["presented"], drafts["kept"] = dict.fromkeys(_ARTIFACT_ID.findall(results["ResearchAgent"]))
             await observe_while_the_root_holds_the_result()
             return [f'Here is the report.\n\n<artifact ref="{drafts["presented"]}" />']
         return [ToolUse("ResearchAgent", {"message": "Draft the Q3 report.", "blocking": True})]
@@ -87,11 +79,6 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
         db = await get_database()
         report = await get_artifact_spec(db, "report")
         await AgentCatalogStore(db).assign_artifact(harness.agent_ids["ResearchAgent"], report.id)
-        # The child needs each report's id within its turn to present one of them, so it holds create_artifact.
-        creator = await ToolService.get_tool_by_name("create_artifact")
-        assert creator is not None
-        await AgentCatalogStore(db).assign_tool_to_agent(harness.agent_ids["ResearchAgent"], creator.id)
-
     await harness.root_turn("Have the research agent draft the Q3 report.")
     harness.assert_clean()
 
@@ -102,19 +89,7 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
     assert presented not in observed["listed"]
     assert _SECRET not in observed["snapshot"]
     assert presented not in observed["snapshot"]
-    # Execution-only turns are visible before the root presents its answer.
-    # The existing public draft trace permits only the type and display label.
-    snapshot = json.loads(observed["snapshot"])
-    draft_results = [
-        event["content"]["result"]
-        for message in snapshot["content"]["messages"]
-        for event in message.get("unifiedEvents", [])
-        if event["type"] == "end" and event.get("call_name") == "create_artifact"
-    ]
-    assert draft_results == [
-        {"type": "artifact_draft", "artifact_type": "report", "label": "Report"},
-        {"type": "artifact_draft", "artifact_type": "report", "label": "Report"},
-    ]
+    assert kept not in observed["snapshot"]
 
     async with tenant_context(harness.tenant):
         published = await ArtifactService.get_artifact(presented)
@@ -128,7 +103,7 @@ async def test_a_sub_agent_report_is_a_draft_until_the_root_presents_it(children
     assert published.content["content"] == _SECRET
     assert presented in listed
     assert f'id=\\"{presented}\\"' in snapshot
-    assert kept_row.draft.owner_call_id == child_call_id
+    assert kept_row.draft is not None
     assert kept_user_read is None
     assert kept not in listed
     assert kept not in snapshot

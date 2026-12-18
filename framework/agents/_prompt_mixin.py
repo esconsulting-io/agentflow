@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Mapping
 from html import escape
 import json
+import re
 import time
 from typing import Any
 
@@ -32,6 +33,7 @@ from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
+    get_runtime_resources,
     memory_policy_scope,
 )
 from framework.conversations.history_rebuilder import stamp_user_message
@@ -1160,7 +1162,11 @@ class PromptMixin:
         original = messages[latest_user_idx]
         persisted_context_blocks = invariants.persisted_context_blocks
 
-        if not persisted_context_blocks and not invariants.reminders and not invariants.prefixes and anchor_idx is None:
+        reminders = invariants.reminders
+        if hint := _named_artifact_hint(original.get("content")):
+            reminders = [*reminders, hint]
+
+        if not persisted_context_blocks and not reminders and not invariants.prefixes and anchor_idx is None:
             return messages
 
         updated_messages = list(messages)
@@ -1169,7 +1175,7 @@ class PromptMixin:
             original.get("content"),
             prefixes=invariants.prefixes,
             context_blocks=persisted_context_blocks,
-            reminders=invariants.reminders,
+            reminders=reminders,
         )
         updated_messages[latest_user_idx] = updated
         if anchor_idx is not None:
@@ -1209,6 +1215,39 @@ class PromptMixin:
             reminders=reminders,
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
+
+
+def _named_artifact_hint(content: Any) -> str | None:
+    """Resolve complete labels against this turn's authorized catalog, outside the cached prompt."""
+    resources = get_runtime_resources()
+    if not resources or not resources.artifacts:
+        return None
+    if isinstance(content, list):
+        content = "\n".join(
+            part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    if not isinstance(content, str):
+        return None
+    labels: dict[str, list[str]] = {}
+    for artifact in resources.artifacts:
+        if artifact.mdx_source and artifact.label:
+            labels.setdefault(artifact.label.casefold(), []).append(artifact.name)
+    if not labels:
+        return None
+    # Prefer "Release Check West" over its prefix "Release Check" at the same position.
+    alternatives = "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+    matches = dict.fromkeys(re.findall(rf"(?<!\w)(?:{alternatives})(?!\w)", content.casefold()))
+    if not matches:
+        return None
+    lines = []
+    for label in matches:
+        names = labels[label]
+        target = names[0] if len(names) == 1 else "multiple definitions, clarify which one"
+        lines.append(f"{escape(label)} = {escape(target)}")
+    return (
+        "Exact saved format matches for this request. Use these names with load_artifact_spec and XML:\n"
+        + "\n".join(lines)
+    )
 
 
 def _sent_runtime_block_names(request_context: RuntimeContext) -> list[str]:

@@ -14,6 +14,7 @@ from framework.database.connection import get_database
 from framework.decorators.tool import tool
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
+from framework.tools.artifact_action_input import save_action_input
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 _TOOL_NAME = "wait_for_artifact_response"
@@ -71,9 +72,7 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
         if artifact is None or artifact.conversation_id != conversation_id:
             raise _tool_error(
                 _TOOL_NAME,
-                f"Artifact {artifact_id!r} was not found in this conversation. Call create_artifact "
-                "first, then retry wait_for_artifact_response with its artifact_id; do not substitute "
-                "checkpoint_goal.",
+                f"Artifact {artifact_id!r} was not found in this conversation. Pass content for a new review.",
             )
         return artifact
 
@@ -88,8 +87,7 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
     if not artifacts:
         raise _tool_error(
             _TOOL_NAME,
-            f"No artifact of type {artifact_type!r} was found in this conversation. Call create_artifact "
-            "first, then retry wait_for_artifact_response with its artifact_id; do not substitute checkpoint_goal.",
+            f"No artifact of type {artifact_type!r} was found in this conversation. Pass content for a new review.",
         )
     return max(artifacts, key=_artifact_sort_key)
 
@@ -107,8 +105,8 @@ def _artifact_sort_key(artifact: Any) -> tuple[str, str, str]:
     label="Wait For Artifact Response",
     description=(
         "Put the active goal into waiting while the user responds to an artifact in this conversation. "
-        "Create the artifact with create_artifact first and pass its artifact_id when it is the next "
-        "user-owned decision for the goal. "
+        "For a new review, pass the complete draft XML in content. For an existing review, pass artifact_id. "
+        "Present the returned artifact_ids reference once. "
         "Use artifact_type only to resolve an artifact that already exists. "
         "Do not use this for external real-world waits; use delay, wait_until, or wait_for_any for those."
     ),
@@ -122,6 +120,13 @@ async def wait_for_artifact_response(
     summary: ArtifactResponseSummary,
     artifact_id: ArtifactId = None,
     artifact_type: ArtifactType = None,
+    content: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            description="Complete XML of a new draft requiring review. Omit when using an existing artifact.",
+        ),
+    ] = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -137,22 +142,29 @@ async def wait_for_artifact_response(
             _TOOL_NAME, f"Cannot wait for an artifact response while the active goal is {snapshot.goal.status!r}"
         )
 
-    artifact_id_value = _optional_runtime_id(artifact_id, "artifact_id")
-    artifact_type_value = _optional_runtime_id(artifact_type, "artifact_type")
-    artifact = await _resolve_artifact(
-        conversation_id=conversation_id,
-        artifact_id=artifact_id_value,
-        artifact_type=artifact_type_value,
-    )
-    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise _tool_error(_TOOL_NAME, f"Artifact {artifact.id!r} cannot be used as a goal response point")
-    spec = await get_artifact(await get_database(), artifact.artifact_type, include_unavailable=True)
-    if spec is None or not spec.requires_review:
-        raise _tool_error(
-            _TOOL_NAME,
-            f"Artifact type {artifact.artifact_type!r} has no user review, so no response to it will ever arrive. "
-            "Do not wait on it: create a draft of a type that requires review, or choose another next step.",
+    if content is not None:
+        if artifact_id is not None or artifact_type is not None:
+            raise _tool_error(_TOOL_NAME, "Pass content alone for a new review.")
+        if snapshot.goal.status == "waiting" and "waiting_on_artifact" in snapshot.goal.extra_metadata:
+            raise _tool_error(_TOOL_NAME, "A draft is already awaiting review. Use the pending artifact reference.")
+        artifact = await save_action_input(content, runtime=runtime, tool_name=_TOOL_NAME)
+    else:
+        artifact_id_value = _optional_runtime_id(artifact_id, "artifact_id")
+        artifact_type_value = _optional_runtime_id(artifact_type, "artifact_type")
+        artifact = await _resolve_artifact(
+            conversation_id=conversation_id,
+            artifact_id=artifact_id_value,
+            artifact_type=artifact_type_value,
         )
+        if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+            raise _tool_error(_TOOL_NAME, f"Artifact {artifact.id!r} cannot be used as a goal response point")
+        spec = await get_artifact(await get_database(), artifact.artifact_type, include_unavailable=True)
+        if spec is None or not spec.requires_review:
+            raise _tool_error(
+                _TOOL_NAME,
+                f"Artifact type {artifact.artifact_type!r} has no user review, so no response to it will ever arrive. "
+                "Do not wait on it: create a draft of a type that requires review, or choose another next step.",
+            )
 
     result = await GoalService.record_checkpoint(
         snapshot.goal.id,

@@ -34,6 +34,7 @@ def test_available_artifacts_maps_user_labels_to_exact_names_without_teaching_bo
                 id="artifact-report-id",
                 name="custom_artifact_c10d0e1551f44422919f0938f4714512",
                 description="Monthly & <quarterly> adoption trend.",
+                display_mode="inline",
                 label="QA <Chart> & Fidelity",
                 icon="file-text",
                 body="<report><title>Full teaching contract</title></report>",
@@ -47,6 +48,7 @@ def test_available_artifacts_maps_user_labels_to_exact_names_without_teaching_bo
     assert [{field.tag: field.text for field in entry} for entry in catalog.findall("artifact")] == [
         {
             "name": "custom_artifact_c10d0e1551f44422919f0938f4714512",
+            "display_mode": "inline",
             "label": "QA <Chart> & Fidelity",
             "description": "Monthly & <quarterly> adoption trend.",
         }

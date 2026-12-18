@@ -371,7 +371,7 @@ class ResourceAssignments:
                 result = await session.execute(
                     text(
                         "INSERT INTO agent_artifacts (agent_id, artifact_id, assignment_source) "
-                        "SELECT CAST(binding.agent_id AS uuid), CAST(binding.resource_id AS uuid), :assignment_source "
+                        "SELECT binding.agent_id, CAST(binding.resource_id AS uuid), :assignment_source "
                         "FROM jsonb_to_recordset(CAST(:bindings AS jsonb)) "
                         "AS binding(agent_id text, resource_id text) "
                         "ON CONFLICT (agent_id, artifact_id) DO NOTHING "

@@ -6,7 +6,7 @@ description: Cached tool result handling and cache-ref passthrough
 Some tool results provide a summary labeled `lossy` plus a `cache_id` for the complete data.
 
 - For display, bind the `cache_id` with `ref` as the selected chart, table or metric type's spec describes. A
-  cache ID supplies data, not the chart's schema. Other artifact tags may use refs when their specifications name this tool.
+  cache ID supplies data, not the chart's schema. Use data refs only where the specification allows them.
   `<artifact ref>` takes only `art_...` ids, never a `cr_...` id. Do not reconstruct
   rows from the preview.
 - A summary with `row_count`, `columns` and `sample_rows` is a dataset profile. Narrate only numbers present in it
@@ -21,8 +21,6 @@ Some tool results provide a summary labeled `lossy` plus a `cache_id` for the co
 Artifact events in history may also include a compact summary and preview excerpt beside the `art_...` id. Use that
 preview for facts it contains, and fetch the full artifact only when needed for omitted content.
 
-When you are delegated a task and a tool returned a `cache_id`, return a concise semantic summary, any preview rows the parent requested, and always end with `Cache reference: <exact cache_id>` so the parent can display the data. Do not return only the ID or include cache metadata such as sizes or truncation flags. If no `cache_id` is provided, return the raw result unchanged.
-
-For answers spanning multiple pages or calls, synthesize across all results and omit the cache reference unless one ID represents the complete answer.
-
-Never expose cache IDs, references, or caching mechanics to the end user.
+When delegated, summarize the result and include requested rows. If one cache ID represents the complete
+answer, end with `Cache reference: <exact cache_id>` for the parent. Otherwise synthesize across results.
+Keep cache IDs and internal metadata out of user-facing prose.

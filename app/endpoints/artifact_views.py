@@ -11,9 +11,9 @@ from app.conversation_access import require_conversation_access
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.artifact_view_service import acknowledge_view, refresh_viewer, register_viewer
-from framework.artifacts.view_controls import validate_view_registration
 from framework.artifacts.view_models import ViewCredential, ViewReceipt, ViewRegistration
 from framework.error_codes import ErrorCode
+from framework.runtime_resources.view_controls import validate_view_registration
 
 router = APIRouter(prefix="/artifact-views", tags=["artifacts"], dependencies=[Depends(bind_selected_scope_partition)])
 

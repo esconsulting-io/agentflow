@@ -582,7 +582,7 @@ async def test_retry_does_not_replay_the_failed_attempts_artifact_validation_res
     rejected = '<html_canvas>{"title": "T", "html": "<script>alert(1)</script>"}</html_canvas>'
 
     def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
-        if call.agent != "MainAgent" or "create_artifact" not in call.tool_names:
+        if call.agent != "MainAgent" or "load_artifact_spec" not in call.tool_names:
             return ["Title"]
         if attempt["retry"]:
             return ["6 times 7 is 42."]

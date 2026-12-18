@@ -23,6 +23,7 @@ AgentChatErrorCategory = Literal[
     "agent_rate_limit",
     "budget_enforcement",
     "charge_unknown",
+    "database_capacity",
     "generation_failed",
     "internal_error",
     "model_policy",
@@ -83,6 +84,7 @@ _DOMAIN_OPERATION_CATEGORIES: dict[str, AgentChatErrorCategory] = {
 
 
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "tool_display_name", "inputs", "details")
+DATABASE_BUSY_MESSAGE = "We're temporarily unable to complete your request. Please try again in a moment."
 PLATFORM_SECRET_UNAVAILABLE_MESSAGE = "Platform credentials are temporarily unavailable. Retry shortly."
 PLATFORM_SECRET_RETRY_AFTER_SECONDS = 30
 PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
@@ -293,6 +295,7 @@ def _default_retryable(category: str) -> bool:
         "tool_rate_limit",
         "tool_failure",
         "persistence_failure",
+        "database_capacity",
         "network",
         "stream_parse",
         "internal_error",
@@ -348,6 +351,8 @@ def _category_from_platform_error_type(error_type: str) -> AgentChatErrorCategor
         return "model_policy"
     if error_type in _CHARGE_UNKNOWN_ERROR_TYPES:
         return "charge_unknown"
+    if error_type == "DatabaseBusyError":
+        return "database_capacity"
     if error_type == "RequestLockUnavailable":
         return "request_coordination"
     if error_type in {"PromptConfigReadTimeout", "PlatformSecretUnavailable"}:
@@ -528,10 +533,14 @@ def _apply_retry_aware_user_message(
         result["user_message"] = (
             "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
         )
-    elif effective_error_type == "RequestLockUnavailable":
+    elif effective_error_type in {"RequestLockUnavailable", "DatabaseBusyError"}:
         if retry_after_seconds is None and exc is not None:
             retry_after_seconds = getattr(exc, "retry_after_seconds", None)
-        result["user_message"] = "Request coordination is temporarily unavailable. Retry shortly."
+        result["user_message"] = (
+            DATABASE_BUSY_MESSAGE
+            if effective_error_type == "DatabaseBusyError"
+            else "Request coordination is temporarily unavailable. Retry shortly."
+        )
     elif category == "provider_rate_limit":
         result["user_message"], retry_after_seconds = _provider_rate_limit_user_message(exc, retry_after_seconds)
     elif effective_error_type == "PlatformSecretUnavailable":
@@ -631,6 +640,12 @@ def classification_from_error_info(error_info: Mapping[str, Any] | None) -> Mapp
     if not isinstance(error_info, Mapping):
         return {}
     return {key: error_info[key] for key in ERROR_CLASSIFICATION_KEYS if key in error_info}
+
+
+def error_part_content(error_type: str) -> str:
+    # Only persist public copy here. Exception messages can contain provider or database details.
+    message = DATABASE_BUSY_MESSAGE if error_type == "DatabaseBusyError" else "Agent run failed."
+    return f"**Error**: {message}"
 
 
 def error_part_extra_metadata(

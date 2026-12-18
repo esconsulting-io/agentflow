@@ -43,8 +43,8 @@ def _autonomy_instruction(autonomy: GoalAutonomy) -> str:
     )
     if autonomy == "supervised":
         return (
-            "This goal is supervised: create outbound drafts with create_artifact, wait on the returned "
-            "artifact id with wait_for_artifact_response, and present that same id. Direct sends are blocked in "
+            "This goal is supervised. Pass complete outbound draft XML as content to "
+            "wait_for_artifact_response. Direct sends are blocked in "
             f"background work — this is normal, not an error. {control_instruction}"
         )
     return (
@@ -89,8 +89,8 @@ def goal_action_instruction_lines() -> list[str]:
         "the user explicitly requested it, or an imminent deadline makes waiting harmful.",
         "If attention is present, the goal needs that user reply, approval, or review before it can proceed. "
         "Creating the draft does not satisfy a criterion that requires the user's review or approval. Keep that "
-        "criterion open. Call create_artifact with complete content, call wait_for_artifact_response "
-        'with its returned artifact_id, and present that same ID with <artifact ref="..." /> in the response. '
+        "criterion open. Pass new draft XML as content or an existing artifact_id to wait_for_artifact_response. "
+        "Present the returned artifact reference once. "
         "Do not also checkpoint the same review request. Use checkpoint_goal with ask_user and needs_review only "
         "when the review content exists only in chat. Do not complete until later user input confirms the review.",
         "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",

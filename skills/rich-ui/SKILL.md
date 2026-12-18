@@ -1,5 +1,5 @@
 ---
-description: Inline artifact layout and safe quoting; visual schemas come from assigned artifact specifications.
+description: Compose multi-visual layouts or resolve XML and JSON quoting issues. For a single visual use its artifact specification directly.
 agents:
   - MainAgent
 tags:
@@ -9,12 +9,6 @@ tags:
 ---
 
 # Rich UI composition
-
-Standalone charts, tables, metrics and media are catalog artifacts. This skill does not grant an assignment.
-For a standalone chart, table or metric, choose its exact type from the available-artifacts catalog. This
-composition skill is not a prerequisite for a standalone chart and does not replace its specification. The specification owns
-the data source, presentation options, limits, validation and update contract. Do not use a historical raw XML
-shape or an unavailable type merely because it appears in a prior message.
 
 Use `<split>…</split>` for two compared children and `<carousel>…</carousel>` for three or more related children.
 Keep child artifact references in their intended order. Layout wrappers do not create, copy or authorize artifacts.

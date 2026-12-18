@@ -109,12 +109,14 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.conversation_stream import ConversationMetadataResponse
 from framework.artifacts.artifact_service import ArtifactService
+from framework.artifacts.markers import iter_artifact_markers
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.citations.egress import expand_visible_citation_parts
 from framework.conversation_management.conversation_service import ConversationService
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.conversation_info_service import get_conversation_info
+from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
@@ -1132,6 +1134,19 @@ async def get_conversation_timeline(
         budget_warnings_by_part_id=budget_warnings,
         approval_states=await _timeline_approval_states(conversation_id, timeline.parts),
     )
+
+    # The marker carries identity, while the current title belongs to the saved instance.
+    cards = [
+        (message, match["artifact_id"], match["artifact_type"])
+        for message in ui_messages
+        if message.get("role") == "assistant" and isinstance(message.get("content"), str)
+        for match in iter_artifact_markers(message["content"])
+        if match["stream_status"] == "complete" and match["renderable"] == "true"
+    ]
+    titles = await ArtifactReadStore(db).authored_titles(conversation_id, {id_ for _, id_, _ in cards})
+    for message, id_, kind in cards:
+        if title := titles.get((id_, kind)):
+            message.setdefault("artifact_refs", []).append({"artifact_id": id_, "artifact_type": kind, "title": title})
 
     conversation_payload = _conversation_metadata_payload(conversation)
     conversation_payload["attention_status"] = _attention_status_from_active_markers(timeline.markers)

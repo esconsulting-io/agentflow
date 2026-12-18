@@ -3,19 +3,9 @@ category: capabilities
 description: Display assigned artifacts, group visuals, and format code examples
 direct_only: true
 ---
-Inline visuals are saved artifacts. Use only the types in your assigned `<available_artifacts>` catalog.
-Being mentioned in a skill or seen in history
-does not grant an artifact assignment. If the appropriate type is unavailable, answer in text instead.
-
-Emit complete typed artifact content; the runtime persists it and supplies the inline reference. Never invent
-artifact IDs, recreate an existing artifact on reload, or emit retired raw visual shapes to evade assignment.
-Preserve useful facts, units, missing observations and supplied causes exactly. Skip visuals when a sentence
-already makes the answer clear.
-
-Layout wrappers may group already-authorized visuals: `<split>` for two compared children, `<carousel>` for
-three or more related children. They do not grant artifact types or load data. Code blocks, citations, mentions
-and table-cell annotations keep their own markup contracts. Report and custom-artifact nested visual content
-continues to follow the assigned parent artifact specification; it is not a separate top-level artifact.
+Use visuals when requested or when they clarify the answer. Preserve supplied facts, units, gaps and causes.
+Group two visuals for comparison in `<split>` or three or more related visuals in `<carousel>`.
+For visuals embedded in reports or custom artifacts, follow the parent specification.
 
 **Code and metadata**
 - Code goes in fenced blocks with an explicit language (`typescript`, `python`, `json`, `sql`, `bash`, …), or

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database import row_mapping
 from framework.database.base import ArtifactData
-from framework.database.migration_models import ArtifactInstance
+from framework.database.migration_models import ArtifactInstance, ArtifactModel
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
@@ -52,6 +52,32 @@ class ArtifactReadStore:
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
             raise
+
+    async def authored_titles(self, conversation_id: str, artifact_ids: set[str]) -> dict[tuple[str, str], str]:
+        """Read only presentation labels for published custom cards referenced in this conversation."""
+        if not artifact_ids:
+            return {}
+        stmt = (
+            select(
+                ArtifactInstance.id,
+                ArtifactInstance.artifact_type,
+                ArtifactInstance.content["title"],
+                ArtifactModel.label,
+            )
+            .join(ArtifactModel, ArtifactModel.name == ArtifactInstance.artifact_type)
+            .where(
+                ArtifactInstance.conversation_id == conversation_id,
+                ArtifactInstance.id.in_(artifact_ids),
+                ArtifactInstance.draft_owner_call_id.is_(None),
+                ArtifactModel.mdx_source.is_not(None),
+            )
+        )
+        async with session_scope(self.db, None) as session:
+            rows = await session.execute(stmt)
+            return {
+                (id_, kind): title if isinstance(title, str) and title.strip() else label
+                for id_, kind, title, label in rows
+            }
 
     async def get_artifacts_by_ids(
         self,

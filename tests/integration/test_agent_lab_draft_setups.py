@@ -250,7 +250,7 @@ async def test_a_draft_lane_calls_its_added_tool_and_a_fork_saves_its_setup(lab,
     assert await _assignments(lab.agent_id) == saved
 
     # A source that changed after the lane ran is not saved over.
-    (other,) = await _tool_ids("create_artifact")
+    (other,) = await _tool_ids("save_as_file")
     await AgentCatalogStore(await get_database()).assign_tool_to_agent(lab.agent_id, other)
     stale = await lab.client.post(promote, json={"destination": "fork", "name": "Stale" + uuid4().hex})
     assert stale.status_code == 409, stale.text
@@ -539,7 +539,7 @@ async def test_a_draft_combines_resource_changes_with_selections_and_refuses_con
     monkeypatch.setattr(llm_evaluator, "call_guardrail_model", GuardrailModel())
     _calculating(lab)
     (calculator,) = await _tool_ids("calculator")
-    (other,) = await _tool_ids("create_artifact")
+    (other,) = await _tool_ids("save_as_file")
     await AgentCatalogStore(await get_database()).assign_tool_to_agent(lab.agent_id, other)
     source_tools, _ = await _live(lab.agent_id)
 
@@ -551,7 +551,7 @@ async def test_a_draft_combines_resource_changes_with_selections_and_refuses_con
     calls = len(lab.calls)
     await drain_lane_worker(get_current_tenant())
     offered = [_tool_names(call) for call in lab.calls[calls:]]
-    assert offered and all("calculator" in names and "create_artifact" not in names for names in offered)
+    assert offered and all("calculator" in names and "save_as_file" not in names for names in offered)
 
     with pytest.raises(ApiError) as contradicted:
         await _approve(

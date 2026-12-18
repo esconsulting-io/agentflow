@@ -141,16 +141,4 @@ async def load_artifact_spec(name: ArtifactType) -> str:
         )
     else:
         body = spec.body
-    return (
-        body
-        + """
-
-When read_artifact and update_artifact are available, edit a saved instance by its exact ID.
-read_artifact supports a JSON pointer path to select a field.
-Use the returned whole-content hash with update_artifact. Its patch accepts format=text (operations: path,
-unique old_text, new_text) or format=json_patch (RFC 6902 operations). Read exact relevant text, preserve
-unrelated data, and reread on ambiguity or conflict. For a deliberate full rewrite, read every page and
-supply content instead of patch. Editing this instance does not change the artifact type or publish a draft.
-"""
-        + await get_artifact_brand_guidance()
-    )
+    return body + await get_artifact_brand_guidance()

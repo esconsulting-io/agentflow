@@ -14,18 +14,14 @@ required_skills:
 # Custom artifact authoring (A2MDX)
 
 Create one reviewable declarative custom artifact definition for the result described in the authoring context. The
-application owns the artifact's name, description, availability, and technical id. Use read_resource for the artifact_type create/update schemas. Register the reviewed definition through
-create_resource or update_resource, which obtain explicit approval. Map mdx.source to mdx_source and keep
-example_data at the definition root; supply the requested name, label and description. Never claim success
-before the mutation returns.
+application owns the artifact's name, description, availability, and technical id. For a direct catalog write, map mdx.source
+to mdx_source and keep example_data at the definition root.
 
 ## Workflow
 
-For a request to create or apply changes, read_resource supplies the authoritative catalog schema; submit the
-reviewed definition through create_resource/update_resource. Those operations obtain explicit approval.
-The draft procedure below is optional when the user wants an editable preview first. Do not treat a preview as
-registration or use the preview's UI-only fields as catalog API fields.
-
+In a creation editor or on a preview request, draft for review. The panel handles registration.
+For direct catalog changes outside the editor, use the approval flow in resource-authoring.
+Keep preview-only fields out of catalog writes.
 
 1. Draft from the request and conversation, using representative example data when needed. Ask only when an unresolved decision prevents a useful draft; state any meaningful assumptions.
 2. Read `references/a2mdx-grammar.md` before drafting. Pick the smallest useful set of named components, choose A2MDX components that match each value, and write a
@@ -87,6 +83,10 @@ visual render was checked.
 - Catalog mutations use create_resource/update_resource with explicit approval. Draft editors remain available for review.
 
 ## Catalog constraints
+
+Stay within the viewer's supported components when supplied. For interactive responses use
+`<Form id="review" title="Review" submit_label="Send review"><Input id="reviewer" type="text" label="Reviewer" required="true" /></Form>`.
+Each Input id is its answer key. Only `initial` accepts a data binding. Leave it out for blank responses.
 
 Only the `basic` catalog is supported. The valid component names are
 `Column`, `Row`, `Card`, `Text`, `Markdown`, `Divider`, `Image`, `Audio`, `Video`, `Document`, `File`, `Button`,

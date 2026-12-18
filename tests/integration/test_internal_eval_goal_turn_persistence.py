@@ -317,40 +317,14 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     class ScriptedReviewLLM(MockLLMService):
         def __init__(self) -> None:
             super().__init__()
-            self.created_artifact_id: str | None = None
-            self.create_issued = False
             self.wait_issued = False
 
         def _get_intelligent_response(self, messages, tools):
             tool_names = {tool["function"]["name"] for tool in tools}
-            assert "create_artifact" in tool_names
+            assert "create_artifact" not in tool_names
             assert "wait_for_artifact_response" in tool_names
-
-            for message in reversed(messages):
-                if message.get("role") != "tool" or message.get("name") != "create_artifact":
-                    continue
-                result = json.loads(message["content"])
-                self.created_artifact_id = result["artifact_ids"][0]
-                break
-
-            if not self.create_issued:
-                self.create_issued = True
-                return None, [
-                    SimpleNamespace(
-                        id="eval_create_review_artifact",
-                        function=SimpleNamespace(
-                            name="create_artifact",
-                            arguments=json.dumps(
-                                {
-                                    "artifact_type": "draft_email",
-                                    "content": draft_content,
-                                }
-                            ),
-                        ),
-                    )
-                ]
             if not self.wait_issued:
-                assert self.created_artifact_id is not None
+                body = "".join(f"<{k}>{v}</{k}>" for k, v in draft_content.items())
                 self.wait_issued = True
                 return None, [
                     SimpleNamespace(
@@ -359,15 +333,16 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
                             name="wait_for_artifact_response",
                             arguments=json.dumps(
                                 {
-                                    "artifact_id": self.created_artifact_id,
+                                    "content": f"<draft_email>{body}</draft_email>",
                                     "summary": "Review the renewal follow-up email draft and send or request edits.",
                                 }
                             ),
                         ),
                     )
                 ]
-            assert self.created_artifact_id is not None
-            return f'Email draft ready: <artifact ref="{self.created_artifact_id}" />', None
+            receipt = next(m["content"] for m in reversed(messages) if m.get("role") == "tool")
+            artifact_id = json.loads(receipt)["artifact_ids"][0]
+            return f'Email draft ready. <artifact ref="{artifact_id}" />', None
 
     scripted_llm = ScriptedReviewLLM()
     ServiceRegistry.register("llm_service", scripted_llm)
@@ -411,8 +386,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     start = EvalGoalTurnResponse.model_validate(start_response.json())
     overview = overview_response.json()
     timeline = timeline_response.json()
-    assert scripted_llm.created_artifact_id is not None
-    artifact = await ArtifactService.get_artifact(scripted_llm.created_artifact_id)
+    artifact = await ArtifactService.get_artifact(start.goal.goal.extra_metadata["waiting_on_artifact"]["artifact_id"])
     assert artifact is not None
     assert artifact.conversation_id == conversation_id
     assert artifact.artifact_type == "draft_email"

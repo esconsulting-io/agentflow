@@ -17,7 +17,7 @@ from framework.artifacts.inline_visuals import ChartContent, summarize_visual
         "A native chart: line, bar, donut, scatter, bubble, heatmap, waterfall or beeswarm over a dataset, or a combo "
         "of bar, line and area series. Saved inline in the conversation."
     ),
-    agent=["MainAgent"],
+    agent=["MainAgent", "DefaultSubAgent", "ResearchAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return summarize_visual("chart", content)

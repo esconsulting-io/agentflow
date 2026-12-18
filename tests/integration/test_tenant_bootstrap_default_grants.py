@@ -89,3 +89,60 @@ async def test_grants_for_an_agent_without_a_tenant_row_are_skipped_and_the_rest
             )
         ).all()
     assert [tuple(row) for row in granted] == [("MainAgent", True)]
+
+
+@pytest.mark.usefixtures("owned_tenant")
+async def test_inline_defaults_reach_legacy_agents_but_preserve_removals_and_new_empty_selections():
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("""
+            INSERT INTO agents (id, name, description, is_system_agent, created_at)
+            VALUES ('legacy-agent', 'Legacy', 'Before visuals', false, now() - interval '1 year')
+        """),
+        )
+        await session.commit()
+    await bootstrap_tenant(db)
+    query = sa.text("""
+        SELECT a.name, v.name FROM agents a JOIN agent_artifacts j ON j.agent_id = a.id
+        JOIN artifacts v ON v.id = j.artifact_id
+        WHERE a.name IN ('MainAgent', 'ResearchAgent', 'DefaultSubAgent', 'Legacy', 'Empty', 'Previous')
+          AND v.name IN ('chart', 'table') AND j.archived_at IS NULL
+    """)
+    expected = {
+        (agent, visual)
+        for agent in ("MainAgent", "ResearchAgent", "DefaultSubAgent", "Legacy")
+        for visual in ("chart", "table")
+    }
+    async with db.async_session_factory() as session:
+        assert set(await session.execute(query)) == expected
+        await session.execute(
+            sa.text("""
+            UPDATE agent_artifacts SET archived_at = now(), assignment_source = 'user'
+            WHERE agent_id = (SELECT id FROM agents WHERE name = 'Legacy')
+              AND artifact_id = (SELECT id FROM artifacts WHERE name = 'chart')
+        """)
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO agents (id, name, description, is_system_agent)
+            VALUES (:id, 'Empty', 'Created without visuals', false)
+        """),
+            {"id": str(uuid.uuid4())},
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO agents (id, name, is_system_agent) VALUES ('previous', 'Previous', false)
+        """)
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO agent_artifacts (agent_id, artifact_id)
+            SELECT 'previous', id FROM artifacts WHERE name IN ('html_canvas', 'report', 'spreadsheet')
+        """)
+        )
+        expected.update({("Previous", "chart"), ("Previous", "table")})
+        await session.commit()
+    await bootstrap_tenant(db)
+    async with db.async_session_factory() as session:
+        assert set(await session.execute(query)) == expected - {("Legacy", "chart")}

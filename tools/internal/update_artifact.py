@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from pydantic import Field, JsonValue
 
 from framework import ToolRuntimeContext, tool
-from framework.artifacts import is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts import is_llm_authored_artifact_type
 from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 from framework.artifacts.content_edits import (
@@ -30,7 +30,7 @@ from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.domain_errors import ToolDraftGenerationError
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import filter_runtime_resource_catalog
+from framework.runtime_resources.artifacts import tool_artifact_spec
 from framework.tools.draft import ToolDraftValidationUnavailableError
 
 
@@ -43,7 +43,7 @@ from framework.tools.draft import ToolDraftValidationUnavailableError
         "This is the only way to change a saved artifact; an artifact tag always creates a new one. "
         "Supply exactly one of patch or content. Prefer patch for focused edits: format=text uses operations "
         "with a JSON pointer path, unique old_text and new_text; format=json_patch uses RFC 6902 operations. "
-        "All operations must succeed and the full candidate must validate before one conditional save. "
+        "Paths start at the content root (e.g. /title, not /content/title). All edits are validated together. "
         "Use content only for intentional complete rewrites after reading the whole artifact. "
         "Returns saved=true only after persistence succeeds and refreshes the open panel. "
         "If content changed since the read, read it again before retrying. "
@@ -98,17 +98,14 @@ async def update_artifact(
             tool_name="update_artifact",
             error_type="ArtifactNotFound",
         )
-    scope = list(runtime.resources.artifacts) if runtime.resources.artifacts is not None else None
-    catalog = filter_runtime_resource_catalog(
-        await list_artifacts(db=db, agent_id=agent_id, scope=scope), resource_type="artifact_type"
-    )
+    spec = await tool_artifact_spec(db, runtime, current.artifact_type)
     if (
         ArtifactService.is_internal_artifact_type(current.artifact_type)
         or (
             not is_llm_authored_artifact_type(current.artifact_type)
             and get_content_edit_action(current.artifact_type) is None
         )
-        or not any(spec.name == current.artifact_type for spec in catalog)
+        or spec is None
     ):
         raise ToolError(
             "Artifact type is not in this agent's assigned authored-artifact catalog.",

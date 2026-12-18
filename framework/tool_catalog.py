@@ -67,9 +67,6 @@ TOOL_SOURCE_VALUES = frozenset(
 SKILL_LOADER_TOOL_NAME = "load_skill"
 AGENT_MESSAGE_TOOL_NAME = "message_agent"
 ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
-# Inline content tags are the authoring path; this tool is granted only to capabilities that need a new
-# artifact's id within the same turn, to saved templates, and to runs whose structured output bypasses inline tags.
-ARTIFACT_CREATOR_TOOL_NAME = "create_artifact"
 # An agent that authors an artifact type revises it in place; update_artifact is the only revision path.
 ARTIFACT_EDITOR_TOOL_NAMES = ("read_artifact", "update_artifact")
 # Agents that can call a connected MCP server can also read the resources it publishes.
@@ -127,7 +124,6 @@ baseline_tool_exclusions_view: StartupSlot[Mapping[str, frozenset[str]]] = Start
 # adds ``load_skill`` for every tool that declares ``@tool(required_skills=...)``.
 TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
     "planning": ("read_artifact", "update_artifact"),
-    "save_as_file": (ARTIFACT_CREATOR_TOOL_NAME,),
     "retrieval": ("read_kb_document",),
 }
 # Event discovery is a shared read-only capability, not goal state. Goal waits
@@ -139,7 +135,6 @@ RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     SKILL_LOADER_TOOL_NAME: ("Run skills", "Active goal"),
     ARTIFACT_LOADER_TOOL_NAME: ("Run artifacts",),
     **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
-    ARTIFACT_CREATOR_TOOL_NAME: ("Active goal",),
 }
 
 RESOURCE_REQUIRED_TOOL_LABELS: dict[str, tuple[str, ...]] = {

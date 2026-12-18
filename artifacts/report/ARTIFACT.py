@@ -101,7 +101,7 @@ def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition:
     view_definition=_view_definition,
     export_formats=("docx", "pdf"),
     default_export_format="docx",
-    description="A standalone Markdown document the user can read, edit, and download. Emit <report> when the user wants a report, analysis, or structured document to review or export — not for short inline answers.",
+    description="A standalone Markdown document for reading, editing or export as Word or PDF.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
@@ -142,9 +142,10 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
      "annotations":[{"type":"event","at":"2025-06-02","label":"Checkout outage"}]}
     ```
     Place `chart` fences at the top level of the Markdown, never inside a list or block quote — a nested fence renders as a plain code block.
-    Use this when the user asks for a report, summary document, analysis, or any structured document meant for reading or export.
-    Do not use this for short inline answers — use it only when the user wants a standalone document they can review, edit, and download.
-    To attach the report to an outbound message, call `save_as_file(ref="<art_id>", format="docx")` (or `format="pdf"`) and pass the returned `{file_id, name}` into the message's attachments array.
+    For an editable report, emit the XML in chat. For a requested DOCX or PDF download, pass the XML once
+    as content to save_as_file with format docx or pdf. For an existing report, pass its saved ID as ref.
+    Show the returned display tag in the answer. The export already saves the source, so repeating its XML
+    would create a duplicate. For an outbound attachment use the returned file_id and name.
     To revise an existing report, read it with `read_artifact`, then call `update_artifact` with its `artifact_id` and
     the returned `content_hash` as `expected_content_hash`. Prefer a focused exact-text `patch` of the requested
     passage, chart fence and accompanying table; preserve unrelated report content and the report ID.

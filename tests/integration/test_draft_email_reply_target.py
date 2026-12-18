@@ -16,15 +16,13 @@ from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.goal_runs.goal_service import GoalService
 from framework.goals.models import GoalCreate
 from framework.models.executable import EventType
+from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -215,50 +213,22 @@ async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversa
         conversation_id=conversation_id,
         user_id=user_id,
     )
-    assert "create a draft_email with create_artifact" in message
+    assert "create a draft_email using XML" in message
     assert f"reply_to_email_id to {_REPLY_TARGET!r}" in message
     assert "reply_all to true" in message
 
     configured = await AgentFactory.create_from_db(agent.id)
-    await configured.bind_runtime_artifact_types(
+    allowed = await configured.bind_runtime_artifact_types(
         RuntimeContext(memory_enabled=True, goal_mode_active=True, goal_unattended=True, goal_autonomy="supervised")
     )
-    await ConversationGrantStore(await get_database()).upsert_conversation_grant(
-        ConversationGrantData(
-            conversation_id=conversation_id,
-            grantee_type="user",
-            grantee_id=user_id,
-            access_level="editor",
-            grant_source="direct_share",
-        )
+    middleware = ArtifactMiddleware(conversation_id, "msg_asst_call_reply", allowed_artifact_types=allowed)
+    await middleware.process_chunk(
+        "<draft_email><to>priya@example.com</to><cc>jordan@example.com</cc>"
+        f"<subject>Re: Renewal</subject><body>Confirming</body><reply_to_email_id>{_REPLY_TARGET}</reply_to_email_id>"
+        "<reply_all>true</reply_all></draft_email>"
     )
-    create_artifact = tool_registry.get_tool("create_artifact")
-    assert create_artifact is not None
-    events = [
-        event
-        async for event in create_artifact.run(
-            input=json.dumps(
-                {
-                    "artifact_type": "draft_email",
-                    "content": {
-                        "to": "priya@example.com",
-                        "cc": "jordan@example.com",
-                        "subject": "Re: Renewal",
-                        "body": "Hi Priya, confirming Thursday.",
-                        "reply_to_email_id": _REPLY_TARGET,
-                        "reply_all": True,
-                    },
-                }
-            ),
-            runtime=_goal_runtime(
-                call_id="call_create_review_draft",
-                conversation_id=conversation_id,
-                user_id=user_id,
-                agent_id=agent.id,
-            ),
-        )
-    ]
-    assert not [event for event in events if event.type == EventType.ERROR]
+    await middleware.flush()
+    assert middleware.generation_feedback is None
     drafts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     assert [(draft.content["reply_to_email_id"], draft.content["reply_all"]) for draft in drafts] == [
         (_REPLY_TARGET, True)
@@ -272,5 +242,5 @@ async def test_supervised_goal_new_send_has_no_reply_target_instruction(conversa
         user_id=canonical_test_user_id(conversation_id),
     )
 
-    assert "create a draft_email with create_artifact" in message
+    assert "create a draft_email using XML" in message
     assert "reply_to_email_id" not in message

@@ -66,7 +66,6 @@ async def state(monkeypatch):
         "update_artifact",
         "search_web",
         "save_as_file",
-        "create_artifact",
     ]
     async with db.async_session_factory() as session:
         if not await session.scalar(text("SELECT id FROM skills WHERE name = 'planning'")):
@@ -240,22 +239,9 @@ async def test_artifact_authoring_tools_are_managed_and_removed_with_the_last_ar
     assert set(authoring).isdisjoint(await assignments(db, root))
 
 
-async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_mid_turn(state):
-    """Fails when create_artifact is granted without a dependency, or a dependency stops granting it."""
+async def test_exports_and_saved_templates_do_not_grant_a_creation_tool(state):
     db, root, _ = state
-    await sync_agent_tool_requirements(db, agent_ids=[root])
-    assert "create_artifact" not in await assignments(db, root)
-
     await AgentCatalogStore(db).assign_tool_to_agent(root, await tool_id(db, "save_as_file"))
-    creator = (await assignments(db, root))["create_artifact"]
-    assert (creator.is_active, creator.assignment_source, creator.config["_required_by"]) == (
-        True,
-        "system_default",
-        ["Tool: save_as_file"],
-    )
-    await AgentCatalogStore(db).unassign_tool_from_agent(root, await tool_id(db, "save_as_file"))
-    assert "create_artifact" not in await assignments(db, root)
-
     template_id = uuid4()
     async with db.async_session_factory() as session:
         session.add(
@@ -271,10 +257,6 @@ async def test_create_artifact_is_granted_only_by_a_capability_that_needs_an_id_
         )
         await session.commit()
     await attach_agent_resource_with_required_tools(db, root, resource_type="artifact", resource_id=str(template_id))
-    assert (await assignments(db, root))["create_artifact"].config["_required_by"] == ["Artifact templates"]
-    async with db.async_session_factory() as session:
-        await AgentCatalogStore(db).replace_agent_assignments_in_session(session, root, artifact_ids=[])
-        await session.commit()
     assert "create_artifact" not in await assignments(db, root)
 
 

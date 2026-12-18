@@ -11,6 +11,8 @@ import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from markdown_it import MarkdownIt
+
 from config.settings import SUB_AGENT_MAX_DEPTH
 from framework.agents._models import (
     ChatTurnPayload,
@@ -42,6 +44,7 @@ from framework.agents.turn_diagnostics import (
 from framework.artifact_authoring import ArtifactAuthoringScope
 from framework.artifacts.artifact_service import artifact_creator_part_id
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
+from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.cancellation import OperationCancelled
 from framework.citations.authority import admitted_citation_authority
 from framework.citations.egress import prepare_citation_invocation
@@ -1092,6 +1095,17 @@ class _ChatStream:
                     yield processed_event, None
             for live_event in self._drain_artifact_live_stream_events():
                 yield live_event, None
+
+            # Validate the whole reply so split destinations and Markdown reference links resolve.
+            if "sandbox:" in self.processed_buffer.lower() and any(
+                token.type == "link_open" and str(token.attrGet("href")).lower().startswith("sandbox:")
+                for block in MarkdownIt().parse(self.processed_buffer)
+                for token in block.children or ()
+            ):
+                raise ArtifactPresentationContractError(
+                    "Sandbox links cannot deliver files. For an exported file copy the existing save_as_file "
+                    "display tag verbatim. Do not export it again."
+                )
 
         self.tool_calls_list = self.agent._completed_tool_calls(self.tool_calls_buffer)
 

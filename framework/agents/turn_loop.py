@@ -1358,8 +1358,8 @@ class _ModelTurn:
                         + (
                             "Remove the unresolved artifact reference and reply again."
                             if self.final_turn
-                            else "Create the artifact with its tool before presenting it, "
-                            "or remove the reference, and reply again."
+                            else "Use a returned reference for an existing artifact or emit the specified XML "
+                            "for new content. Remove unresolved references and reply again."
                         )
                     )
                 )

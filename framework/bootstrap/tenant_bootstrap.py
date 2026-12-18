@@ -681,6 +681,12 @@ async def _grant_default_resources(
         if artifact_name in artifact_ids_by_name
     }
     agent_names = {agent_name for agent_name, _ in skill_grants | artifact_grants}
+    policies = extension_contribution_registry.resource_policies()
+    visual_ids = [
+        default.id
+        for default in artifacts
+        if default.name in {"chart", "table"} and ("artifact_type", default.name) not in policies
+    ]
     async with session_scope(db, None) as session:
         rows = await session.execute(
             text(
@@ -690,12 +696,31 @@ async def _grant_default_resources(
             {"names": sorted(agent_names)},
         )
         agent_ids = _system_agent_ids_by_name(rows)
+        # Cover agents predating visuals and those still on the previous creation template.
+        # An archived link records a removal, and a newer agent may have selected nothing.
+        legacy_visuals = await session.execute(
+            text("""
+                SELECT a.id, v.id::text FROM agents a
+                CROSS JOIN artifacts v
+                WHERE NOT a.is_system_agent AND a.archived_at IS NULL
+                  AND v.id = ANY(CAST(:ids AS uuid[])) AND v.available AND v.archived_at IS NULL
+                  AND (a.created_at < v.created_at OR a.id IN (
+                      SELECT j.agent_id FROM agent_artifacts j JOIN artifacts t ON t.id = j.artifact_id
+                      WHERE j.archived_at IS NULL GROUP BY j.agent_id
+                      HAVING array_agg(t.name::text ORDER BY t.name) = ARRAY['html_canvas', 'report', 'spreadsheet']
+                  ))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_artifacts j WHERE j.agent_id = a.id AND j.artifact_id = v.id
+                  )
+            """),
+            {"ids": visual_ids},
+        )
     await AgentCatalogStore(db).assign_default_resources_if_absent(
         skill_assignments=_resolve_default_grants("skill", skill_grants, agent_ids),
-        artifact_assignments=_resolve_default_grants("artifact", artifact_grants, agent_ids),
+        artifact_assignments=_resolve_default_grants("artifact", artifact_grants, agent_ids)
+        + [(agent_id, visual_id) for agent_id, visual_id in legacy_visuals],
     )
 
-    policies = extension_contribution_registry.resource_policies()
     await AgentCatalogStore(db).apply_resource_assignment_exclusions(
         skill_assignments=[
             (agent_name, skill_id_for(name))

@@ -81,6 +81,11 @@ def _seed_then_migrate(connection: sa.Connection, world: dict[str, Any], monkeyp
             ),
             {"id": artifact_id, "name": name, "chart_id": chart_id},
         )
+    # Recreate a tenant where only Main already had the combined chart grant.
+    connection.execute(
+        sa.text("DELETE FROM agent_artifacts WHERE agent_id = :agent AND artifact_id = :chart"),
+        {"agent": world["other"], "chart": chart_id},
+    )
     grants = [
         (world["main"], "bar_chart", True, "system_default"),
         (world["main"], "line_chart", True, "system_default"),

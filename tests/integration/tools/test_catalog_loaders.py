@@ -353,10 +353,7 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     assert "Unknown parameter 'artifact_type'. Valid parameters: ['name']" in obsolete_argument["error_message"]
 
     body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "report"})))
-    assert body.startswith(report_body)
-    assert body.removeprefix(report_body).startswith(
-        "\n\nWhen read_artifact and update_artifact are available, edit a saved instance by its exact ID."
-    )
+    assert body == report_body
 
     main_only = (
         (

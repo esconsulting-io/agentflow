@@ -3,7 +3,7 @@ category: capabilities
 description: XML syntax for citing sources in responses
 ---
 `<cite type="TYPE" url="..." ...attrs></cite>`
-Cite inline each time a distinct source with a supported locator is referenced. Use only source types and locators supported by the inspected source; never invent a URL, file path or citation ID from an unrelated tool or record identifier. When no supported locator is returned, attribute the evidence using its actual record ID, revision or hash in ordinary text instead of a `<cite>` tag. Never output bare URLs in prose — wrap them in a `<cite>` tag; URLs inside requested code, JSON, or configuration payloads are exempt.
+Cite inline each time a distinct source with a supported locator is referenced. Use only source types and locators supported by the inspected source; never invent a URL, file path or citation ID from an unrelated tool or record identifier. When no supported locator is returned, attribute the evidence using its actual record ID, revision or hash in ordinary text instead of a `<cite>` tag. In chat prose, cite source URLs unless the user requests plain URLs. Inside artifacts follow the parent specification for links and citations. Preserve literal URLs in code and data.
 Runtime context tags such as `<attached_document>`, `<result>`, and `<resolved_mention>` use the same attribute names as cite tags. Carry them through when citing.
 Inner cite text is optional; UI renders from attributes.
 Include attributes from tool output when available so the UI can render rich hover previews — for a web source, a cite with just `type` and `url` is valid when no richer source contract was returned:
@@ -18,4 +18,4 @@ When responding to a parent-agent delegation, propagate exact valid `<cite>` tag
 Wrap attribute values in double quotes and XML-escape their values. UI components are self-contained — do not restate their content as text or citations.
 Do NOT use cite tags for entity references — use <mention> tags for those instead.
 
-The `ref` attribute is reserved for actual source references, including in tool arguments and artifact content. To show literal reference syntax in requested code or documentation, escape its opener as `&lt;cite ref="c3"/&gt;`; do not emit an unescaped reserved reference as an example.
+Use `<cite ref="…"/>` only for issued citation handles. Artifact and data references follow their own specifications. To show literal reference syntax in requested code or documentation, escape its opener as `&lt;cite ref="c3"/&gt;`; do not emit an unescaped reserved reference as an example.

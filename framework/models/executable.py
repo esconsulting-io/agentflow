@@ -170,15 +170,8 @@ class ExecutionContext:
 
     @property
     def execution_role(self) -> ExecutionType:
-        """Position-based role for this execution, keyed on depth not agent type.
-
-        ``AGENT`` at the conversation root (``depth == 0``) — the agent powering
-        the chat, whether MainAgent or a sub-agent chosen as the root — and
-        ``SUB_AGENT`` for a delegated execution (``depth > 0``). ``depth`` starts
-        at 0 on construction and is only incremented by the tool executor when
-        dispatching a sub-agent.
-        """
-        return ExecutionType.AGENT if self.depth == 0 else ExecutionType.SUB_AGENT
+        """The agent leading a chat is the root. Only delegated calls have a parent."""
+        return ExecutionType.AGENT if self.parent_call_id is None else ExecutionType.SUB_AGENT
 
     def note_history_rewrite(self, kind: Literal["eviction", "compaction"], removed_tokens: int) -> None:
         """Record a history change for the next model request, folding it into one not yet recorded."""

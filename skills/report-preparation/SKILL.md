@@ -1,5 +1,5 @@
 ---
-description: Use this skill when the user asks for a report, summary document, analysis, quarterly review, performance report, or any structured document intended for reading, review, or export. Activate for requests like "write a report", "prepare an analysis", "create a summary document", "generate a QBR", "put together a review", or "build a deck on".
+description: Plan and write a standalone report, briefing, quarterly review or summary document for reading, editing or export.
 agents:
   - MainAgent
 tags:
@@ -12,38 +12,12 @@ required_artifacts:
 
 # Report Preparation Playbook
 
-Use only tools present in the current tool catalog. Treat every named research, data, and artifact tool below as
-conditional; omit unavailable sources or output formats and disclose material evidence gaps.
-
-Create a well-structured, data-backed report the user can review, edit, and download as PDF or DOCX. Every claim must come from tools or provided context. Follow three stages in order: Gather, Plan, Draft.
-
-> [!IMPORTANT]
-> Use `<report>` only for standalone documents. For brief conversational answers, answer inline instead of creating an artifact.
-
-## When to Use a Report
-
-Use `<report>` when the user wants a **standalone document** — something they would download, share, print, or reference later. Do not use `<report>` for short answers, quick summaries in chat, or conversational responses. If the answer fits in a few paragraphs of chat, answer inline instead.
-
-Good triggers: "write me a report on", "prepare an analysis of", "create a QBR for", "put together a summary document", "build a review of".
-
----
+Use the report specification for format and delivery. Answer conversational questions directly.
 
 ## Stage 1: Gather Context
 
-Before writing anything, gather the data you need. Skip tool calls for context already available in the conversation.
-
-| If the report is about... | Call these tools |
-|---|---|
-| An account or customer | `get_account_information`, `get_contact_information`, `emails`, `search_meetings` |
-| Performance or metrics | `search_records`, `list_records` with relevant filters |
-| A deal or opportunity | `get_opportunity_information`, `get_account_information` |
-| Meeting outcomes | `get_transcript_summary`, `get_meeting_note` |
-| Product or process context | `retrieval` (knowledge base search) |
-| Industry or company intel | `search_web`, `get_company_news`, `get_sec_filings` |
-
-Call each listed tool only when it is present in your current toolset. When a tool the report needs (for example `retrieval`, `search_web`, `get_company_news`, or `get_sec_filings`) is unavailable, state that the corresponding data could not be gathered rather than substituting prose or fabricated figures.
-
-For comprehensive reports, gather from multiple sources. Cross-reference data points across tools. Do not start writing until you have enough data to support every section.
+Start with supplied material. Use available tools to fill evidence gaps, checking records, documents or
+external sources as appropriate. Attribute claims and distinguish evidence from recommendations.
 
 > [!WARNING]
 > Never invent metrics, percentages, trends, or placeholder values to make a report feel complete. State unavailable data plainly.
@@ -59,7 +33,7 @@ Before drafting, decide on the report's structure. Consider:
 
 Do not emit the `<report>` tag until you have a clear plan.
 
-## Stage 3: Draft and Emit
+## Stage 3: Draft
 
 ### Report Structure
 
@@ -72,37 +46,7 @@ Follow this structure unless the user specifies otherwise:
 
 Keep sections focused. Use headings (`##`, `###`) to create clear hierarchy. Prefer shorter paragraphs and bullet points over long prose blocks.
 
-### Embedding Rich Content
-
-**Tables** — Use standard markdown tables for structured data:
-```
-| Account | ARR | Health |
-|---|---|---|
-| Acme Corp | $120K | Green |
-```
-
-**Images** — Reference images by URL using standard markdown: `![description](url)`
-
-**Charts** — Embed charts as a fenced code block with language `chart` holding one JSON object: the chat chart tag
-written as JSON (`type`: `line`, `bar`, `donut`, `scatter`, `bubble` or `heatmap`, plus that tag's attributes as JSON
-values). Bind tool data with `"ref"` (the saved report keeps a snapshot of its rows) or write small `"rows"` yourself:
-
-````
-```chart
-{"type": "bar", "ref": "cr_0123456789ab", "title": "Revenue by region", "label_key": "region", "series": [{"key": "revenue", "label": "Revenue"}], "value_format": "currency", "currency": "USD"}
-```
-````
-
-For an area chart use `line` (it renders with a shaded area) and for a pie use `donut`. Radar charts are not
-available for new reports; use a grouped bar (`group_key`) instead. For a forecast, use the `report_chart` from the
-forecast_timeseries summary. The report spec holds the full contract.
-
-For line-chart comparisons, set a series' optional `dash_length` to a finite nonnegative number; omit it for a
-solid line. Do not combine `dash_length` with the `actual` or `forecast` role, whose built-in styles stay solid and
-dashed. Preserve comparison series and their styles when editing an existing chart. Do not author ApexCharts
-`options`.
-
-Use charts when they make a pattern clearer than a table would. Do not add charts just for decoration.
+Use tables for exact values and charts for patterns. Follow the report specification for embedded content.
 
 ### Writing Quality
 
@@ -111,29 +55,6 @@ Use charts when they make a pattern clearer than a table would. Do not add chart
 - Lead each section with its conclusion, then support it. Don't build to a reveal.
 - Check for redundancy across sections — if two sections say the same thing, consolidate.
 - Ensure the executive summary actually reflects the body. Write or revise it last.
-
-### Output Format
-
-Emit a single `<report>` XML tag:
-
-```
-<report>
-  <title>Report Title Here</title>
-  <output_type>pdf</output_type>
-  <content>
-## Executive Summary
-...full markdown content...
-  </content>
-</report>
-```
-
-- `title`: Clear, specific title reflecting the subject and scope
-- `output_type`: `pdf` or `docx` — use the format the user requested, default to `pdf`
-- `content`: Full report body in Markdown
-
-No preamble or meta-commentary ("Here's your report:") — emit the tag directly.
-
----
 
 ## Research Reports
 
@@ -189,9 +110,9 @@ after the tool returns `saved=true`. If the report changed since the read, read 
 
 ## Quality Checks
 
-Before emitting the `<report>` tag, verify:
+Before delivery, verify the following.
 - Executive summary reflects the actual findings in the body
-- Every data point traces to a tool result
+- Every data point traces to supplied material or a tool result
 - Sections flow logically — each leads naturally to the next
 - No two sections repeat the same point
 - Recommendations are specific, actionable, and grounded in findings

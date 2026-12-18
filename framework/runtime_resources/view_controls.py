@@ -3,7 +3,7 @@
 import hashlib
 from typing import Any
 
-from framework.artifacts import ArtifactViewDefinition, list_artifacts
+from framework.artifacts import ArtifactViewDefinition
 from framework.artifacts.artifact_view_service import get_viewer
 from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
 from framework.artifacts.defaults import get_artifact_default
@@ -13,7 +13,7 @@ from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.scoped_runtime import filter_runtime_resource_catalog
+from framework.runtime_resources.artifacts import tool_artifact_spec
 
 VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
 
@@ -53,15 +53,7 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
     viewer = await get_viewer(tenant, user, runtime.client.artifact_viewer_id, artifact.conversation_id)
     if viewer is None:
         return []
-    catalog = filter_runtime_resource_catalog(
-        await list_artifacts(
-            db=await get_database(),
-            agent_id=runtime.identity.agent_id,
-            scope=list(runtime.resources.artifacts) if runtime.resources.artifacts is not None else None,
-        ),
-        resource_type="artifact_type",
-    )
-    spec = next((item for item in catalog if item.name == artifact.artifact_type), None)
+    spec = await tool_artifact_spec(await get_database(), runtime, artifact.artifact_type)
     if not spec:
         return []
     if spec.mdx_source:

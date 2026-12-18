@@ -116,9 +116,8 @@ Shared content behaviour is declared as data and implemented once:
 Logic unique to one type uses at most these four hooks:
 
 - ``authored_content_preparer(content, previous, author)`` (async)
-  prepares model-authored content (streamed tags, ``create_artifact``,
-  ``update_artifact``) before persistence validation. ``previous`` is the
-  saved content a revision replaces; ``author`` is the per-stream
+  prepares model-authored content (streamed tags, ``update_artifact``) before persistence validation.
+  ``previous`` is the saved content a revision replaces; ``author`` is the per-stream
   ``AuthoredArtifactContent`` whose ``conversation_id`` and dataset
   lookups (``resolve_dataset_refs``, ``resolve_dataset_ref``) are shared by
   every artifact of one response. ``content_preparer`` remains the

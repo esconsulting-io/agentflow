@@ -1444,7 +1444,7 @@ async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card
     not acknowledge the tools its card showed, or if it starts after those tools changed while the user decided."""
     agent_id = await evaluated_agent(improver)
     created = await question_set(improver, count=1)
-    tool = await ToolService.get_tool_by_name("create_artifact")
+    tool = await ToolService.get_tool_by_name("save_as_file")
     assert tool is not None
     candidate = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
 
@@ -1473,7 +1473,7 @@ async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card
         while_waiting=isolate_the_questions if effects_change_while_waiting else None,
     )
     [(_, _, card)] = asked
-    assert "create_artifact" in card["tools_with_effects"]
+    assert "save_as_file" in card["tools_with_effects"]
     if effects_change_while_waiting:
         assert "acknowledged_tool_effects" in result and "now []" in result, result
     else:

@@ -877,11 +877,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(attachm
         ),
     }
     assert {call_id: results[call_id]["error_message"] for call_id in ("call_review", "call_validate")} == {
-        "call_review": (
-            "create_artifact_for_review was retired. Call create_artifact(artifact_type, content) with the complete "
-            "artifact content; a type that requires review opens its review request when saved. Pass the returned "
-            "artifact_id to wait_for_artifact_response."
-        ),
+        "call_review": ("Pass the complete draft XML as content to wait_for_artifact_response."),
         "call_validate": (
             "validate_artifact was retired. Emit the complete draft_artifact_renderer tag; the server validates it "
             "when saving and returns any errors to fix."

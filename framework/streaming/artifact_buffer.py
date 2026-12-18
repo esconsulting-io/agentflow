@@ -18,7 +18,6 @@ from framework.artifacts.progress import artifact_result_delta_payload
 from framework.citations.egress import CitationInvocation
 from framework.database.base import ArtifactData
 from framework.dataset_store import PublicCachedSource
-from framework.observability.enhanced_logger import get_logger
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     artifact_vocabulary,
@@ -28,10 +27,6 @@ from framework.streaming.artifact_parsers import (
     primed_artifact_tenant,
 )
 
-logger = get_logger()
-
-
-UNASSIGNED_ARTIFACT_NOTE = "\n\n*A {label} was left out because it is not enabled for this agent.*\n\n"
 # One quote-aware attribute grammar for every tag pattern, the same grammar the SPA's
 # chart parser uses: a ``>`` inside a quoted value never ends the tag.
 TAG_ATTRIBUTES = r"""(?:"[^"]*"|'[^']*'|[^"'>])*"""
@@ -187,13 +182,11 @@ class ArtifactStreamBuffer:
         # conversation message that follows the withdrawn response.
         self.generation_feedback: str | None = None
         # The rejected tag exactly as the model wrote it, quoted to it on the correcting call
-        # only. None when the tag never closed, so no extent of its own text exists.
+        # only. Omitted for incomplete or unauthorized tags.
         self.rejected_output: str | None = None
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
         self.allowed_artifact_types = frozenset(allowed_artifact_types)
-        # Unassigned artifact types already replaced by a note in this stream.
-        self._stripped_artifact_types: set[str] = set()
         self.force_streaming_artifact_types = frozenset(force_streaming_artifact_types or ())
         self._allowed_tag_open_pattern: re.Pattern | None = None
         self.buffer = ""
@@ -293,27 +286,6 @@ class ArtifactStreamBuffer:
                 return None
             self._allowed_tag_open_pattern = _tag_open_regex(buffered_tags)
         return self._allowed_tag_open_pattern
-
-    def _strip_unassigned_artifact(self, artifact_type: str, *, event: str) -> str:
-        """Fail closed on a known artifact type this run may not emit.
-
-        The caller drops the tag's raw text and emits the returned note in its
-        place, so neither the user nor the saved response ever sees the tag.
-        This is the single seam for unassigned tags.
-        """
-        logger.warning(
-            f"Artifact type {artifact_type!r} is not assigned to this agent for this run; removing the tag",
-            event=event,
-            data={
-                "artifact_type": artifact_type,
-                "conversation_id": self.conversation_id,
-                "message_id": self.message_id,
-            },
-        )
-        if artifact_type in self._stripped_artifact_types:
-            return ""
-        self._stripped_artifact_types.add(artifact_type)
-        return UNASSIGNED_ARTIFACT_NOTE.format(label=artifact_type.replace("_", " "))
 
     def drain_live_stream_payloads(self) -> list[dict[str, Any]]:
         """Return and clear live stream payloads produced while processing chunks.

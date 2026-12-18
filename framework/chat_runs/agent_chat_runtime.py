@@ -34,6 +34,7 @@ from framework.conversations.foreground_approval_wait import (
     is_foreground_approval_event,
     require_parked_foreground_approval,
 )
+from framework.database.admission_retry import chat_admission_retry
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.job_control.root_turn_authority import current_root_turn, stopped_by_claim_cancellation
@@ -1254,7 +1255,7 @@ async def consume_agent_chat_stream(
         # consumption is entered. The caller registers the watchdog before
         # invoking this consumer and relies on that guarantee to bare-``raise``
         # without running its own preflight cleanup.
-        async with contextlib.aclosing(event_generator) as guarded:
+        async with chat_admission_retry(), contextlib.aclosing(event_generator) as guarded:
             async for event in guarded:
                 await _consume_stream_event(
                     state,
