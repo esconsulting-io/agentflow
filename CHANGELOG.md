@@ -16,6 +16,47 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.16.0rc1] - 2026-12-18
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`, `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+>
+> - From `0.11.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0510_drop_lifecycle_flags`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.16.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.15.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3592
+* [ES-1102] Skip CI steps covered by a matching Bugspray receipt on member PRs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3591
+* Enable native charts and tables by default for new agents by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3593
+* ES-1109 Guard locked environments against vulnerable orjson releases by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3594
+* [ES-1108] Check prewarm admission and select mutation tests for guarded changes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3595
+* [ES-1110] Coordinate chat admission, Redis lease renewal and sender cancellation tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3596
+* [ES-1121] Reuse pinned Docker inputs across fresh preflight checkouts by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3598
+* [ES-1119] Benchmark AgentFlow preflight on pinned changes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3597
+* ES-1120 Cut repeated tenant setup in AgentFlow integration tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3599
+* [ES-1122] Bound concurrent preflight checks across isolated worktrees by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3600
+* [ES-1125] Run registered suites in isolated preflight lanes by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3602
+* Release 0.14.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/3604
+* [ES-1124] Isolate mutation shards and reuse one migrated template per gate by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3603
+* docs(docs-site): import Mintlify docs site from agentflow-docs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3605
+* docs(docs-site): port hydration retention concept page (from agentflow-docs#26) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3606
+* ci(docs-site): add lightweight docs-site CI workflow by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3607
+* docs(docs-site): align OpenAPI reference with canonical contracts spec by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3608
+* docs(docs-site): port core PRs 1423-1434 from agentflow-docs#40 by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3609
+* ES-1123 Bound local pytest workers and validate partition reports by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3601
+* ES-1096 Require fast preflight before every AgentFlow PR push by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3612
+* ES-1107 Enable Phase A preflight receipts for eight AgentFlow CI jobs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/3611
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.15.0rc1...v0.16.0rc1
+
 ## [0.14.0] - 2026-12-18
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
