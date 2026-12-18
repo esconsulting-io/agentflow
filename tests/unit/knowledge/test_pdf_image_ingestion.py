@@ -22,10 +22,11 @@ from framework.document_parsing.image_text_policy import (
     PdfPageImageTextConfig,
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
+    detail_image_views,
 )
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import file as file_source, pdf as pdf_source
+from framework.knowledge.sources import file as file_source, image_text as image_text_source, pdf as pdf_source
 from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
 from framework.knowledge.sources.image_text import file_image_text_config
 from framework.knowledge_errors import IndexingError
@@ -38,7 +39,13 @@ pytestmark = [pytest.mark.asyncio]
 IMAGE_TEXT = "Control | Requirement\nGV.SC-10 | Plan activities after the supplier relationship ends."
 
 
-def _pdf(path: Path, *, image_pages: int, mixed: bool = False) -> None:
+# A full-width scan: rendered at 300 DPI it is a ~2,200 x 1,500 pixel provider payload.
+SCAN_BOX = (36, 80, 560, 440)
+# The same picture placed small (~500 x 280 pixels): page-count cases render it once per page.
+COMPACT_SCAN_BOX = (36, 80, 156, 146)
+
+
+def _pdf(path: Path, *, image_pages: int, mixed: bool = False, box=SCAN_BOX) -> None:
     image = Image.new("RGB", (900, 500), "white")
     ImageDraw.Draw(image).text((30, 30), IMAGE_TEXT, fill="black", font_size=30)
     buffer = BytesIO()
@@ -46,7 +53,7 @@ def _pdf(path: Path, *, image_pages: int, mixed: bool = False) -> None:
     pages = [Page([Text((36, 36), "Native procurement overview; retained verbatim.")])]
     for index in range(image_pages):
         heading = [Text((36, 36), "Native supplier section heading")] if mixed and index == 0 else []
-        pages.append(Page([*heading, Picture((36, 80, 560, 440), buffer.getvalue())]))
+        pages.append(Page([*heading, Picture(box, buffer.getvalue())]))
     path.write_bytes(build_pdf(pages))
 
 
@@ -66,6 +73,22 @@ def _source(path: Path, *, policy: ImageTextConfig | None = None) -> FileKnowled
         image_text=PdfRegionImageTextConfig(model="openai/gpt-5.4-mini") if policy is None else policy,
         tenant_id="contoso",
     )
+
+
+def _detail_views_in_process(monkeypatch) -> None:
+    """Prepare detail views with the worker's own function, without one parser process per region.
+
+    Budget cases transcribe hundreds of distinct regions; the isolated ``image_detail`` worker is
+    exercised by every other detail-policy case in this module.
+    """
+    run_native_parser_bytes = image_text_source.run_native_parser_bytes
+
+    async def run(reader, payload, **options):
+        if reader != "image_detail":
+            return await run_native_parser_bytes(reader, payload, **options)
+        return detail_image_views(payload)
+
+    monkeypatch.setattr(image_text_source, "run_native_parser_bytes", run)
 
 
 @pytest.fixture(scope="module")
@@ -98,6 +121,7 @@ async def test_default_region_budget_accepts_large_guides_but_rejects_before_spe
 ):
     path = region_budget_pdfs[region_count]
     service = _model(monkeypatch)
+    _detail_views_in_process(monkeypatch)
     source = _source(path, policy=policy_type(model="openai/gpt-5.4-mini"))
     if region_count == 513:
         with pytest.raises(IndexingError, match="512-region image processing budget"):
@@ -212,7 +236,7 @@ async def test_region_policy_preserves_every_page_and_bounds_calls_by_distinct_v
     tmp_path, monkeypatch, image_pages, policy
 ):
     path = tmp_path / "repeated-regions.pdf"
-    _pdf(path, image_pages=image_pages, mixed=True)
+    _pdf(path, image_pages=image_pages, mixed=True, box=COMPACT_SCAN_BOX)
     service = _model(monkeypatch)
     source = _source(path, policy=policy)
     documents = [document async for document in source.load()]

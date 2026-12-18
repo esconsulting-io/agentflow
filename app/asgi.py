@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import logging
 import math
 import re
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -40,7 +41,7 @@ from app.middleware.tracing_middleware import TracingMiddleware
 from app.openapi_schema import document_json_values, document_sse_models
 from app.router_catalog import INTERNAL_ROUTERS, V1_ROUTERS
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
-from config.settings import local_development_features_enabled, production_like_environment, settings
+from config.settings import Settings, local_development_features_enabled, production_like_environment, settings
 from framework.agent_chat_error_classifier import (
     PLATFORM_SECRET_RETRY_AFTER_SECONDS,
     PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
@@ -116,13 +117,7 @@ app = FastAPI(
 )
 
 
-_cors_raw = settings.CORS_ALLOWED_ORIGINS
-_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
-
 _DEFAULT_CORS_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1):\d+$"
-_CORS_ORIGIN_REGEX = settings.CORS_ALLOWED_ORIGIN_REGEX
-if _CORS_ORIGIN_REGEX is None:
-    _CORS_ORIGIN_REGEX = _DEFAULT_CORS_ORIGIN_REGEX if local_development_features_enabled() else ""
 # Response headers the API contract tells cross-origin browser clients to read.
 _CORS_EXPOSE_HEADERS = (
     "Retry-After",
@@ -131,6 +126,27 @@ _CORS_EXPOSE_HEADERS = (
     "X-Request-ID",
     "Mcp-Revocation-Status",
 )
+
+
+def cors_middleware_options(config: Settings, *, local_development: bool) -> dict[str, Any]:
+    """``CORSMiddleware`` options for one installation; the application installs them for ``settings``."""
+    origins = [origin.strip() for origin in config.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+    origin_regex = config.CORS_ALLOWED_ORIGIN_REGEX
+    if origin_regex is None:
+        origin_regex = _DEFAULT_CORS_ORIGIN_REGEX if local_development else ""
+    return {
+        "allow_origins": origins,
+        "allow_origin_regex": origin_regex,
+        "allow_credentials": "*" not in origins,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+        "expose_headers": list(_CORS_EXPOSE_HEADERS),
+    }
+
+
+_CORS_OPTIONS = cors_middleware_options(settings, local_development=local_development_features_enabled())
+_cors_origins: list[str] = _CORS_OPTIONS["allow_origins"]
+_CORS_ORIGIN_REGEX: str = _CORS_OPTIONS["allow_origin_regex"]
 
 # Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
 # events to compress adds latency for ~zero savings on tiny payloads.
@@ -145,15 +161,7 @@ app.add_middleware(HeavyRouteRateLimitMiddleware, routes=app.routes)
 # Add CORS last so Starlette wraps it around all other user middleware.
 # Browser clients then receive CORS headers even for middleware-generated
 # errors such as the request-size guard's 413 response.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_origin_regex=_CORS_ORIGIN_REGEX,
-    allow_credentials="*" not in _cors_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=list(_CORS_EXPOSE_HEADERS),
-)
+app.add_middleware(CORSMiddleware, **_CORS_OPTIONS)
 
 
 app.add_exception_handler(ApiError, api_error_handler)

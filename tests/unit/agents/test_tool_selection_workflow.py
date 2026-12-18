@@ -1,5 +1,5 @@
 """
-Integration tests for tool selection workflow.
+Tests for the tool selection workflow.
 
 Tests the complete flow from API request to agent execution with tool filtering.
 """
@@ -17,8 +17,6 @@ from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
-@pytest.mark.integration
-@pytest.mark.api
 class TestToolSelectionWorkflow:
     """Test end-to-end tool selection workflow."""
 
@@ -291,8 +289,6 @@ class TestToolSelectionWorkflow:
                 pytest.fail(f"Unexpected event before selected_tools validation failed: {event}")
 
 
-@pytest.mark.integration
-@pytest.mark.api
 class TestAPIEndpointToolSelection:
     """Test API endpoint integration with tool selection."""
 
@@ -345,7 +341,6 @@ class TestAPIEndpointToolSelection:
         assert "verbose" not in kwargs
 
 
-@pytest.mark.integration
 class TestRealToolSelectionScenarios:
     """Test realistic tool selection scenarios with actual AgentFlow patterns."""
 

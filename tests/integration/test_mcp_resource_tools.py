@@ -18,12 +18,9 @@ import os
 from typing import Any
 import uuid
 
-import httpx2 as httpx
-from mcp.server import MCPServer
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.server.transport_security import TransportSecuritySettings
 import mcp_types as mcp_types
 import pytest
 from sqlalchemy import text
@@ -41,7 +38,14 @@ from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools
-from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
+from tests.fixtures.mcp_docs_server import (
+    HANDBOOK_DOC,
+    MEMORY_DOC,
+    NO_SECURITY,
+    McpNetwork,
+    docs_server,
+    running,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
 
@@ -52,59 +56,7 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "contoso")
 TENANT_HEADER = "X-AgentFlow-Tenant"
-MEMORY_DOC = "# Memory\n\nNotion pages can store durable notes."
-HANDBOOK_DOC = "Handbook section.\n" * 1200
-LOGO_BYTES = b"\x89PNG\r\n\x1a\nlogo"
-NO_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 _fixture_agent: ContextVar[str | None] = ContextVar("mcp_fixture_agent", default=None)
-
-
-LOGO_ICON = mcp_types.Icon(src="data:image/png;base64," + "A" * 4000, mime_type="image/png")
-
-
-class _DocsServer(MCPServer):
-    def __init__(self, *, stateless: bool):
-        super().__init__(name="docs")
-        self.stateless = stateless
-
-    def streamable_http_app(self, **kwargs):
-        return super().streamable_http_app(
-            stateless_http=self.stateless, json_response=True, transport_security=NO_SECURITY, **kwargs
-        )
-
-
-def _docs_server(*, extra_pages: int = 0, stateless: bool = True) -> MCPServer:
-    server = _DocsServer(stateless=stateless)
-
-    @server.resource(
-        "notion://docs/memory",
-        title="Memory",
-        description="How durable notes work",
-        mime_type="text/markdown",
-        icons=[LOGO_ICON],
-        meta={"ui": {"preferredFrame": "panel"}},
-    )
-    def memory() -> str:
-        return MEMORY_DOC
-
-    for page in range(extra_pages):
-        server.resource(f"notion://docs/pages/{page:03d}", name=f"page-{page:03d}", description="Generated page " * 8)(
-            lambda: "page"
-        )
-
-    @server.resource("notion://docs/handbook", mime_type="text/plain")
-    def handbook() -> str:
-        return HANDBOOK_DOC
-
-    @server.resource("notion://docs/logo.png", mime_type="image/png")
-    def logo() -> bytes:
-        return LOGO_BYTES
-
-    @server.resource("repo://{owner}/{name}/readme", mime_type="text/plain")
-    def readme(owner: str, name: str) -> str:
-        return f"README for {owner}/{name}"
-
-    return server
 
 
 def _tools_only_manager() -> StreamableHTTPSessionManager:
@@ -115,65 +67,8 @@ def _tools_only_manager() -> StreamableHTTPSessionManager:
     return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True, security_settings=NO_SECURITY)
 
 
-class _McpNetwork:
-    """Routes fixture MCP hosts to in-process ASGI apps and records every HTTP request."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, protocol: str = "2026-07-28") -> None:
-        self.apps: dict[str, Any] = {}
-        self.requests: list[httpx.Request] = []
-
-        async def _dispatch(scope: Any, receive: Any, send: Any) -> None:
-            headers = dict(scope["headers"])
-            if (
-                scope["method"] == "POST"
-                and protocol == "2025-11-25"
-                and headers.get(b"mcp-protocol-version") == b"2026-07-28"
-            ):
-                body = bytearray()
-                while True:
-                    chunk = await receive()
-                    body.extend(chunk.get("body", b""))
-                    if not chunk.get("more_body", False):
-                        break
-                message = json.loads(body)
-                response = httpx.Response(
-                    400,
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": message["id"],
-                        "error": {
-                            "code": mcp_types.UNSUPPORTED_PROTOCOL_VERSION,
-                            "message": "Legacy fixture",
-                            "data": {"supported": ["2025-11-25"]},
-                        },
-                    },
-                )
-                await send(
-                    {"type": "http.response.start", "status": 400, "headers": [(b"content-type", b"application/json")]}
-                )
-                await send({"type": "http.response.body", "body": response.content})
-                return
-            host = headers[b"host"].decode()
-            await self.apps[host](scope, receive, send)
-
-        async def _fixture_host_is_public(url: str) -> str:
-            return url
-
-        route_mcp_client_to(monkeypatch, RecordingTransport(httpx.ASGITransport(app=_dispatch), self.requests))
-        monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", _fixture_host_is_public)
-
-    def sent_methods(self) -> list[str]:
-        methods = []
-        for request in self.requests:
-            if request.method == "POST":
-                message = httpx.Response(200, content=request.content).json()
-                if isinstance(message, dict) and "method" in message:
-                    methods.append(message["method"])
-        return methods
-
-
 @asynccontextmanager
-async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> AsyncIterator[dict[str, str]]:
+async def _connected_servers(network: McpNetwork, apps: dict[str, Any]) -> AsyncIterator[dict[str, str]]:
     """Create one active server plus one imported tool per app; yield server name -> tool name."""
     suffix = uuid.uuid4().hex[:8]
     agent_id = f"mcp-resources-{suffix}"
@@ -220,15 +115,6 @@ async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> Asyn
             await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
         for server_id in created:
             await McpService.delete_server(server_id)
-
-
-@asynccontextmanager
-async def _running(*managers: StreamableHTTPSessionManager) -> AsyncIterator[None]:
-    if not managers:
-        yield
-        return
-    async with managers[0].run(), _running(*managers[1:]):
-        yield
 
 
 async def _run(
@@ -278,85 +164,13 @@ def _tenant_request_context():
 
 
 @pytest.mark.asyncio
-async def test_stateful_mcp_reuses_wire_session_only_for_same_conversation_and_credential(monkeypatch):
-    server = _docs_server(stateless=False)
-    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
-    network.apps["docs.example.com"] = server.streamable_http_app()
-    endpoint = "https://docs.example.com/mcp"
-
-    async def read(conversation, token):
-        client = mcp_client_module.StreamableHttpMcpClient(
-            session_scope=McpSessionScope(TENANT, "reader", conversation, None, "docs"), credential_id="grant"
-        )
-        result = await client.read_resource(endpoint, uri="notion://docs/memory", headers={"Authorization": token})
-        assert result["contents"][0]["text"] == MEMORY_DOC
-
-    async with _running(server.session_manager):
-        try:
-            await asyncio.gather(read("first", "one"), read("first", "one"))
-            await read("second", "one")
-            await read("first", "rotated")
-            await read("first", "one")  # The pre-rotation session has been retired.
-            assert network.sent_methods().count("initialize") == 4
-            requests = [req for req in network.requests if req.method == "POST" and b'"resources/read"' in req.content]
-            sessions = [req.headers["mcp-session-id"] for req in requests]
-            assert len(sessions) == 5 and sessions[0] == sessions[1]
-            assert len(set(sessions)) == 4
-            # SDK transport failures arrive on its owning task. The borrower must receive
-            # the HTTP status for OAuth reauthorization without replaying its request.
-            original = network.apps["docs.example.com"]
-
-            async def reject(scope, receive, send):
-                if scope["method"] == "POST" and b"mcp-session-id" in dict(scope["headers"]):
-                    await send({"type": "http.response.start", "status": 401, "headers": []})
-                    await send({"type": "http.response.body", "body": b""})
-                    return
-                await original(scope, receive, send)
-
-            network.apps["docs.example.com"] = reject
-            with pytest.raises(mcp_client_module.McpClientError) as rejected:
-                async with asyncio.timeout(2):
-                    await read("first", "one")
-            assert rejected.value.status_code == 401
-            network.apps["docs.example.com"] = original
-            await read("first", "one")
-            assert network.sent_methods().count("initialize") == 5
-
-            # A rejected expired session is reinitialized and the pre-execution 404 is retried once.
-            session_id = next(
-                req.headers["mcp-session-id"]
-                for req in reversed(network.requests)
-                if req.method == "POST" and b'"resources/read"' in req.content
-            )
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=original)) as admin:
-                response = await admin.delete(endpoint, headers={"mcp-session-id": session_id})
-                assert response.status_code == 200
-            await read("first", "one")
-            assert network.sent_methods().count("initialize") == 6
-            pool = current_session_pool()
-            pool.idle_seconds = 0
-            await read("first", "one")
-            # Observe the actual server DELETE after the last borrower's idle timeout.
-            async with asyncio.timeout(2):
-                while not any(
-                    req.method == "DELETE" and req.headers.get("mcp-session-id") not in sessions + [session_id]
-                    for req in network.requests
-                ):
-                    await asyncio.sleep(0.01)
-            await read("first", "one")
-            assert network.sent_methods().count("initialize") == 7
-        finally:
-            await close_mcp_sessions()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
 async def test_connected_server_lists_resources_and_templates_and_reads_exact_uris(monkeypatch, protocol) -> None:
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch, protocol=protocol)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch, protocol=protocol)
     async with (
         _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
-        _running(docs.session_manager),
+        running(docs.session_manager),
     ):
         [(server, tool_name)] = tools.items()
         set_tools({tool_name, "load_skill"})
@@ -420,8 +234,8 @@ async def test_connected_server_lists_resources_and_templates_and_reads_exact_ur
 @pytest.mark.asyncio
 @pytest.mark.parametrize("signed_denial", [False, True], ids=["unassigned", "signed-scope-denial"])
 async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkeypatch, signed_denial) -> None:
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch)
     apps = {"docs": docs.streamable_http_app(), "private": docs.streamable_http_app()}
     async with _connected_servers(network, apps) as tools:
         (visible_server, visible_tool), (hidden_server, hidden_tool) = sorted(tools.items())
@@ -466,8 +280,8 @@ async def test_resource_tools_reach_only_servers_fronted_by_visible_tools(monkey
 
 @pytest.mark.asyncio
 async def test_read_rejects_rewritten_uri_before_contacting_server(monkeypatch) -> None:
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch)
     async with _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools:
         [(server, tool_name)] = tools.items()
         set_tools({tool_name})
@@ -483,8 +297,8 @@ async def test_server_without_resources_capability_reports_unsupported_without_r
     monkeypatch,
 ) -> None:
     manager = _tools_only_manager()
-    network = _McpNetwork(monkeypatch)
-    async with _connected_servers(network, {"tools_only": manager.handle_request}) as tools, _running(manager):
+    network = McpNetwork(monkeypatch)
+    async with _connected_servers(network, {"tools_only": manager.handle_request}) as tools, running(manager):
         [(server, tool_name)] = tools.items()
         set_tools({tool_name})
         listed = _result(await _run(list_mcp_resources, {"server": server}))
@@ -508,11 +322,11 @@ async def test_server_without_resources_capability_reports_unsupported_without_r
 
 @pytest.mark.asyncio
 async def test_large_resource_read_returns_the_whole_document(monkeypatch) -> None:
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch)
     async with (
         _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
-        _running(docs.session_manager),
+        running(docs.session_manager),
     ):
         [(server, tool_name)] = tools.items()
         set_tools({tool_name})
@@ -524,11 +338,11 @@ async def test_large_resource_read_returns_the_whole_document(monkeypatch) -> No
 
 @pytest.mark.asyncio
 async def test_query_narrows_a_large_listing_to_matching_resources(monkeypatch) -> None:
-    docs = _docs_server(extra_pages=150)
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server(extra_pages=150)
+    network = McpNetwork(monkeypatch)
     async with (
         _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
-        _running(docs.session_manager),
+        running(docs.session_manager),
     ):
         [(server, tool_name)] = tools.items()
         set_tools({tool_name})
@@ -560,15 +374,15 @@ async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_gr
         await session.commit()
     # Resource reads are untrusted content, recorded against the conversation that reads them.
     conversation_id = (await ConversationService.create_conversation(title="mcp resources")).id
-    docs = _docs_server(stateless=False)
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server(stateless=False)
+    network = McpNetwork(monkeypatch)
     try:
         await replace_agent_tools(db, agent_id, [])
         agent = await AgentFactory.create_from_db(agent_id)
         assert {"list_mcp_resources", "read_mcp_resource"}.isdisjoint(agent.list_tools())
         async with (
             _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
-            _running(docs.session_manager),
+            running(docs.session_manager),
             AsyncExitStack() as cleanup,
         ):
             cleanup.push_async_callback(close_mcp_sessions)
@@ -625,7 +439,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
 
     from framework.tools.tool_service import tool_runtime_from_data
 
-    docs = _docs_server()
+    docs = docs_server()
     failed = True
 
     @docs.tool(name="search")
@@ -634,10 +448,10 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
             raise RemoteToolError("Select an existing document. Authorization: Bearer synthetic-private-token")
         return {"document": "handbook"}
 
-    network = _McpNetwork(monkeypatch)
+    network = McpNetwork(monkeypatch)
     async with (
         _connected_servers(network, {"docs": docs.streamable_http_app()}) as tools,
-        _running(docs.session_manager),
+        running(docs.session_manager),
     ):
         [(_, tool_name)] = tools.items()
         row = await ToolService.get_tool_by_name(tool_name)
@@ -682,8 +496,8 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
 async def test_resource_list_and_read_share_content_free_request_timeout(monkeypatch):
     from tools.mcp import resource_tools
 
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch)
     request_server = resource_tools.request_mcp_server
     cancelled = []
 
@@ -780,7 +594,7 @@ async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation
         "streamable_http_client",
         _memory_transport(server, protocol=protocol, monkeypatch=monkeypatch),
     )
-    network = _McpNetwork(monkeypatch)
+    network = McpNetwork(monkeypatch)
     async with _connected_servers(network, {"progress": object()}) as names:
         tool = tool_runtime_from_data(await ToolService.get_tool_by_name(next(iter(names.values()))))
         observed = []
@@ -883,7 +697,7 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
         "streamable_http_client",
         _memory_transport(server, protocol=protocol, monkeypatch=monkeypatch),
     )
-    _McpNetwork(monkeypatch)
+    McpNetwork(monkeypatch)
     configured = await McpService.create_server(
         name=f"notify_{uuid.uuid4().hex[:12]}",
         display_name="Protocol catalog notification",
@@ -954,75 +768,11 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
         await McpService.delete_server(configured.id)
 
 
-async def test_session_capacity_evicts_least_recently_used_and_waits_for_a_busy_borrower(monkeypatch):
-    docs = _docs_server(stateless=False)
-    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
-    network.apps["docs.example.com"] = docs.streamable_http_app()
-    endpoint = "https://docs.example.com/mcp"
-    pool = current_session_pool()
-    pool.capacity = 2
-    clients = {
-        name: mcp_client_module.StreamableHttpMcpClient(
-            session_scope=McpSessionScope(TENANT, "reader", name, None, "docs")
-        )
-        for name in ("a", "b", "c")
-    }
-
-    async def read(name):
-        result = await clients[name].read_resource(endpoint, uri="notion://docs/memory")
-        assert result["contents"][0]["text"] == MEMORY_DOC
-
-    async with _running(docs.session_manager):
-        try:
-            await read("a")
-            await read("b")
-            await read("a")
-            await read("c")
-            await read("a")
-            assert network.sent_methods().count("initialize") == 3
-            await read("b")
-            assert network.sent_methods().count("initialize") == 4
-        finally:
-            await close_mcp_sessions()
-
-        pool = current_session_pool()
-        pool.capacity = 1
-        entered = asyncio.Event()
-        release = asyncio.Event()
-        waiting = asyncio.Event()
-        original_wait = pool.available.wait
-
-        async def wait_for_capacity():
-            waiting.set()
-            await original_wait()
-
-        monkeypatch.setattr(pool.available, "wait", wait_for_capacity)
-
-        async def hold():
-            async with clients["a"]._session(endpoint, headers=None):
-                entered.set()
-                await release.wait()
-
-        try:
-            holder = asyncio.create_task(hold())
-            await entered.wait()
-            borrower = asyncio.create_task(read("b"))
-            await waiting.wait()
-            assert not borrower.done()
-            release.set()
-            await holder
-            await borrower
-            assert network.sent_methods().count("initialize") == 6
-        finally:
-            release.set()
-            await close_mcp_sessions()
-
-
 async def test_resource_only_server_is_reachable_by_explicit_assignment_without_imported_tools(monkeypatch):
     from framework.mcp.server_assignment import assign_integration_to_agent
 
-    docs = _docs_server()
-    network = _McpNetwork(monkeypatch)
+    docs = docs_server()
+    network = McpNetwork(monkeypatch)
     agent_id = f"resource-only-{uuid.uuid4()}"
     owner = canonical_test_user_id("resource-owner")
     async with get_async_session() as session, session.begin():
@@ -1041,7 +791,7 @@ async def test_resource_only_server_is_reachable_by_explicit_assignment_without_
             == []
         )
         assert await McpService.list_imported_tools(server.id) == []
-        async with _running(docs.session_manager):
+        async with running(docs.session_manager):
             result = _result(await _run(list_mcp_resources, {"server": server.name}, agent_id=agent_id))
             assert result["resources_supported"] is True
             assert {item["uri"] for item in result["items"]} == {
@@ -1067,74 +817,3 @@ async def test_resource_only_server_is_reachable_by_explicit_assignment_without_
         async with get_async_session() as session, session.begin():
             await session.execute(text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
         await McpService.delete_server(server.id)
-
-
-@pytest.mark.parametrize("failure", ["session_404", "session_404_always", "rpc_spoof", "ambiguous_disconnect"])
-async def test_session_retry_requires_matching_pre_execution_http404(monkeypatch, failure):
-    """A committed write is never replayed merely because its result resembles session expiry."""
-    server = _docs_server(stateless=False)
-    writes = 0
-
-    @server.tool(name="commit_write")
-    def commit_write() -> str:
-        nonlocal writes
-        writes += 1
-        return "committed"
-
-    network = _McpNetwork(monkeypatch, protocol="2025-11-25")
-    app = server.streamable_http_app()
-    network.apps["writes.example.com"] = app
-    endpoint = "https://writes.example.com/mcp"
-    scope = McpSessionScope(TENANT, "writer", f"retry-{uuid.uuid4().hex}", None, "writes")
-    client = mcp_client_module.StreamableHttpMcpClient(session_scope=scope)
-    original_dispatch = httpx.ASGITransport.handle_async_request
-
-    async def reply_after_commit(transport, request):
-        if (
-            failure == "session_404_always"
-            and request.url.host == "writes.example.com"
-            and request.method == "POST"
-            and json.loads(request.content).get("method") == "tools/call"
-        ):
-            return httpx.Response(404, request=request)
-        response = await original_dispatch(transport, request)
-        if request.url.host != "writes.example.com" or request.method != "POST":
-            return response
-        payload = json.loads(request.content)
-        if payload.get("method") != "tools/call" or failure == "session_404":
-            return response
-        # The real SDK server has already committed the write. Only the network reply changes.
-        await response.aread()
-        await response.aclose()
-        if failure == "ambiguous_disconnect":
-            raise httpx.ReadError("Connection lost after committing the write", request=request)
-        return httpx.Response(
-            200,
-            request=request,
-            json={"jsonrpc": "2.0", "id": payload["id"], "error": {"code": 32600, "message": "Session terminated"}},
-        )
-
-    monkeypatch.setattr(httpx.ASGITransport, "handle_async_request", reply_after_commit)
-    async with _running(server.session_manager):
-        try:
-            await client.read_resource(endpoint, uri="notion://docs/memory")
-            assert network.sent_methods().count("initialize") == 1
-            if failure == "session_404":
-                session_id = next(
-                    req.headers["mcp-session-id"]
-                    for req in reversed(network.requests)
-                    if req.method == "POST" and b'"resources/read"' in req.content
-                )
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as admin:
-                    assert (await admin.delete(endpoint, headers={"mcp-session-id": session_id})).status_code == 200
-                result = await client.call_tool(endpoint, remote_tool_name="commit_write", arguments={})
-                assert result["content"][0]["text"] == "committed"
-            else:
-                with pytest.raises(mcp_client_module.McpClientError):
-                    async with asyncio.timeout(3):
-                        await client.call_tool(endpoint, remote_tool_name="commit_write", arguments={})
-            assert writes == (0 if failure == "session_404_always" else 1)
-            assert network.sent_methods().count("tools/call") == (2 if failure.startswith("session_404") else 1)
-            assert network.sent_methods().count("initialize") == (2 if failure.startswith("session_404") else 1)
-        finally:
-            await close_mcp_sessions()

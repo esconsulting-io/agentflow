@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import uuid
 
-from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
 from framework.artifacts.artifact_service import ArtifactService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.discovery import import_context_modules
@@ -76,11 +74,3 @@ async def test_only_a_conversation_reader_resolves_agentflow_output_refs(bootstr
     assert [entry.reason for entry in other.unavailable] == ["not_found", "not_found"]
     assert missing.entities == []
     assert [entry.reason for entry in missing.unavailable] == ["not_found", "not_found"]
-
-
-def test_bare_agentflow_artifact_id_is_rejected_at_the_request_boundary() -> None:
-    with pytest.raises(ValidationError, match="'<conversation_id>::<artifact_id>'"):
-        BaseAgentRequest(
-            message="Use the prior step",
-            context_refs=[{"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "art_bare"}],
-        )

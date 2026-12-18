@@ -1,4 +1,4 @@
-"""Integration tests for the company_context prompt block.
+"""Tests for the company_context prompt block.
 
 Patches the prompt module's ``get_tenant_overview`` binding directly
 (matching the ``test_crm_field_mappings_block`` pattern) so the render

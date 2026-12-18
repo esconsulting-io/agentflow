@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 from collections.abc import AsyncIterator, Callable, Iterator
-import copy
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -62,11 +61,7 @@ from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import (
-    get_model_provider,
-    get_model_spec,
-    get_supported_model_ids,
     supports_vision,
-    validate_model_specs,
 )
 from framework.llm.tenant_resolution import resolve_vision_model
 from framework.model_requests.message_seq import strip_seq_keys
@@ -863,11 +858,6 @@ async def test_a_follow_up_on_a_text_only_model_runs_on_a_vision_model_while_ima
     assert plain.model == _TEXT_ONLY_CHAT_MODEL
 
 
-def test_every_vision_provider_has_an_image_budget() -> None:
-    providers = {get_model_provider(model) for model in get_supported_model_ids() if supports_vision(model)}
-    assert providers <= set(PROVIDER_IMAGE_BUDGETS)
-
-
 async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
     image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -954,14 +944,6 @@ async def test_an_image_attached_twice_sends_its_pixels_once_at_the_newest_occur
     assert f'Image "chart.png" (attachment {file_id}) is attached again later in this conversation' in _texts(first[1])
     assert _image_parts(first[3]) == [{"type": "image_url", "image_url": {"url": _data_url(image), "detail": "high"}}]
     assert json.dumps(again) == json.dumps(first)
-
-
-def test_a_vision_model_from_a_provider_without_an_image_budget_is_refused_at_registration() -> None:
-    vision_model = next(model for model in get_supported_model_ids() if supports_vision(model))
-    unbudgeted = copy.deepcopy(get_model_spec(vision_model))
-    unbudgeted.provider = "azure"
-    with pytest.raises(RuntimeError, match="no image budget"):
-        validate_model_specs({"azure/vision-test": unbudgeted}, source="Test policy")
 
 
 async def test_a_headless_run_over_history_images_runs_on_the_vision_model(

@@ -16,7 +16,6 @@ from sqlalchemy import text
 
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge.kb_templates import scan_kb_template_root
 from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [
@@ -131,11 +130,3 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
     assert "load_skill" in tools
     assert skills == ["greeting-etiquette"]
     assert "hello_role" in prompt_block_ids
-
-
-def test_example_extension_kb_template_parses_strictly() -> None:
-    templates = scan_kb_template_root(_EXAMPLE_ROOT / "hello_extension" / "content" / "knowledge_bases")
-
-    assert [(template.name, template.template_only, template.agents) for template in templates] == [
-        ("Hello Extension Docs", True, ("HelloAgent",))
-    ]

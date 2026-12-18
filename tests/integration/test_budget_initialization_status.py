@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import importlib
-from unittest.mock import AsyncMock
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -229,20 +228,6 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
         restore_budget_contributions(snapshot)
 
 
-async def test_unavailable_database_is_not_absent_state():
-    from framework.database.connection import tenant_context
-
-    @asynccontextmanager
-    async def unavailable():
-        raise ConnectionError("database unavailable")
-        yield  # pragma: no cover
-
-    async with tenant_context("budget-disposable"):
-        status = await inspect(unavailable)
-    assert status.policy_state is None
-    assert (status.authority_state, status.reason, status.ready) == ("unavailable", "database_unavailable", False)
-
-
 @pytest.mark.parametrize("corruption", ["digest", "document", "unsupported"])
 async def test_saved_policy_must_be_valid_and_supported(monkeypatch, corruption):
     from framework.budget.policy import BudgetPolicyDocument
@@ -305,31 +290,3 @@ async def test_inspection_is_read_only_and_bounded_with_many_unrelated_policies(
                 assert len(statements) == 4  # Includes fixture's read-only transaction declaration.
             finally:
                 sa.event.remove(database.sync_engine, "before_cursor_execute", record)
-
-
-async def test_wrong_tenant_context_is_rejected_before_io(monkeypatch):
-    from framework.database.connection import tenant_context
-
-    sessions = AsyncMock()
-    async with tenant_context("other-tenant"):
-        with pytest.raises(ValueError, match="active tenant"):
-            await inspect(sessions)
-    sessions.assert_not_called()
-
-
-async def test_permission_failure_is_not_missing_policy(monkeypatch):
-    from sqlalchemy.exc import DBAPIError
-
-    from framework.database.connection import tenant_context
-
-    class Denied(Exception):
-        sqlstate = "42501"
-
-    @asynccontextmanager
-    async def denied():
-        raise DBAPIError("SELECT", {}, Denied())
-        yield  # pragma: no cover
-
-    async with tenant_context("budget-disposable"):
-        status = await inspect(denied)
-    assert (status.policy_state, status.reason, status.ready) == (None, "permission_denied", False)

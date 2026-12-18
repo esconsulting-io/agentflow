@@ -1,49 +1,51 @@
 from __future__ import annotations
 
-import os
-from pathlib import Path
-import subprocess
-import sys
+import copy
 
+from fastapi.middleware.cors import CORSMiddleware
 import pytest
-
-_PREFLIGHT_PROBE = """
-import sys
+from starlette.middleware import Middleware
 from starlette.testclient import TestClient
-from app.asgi import app
 
-client = TestClient(app)
-for origin in sys.argv[1:]:
-    response = client.options("/health", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
-    print(origin, response.headers.get("access-control-allow-origin") == origin)
-"""
+from app import asgi
+from config.settings import Settings, local_development_features_enabled, settings
 
 _ORIGINS = ("http://localhost:8080", "http://127.0.0.1:5173", "https://app.contoso.example")
 
 
-def _preflight(regex: str | None, local: bool) -> dict[str, bool]:
-    environment = os.environ.copy()
-    environment.update(
-        PYTHON_DOTENV_DISABLED="1",
-        AGENTFLOW_ALLOW_NO_DATABASE="true",
-        ENVIRONMENT="development",
-        LOCAL_DEVELOPMENT=str(local),
-    )
-    environment.pop("CORS_ALLOWED_ORIGINS", None)
-    environment.pop("CORS_ALLOWED_ORIGIN_REGEX", None)
+def _installed_cors_options(application) -> list[dict]:
+    return [middleware.kwargs for middleware in application.user_middleware if middleware.cls is CORSMiddleware]
+
+
+def _preflight(monkeypatch: pytest.MonkeyPatch, regex: str | None, local: bool) -> dict[str, bool]:
+    """Answer browser preflights with the application's middleware, configured from this environment.
+
+    The application module configures CORS once, at import, from the process settings. Rather than
+    importing it again per environment, parse that environment into fresh settings and rebuild only the
+    CORS layer, with the options the module derives, on a copy of the imported application.
+    """
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("LOCAL_DEVELOPMENT", str(local))
+    monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.delenv("CORS_ALLOWED_ORIGIN_REGEX", raising=False)
     if regex is not None:
-        environment["CORS_ALLOWED_ORIGIN_REGEX"] = regex
-    result = subprocess.run(
-        [sys.executable, "-c", _PREFLIGHT_PROBE, *_ORIGINS],
-        cwd=Path(__file__).parents[3],
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    lines = result.stdout.strip().splitlines()[-len(_ORIGINS) :]
-    return {origin: allowed == "True" for origin, allowed in (line.split(" ") for line in lines)}
+        monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", regex)
+    config = Settings(_env_file=None)
+    monkeypatch.setattr("config.settings.settings", config)
+    options = asgi.cors_middleware_options(config, local_development=local_development_features_enabled())
+
+    application = copy.copy(asgi.app)
+    application.user_middleware = [
+        Middleware(CORSMiddleware, **options) if middleware.cls is CORSMiddleware else middleware
+        for middleware in asgi.app.user_middleware
+    ]
+    application.middleware_stack = None
+    client = TestClient(application)
+    allowed = {}
+    for origin in _ORIGINS:
+        response = client.options("/health", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
+        allowed[origin] = response.headers.get("access-control-allow-origin") == origin
+    return allowed
 
 
 @pytest.mark.protected_behavior("security-0225")
@@ -63,5 +65,13 @@ def _preflight(regex: str | None, local: bool) -> dict[str, bool]:
         ),
     ],
 )
-def test_cors_preflight_allows_only_local_origins_unless_a_deployment_regex_is_configured(regex, local, expected):
-    assert _preflight(regex, local) == expected
+def test_cors_preflight_allows_only_local_origins_unless_a_deployment_regex_is_configured(
+    monkeypatch, regex, local, expected
+):
+    # The imported application installs, outermost, exactly the options derived for its own settings.
+    installed = asgi.cors_middleware_options(settings, local_development=local_development_features_enabled())
+    assert _installed_cors_options(asgi.app) == [installed]
+    assert asgi.app.user_middleware[0].cls is CORSMiddleware
+
+    assert _preflight(monkeypatch, regex, local) == expected
+    assert _installed_cors_options(asgi.app) == [installed]  # The shared application is left as imported.

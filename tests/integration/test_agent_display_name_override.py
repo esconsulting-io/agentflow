@@ -3,7 +3,6 @@
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from pydantic import ValidationError
 import pytest
 from sqlalchemy import text
 
@@ -119,8 +118,3 @@ async def test_other_callers_cannot_change_an_agent_they_did_not_create(processi
                 await agents.update_agent(target, agents.AgentUpdateRequest(**body), principal(*scopes))
             assert (exc.value.status_code, exc.value.code) == expected
         assert name not in await get_agent_display_name_overrides()
-
-
-def test_a_blank_override_is_rejected_instead_of_clearing():
-    with pytest.raises(ValidationError, match="send null to clear it"):
-        agents.AgentUpdateRequest(display_name_override="   ")

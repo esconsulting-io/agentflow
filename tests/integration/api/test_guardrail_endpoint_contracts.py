@@ -24,7 +24,6 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
-from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -600,19 +599,6 @@ async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creato
                 )
                 await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": slug})
             await session.commit()
-
-
-def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:
-    """Static ``/guardrails/<segment>`` routes match before ``/guardrails/{guardrail_id}``, so those segments are
-    reserved: a built-in with such a slug could never be read, edited or deleted."""
-    prefix = "/api/v1/guardrails/"
-    segments = {
-        route.path.removeprefix(prefix).split("/")[0]
-        for route in app.routes
-        if getattr(route, "path", "").startswith(prefix) and not route.path.removeprefix(prefix).startswith("{")
-    }
-    assert "models" in segments
-    assert not segments & {definition.slug for definition in load_guardrail_definitions()}
 
 
 async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned_guards(

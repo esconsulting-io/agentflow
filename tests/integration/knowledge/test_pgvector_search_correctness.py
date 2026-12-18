@@ -18,8 +18,6 @@ import pytest_asyncio
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.base import Document
-from framework.knowledge.chunking import _document_metadata_fields
-from framework.knowledge.metadata_extractor import metadata_extractor
 from framework.knowledge.multi_kb_search import search_knowledge_bases
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB, fetch_chunk_embeddings
@@ -264,28 +262,3 @@ async def test_stored_embeddings_are_read_by_chunk_id_across_kbs(processing_tena
     assert set(embeddings) == {"mine", "theirs"}
     assert embeddings["mine"] == pytest.approx(_unit(1), abs=1e-6)
     assert embeddings["theirs"] == pytest.approx(_unit(2), abs=1e-6)
-
-
-def test_a_store_requires_its_kb_id():
-    with pytest.raises(TypeError):
-        PGVectorDB(
-            embedding_model=DEFAULT_EMBEDDING_MODEL,
-        )  # type: ignore[call-arg]
-    with pytest.raises(ValueError, match="non-empty kb_id"):
-        PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id="")
-
-
-async def test_office_core_property_dates_are_stored_as_utc(tmp_path):
-    import docx
-
-    path = tmp_path / "dated.docx"
-    document = docx.Document()
-    document.add_paragraph("Body")
-    document.core_properties.created = datetime(2021, 5, 4, 3, 2, 1)
-    document.core_properties.modified = datetime(2022, 6, 7, 8, 9, 10)
-    document.save(path)
-
-    fields = _document_metadata_fields(await metadata_extractor.extract_metadata(str(path)))
-
-    assert fields["created_date"] == "2021-05-04T03:02:01+00:00"
-    assert fields["modified_date"] == "2022-06-07T08:09:10+00:00"

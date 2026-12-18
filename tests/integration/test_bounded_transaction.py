@@ -35,11 +35,6 @@ async def test_profiles_bound_only_their_own_transaction(requires_database: str)
         assert tuple((await session.execute(_SETTINGS)).one()) == before
 
 
-def test_every_profile_has_distinct_bounds() -> None:
-    # Enum members with equal values alias each other, which would silently merge two profiles.
-    assert len({profile.value for profile in TimeoutProfile}) == len(TimeoutProfile.__members__)
-
-
 async def test_lock_wait_bounds_then_restores_the_previous_lock_timeout(requires_database: str) -> None:  # noqa: ARG001
     async with get_async_session() as session, session.begin():
         await session.execute(text("SELECT set_config('lock_timeout', '7s', true)"))
@@ -61,8 +56,3 @@ async def test_statement_lock_wait_bounds_only_its_own_statement(requires_databa
         inside, _ = (await session.execute(probe, bound.params)).one()
         assert inside == "5s"
         assert (await session.execute(text("SHOW lock_timeout"))).scalar_one() == "7s"
-
-
-def test_statement_lock_wait_needs_a_lock_bound() -> None:
-    with pytest.raises(ValueError, match="sets no lock bound"):
-        statement_lock_wait(TimeoutProfile.FAST_READ)

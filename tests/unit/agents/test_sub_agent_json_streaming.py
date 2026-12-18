@@ -1,5 +1,5 @@
 """
-Sub-Agent JSON Streaming Integration Test Suite
+Sub-Agent JSON Streaming Test Suite
 
 This test suite validates that sub-agent tool calls properly stream
 structured JSON data in delta events, matching the behavior of standard tools.
@@ -377,7 +377,3 @@ class TestSubAgentJSONStreaming:
         assert json_data == mock_salesforce_response, "JSON structure not preserved in tool call"
 
         logger.info("✅ Tool call integration test passed")
-
-
-# Integration test markers
-pytestmark = [pytest.mark.integration]

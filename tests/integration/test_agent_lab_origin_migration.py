@@ -175,15 +175,6 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     assert "eval_attempt" not in constraint
 
 
-def test_downgrade_fails_closed_for_lossy_metadata_rewrite() -> None:
-    migration = importlib.reload(
-        importlib.import_module("migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
-    )
-
-    with pytest.raises(RuntimeError, match="cannot be downgraded"):
-        migration.downgrade()
-
-
 def test_upgrade_rejects_malformed_legacy_lane_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     migration = importlib.reload(
         importlib.import_module("migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")

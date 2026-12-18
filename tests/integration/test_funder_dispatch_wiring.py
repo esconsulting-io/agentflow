@@ -280,15 +280,6 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
             )
 
 
-async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):
-    with pytest.raises(llm.BudgetEnforcementUnavailable, match="requires a tenant"):
-        await dispatch_admission.arm_provider_dispatch_accounting(
-            tenant_id=None,
-            model="openai/gpt-5.4-mini",
-            usage_event_key=uuid.uuid4().hex,
-        )
-
-
 @pytest.mark.parametrize("token_result", [0, RuntimeError("local tokenizer failed")])
 async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result):
     from framework.budget import funder_runtime

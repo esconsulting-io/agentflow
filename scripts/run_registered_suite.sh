@@ -85,7 +85,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/component/agents/test_sub_agent_conversation_history.py \
         tests/component/agents/test_sub_agent_history_ordering.py \
         tests/component/tools/test_nested_tool_events.py \
-        tests/integration/agent_workflows/test_sub_agent_json_streaming.py \
+        tests/unit/agents/test_sub_agent_json_streaming.py \
         tests/integration/test_blocking_sub_agent_multi_round_continuity.py \
         tests/integration/test_sub_agent_history_db_contract.py
       )
@@ -179,7 +179,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/tools/test_cached_result.py \
         tests/integration/test_agent_tool_assignment_authority.py \
         tests/integration/test_assigned_tool_catalog_reads.py \
-        tests/integration/test_tool_selection_workflow.py \
+        tests/unit/agents/test_tool_selection_workflow.py \
         tests/component/streaming/test_generated_tool_draft.py \
         tests/integration/api/test_customer_toolkit_endpoints.py \
         tests/integration/api/test_skill_frontmatter_import.py \
@@ -192,6 +192,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/test_skill_detail_projection.py \
         tests/integration/test_skill_file_entries_postgres.py \
         tests/integration/test_mcp_resource_tools.py \
+        tests/unit/tools/test_mcp_session_reuse.py \
         tests/integration/test_mcp_catalog_reconciliation.py \
         tests/integration/test_mcp_settings_projection.py \
         tests/integration/test_mcp_server_batch_lookups.py \
@@ -210,7 +211,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/test_prompt_block_impact_checkouts.py \
         tests/integration/test_prompt_block_scope_lifecycle.py \
         tests/integration/test_scoped_prompt_templates.py \
-        tests/integration/agent_workflows/test_company_context_integration.py \
+        tests/unit/prompts/test_company_context.py \
         tests/integration/test_subagent_prompt_composition_on_create.py \
         tests/integration/test_subagent_handoff_config_guards.py \
         tests/integration/test_subagent_relationship_access.py \

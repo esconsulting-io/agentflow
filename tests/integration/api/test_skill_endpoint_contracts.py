@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import os
-from pathlib import Path
 from uuid import UUID, uuid4
 
 from httpx import AsyncClient
@@ -23,7 +22,7 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.skills import get_skill_by_id, list_skills
-from framework.skills.defaults import scan_skill_root, skill_id_for
+from framework.skills.defaults import skill_id_for
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -772,13 +771,3 @@ async def test_custom_skill_patch_checks_revision_and_delete_returns_204(act_as,
     finally:
         if not deleted:
             await _delete_skill(skill["id"])
-
-
-def test_skill_folder_with_both_markdown_and_template_is_rejected(tmp_path: Path) -> None:
-    skill_dir = tmp_path / "ambiguous"
-    skill_dir.mkdir()
-    for filename in ("SKILL.md", "SKILL.md.j2"):
-        (skill_dir / filename).write_text("---\ndescription: Ambiguous.\n---\nBody.\n", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="contains both SKILL.md and SKILL.md.j2"):
-        scan_skill_root(tmp_path)

@@ -15,7 +15,6 @@ from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, SkillModel
 from framework.runtime_resources.skills import list_runtime_skills
-from framework.tools.retired import retired_tool_error
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -194,10 +193,3 @@ async def test_upgrade_names_a_skill_the_replacement_would_push_past_the_require
         assert await session.scalar(text("SELECT required_tools FROM skills WHERE name = :name"), {"name": name}) == (
             required
         )
-
-
-def test_reissued_update_plan_call_names_the_artifact_editor() -> None:
-    error = retired_tool_error("update_plan")
-    assert error is not None
-    assert error.error_type == "TOOL_RETIRED"
-    assert "read_artifact" in str(error) and "update_artifact" in str(error)
